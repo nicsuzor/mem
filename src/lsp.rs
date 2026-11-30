@@ -24,6 +24,12 @@ static WIKILINK_RE: LazyLock<Regex> =
 static MD_LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").unwrap());
 
+static BARE_ID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)+").unwrap());
+
+static URL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:https?|obsidian|file)://[^\s)>\]]+").unwrap());
+
 /// A reference span located within a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceSpan {
@@ -34,6 +40,156 @@ pub struct ReferenceSpan {
 
 fn is_pkb_id_char(c: char) -> bool {
     c.is_alphanumeric() || c == '-' || c == '_' || c == '.'
+}
+
+fn is_id_shaped_token(token: &str) -> bool {
+    token.len() >= 3
+        && (token.contains('_') || token.contains('-'))
+        && token.chars().any(|c| c.is_ascii_alphanumeric())
+}
+
+/// Convert a UTF-8 byte offset within `line` to a UTF-16 code-unit offset for LSP positions.
+fn byte_offset_to_utf16(line: &str, byte_offset: usize) -> u32 {
+    let safe = line.floor_char_boundary(byte_offset.min(line.len()));
+    line[..safe].encode_utf16().count() as u32
+}
+
+/// Convert a UTF-16 code-unit offset within `line` to a UTF-8 byte offset on a char boundary.
+fn utf16_offset_to_byte(line: &str, utf16_offset: u32) -> usize {
+    let mut utf16_count: u32 = 0;
+    for (byte_idx, ch) in line.char_indices() {
+        let next_count = utf16_count + ch.len_utf16() as u32;
+        if utf16_offset < next_count {
+            return byte_idx;
+        }
+        utf16_count = next_count;
+    }
+    line.len()
+}
+
+fn humanize_status(status: &str) -> String {
+    status.replace('_', " ")
+}
+
+fn escape_markdown_link_text(text: &str) -> String {
+    text.replace('\r', " ")
+        .replace('\n', " ")
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+}
+
+fn truncate_display(text: &str, max_bytes: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_string();
+    }
+    let boundary = trimmed.floor_char_boundary(max_bytes.saturating_sub(1));
+    let prefix = trimmed[..boundary].trim_end();
+    format!("{}…", prefix)
+}
+
+fn encode_command_arg(id: &str) -> String {
+    let json_arg = serde_json::to_string(&[id]).unwrap_or_else(|_| format!("[\"{}\"]", id));
+    url::form_urlencoded::byte_serialize(json_arg.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
+}
+
+fn is_numbered_list_item(trimmed: &str) -> bool {
+    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && trimmed[digits..].starts_with(". ")
+}
+
+fn is_list_item_line(trimmed: &str) -> bool {
+    trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("+ ")
+        || is_numbered_list_item(trimmed)
+}
+
+fn format_checklist_line(line: &str) -> String {
+    let indent_len = line.len() - line.trim_start().len();
+    let indent = &line[..indent_len];
+    let rest = &line[indent_len..];
+
+    for marker in ["- ", "* ", "+ "] {
+        if let Some(after_marker) = rest.strip_prefix(marker) {
+            if let Some(tail) = after_marker
+                .strip_prefix("[x] ")
+                .or_else(|| after_marker.strip_prefix("[X] "))
+            {
+                return format!("{}{}☑ {}", indent, marker, tail);
+            }
+            if let Some(tail) = after_marker.strip_prefix("[ ] ") {
+                return format!("{}{}☐ {}", indent, marker, tail);
+            }
+        }
+    }
+    line.to_string()
+}
+
+fn parse_fence_delimiter(trimmed: &str) -> Option<(char, usize)> {
+    let first = trimmed.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == first).count();
+    if count >= 3 {
+        if first == '`' && trimmed[count..].contains('`') {
+            return None;
+        }
+        Some((first, count))
+    } else {
+        None
+    }
+}
+
+fn is_closing_fence(trimmed: &str, fence_char: char, fence_len: usize) -> bool {
+    trimmed.len() >= fence_len && trimmed.chars().all(|c| c == fence_char)
+}
+
+fn open_fence_at_end(lines: &[&str]) -> Option<(char, usize)> {
+    let mut active: Option<(char, usize)> = None;
+    for line in lines {
+        let trimmed = line.trim();
+        if let Some((fc, flen)) = active {
+            if is_closing_fence(trimmed, fc, flen) {
+                active = None;
+            }
+        } else if let Some(fence) = parse_fence_delimiter(trimmed) {
+            active = Some(fence);
+        }
+    }
+    active
+}
+
+fn frontmatter_end_line(lines: &[&str]) -> Option<usize> {
+    if lines.first().map(|l| l.trim()) != Some("---") {
+        return None;
+    }
+    for (idx, line) in lines.iter().enumerate().skip(1) {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn gutter_badge_for_status(status: Option<&str>) -> String {
+    match status.map(|s| s.trim().to_lowercase()).as_deref() {
+        Some("ready") => "ready",
+        Some("done") => "done",
+        Some("blocked") => "blocked",
+        Some("in_progress") => "in_progress",
+        Some("queued") => "queued",
+        Some("inbox") => "inbox",
+        Some("paused") => "paused",
+        Some("cancelled") | Some("failed") | Some("archived") => "cancelled",
+        _ => "task",
+    }
+    .to_string()
 }
 
 fn path_to_uri(path: &Path) -> Option<Uri> {
@@ -59,26 +215,30 @@ pub struct GutterBadgeItem {
 }
 
 pub fn type_codicon(node_type: &str) -> &'static str {
-    match node_type {
+    match node_type.to_lowercase().as_str() {
         "task" | "subtask" => "$(checklist)",
         "note" => "$(note)",
-        "knowledge" | "doc" | "reference" => "$(book)",
+        "info" | "knowledge" | "doc" | "reference" | "chapter" => "$(book)",
         "memory" => "$(history)",
         "project" | "epic" => "$(project)",
         "pr" => "$(git-pull-request)",
         "spec" | "template" => "$(file-code)",
+        "learn" => "$(lightbulb)",
+        "goal" | "target" => "$(target)",
+        "index" | "topic" => "$(list-tree)",
         _ => "$(symbol-misc)",
     }
 }
 
 pub fn status_codicon(status: &str) -> &'static str {
-    match status {
+    match status.to_lowercase().as_str() {
         "ready" => "$(play)",
         "in_progress" => "$(sync~spin)",
         "blocked" => "$(circle-slash)",
         "done" => "$(check)",
         "review" => "$(eye)",
         "paused" => "$(debug-pause)",
+        "queued" => "$(clock)",
         "inbox" => "$(inbox)",
         "cancelled" | "failed" | "archived" => "$(close)",
         _ => "$(circle-outline)",
@@ -99,6 +259,20 @@ pub fn is_task_node(node: &GraphNode) -> bool {
     }
     node.id.starts_with("task-")
         || (node.status.is_some() && node.node_type.as_deref() != Some("note"))
+}
+
+enum RefMatchKind {
+    Wikilink { has_alias: bool },
+    MarkdownLink { label: String },
+    BareId,
+}
+
+struct LineReference {
+    line: u32,
+    start_utf16: u32,
+    end_utf16: u32,
+    kind: RefMatchKind,
+    node: GraphNode,
 }
 
 pub struct LspServer {
@@ -203,22 +377,90 @@ impl LspServer {
         None
     }
 
-    /// Find a reference at the given line and character position.
+    /// Extract a bare PKB ID-character token containing `cursor_byte`, trimming trailing dots.
+    fn extract_bare_token_at_byte(
+        line: &str,
+        cursor_byte: usize,
+    ) -> Option<(String, usize, usize)> {
+        let rest = line.get(cursor_byte..)?;
+        let ch = rest.chars().next()?;
+        if !is_pkb_id_char(ch) {
+            return None;
+        }
+
+        let mut byte_start = cursor_byte;
+        for (idx, c) in line[..cursor_byte].char_indices().rev() {
+            if is_pkb_id_char(c) {
+                byte_start = idx;
+            } else {
+                break;
+            }
+        }
+
+        let mut byte_end = cursor_byte;
+        for (idx, c) in rest.char_indices() {
+            if is_pkb_id_char(c) {
+                byte_end = cursor_byte + idx + c.len_utf8();
+            } else {
+                break;
+            }
+        }
+
+        while byte_end > byte_start && line.as_bytes()[byte_end - 1] == b'.' {
+            byte_end -= 1;
+        }
+
+        if byte_end <= byte_start || cursor_byte >= byte_end {
+            return None;
+        }
+
+        Some((line[byte_start..byte_end].to_string(), byte_start, byte_end))
+    }
+
+    /// Find an exact canonical `node.id` token at the given cursor position.
+    fn find_exact_id_at_position(
+        &self,
+        text: &str,
+        line_idx: u32,
+        char_idx: u32,
+    ) -> Option<ReferenceSpan> {
+        let line = text.lines().nth(line_idx as usize)?;
+        let cursor_byte = utf16_offset_to_byte(line, char_idx);
+        let (word, byte_start, byte_end) = Self::extract_bare_token_at_byte(line, cursor_byte)?;
+        self.graph.read().get_node(&word)?;
+
+        Some(ReferenceSpan {
+            target: word,
+            alias: None,
+            range: Range {
+                start: Position {
+                    line: line_idx,
+                    character: byte_offset_to_utf16(line, byte_start),
+                },
+                end: Position {
+                    line: line_idx,
+                    character: byte_offset_to_utf16(line, byte_end),
+                },
+            },
+        })
+    }
+
+    /// Find a reference at the given line and UTF-16 character position.
     pub fn find_reference_at_position(
         text: &str,
         line_idx: u32,
         char_idx: u32,
     ) -> Option<ReferenceSpan> {
-        let lines: Vec<&str> = text.lines().collect();
-        let line = lines.get(line_idx as usize)?;
+        let line = text.lines().nth(line_idx as usize)?;
+        let cursor_byte = utf16_offset_to_byte(line, char_idx);
 
         // 1. Search for wikilinks: [[target]] or [[target|alias]]
         for cap in WIKILINK_RE.captures_iter(line) {
             let full_match = cap.get(0)?;
-            let start = full_match.start() as u32;
-            let end = full_match.end() as u32;
+            let byte_start = full_match.start();
+            let byte_end = full_match.end();
 
-            if char_idx >= start && char_idx <= end {
+            if cursor_byte >= byte_start && cursor_byte <= byte_end {
                 let target = cap.get(1)?.as_str().trim().to_string();
                 let alias = cap.get(2).map(|m| m.as_str().trim().to_string());
                 return Some(ReferenceSpan {
@@ -227,11 +469,11 @@ impl LspServer {
                     range: Range {
                         start: Position {
                             line: line_idx,
-                            character: start,
+                            character: byte_offset_to_utf16(line, byte_start),
                         },
                         end: Position {
                             line: line_idx,
-                            character: end,
+                            character: byte_offset_to_utf16(line, byte_end),
                         },
                     },
                 });
@@ -241,10 +483,10 @@ impl LspServer {
         // 2. Search for standard markdown links: [label](target)
         for cap in MD_LINK_RE.captures_iter(line) {
             let full_match = cap.get(0)?;
-            let start = full_match.start() as u32;
-            let end = full_match.end() as u32;
+            let byte_start = full_match.start();
+            let byte_end = full_match.end();
 
-            if char_idx >= start && char_idx <= end {
+            if cursor_byte >= byte_start && cursor_byte <= byte_end {
                 let target_raw = cap.get(2)?.as_str().trim();
                 if !target_raw.starts_with("http://") && !target_raw.starts_with("https://") {
                     let label = cap.get(1)?.as_str().trim().to_string();
@@ -254,11 +496,11 @@ impl LspServer {
                         range: Range {
                             start: Position {
                                 line: line_idx,
-                                character: start,
+                                character: byte_offset_to_utf16(line, byte_start),
                             },
                             end: Position {
                                 line: line_idx,
-                                character: end,
+                                character: byte_offset_to_utf16(line, byte_end),
                             },
                         },
                     });
@@ -266,34 +508,26 @@ impl LspServer {
             }
         }
 
-        // 3. Search for bare word / ID at cursor
-        let line_chars: Vec<char> = line.chars().collect();
-        let c_idx = char_idx as usize;
-        if c_idx < line_chars.len() && is_pkb_id_char(line_chars[c_idx]) {
-            let mut start = c_idx;
-            while start > 0 && is_pkb_id_char(line_chars[start - 1]) {
-                start -= 1;
-            }
-            let mut end = c_idx;
-            while end + 1 < line_chars.len() && is_pkb_id_char(line_chars[end + 1]) {
-                end += 1;
-            }
-            let word: String = line_chars[start..=end].iter().collect();
-            // Don't treat common short words as IDs unless they have an id prefix/structure or resolve
-            return Some(ReferenceSpan {
-                target: word,
-                alias: None,
-                range: Range {
-                    start: Position {
-                        line: line_idx,
-                        character: start as u32,
+        // 3. Search for ID-shaped bare token at cursor (len >= 3 with `_` or `-`)
+        if let Some((word, byte_start, byte_end)) =
+            Self::extract_bare_token_at_byte(line, cursor_byte)
+        {
+            if is_id_shaped_token(&word) {
+                return Some(ReferenceSpan {
+                    target: word,
+                    alias: None,
+                    range: Range {
+                        start: Position {
+                            line: line_idx,
+                            character: byte_offset_to_utf16(line, byte_start),
+                        },
+                        end: Position {
+                            line: line_idx,
+                            character: byte_offset_to_utf16(line, byte_end),
+                        },
                     },
-                    end: Position {
-                        line: line_idx,
-                        character: (end + 1) as u32,
-                    },
-                },
-            });
+                });
+            }
         }
 
         None
@@ -311,6 +545,23 @@ impl LspServer {
         Some((node, abs_path))
     }
 
+    /// Resolve a bare ID candidate only when it matches an actual canonical node ID.
+    fn resolve_bare_id(&self, candidate: &str) -> Option<GraphNode> {
+        if candidate.len() < 3 {
+            return None;
+        }
+        let graph = self.graph.read();
+        if let Some(node) = graph.get_node(candidate) {
+            return Some(node.clone());
+        }
+        if let Some(node) = graph.resolve(candidate) {
+            if node.id.eq_ignore_ascii_case(candidate) {
+                return Some(node.clone());
+            }
+        }
+        None
+    }
+
     /// Resolve all `[[id]]` and `[[id|alias]]` in a text snippet to human title links.
     pub fn resolve_wikilinks_to_human_titles(&self, text: &str) -> String {
         WIKILINK_RE
@@ -319,10 +570,11 @@ impl LspServer {
                 let explicit_alias = caps.get(2).map(|m| m.as_str().trim());
                 if let Some((target_node, target_path)) = self.resolve_node(target) {
                     let label = explicit_alias.unwrap_or(&target_node.label);
+                    let escaped_label = escape_markdown_link_text(label);
                     let uri = path_to_uri(&target_path)
                         .map(|u| u.to_string())
                         .unwrap_or_else(|| format!("file://{}", target_path.to_string_lossy()));
-                    format!("[{}]({})", label, uri)
+                    format!("[{}]({})", escaped_label, uri)
                 } else if let Some(alias) = explicit_alias {
                     alias.to_string()
                 } else {
@@ -334,18 +586,46 @@ impl LspServer {
 
     pub fn format_body_micro_headers(body: &str) -> String {
         let lines: Vec<&str> = body.lines().collect();
-        let mut out_lines = Vec::new();
+        let mut out_lines: Vec<String> = Vec::new();
+        let mut in_fence: Option<(char, usize)> = None;
+        let mut prev_was_list_item = false;
         let mut i = 0;
 
         while i < lines.len() {
             let line = lines[i];
             let trimmed = line.trim();
 
+            if let Some((fc, flen)) = in_fence {
+                out_lines.push(line.to_string());
+                if is_closing_fence(trimmed, fc, flen) {
+                    in_fence = None;
+                }
+                prev_was_list_item = false;
+                i += 1;
+                continue;
+            }
+
+            if let Some(fence) = parse_fence_delimiter(trimmed) {
+                if prev_was_list_item && !out_lines.last().is_some_and(|l| l.is_empty()) {
+                    out_lines.push(String::new());
+                }
+                in_fence = Some(fence);
+                out_lines.push(line.to_string());
+                prev_was_list_item = false;
+                i += 1;
+                continue;
+            }
+
             if trimmed.starts_with('#') {
                 let hashes = trimmed.chars().take_while(|&c| c == '#').count();
-                if hashes > 0 && trimmed[hashes..].starts_with(' ') {
+                if hashes > 0 && hashes <= 6 && trimmed[hashes..].starts_with(' ') {
                     let heading_text = trimmed[hashes..].trim();
                     let micro_header = format!("**{}:**", heading_text);
+
+                    if prev_was_list_item && !out_lines.last().is_some_and(|l| l.is_empty()) {
+                        out_lines.push(String::new());
+                    }
+                    prev_was_list_item = false;
 
                     // Find next non-empty line
                     let mut next_idx = i + 1;
@@ -355,16 +635,14 @@ impl LspServer {
 
                     if next_idx < lines.len() {
                         let next_trimmed = lines[next_idx].trim();
-                        let is_block_item = next_trimmed.starts_with('-')
+                        let is_block_item = is_list_item_line(next_trimmed)
+                            || next_trimmed.starts_with('-')
                             || next_trimmed.starts_with('*')
                             || next_trimmed.starts_with('+')
                             || next_trimmed.starts_with('>')
                             || next_trimmed.starts_with("```")
-                            || (next_trimmed
-                                .chars()
-                                .next()
-                                .is_some_and(|c| c.is_ascii_digit())
-                                && next_trimmed.contains(". "));
+                            || next_trimmed.starts_with("~~~")
+                            || next_trimmed.starts_with('|');
 
                         if is_block_item {
                             out_lines.push(micro_header);
@@ -389,8 +667,16 @@ impl LspServer {
                         out_lines.push(String::new());
                     }
                 }
+                prev_was_list_item = false;
+            } else if is_list_item_line(trimmed) {
+                out_lines.push(format_checklist_line(line));
+                prev_was_list_item = true;
             } else {
+                if prev_was_list_item && !out_lines.last().is_some_and(|l| l.is_empty()) {
+                    out_lines.push(String::new());
+                }
                 out_lines.push(line.to_string());
+                prev_was_list_item = false;
             }
 
             i += 1;
@@ -404,93 +690,134 @@ impl LspServer {
         let mut lines = Vec::new();
 
         // Title and ID header
-        lines.push(format!("### {} (`{}`)\n", node.label, node.id));
+        let escaped_title = escape_markdown_link_text(&node.label);
+        lines.push(format!("### {}  `{}`\n", escaped_title, node.id));
 
-        // Top quick-action bar: prominent one-click buttons before metadata and body
-        let json_arg =
-            serde_json::to_string(&[&node.id]).unwrap_or_else(|_| format!("[\"{}\"]", node.id));
-        let encoded_arg: String = url::form_urlencoded::byte_serialize(json_arg.as_bytes())
-            .collect::<String>()
-            .replace('+', "%20");
+        // Top quick-action bar: status-appropriate task actions + separate navigation row
+        let encoded_arg = encode_command_arg(&node.id);
+        let nav_actions = [
+            format!(
+                "[$(go-to-file) Open](command:mem.openReference?{})",
+                encoded_arg
+            ),
+            format!(
+                "[$(type-hierarchy-sub) Subtree](command:mem.showSubtree?{})",
+                encoded_arg
+            ),
+        ];
 
-        let mut actions = Vec::new();
         if is_task_node(node) {
-            actions.push(format!(
-                "[$(check) Done](command:mem.completeTask?{})",
-                encoded_arg
-            ));
-            actions.push(format!(
-                "[$(play) Ready](command:mem.readyTask?{})",
-                encoded_arg
-            ));
-            actions.push(format!(
-                "[$(inbox) Queue](command:mem.queueTask?{})",
-                encoded_arg
-            ));
-            actions.push(format!(
+            let btn_done = format!("[$(check) Done](command:mem.completeTask?{})", encoded_arg);
+            let btn_ready = format!("[$(play) Ready](command:mem.readyTask?{})", encoded_arg);
+            let btn_queue = format!("[$(inbox) Queue](command:mem.queueTask?{})", encoded_arg);
+            let btn_pause = format!(
                 "[$(debug-pause) Pause](command:mem.pauseTask?{})",
                 encoded_arg
-            ));
-            actions.push(format!(
-                "[$(close) Cancel](command:mem.cancelTask?{})",
+            );
+            let btn_cancel = format!("[$(close) Cancel](command:mem.cancelTask?{})", encoded_arg);
+            let btn_start = format!(
+                "[$(debug-start) Start](command:mem.startTask?{})",
                 encoded_arg
-            ));
-            actions.push(format!(
-                "[$(sync~spin) Start](command:mem.startTask?{})",
-                encoded_arg
-            ));
-        }
-        actions.push(format!(
-            "[$(go-to-file) Open](command:mem.openReference?{})",
-            encoded_arg
-        ));
-        actions.push(format!(
-            "[$(type-hierarchy-sub) Subtree](command:mem.showSubtree?{})",
-            encoded_arg
-        ));
+            );
 
-        lines.push(actions.join("  ·  "));
+            let status_lower = node.status.as_deref().map(|s| s.trim().to_lowercase());
+            let task_actions: Vec<String> = match status_lower.as_deref() {
+                Some("done") | Some("cancelled") => vec![btn_ready, btn_queue],
+                Some("in_progress") => vec![btn_done, btn_pause, btn_ready, btn_cancel],
+                Some("paused") => vec![btn_start, btn_ready, btn_done, btn_cancel],
+                Some("queued") => vec![btn_done, btn_start, btn_ready, btn_cancel],
+                Some("ready") => vec![btn_done, btn_start, btn_queue, btn_pause, btn_cancel],
+                _ => vec![btn_done, btn_ready, btn_queue, btn_start, btn_cancel],
+            };
+
+            lines.push(format!("{}  ", task_actions.join("  ·  ")));
+            lines.push(nav_actions.join("  ·  "));
+        } else {
+            lines.push(nav_actions.join("  ·  "));
+        }
+
         lines.push(String::new());
         lines.push("---".to_string());
         lines.push(String::new());
 
-        // Top bar: type, status, weight/intent, tags as codicons with compact labels
+        // Metadata bar: type, humanized status, weight/intent, tags
         let mut top_bar_items = Vec::new();
         if let Some(ref t) = node.node_type {
             top_bar_items.push(format!("{} {}", type_codicon(t), t));
         }
         if let Some(ref s) = node.status {
-            top_bar_items.push(format!("{} {}", status_codicon(s), s));
-        }
-        if let Some(i) = node.intent {
-            top_bar_items.push(format!("$(flame) intent {}", i));
-        }
-        if !node.tags.is_empty() {
-            let tags_str = node
-                .tags
-                .iter()
-                .map(|t| format!("#{}", t))
-                .collect::<Vec<_>>()
-                .join(" ");
-            top_bar_items.push(format!("$(tag) {}", tags_str));
+            top_bar_items.push(format!("{} {}", status_codicon(s), humanize_status(s)));
         }
 
-        if !top_bar_items.is_empty() {
+        let has_computed_weight = node
+            .flow
+            .as_ref()
+            .is_some_and(|f| f.gain.unwrap_or(0.0) + f.loss_averted.unwrap_or(0.0) > 0.0)
+            || node.worth.is_some_and(|w| w.abs() > 0.0)
+            || node.standing_weight.is_some_and(|sw| sw > 0.0);
+
+        if has_computed_weight {
+            if let Some(w) = Self::node_weight_display(node) {
+                if let Some(i) = node.intent {
+                    top_bar_items.push(format!("$(flame) weight {} (intent {})", w, i));
+                } else {
+                    top_bar_items.push(format!("$(flame) weight {}", w));
+                }
+            }
+        } else if let Some(i) = node.intent {
+            top_bar_items.push(format!("$(flame) intent {}", i));
+        } else if let Some(w) = Self::node_weight_display(node) {
+            top_bar_items.push(format!("$(flame) weight {}", w));
+        }
+
+        let tags_str = if !node.tags.is_empty() {
+            let mut sorted_tags: Vec<&str> = node
+                .tags
+                .iter()
+                .map(|t| t.trim_start_matches('#'))
+                .collect();
+            sorted_tags.sort_unstable();
+            Some(
+                sorted_tags
+                    .into_iter()
+                    .map(|t| format!("#{}", t))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        } else {
+            None
+        };
+
+        if let Some(ref tags) = tags_str {
+            if node.tags.len() <= 3 {
+                top_bar_items.push(format!("$(tag) {}", tags));
+            }
+        }
+
+        if !top_bar_items.is_empty() && node.tags.len() > 3 {
+            lines.push(format!("{}  ", top_bar_items.join("  ·  ")));
+            if let Some(ref tags) = tags_str {
+                lines.push(format!("$(tag) {}", tags));
+            }
+            lines.push(String::new());
+        } else if !top_bar_items.is_empty() {
             lines.push(top_bar_items.join("  ·  "));
+            lines.push(String::new());
+        } else if let Some(ref tags) = tags_str {
+            lines.push(format!("$(tag) {}", tags));
             lines.push(String::new());
         }
 
         if let Some(ref parent_id) = node.parent {
-            if let Some((parent_node, parent_path)) = self.resolve_node(parent_id) {
-                let parent_uri = path_to_uri(&parent_path)
-                    .map(|u| u.to_string())
-                    .unwrap_or_else(|| format!("file://{}", parent_path.to_string_lossy()));
+            if let Some((parent_node, _parent_path)) = self.resolve_node(parent_id) {
+                let encoded_parent = encode_command_arg(&parent_node.id);
+                let escaped_parent = escape_markdown_link_text(&parent_node.label);
                 lines.push(format!(
-                    "**Parent:** [{}]({})",
-                    parent_node.label, parent_uri
+                    "**Parent:** [{}](command:mem.openReference?{})",
+                    escaped_parent, encoded_parent
                 ));
             } else {
-                lines.push(format!("**Parent:** {}", parent_id));
+                lines.push(format!("**Parent:** `{}`", parent_id));
             }
             lines.push(String::new());
         }
@@ -502,10 +829,15 @@ impl LspServer {
                 lines.push("---\n".to_string());
                 let resolved_body = self.resolve_wikilinks_to_human_titles(body_trimmed);
                 let compact_body = Self::format_body_micro_headers(&resolved_body);
-                let body_preview: Vec<&str> = compact_body.lines().take(12).collect();
-                lines.push(body_preview.join("\n"));
-                if compact_body.lines().count() > 12 {
-                    lines.push("\n_..._".to_string());
+                let all_lines: Vec<&str> = compact_body.lines().collect();
+                let truncated = all_lines.len() > 12;
+                let preview_lines: Vec<&str> = all_lines.into_iter().take(12).collect();
+                lines.push(preview_lines.join("\n"));
+                if let Some((fc, flen)) = open_fence_at_end(&preview_lines) {
+                    lines.push(fc.to_string().repeat(flen));
+                }
+                if truncated {
+                    lines.push("\n_…_".to_string());
                 }
                 lines.push(String::new());
             }
@@ -521,7 +853,8 @@ impl LspServer {
         let pos = params.text_document_position_params.position;
         let content = self.get_document_content(uri)?;
 
-        let span = Self::find_reference_at_position(&content, pos.line, pos.character);
+        let span = Self::find_reference_at_position(&content, pos.line, pos.character)
+            .or_else(|| self.find_exact_id_at_position(&content, pos.line, pos.character));
         let Some(span) = span else {
             debug!(
                 uri = %uri.as_str(),
@@ -577,7 +910,8 @@ impl LspServer {
         let pos = params.text_document_position_params.position;
         let content = self.get_document_content(uri)?;
 
-        let span = Self::find_reference_at_position(&content, pos.line, pos.character);
+        let span = Self::find_reference_at_position(&content, pos.line, pos.character)
+            .or_else(|| self.find_exact_id_at_position(&content, pos.line, pos.character));
         let Some(span) = span else {
             debug!(
                 uri = %uri.as_str(),
@@ -632,26 +966,26 @@ impl LspServer {
         let mut links = Vec::new();
 
         for (line_idx, line) in content.lines().enumerate() {
-            let mut occupied_ranges: Vec<(u32, u32)> = Vec::new();
+            let mut occupied_ranges: Vec<(usize, usize)> = Vec::new();
 
             // 1. Find wikilinks
             for cap in WIKILINK_RE.captures_iter(line) {
                 if let (Some(full), Some(target_match)) = (cap.get(0), cap.get(1)) {
-                    let start = full.start() as u32;
-                    let end = full.end() as u32;
+                    let byte_start = full.start();
+                    let byte_end = full.end();
                     let target = target_match.as_str().trim();
                     if let Some((node, abs_path)) = self.resolve_node(target) {
                         if let Some(target_uri) = path_to_uri(&abs_path) {
-                            occupied_ranges.push((start, end));
+                            occupied_ranges.push((byte_start, byte_end));
                             links.push(DocumentLink {
                                 range: Range {
                                     start: Position {
                                         line: line_idx as u32,
-                                        character: start,
+                                        character: byte_offset_to_utf16(line, byte_start),
                                     },
                                     end: Position {
                                         line: line_idx as u32,
-                                        character: end,
+                                        character: byte_offset_to_utf16(line, byte_end),
                                     },
                                 },
                                 target: Some(target_uri),
@@ -666,25 +1000,28 @@ impl LspServer {
             // 2. Find standard markdown links [label](target) that resolve to PKB nodes
             for cap in MD_LINK_RE.captures_iter(line) {
                 if let (Some(full), Some(target_match)) = (cap.get(0), cap.get(2)) {
-                    let start = full.start() as u32;
-                    let end = full.end() as u32;
-                    if occupied_ranges.iter().any(|&(s, e)| start < e && end > s) {
+                    let byte_start = full.start();
+                    let byte_end = full.end();
+                    if occupied_ranges
+                        .iter()
+                        .any(|&(s, e)| byte_start < e && byte_end > s)
+                    {
                         continue;
                     }
                     let target = target_match.as_str().trim();
                     if !target.starts_with("http://") && !target.starts_with("https://") {
                         if let Some((node, abs_path)) = self.resolve_node(target) {
                             if let Some(target_uri) = path_to_uri(&abs_path) {
-                                occupied_ranges.push((start, end));
+                                occupied_ranges.push((byte_start, byte_end));
                                 links.push(DocumentLink {
                                     range: Range {
                                         start: Position {
                                             line: line_idx as u32,
-                                            character: start,
+                                            character: byte_offset_to_utf16(line, byte_start),
                                         },
                                         end: Position {
                                             line: line_idx as u32,
-                                            character: end,
+                                            character: byte_offset_to_utf16(line, byte_end),
                                         },
                                     },
                                     target: Some(target_uri),
@@ -755,6 +1092,130 @@ impl LspServer {
         None
     }
 
+    /// Scan document body (skipping YAML frontmatter and fenced code blocks) for resolved
+    /// `[[wikilinks]]`, `[label](target)` links, and bare PKB IDs with UTF-16 ranges.
+    fn scan_document_references(&self, content: &str) -> Vec<LineReference> {
+        let lines: Vec<&str> = content.lines().collect();
+        let fm_end = frontmatter_end_line(&lines);
+        let mut refs = Vec::new();
+        let mut in_fence: Option<(char, usize)> = None;
+
+        for (line_idx, &line) in lines.iter().enumerate() {
+            if let Some(end) = fm_end {
+                if line_idx <= end {
+                    continue;
+                }
+            }
+
+            let trimmed = line.trim();
+            if let Some((fc, flen)) = in_fence {
+                if is_closing_fence(trimmed, fc, flen) {
+                    in_fence = None;
+                }
+                continue;
+            }
+            if let Some(fence) = parse_fence_delimiter(trimmed) {
+                in_fence = Some(fence);
+                continue;
+            }
+
+            let line_u32 = line_idx as u32;
+            let mut occupied: Vec<(usize, usize)> = Vec::new();
+            let mut line_refs: Vec<LineReference> = Vec::new();
+
+            // 1. Wikilinks: [[target]] or [[target|alias]]
+            for cap in WIKILINK_RE.captures_iter(line) {
+                let Some(full) = cap.get(0) else { continue };
+                let Some(target_match) = cap.get(1) else {
+                    continue;
+                };
+                let byte_start = full.start();
+                let byte_end = full.end();
+                occupied.push((byte_start, byte_end));
+
+                let target = target_match.as_str().trim();
+                if let Some((node, _abs_path)) = self.resolve_node(target) {
+                    line_refs.push(LineReference {
+                        line: line_u32,
+                        start_utf16: byte_offset_to_utf16(line, byte_start),
+                        end_utf16: byte_offset_to_utf16(line, byte_end),
+                        kind: RefMatchKind::Wikilink {
+                            has_alias: cap.get(2).is_some(),
+                        },
+                        node,
+                    });
+                }
+            }
+
+            // 2. Standard markdown links: [label](target)
+            for cap in MD_LINK_RE.captures_iter(line) {
+                let Some(full) = cap.get(0) else { continue };
+                let Some(label_match) = cap.get(1) else {
+                    continue;
+                };
+                let Some(target_match) = cap.get(2) else {
+                    continue;
+                };
+                let byte_start = full.start();
+                let byte_end = full.end();
+                if occupied
+                    .iter()
+                    .any(|&(s, e)| byte_start < e && byte_end > s)
+                {
+                    continue;
+                }
+                occupied.push((byte_start, byte_end));
+
+                let target = target_match.as_str().trim();
+                if !target.starts_with("http://") && !target.starts_with("https://") {
+                    if let Some((node, _abs_path)) = self.resolve_node(target) {
+                        line_refs.push(LineReference {
+                            line: line_u32,
+                            start_utf16: byte_offset_to_utf16(line, byte_start),
+                            end_utf16: byte_offset_to_utf16(line, byte_end),
+                            kind: RefMatchKind::MarkdownLink {
+                                label: label_match.as_str().trim().to_string(),
+                            },
+                            node,
+                        });
+                    }
+                }
+            }
+
+            // Block bare-ID matches inside raw URLs
+            for m in URL_RE.find_iter(line) {
+                occupied.push((m.start(), m.end()));
+            }
+
+            // 3. Bare PKB IDs (e.g. task_1234abcd, mem_..., task-...)
+            for m in BARE_ID_RE.find_iter(line) {
+                let byte_start = m.start();
+                let byte_end = m.end();
+                if occupied
+                    .iter()
+                    .any(|&(s, e)| byte_start < e && byte_end > s)
+                {
+                    continue;
+                }
+                if let Some(node) = self.resolve_bare_id(m.as_str()) {
+                    occupied.push((byte_start, byte_end));
+                    line_refs.push(LineReference {
+                        line: line_u32,
+                        start_utf16: byte_offset_to_utf16(line, byte_start),
+                        end_utf16: byte_offset_to_utf16(line, byte_end),
+                        kind: RefMatchKind::BareId,
+                        node,
+                    });
+                }
+            }
+
+            line_refs.sort_by_key(|r| r.start_utf16);
+            refs.extend(line_refs);
+        }
+
+        refs
+    }
+
     /// Handle textDocument/inlayHint request.
     pub fn handle_inlay_hint(&self, params: &InlayHintParams) -> Vec<InlayHint> {
         self.ensure_fresh();
@@ -765,65 +1226,52 @@ impl LspServer {
         };
 
         let mut hints = Vec::new();
+        for item in self.scan_document_references(&content) {
+            let weight_opt = Self::node_weight_display(&item.node);
+            let status_opt = item.node.status.as_deref().map(humanize_status);
+            let show_title = match &item.kind {
+                RefMatchKind::Wikilink { has_alias } => !has_alias,
+                RefMatchKind::MarkdownLink { label } => label.eq_ignore_ascii_case(&item.node.id),
+                RefMatchKind::BareId => true,
+            };
 
-        for (line_idx, line) in content.lines().enumerate() {
-            let line_u32 = line_idx as u32;
-
-            for cap in WIKILINK_RE.captures_iter(line) {
-                let full = match cap.get(0) {
-                    Some(f) => f,
-                    None => continue,
-                };
-                let target_match = match cap.get(1) {
-                    Some(t) => t,
-                    None => continue,
-                };
-                let target = target_match.as_str().trim();
-                let end = full.end() as u32;
-
-                if let Some((node, _abs_path)) = self.resolve_node(target) {
-                    let weight_opt = Self::node_weight_display(&node);
-                    let status_opt = node.status.as_deref();
-
-                    let has_explicit_alias = cap.get(2).is_some();
-                    let hint_label = if has_explicit_alias {
-                        match (status_opt, weight_opt.as_deref()) {
-                            (Some(st), Some(w)) => format!(": [{} · w:{}]", st, w),
-                            (Some(st), None) => format!(": [{}]", st),
-                            (None, Some(w)) => format!(": [w:{}]", w),
-                            (None, None) => String::new(),
-                        }
-                    } else {
-                        match (status_opt, weight_opt.as_deref()) {
-                            (Some(st), Some(w)) => format!(": {} [{} · w:{}]", node.label, st, w),
-                            (Some(st), None) => format!(": {} [{}]", node.label, st),
-                            (None, Some(w)) => format!(": {} [w:{}]", node.label, w),
-                            (None, None) => format!(": {}", node.label),
-                        }
-                    };
-
-                    if hint_label.is_empty() {
-                        continue;
-                    }
-
-                    hints.push(InlayHint {
-                        position: Position {
-                            line: line_u32,
-                            character: end,
-                        },
-                        label: InlayHintLabel::String(hint_label),
-                        kind: Some(InlayHintKind::TYPE),
-                        text_edits: None,
-                        tooltip: Some(InlayHintTooltip::String(format!(
-                            "{}: {}",
-                            node.id, node.label
-                        ))),
-                        padding_left: Some(true),
-                        padding_right: None,
-                        data: None,
-                    });
+            let hint_label = if show_title {
+                let title = truncate_display(&item.node.label, 36);
+                match (status_opt.as_deref(), weight_opt.as_deref()) {
+                    (Some(st), Some(w)) => format!(": {} [{} · w:{}]", title, st, w),
+                    (Some(st), None) => format!(": {} [{}]", title, st),
+                    (None, Some(w)) => format!(": {} [w:{}]", title, w),
+                    (None, None) => format!(": {}", title),
                 }
+            } else {
+                match (status_opt.as_deref(), weight_opt.as_deref()) {
+                    (Some(st), Some(w)) => format!(": [{} · w:{}]", st, w),
+                    (Some(st), None) => format!(": [{}]", st),
+                    (None, Some(w)) => format!(": [w:{}]", w),
+                    (None, None) => String::new(),
+                }
+            };
+
+            if hint_label.is_empty() {
+                continue;
             }
+
+            hints.push(InlayHint {
+                position: Position {
+                    line: item.line,
+                    character: item.end_utf16,
+                },
+                label: InlayHintLabel::String(hint_label),
+                kind: Some(InlayHintKind::TYPE),
+                text_edits: None,
+                tooltip: Some(InlayHintTooltip::String(format!(
+                    "{}: {}",
+                    item.node.id, item.node.label
+                ))),
+                padding_left: Some(true),
+                padding_right: None,
+                data: None,
+            });
         }
 
         hints
@@ -833,14 +1281,15 @@ impl LspServer {
     pub fn semantic_tokens_legend() -> SemanticTokensLegend {
         SemanticTokensLegend {
             token_types: vec![
-                SemanticTokenType::new("pkbTaskReady"),
-                SemanticTokenType::new("pkbTaskDone"),
-                SemanticTokenType::new("pkbTaskBlocked"),
-                SemanticTokenType::new("pkbTaskOther"),
-                SemanticTokenType::new("pkbNodeInfo"),
-                SemanticTokenType::new("pkbNodeIndex"),
-                SemanticTokenType::new("pkbNodeChapter"),
-                SemanticTokenType::new("pkbNodeDefault"),
+                SemanticTokenType::new("pkbTaskReady"),      // 0
+                SemanticTokenType::new("pkbTaskDone"),       // 1
+                SemanticTokenType::new("pkbTaskBlocked"),    // 2
+                SemanticTokenType::new("pkbTaskOther"),      // 3
+                SemanticTokenType::new("pkbNodeInfo"),       // 4
+                SemanticTokenType::new("pkbNodeIndex"),      // 5
+                SemanticTokenType::new("pkbNodeChapter"),    // 6
+                SemanticTokenType::new("pkbNodeDefault"),    // 7
+                SemanticTokenType::new("pkbTaskInProgress"), // 8
             ],
             token_modifiers: vec![
                 SemanticTokenModifier::new("ready"),
@@ -865,45 +1314,46 @@ impl LspServer {
         let content = self.get_document_content(uri)?;
 
         let mut raw_tokens: Vec<(u32, u32, u32, u32, u32)> = Vec::new();
-
-        for (line_idx, line) in content.lines().enumerate() {
-            let line_u32 = line_idx as u32;
-
-            for cap in WIKILINK_RE.captures_iter(line) {
-                let full = match cap.get(0) {
-                    Some(f) => f,
-                    None => continue,
-                };
-                let target_match = match cap.get(1) {
-                    Some(t) => t,
-                    None => continue,
-                };
-                let target = target_match.as_str().trim();
-                let start = full.start() as u32;
-                let length = (full.end() - full.start()) as u32;
-
-                if let Some((node, _abs_path)) = self.resolve_node(target) {
-                    let ntype = node.node_type.as_deref().unwrap_or("task");
-                    let status = node.status.as_deref();
-
-                    let (token_type, token_modifiers_bitset) = match ntype {
-                        "task" | "subtask" | "epic" | "project" => match status {
-                            Some("ready") => (0, 1 | 16),
-                            Some("done") => (1, 2 | 16),
-                            Some("blocked") => (2, 4 | 16),
-                            Some("in_progress") => (3, 8 | 16),
-                            _ => (3, 16),
-                        },
-                        "info" | "knowledge" | "reference" => (4, 32),
-                        "index" | "topic" => (5, 64),
-                        "chapter" | "spec" => (6, 128),
-                        _ => (7, 0),
-                    };
-
-                    raw_tokens.push((line_u32, start, length, token_type, token_modifiers_bitset));
-                }
+        for item in self.scan_document_references(&content) {
+            let length = item.end_utf16.saturating_sub(item.start_utf16);
+            if length == 0 {
+                continue;
             }
+
+            let ntype = item
+                .node
+                .node_type
+                .as_deref()
+                .unwrap_or("task")
+                .to_lowercase();
+            let status = item.node.status.as_deref().map(|s| s.to_lowercase());
+
+            let (token_type, token_modifiers_bitset) = match ntype.as_str() {
+                "task" | "subtask" | "epic" | "project" | "learn" | "goal" | "pr" => {
+                    match status.as_deref() {
+                        Some("ready") => (0, 1 | 16),
+                        Some("done") => (1, 2 | 16),
+                        Some("blocked") => (2, 4 | 16),
+                        Some("in_progress") => (8, 8 | 16),
+                        _ => (3, 16),
+                    }
+                }
+                "info" | "knowledge" | "reference" | "note" | "memory" | "doc" => (4, 32),
+                "index" | "topic" => (5, 64),
+                "chapter" | "spec" | "template" => (6, 128),
+                _ => (7, 0),
+            };
+
+            raw_tokens.push((
+                item.line,
+                item.start_utf16,
+                length,
+                token_type,
+                token_modifiers_bitset,
+            ));
         }
+
+        raw_tokens.sort_by_key(|t| (t.0, t.1));
 
         let mut prev_line = 0;
         let mut prev_start = 0;
@@ -986,20 +1436,8 @@ impl LspServer {
             found
         };
 
-        let node = match target_node {
-            Some(n) => n,
-            None => {
-                let title = content
-                    .lines()
-                    .find(|l| l.starts_with("# "))
-                    .map(|l| l.trim_start_matches("# ").trim().to_string())
-                    .unwrap_or_else(|| "Note".to_string());
-                GraphNode {
-                    id: String::new(),
-                    label: title,
-                    ..Default::default()
-                }
-            }
+        let Some(node) = target_node else {
+            return Vec::new();
         };
 
         let graph = self.graph.read();
@@ -1052,7 +1490,7 @@ impl LspServer {
             data: None,
         });
 
-        // 3. Subtasks counts by status
+        // 3. Subtasks counts by status (wired to mem.showSubtree)
         let mut subtask_ids = node.children.clone();
         for st in &node.subtasks {
             if !subtask_ids.contains(st) {
@@ -1076,12 +1514,12 @@ impl LspServer {
             let mut parts = Vec::new();
             for &key in &order {
                 if let Some(&cnt) = status_counts.get(key) {
-                    parts.push(format!("{} {}", cnt, key));
+                    parts.push(format!("{} {}", cnt, humanize_status(key)));
                 }
             }
             for (k, cnt) in &status_counts {
                 if !order.contains(&k.as_str()) {
-                    parts.push(format!("{} {}", cnt, k));
+                    parts.push(format!("{} {}", cnt, humanize_status(k)));
                 }
             }
             format!("Subtasks: {}", parts.join(" · "))
@@ -1091,22 +1529,29 @@ impl LspServer {
             range: Range::default(),
             command: Some(Command {
                 title: subtasks_text,
-                command: String::new(),
-                arguments: None,
-            }),
-            data: None,
-        });
-
-        // 4. Dispatch action
-        lenses.push(CodeLens {
-            range: Range::default(),
-            command: Some(Command {
-                title: "Dispatch".to_string(),
-                command: "mem.dispatch".to_string(),
+                command: "mem.showSubtree".to_string(),
                 arguments: Some(vec![serde_json::Value::String(node.id.clone())]),
             }),
             data: None,
         });
+
+        // 4. Dispatch action (active PKB task nodes only)
+        let status_lower = node.status.as_deref().map(|s| s.trim().to_lowercase());
+        let is_inactive_status = matches!(
+            status_lower.as_deref(),
+            Some("done") | Some("cancelled") | Some("archived")
+        );
+        if is_task_node(&node) && !is_inactive_status {
+            lenses.push(CodeLens {
+                range: Range::default(),
+                command: Some(Command {
+                    title: "Dispatch".to_string(),
+                    command: "mem.dispatch".to_string(),
+                    arguments: Some(vec![serde_json::Value::String(node.id.clone())]),
+                }),
+                data: None,
+            });
+        }
 
         lenses
     }
@@ -1119,47 +1564,30 @@ impl LspServer {
             None => return Vec::new(),
         };
 
-        let mut badges = Vec::new();
+        let mut badges: Vec<GutterBadgeItem> = Vec::new();
+        let mut seen_line: Option<u32> = None;
 
-        for (line_idx, line) in content.lines().enumerate() {
-            let line_u32 = line_idx as u32;
-
-            let mut found_task: Option<GutterBadgeItem> = None;
-
-            for cap in WIKILINK_RE.captures_iter(line) {
-                let target_match = match cap.get(1) {
-                    Some(t) => t,
-                    None => continue,
-                };
-                let target = target_match.as_str().trim();
-                if let Some((node, _abs_path)) = self.resolve_node(target) {
-                    let ntype = node.node_type.as_deref().unwrap_or("task");
-                    if ntype == "task"
-                        || ntype == "subtask"
-                        || ntype == "epic"
-                        || ntype == "project"
-                        || node.id.starts_with("task-")
-                    {
-                        let weight = Self::node_weight_f64(&node);
-                        let status = node.status.clone();
-                        let badge = status.clone().unwrap_or_else(|| "task".to_string());
-
-                        found_task = Some(GutterBadgeItem {
-                            line: line_u32,
-                            task_id: node.id.clone(),
-                            title: node.label.clone(),
-                            status,
-                            weight,
-                            badge,
-                        });
-                        break;
-                    }
-                }
+        for item in self.scan_document_references(&content) {
+            if seen_line == Some(item.line) {
+                continue;
+            }
+            if !is_task_node(&item.node) {
+                continue;
             }
 
-            if let Some(item) = found_task {
-                badges.push(item);
-            }
+            let weight = Self::node_weight_f64(&item.node);
+            let status = item.node.status.clone();
+            let badge = gutter_badge_for_status(status.as_deref());
+
+            badges.push(GutterBadgeItem {
+                line: item.line,
+                task_id: item.node.id,
+                title: item.node.label,
+                status,
+                weight,
+                badge,
+            });
+            seen_line = Some(item.line);
         }
 
         badges
@@ -1521,7 +1949,12 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn make_test_node(id: &str, label: &str, node_type: Option<&str>, status: Option<&str>) -> GraphNode {
+    fn make_test_node(
+        id: &str,
+        label: &str,
+        node_type: Option<&str>,
+        status: Option<&str>,
+    ) -> GraphNode {
         GraphNode {
             id: id.to_string(),
             label: label.to_string(),
@@ -1556,22 +1989,42 @@ mod tests {
         let fake_path = pkb_root.join("tasks").join("task-foo.md");
         let preview = server.format_hover_preview(&task_node, &fake_path);
 
-        // Top quick-action buttons must contain full action set
+        // Ready task quick-action row: Done, Start (debug-start), Queue, Pause, Cancel (no Ready)
         assert!(preview.contains("[$(check) Done](command:mem.completeTask?%5B%22task-foo%22%5D)"));
-        assert!(preview.contains("[$(play) Ready](command:mem.readyTask?%5B%22task-foo%22%5D)"));
+        assert!(
+            preview.contains("[$(debug-start) Start](command:mem.startTask?%5B%22task-foo%22%5D)")
+        );
         assert!(preview.contains("[$(inbox) Queue](command:mem.queueTask?%5B%22task-foo%22%5D)"));
-        assert!(preview.contains("[$(debug-pause) Pause](command:mem.pauseTask?%5B%22task-foo%22%5D)"));
+        assert!(
+            preview.contains("[$(debug-pause) Pause](command:mem.pauseTask?%5B%22task-foo%22%5D)")
+        );
         assert!(preview.contains("[$(close) Cancel](command:mem.cancelTask?%5B%22task-foo%22%5D)"));
-        assert!(preview.contains("[$(sync~spin) Start](command:mem.startTask?%5B%22task-foo%22%5D)"));
-        assert!(preview.contains("[$(go-to-file) Open](command:mem.openReference?%5B%22task-foo%22%5D)"));
-        assert!(preview.contains("[$(type-hierarchy-sub) Subtree](command:mem.showSubtree?%5B%22task-foo%22%5D)"));
+        assert!(!preview.contains("[$(play) Ready]"));
+        assert!(!preview.contains("[$(sync~spin) Start]"));
 
-        // Placement: Top quick actions must sit ABOVE metadata bar ($(checklist) task)
-        let header_idx = preview.find("### Foo Task (`task-foo`)").expect("Header missing");
+        // Separate navigation row: Open and Subtree
+        assert!(preview.contains(
+            "[$(go-to-file) Open](command:mem.openReference?%5B%22task-foo%22%5D)  ·  [$(type-hierarchy-sub) Subtree](command:mem.showSubtree?%5B%22task-foo%22%5D)"
+        ));
+
+        // Placement: clean header precedes action row, which sits above metadata bar
+        let header_idx = preview
+            .find("### Foo Task  `task-foo`")
+            .expect("Header missing");
         let actions_idx = preview.find("[$(check) Done]").expect("Actions missing");
+        let nav_idx = preview
+            .find("[$(go-to-file) Open]")
+            .expect("Nav row missing");
         let meta_idx = preview.find("$(checklist) task").expect("Metadata missing");
         assert!(header_idx < actions_idx, "Header must precede actions");
-        assert!(actions_idx < meta_idx, "Top quick actions must sit above metadata bar");
+        assert!(
+            actions_idx < nav_idx,
+            "Task actions row must precede navigation row"
+        );
+        assert!(
+            nav_idx < meta_idx,
+            "Top quick actions must sit above metadata bar"
+        );
     }
 
     #[test]
@@ -1584,8 +2037,11 @@ mod tests {
         let fake_path = pkb_root.join("notes").join("concept-bar.md");
         let preview = server.format_hover_preview(&note_node, &fake_path);
 
-        assert!(preview.contains("[$(go-to-file) Open](command:mem.openReference?%5B%22concept-bar%22%5D)"));
-        assert!(preview.contains("[$(type-hierarchy-sub) Subtree](command:mem.showSubtree?%5B%22concept-bar%22%5D)"));
+        assert!(preview
+            .contains("[$(go-to-file) Open](command:mem.openReference?%5B%22concept-bar%22%5D)"));
+        assert!(preview.contains(
+            "[$(type-hierarchy-sub) Subtree](command:mem.showSubtree?%5B%22concept-bar%22%5D)"
+        ));
         assert!(!preview.contains("command:mem.completeTask?"));
         assert!(!preview.contains("command:mem.readyTask?"));
         assert!(!preview.contains("command:mem.cancelTask?"));
@@ -1594,10 +2050,433 @@ mod tests {
         assert!(!preview.contains("command:mem.pauseTask?"));
 
         // Non-task top actions must also sit above metadata
-        let header_idx = preview.find("### Bar Concept (`concept-bar`)").expect("Header missing");
-        let actions_idx = preview.find("[$(go-to-file) Open]").expect("Actions missing");
+        let header_idx = preview
+            .find("### Bar Concept  `concept-bar`")
+            .expect("Header missing");
+        let actions_idx = preview
+            .find("[$(go-to-file) Open]")
+            .expect("Actions missing");
         let meta_idx = preview.find("$(note) note").expect("Metadata missing");
         assert!(header_idx < actions_idx, "Header must precede actions");
-        assert!(actions_idx < meta_idx, "Top navigation actions must sit above metadata bar");
+        assert!(
+            actions_idx < meta_idx,
+            "Top navigation actions must sit above metadata bar"
+        );
+    }
+
+    #[test]
+    fn test_format_hover_preview_contextual_actions_by_status() {
+        let dir = tempdir().unwrap();
+        let pkb_root = dir.path().to_path_buf();
+        let server = LspServer::new(pkb_root.clone());
+        let fake_path = pkb_root.join("tasks").join("t.md");
+
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            (
+                "done",
+                &["Ready", "Queue"],
+                &["Done", "Pause", "Start", "Cancel"],
+            ),
+            (
+                "cancelled",
+                &["Ready", "Queue"],
+                &["Done", "Pause", "Start", "Cancel"],
+            ),
+            (
+                "in_progress",
+                &["Done", "Pause", "Ready", "Cancel"],
+                &["Start", "Queue"],
+            ),
+            (
+                "paused",
+                &["Start", "Ready", "Done", "Cancel"],
+                &["Queue", "Pause"],
+            ),
+            (
+                "queued",
+                &["Done", "Start", "Ready", "Cancel"],
+                &["Queue", "Pause"],
+            ),
+            (
+                "blocked",
+                &["Done", "Ready", "Queue", "Start", "Cancel"],
+                &["Pause"],
+            ),
+        ];
+
+        for (status, expected, omitted) in cases {
+            let node = make_test_node("task-ctx", "Ctx", Some("task"), Some(status));
+            let preview = server.format_hover_preview(&node, &fake_path);
+            let first_action_line = preview
+                .lines()
+                .find(|l| l.contains("command:mem."))
+                .expect("Action line missing");
+            for label in *expected {
+                assert!(
+                    first_action_line.contains(&format!(") {}]", label))
+                        || first_action_line.contains(&format!(" {}](command:mem.", label)),
+                    "Status '{}' should include '{}', got: {}",
+                    status,
+                    label,
+                    first_action_line
+                );
+            }
+            for label in *omitted {
+                assert!(
+                    !first_action_line.contains(&format!(" {}](command:mem.", label)),
+                    "Status '{}' should omit '{}', got: {}",
+                    status,
+                    label,
+                    first_action_line
+                );
+            }
+            assert!(!first_action_line.starts_with("·"));
+        }
+    }
+
+    #[test]
+    fn test_hover_metadata_parent_tags_and_fences() {
+        let dir = tempdir().unwrap();
+        let pkb_root = dir.path().to_path_buf();
+        fs::create_dir_all(pkb_root.join("tasks")).unwrap();
+
+        let parent_path = pkb_root.join("tasks").join("proj-1.md");
+        fs::write(
+            &parent_path,
+            "---\nid: proj-1\ntitle: Parent [Alpha]\ntype: project\nstatus: active\n---\nParent body.\n",
+        )
+        .unwrap();
+
+        let child_path = pkb_root.join("tasks").join("task-child.md");
+        let mut body_lines = vec![
+            "---",
+            "id: task-child",
+            "title: Child [Beta]",
+            "type: task",
+            "status: in_progress",
+            "tags: [one, two, three, four]",
+            "parent: proj-1",
+            "---",
+            "## Code",
+            "```python",
+            "# Python comment should stay literal",
+        ];
+        for _ in 0..15 {
+            body_lines.push("x = 1");
+        }
+        body_lines.push("```");
+        fs::write(&child_path, body_lines.join("\n")).unwrap();
+
+        let server = LspServer::new(pkb_root);
+        let mut child_node = server.resolve_node("task-child").unwrap().0;
+        child_node.worth = Some(14.5);
+
+        let preview = server.format_hover_preview(&child_node, &child_path);
+
+        assert!(preview.contains("### Child \\[Beta\\]  `task-child`"));
+        assert!(preview.contains("$(sync~spin) in progress"));
+        assert!(preview.contains("$(flame) weight 14.5"));
+        // >3 tags placed on their own line (not inline on metadata bar)
+        assert!(preview.contains("\n$(tag) #four #one #three #two\n"));
+        // Parent uses command:mem.openReference with escaped brackets
+        assert!(preview.contains(
+            "**Parent:** [Parent \\[Alpha\\]](command:mem.openReference?%5B%22proj-1%22%5D)"
+        ));
+        // # inside code fence is NOT rewritten as **Python comment...:**
+        assert!(preview.contains("# Python comment should stay literal"));
+        assert!(!preview.contains("**Python comment should stay literal:**"));
+        // 12-line truncation closes the unclosed fence before _…_
+        assert!(preview.contains("x = 1\n```\n\n_…_"));
+    }
+
+    #[test]
+    fn test_format_body_micro_headers_checklist_and_list_separation() {
+        let body = [
+            "## Acceptance",
+            "- [x] AC1: Done item",
+            "- [X] AC2: Uppercase done",
+            "* [ ] AC3: Pending item",
+            "## Release",
+            "done",
+            "## Code",
+            "```markdown",
+            "- [ ] literal inside fence",
+            "```",
+            "1. First step",
+            "Trailing paragraph.",
+        ]
+        .join("\n");
+
+        let formatted = LspServer::format_body_micro_headers(&body);
+        assert!(formatted.contains("- ☑ AC1: Done item"));
+        assert!(formatted.contains("- ☑ AC2: Uppercase done"));
+        assert!(formatted.contains("* ☐ AC3: Pending item"));
+        assert!(formatted.contains("* ☐ AC3: Pending item\n\n**Release:** done"));
+        assert!(formatted.contains("- [ ] literal inside fence"));
+        assert!(formatted.contains("1. First step\n\nTrailing paragraph."));
+    }
+
+    #[test]
+    fn test_resolve_wikilinks_escapes_brackets() {
+        let dir = tempdir().unwrap();
+        let pkb_root = dir.path().to_path_buf();
+        fs::create_dir_all(pkb_root.join("notes")).unwrap();
+        fs::write(
+            pkb_root.join("notes").join("note-brackets.md"),
+            "---\nid: note-brackets\ntitle: Note [With] Brackets\ntype: note\n---\nBody.\n",
+        )
+        .unwrap();
+
+        let server = LspServer::new(pkb_root);
+        let rendered = server.resolve_wikilinks_to_human_titles("See [[note-brackets]]");
+        assert!(rendered.contains("[Note \\[With\\] Brackets]("));
+    }
+
+    #[test]
+    fn test_utf16_offsets_and_bare_id_precision() {
+        let dir = tempdir().unwrap();
+        let pkb_root = dir.path().to_path_buf();
+        fs::create_dir_all(pkb_root.join("tasks")).unwrap();
+        fs::write(
+            pkb_root.join("tasks").join("task_1234abcd.md"),
+            "---\nid: task_1234abcd\ntitle: Context\ntype: task\nstatus: ready\n---\nBody.\n",
+        )
+        .unwrap();
+        fs::write(
+            pkb_root.join("tasks").join("readme.md"),
+            "---\nid: readme\ntitle: Readme Node\ntype: note\n---\nBody.\n",
+        )
+        .unwrap();
+
+        let server = LspServer::new(pkb_root.clone());
+        let line = "🎉 [[task_1234abcd]] Context task_1234abcd readme";
+        // "🎉 " = 2 UTF-16 code units + 1 space = 3
+        let span_wiki = LspServer::find_reference_at_position(line, 0, 5).unwrap();
+        assert_eq!(span_wiki.target, "task_1234abcd");
+        assert_eq!(span_wiki.range.start.character, 3);
+        assert_eq!(span_wiki.range.end.character, 20);
+
+        // Prose word "Context" (no '_' or '-', not canonical node.id) must not match
+        let ctx_utf16 = byte_offset_to_utf16(line, line.find("Context").unwrap());
+        assert!(LspServer::find_reference_at_position(line, 0, ctx_utf16).is_none());
+
+        // Bare ID "task_1234abcd" must match with exact UTF-16 range
+        let bare_utf16 = byte_offset_to_utf16(line, line.rfind("task_1234abcd").unwrap());
+        let span_bare = LspServer::find_reference_at_position(line, 0, bare_utf16).unwrap();
+        assert_eq!(span_bare.target, "task_1234abcd");
+        assert_eq!(span_bare.range.start.character, bare_utf16);
+        assert_eq!(span_bare.range.end.character, bare_utf16 + 13);
+
+        // Exact canonical node.id without '_' or '-' ("readme") resolves in handle_hover
+        let doc_uri = path_to_uri(&pkb_root.join("doc.md")).unwrap();
+        let mut server = server;
+        server.documents.insert(doc_uri.clone(), line.to_string());
+
+        let doc_links = server.handle_document_link(&DocumentLinkParams {
+            text_document: TextDocumentIdentifier {
+                uri: doc_uri.clone(),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+        assert_eq!(doc_links.len(), 1);
+        assert_eq!(doc_links[0].range.start.character, 3);
+        assert_eq!(doc_links[0].range.end.character, 20);
+
+        let readme_utf16 = byte_offset_to_utf16(line, line.find("readme").unwrap());
+        let hover = server
+            .handle_hover(&HoverParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: doc_uri },
+                    position: Position {
+                        line: 0,
+                        character: readme_utf16,
+                    },
+                },
+                work_done_progress_params: Default::default(),
+            })
+            .expect("Exact canonical node.id hover should resolve");
+        let HoverContents::Markup(markup) = hover.contents else {
+            panic!("Expected markup hover");
+        };
+        assert!(markup.value.contains("Readme Node"));
+    }
+
+    #[test]
+    fn test_inlay_semantic_tokens_gutter_frontmatter_fences_and_bare_ids() {
+        let dir = tempdir().unwrap();
+        let pkb_root = dir.path().to_path_buf();
+        fs::create_dir_all(pkb_root.join("tasks")).unwrap();
+        fs::write(
+            pkb_root.join("tasks").join("task_1234abcd.md"),
+            "---\nid: task_1234abcd\ntitle: Very Long Inlay Title That Exceeds Thirty Six Characters Easily\ntype: task\nstatus: in_progress\nintent: 2\n---\nBody.\n",
+        )
+        .unwrap();
+        fs::write(
+            pkb_root.join("tasks").join("note-info.md"),
+            "---\nid: note-info\ntitle: Info Note\ntype: memory\n---\nBody.\n",
+        )
+        .unwrap();
+        fs::write(
+            pkb_root.join("tasks").join("task-cancelled.md"),
+            "---\nid: task-cancelled\ntitle: Cancelled Task\ntype: learn\nstatus: archived\n---\nBody.\n",
+        )
+        .unwrap();
+
+        let mut server = LspServer::new(pkb_root.clone());
+        let doc_uri = path_to_uri(&pkb_root.join("notes.md")).unwrap();
+        let doc_text = [
+            "---",
+            "parent: [[task_1234abcd]]",
+            "ref: task_1234abcd",
+            "---",
+            "```markdown",
+            "[[task_1234abcd]] and task_1234abcd",
+            "```",
+            "🎉 task_1234abcd and [note-info](note-info) and [[task-cancelled]]",
+            "See [Custom](task_1234abcd)",
+        ]
+        .join("\n");
+        server.documents.insert(doc_uri.clone(), doc_text);
+
+        // Legend has 9 token types with pkbTaskInProgress at index 8
+        let legend = LspServer::semantic_tokens_legend();
+        assert_eq!(legend.token_types.len(), 9);
+        assert_eq!(legend.token_types[8].as_str(), "pkbTaskInProgress");
+
+        // Inlay hints skip frontmatter (lines 0..=3) and code fence (lines 4..=6)
+        let hints = server.handle_inlay_hint(&InlayHintParams {
+            work_done_progress_params: Default::default(),
+            text_document: TextDocumentIdentifier {
+                uri: doc_uri.clone(),
+            },
+            range: Range::default(),
+        });
+        assert_eq!(hints.len(), 4);
+        assert!(hints.iter().take(3).all(|h| h.position.line == 7));
+        let InlayHintLabel::String(ref first_label) = hints[0].label else {
+            panic!("Expected string inlay hint");
+        };
+        assert!(first_label.contains("…"));
+        assert!(first_label.contains("[in progress · w:2]"));
+        assert_eq!(hints[0].position.character, 16); // "🎉 " (3) + "task_1234abcd" (13)
+
+        let InlayHintLabel::String(ref aliased_md_label) = hints[3].label else {
+            panic!("Expected string inlay hint for aliased markdown link");
+        };
+        assert_eq!(aliased_md_label, ": [in progress · w:2]");
+
+        // Semantic tokens cover bare ID (type 8), memory note (type 4), learn archived (type 3), md link (type 8)
+        let Some(SemanticTokensResult::Tokens(sem)) =
+            server.handle_semantic_tokens_full(&SemanticTokensParams {
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                text_document: TextDocumentIdentifier {
+                    uri: doc_uri.clone(),
+                },
+            })
+        else {
+            panic!("Expected semantic tokens");
+        };
+        assert_eq!(sem.data.len(), 4);
+        assert_eq!(sem.data[0].delta_line, 7);
+        assert_eq!(sem.data[0].delta_start, 3);
+        assert_eq!(sem.data[0].length, 13);
+        assert_eq!(sem.data[0].token_type, 8);
+        assert_eq!(sem.data[1].token_type, 4);
+        assert_eq!(sem.data[2].token_type, 3);
+        assert_eq!(sem.data[3].delta_line, 1);
+        assert_eq!(sem.data[3].token_type, 8);
+
+        // Gutter badges skip frontmatter/fences, pick first task on line 7 and line 8
+        let badges = server.handle_gutter_badges(&doc_uri);
+        assert_eq!(badges.len(), 2);
+        assert_eq!(badges[0].line, 7);
+        assert_eq!(badges[0].task_id, "task_1234abcd");
+        assert_eq!(badges[0].badge, "in_progress");
+        assert_eq!(badges[1].line, 8);
+        assert_eq!(badges[1].task_id, "task_1234abcd");
+
+        // Archived learn node on its own line uses is_task_node + "cancelled" badge
+        let doc_uri2 = path_to_uri(&pkb_root.join("notes2.md")).unwrap();
+        server
+            .documents
+            .insert(doc_uri2.clone(), "See [c](task-cancelled)".to_string());
+        let badges2 = server.handle_gutter_badges(&doc_uri2);
+        assert_eq!(badges2.len(), 1);
+        assert_eq!(badges2[0].badge, "cancelled");
+    }
+
+    #[test]
+    fn test_code_lens_non_pkb_returns_empty_and_pkb_wires_subtree() {
+        let dir = tempdir().unwrap();
+        let pkb_root = dir.path().to_path_buf();
+        fs::create_dir_all(pkb_root.join("tasks")).unwrap();
+        fs::write(
+            pkb_root.join("tasks").join("parent-1.md"),
+            "---\nid: parent-1\ntitle: Parent Task\ntype: epic\nstatus: ready\n---\nParent.\n",
+        )
+        .unwrap();
+        fs::write(
+            pkb_root.join("tasks").join("child-1.md"),
+            "---\nid: child-1\ntitle: Child One\ntype: task\nstatus: in_progress\nparent: parent-1\n---\nChild.\n",
+        )
+        .unwrap();
+        fs::write(
+            pkb_root.join("tasks").join("done-1.md"),
+            "---\nid: done-1\ntitle: Done Task\ntype: task\nstatus: done\n---\nFinished.\n",
+        )
+        .unwrap();
+
+        let mut server = LspServer::new(pkb_root.clone());
+
+        // Non-PKB markdown file returns empty CodeLens array
+        let non_pkb_uri = path_to_uri(&pkb_root.join("scratch.md")).unwrap();
+        server.documents.insert(
+            non_pkb_uri.clone(),
+            "# Plain Scratch File\nHello\n".to_string(),
+        );
+        let empty_lenses = server.handle_code_lens(&CodeLensParams {
+            text_document: TextDocumentIdentifier { uri: non_pkb_uri },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+        assert!(empty_lenses.is_empty());
+
+        // Active PKB task emits Dispatch lens, humanizes in_progress, and wires Subtasks to mem.showSubtree
+        let parent_uri = path_to_uri(&pkb_root.join("tasks").join("parent-1.md")).unwrap();
+        let lenses = server.handle_code_lens(&CodeLensParams {
+            text_document: TextDocumentIdentifier { uri: parent_uri },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+        assert_eq!(lenses.len(), 4);
+        assert!(lenses.iter().any(|l| {
+            l.command.as_ref().is_some_and(|c| {
+                c.title == "Dispatch"
+                    && c.command == "mem.dispatch"
+                    && c.arguments.as_deref()
+                        == Some(&[serde_json::Value::String("parent-1".to_string())][..])
+            })
+        }));
+        let subtasks_cmd = lenses[2].command.as_ref().unwrap();
+        assert_eq!(subtasks_cmd.title, "Subtasks: 1 in progress");
+        assert_eq!(subtasks_cmd.command, "mem.showSubtree");
+        assert_eq!(
+            subtasks_cmd.arguments.as_deref(),
+            Some(&[serde_json::Value::String("parent-1".to_string())][..])
+        );
+
+        // Done PKB task omits Dispatch lens
+        let done_uri = path_to_uri(&pkb_root.join("tasks").join("done-1.md")).unwrap();
+        let done_lenses = server.handle_code_lens(&CodeLensParams {
+            text_document: TextDocumentIdentifier { uri: done_uri },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+        assert_eq!(done_lenses.len(), 3);
+        assert!(!done_lenses
+            .iter()
+            .any(|l| l.command.as_ref().is_some_and(|c| c.title == "Dispatch")));
     }
 }
