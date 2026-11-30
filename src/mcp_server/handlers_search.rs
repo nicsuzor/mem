@@ -175,7 +175,7 @@ impl PkbSearchServer {
 
         let query_embedding = self.embedder.encode_query(query).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Embedding error: {e}")),
+            message: Cow::from(format!("embedder_unavailable: {e}")),
             data: None,
         })?;
 
@@ -570,7 +570,7 @@ impl PkbSearchServer {
         let embed_start = std::time::Instant::now();
         let query_embedding = self.embedder.encode_query(query).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Embedding error: {e}")),
+            message: Cow::from(format!("embedder_unavailable: {e}")),
             data: None,
         })?;
         let embed_ms = embed_start.elapsed().as_secs_f64() * 1000.0;
@@ -1046,8 +1046,9 @@ impl PkbSearchServer {
                     })
                 } else {
                     let extract = self.resolve_hit_extract(r, node, detail, max_bytes);
+                    let project = node.and_then(|n| n.project.clone());
                     let mut obj = serde_json::json!({
-                        "id": r.id,
+                        "id": display_id,
                         "title": r.title,
                         "type": node_type,
                         "score": score,
@@ -1059,6 +1060,9 @@ impl PkbSearchServer {
                     });
                     if let Some(ref s) = hit_status {
                         obj["status"] = serde_json::json!(s);
+                    }
+                    if let Some(p) = project {
+                        obj["project"] = serde_json::json!(p);
                     }
                     obj
                 }
@@ -2155,6 +2159,84 @@ mod search_status_projection_tests {
         assert!(task_result.is_err(), "task_search must error when reranker fails to load");
         let err = task_result.unwrap_err();
         assert_eq!(err.message, "reranker_unavailable");
+    }
+
+    #[test]
+    fn test_embedder_unavailable_returns_typed_error_and_default_search_emits_display_id_and_project() {
+        // 1. Missing real embedder surfaces typed "embedder_unavailable:" across search, task_search, retrieve_memory, hydrate
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pkb_root = dir.path();
+        let store = VectorStore::new(EMBEDDING_DIM);
+        let graph = GraphStore::build_from_directory(pkb_root);
+        let missing_embedder = Embedder::from_config(crate::embeddings::EmbeddingConfig::for_dir(
+            &pkb_root.join("missing-embedder"),
+            crate::embeddings::ModelVariant::Fp32,
+        ));
+        let server_no_emb = PkbSearchServer::new(
+            Arc::new(RwLock::new(store)),
+            Arc::new(missing_embedder),
+            pkb_root.to_path_buf(),
+            pkb_root.join("db"),
+            Arc::new(RwLock::new(graph)),
+        );
+
+        for (name, res) in [
+            ("search", server_no_emb.handle_pkb_search(&serde_json::json!({"query": "widget"}))),
+            ("task_search", server_no_emb.handle_task_search(&serde_json::json!({"query": "widget"}))),
+            ("retrieve_memory", server_no_emb.handle_retrieve_memory(&serde_json::json!({"query": "widget"}))),
+            ("hydrate", server_no_emb.handle_hydrate(&serde_json::json!({"prompt": "widget"}))),
+        ] {
+            let err = res.expect_err(&format!("{name} must fail"));
+            assert_eq!(err.code, ErrorCode::INTERNAL_ERROR, "{name} error code");
+            assert!(
+                err.message.starts_with("embedder_unavailable:"),
+                "{name} must start with embedder_unavailable:, got: {}",
+                err.message
+            );
+        }
+
+        // 2. Default-format search hits emit display_id and project consistently with format="json"
+        let dir2 = tempfile::tempdir().expect("tempdir");
+        let root2 = dir2.path();
+        std::fs::create_dir_all(root2.join("tasks")).unwrap();
+        let task_path = root2.join("tasks/task-file-stem.md");
+        std::fs::write(
+            &task_path,
+            "---\nid: canonical-task-id\ntask_id: DISPLAY-42\ntitle: Widget Calibration\ntype: task\nstatus: ready\nproject: mem\n---\n\nCalibrate the widget sensors.\n",
+        )
+        .unwrap();
+        let doc = crate::pkb::parse_file_relative(&task_path, root2).unwrap();
+        let mut store2 = VectorStore::new(EMBEDDING_DIM);
+        store2.insert_precomputed(&doc, vec![doc.body.clone()], vec![vec![0.0; EMBEDDING_DIM]]);
+        let mut graph2 = GraphStore::build_from_directory(root2);
+        if let Some(mut node) = graph2.get_node("canonical-task-id").cloned() {
+            node.task_id = Some("DISPLAY-42".to_string());
+            graph2.replace_node(node);
+        }
+        let server2 = PkbSearchServer::new(
+            Arc::new(RwLock::new(store2)),
+            Arc::new(Embedder::new_dummy()),
+            root2.to_path_buf(),
+            root2.join("db"),
+            Arc::new(RwLock::new(graph2)),
+        );
+
+        let default_res = server2
+            .handle_pkb_search(&serde_json::json!({"query": "Widget Calibration", "detail": "snippet"}))
+            .expect("default search succeeds");
+        let default_sc = default_res.structured_content.expect("structured content");
+        let default_hit = &default_sc["results"][0];
+
+        let json_res = server2
+            .handle_pkb_search(&serde_json::json!({"query": "Widget Calibration", "detail": "snippet", "format": "json"}))
+            .expect("json search succeeds");
+        let json_sc = json_res.structured_content.expect("structured content");
+        let json_hit = &json_sc["results"][0];
+
+        assert_eq!(default_hit["id"], "DISPLAY-42");
+        assert_eq!(json_hit["id"], "DISPLAY-42");
+        assert_eq!(default_hit["project"], "mem");
+        assert_eq!(json_hit["project"], "mem");
     }
 
     #[test]

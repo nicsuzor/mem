@@ -410,7 +410,7 @@ impl PkbSearchServer {
         let embed_start = Instant::now();
         let query_embedding = self.embedder.encode_query(trimmed).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Embedding error: {e}")),
+            message: Cow::from(format!("embedder_unavailable: {e}")),
             data: None,
         })?;
         let embed_ms = embed_start.elapsed().as_secs_f64() * 1000.0;
