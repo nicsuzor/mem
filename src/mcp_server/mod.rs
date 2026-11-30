@@ -2747,7 +2747,7 @@ mod index_integrity_and_health_tests {
         let tmp_bad = tempfile::tempdir().unwrap();
         let bad_root = tmp_bad.path();
         std::fs::create_dir_all(bad_root.join("notes")).unwrap();
-        std::fs::write(bad_root.join("notes/broken.md"), &[0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(bad_root.join("notes/broken.md"), [0xff, 0xfe, 0x00]).unwrap();
         let store_empty = Arc::new(RwLock::new(VectorStore::new(3)));
         let graph = Arc::new(RwLock::new(GraphStore::build_from_directory(bad_root)));
         let server_bad = PkbSearchServer::new(
@@ -2821,7 +2821,7 @@ mod index_integrity_and_health_tests {
         assert_eq!(body_rr["reranker_loaded"], false);
 
         // 4. Unparseable file on disk -> rebuild_graph sets partial outcome
-        std::fs::write(root.join("notes/broken.md"), &[0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(root.join("notes/broken.md"), [0xff, 0xfe, 0x00]).unwrap();
         server_no_rerank.rebuild_graph();
         let (_, body_partial) = server_no_rerank.health_status();
         let outcome = body_partial["last_reindex"]["outcome"].as_str().unwrap();
