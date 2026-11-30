@@ -282,7 +282,7 @@ pub fn index_pkb(
             // is released before the mutable borrow in insert_precomputed.
             let existing_data = store
                 .get_entry(&id)
-                .map(|e| (e.chunk_embeddings.clone(), e.chunk_texts.clone()));
+                .map(|e| (e.chunk_embeddings_f32(), e.chunk_texts.clone()));
             if let Some((embeddings, chunks)) = existing_data {
                 store.insert_precomputed(&doc, chunks, embeddings);
                 indexed += 1;
@@ -515,10 +515,11 @@ mod tests {
             .get_entry(&parsed.id())
             .expect("entry must exist")
             .clone();
-        let stored_embedding = &entry.chunk_embeddings[0];
-        assert_eq!(
-            stored_embedding[0], 99.0,
-            "embedding[0] should be sentinel 99.0 — encode_batch must not have been called"
+        let stored_embedding = entry.chunk_embeddings[0].dequantize();
+        assert!(
+            (stored_embedding[0] - 99.0).abs() < 0.5,
+            "embedding[0] should be sentinel ~99.0 (got {}) — encode_batch must not have been called",
+            stored_embedding[0]
         );
 
         // Verify body hash is preserved (not overwritten with full-file hash)

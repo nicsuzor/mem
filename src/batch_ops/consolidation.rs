@@ -68,13 +68,13 @@ pub fn get_consolidation_cluster(
     let mut seed_embedding = None;
     if let Some((_, entry)) = vector_store.documents().find(|(k, _)| *k == &seed_node.id) {
         if !entry.chunk_embeddings.is_empty() {
-            seed_embedding = Some(entry.chunk_embeddings[0].clone());
+            seed_embedding = Some(entry.chunk_embeddings[0].dequantize());
         }
     } else {
         for (_, entry) in vector_store.documents() {
             if (entry.id == seed_node.id || entry.path == seed_node.path)
                 && !entry.chunk_embeddings.is_empty() {
-                    seed_embedding = Some(entry.chunk_embeddings[0].clone());
+                    seed_embedding = Some(entry.chunk_embeddings[0].dequantize());
                     break;
                 }
         }

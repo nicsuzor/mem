@@ -656,7 +656,8 @@ fn build_embedding_map(nodes: &[&GraphNode], store: &VectorStore) -> HashMap<Str
         let entry = store.get_entry(&node.id);
 
         if let Some(entry) = entry {
-            if let Some(avg) = average_embedding(&entry.chunk_embeddings) {
+            let f32_chunks = entry.chunk_embeddings_f32();
+            if let Some(avg) = average_embedding(&f32_chunks) {
                 map.insert(node.id.clone(), avg);
             }
         }
