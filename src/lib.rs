@@ -278,13 +278,9 @@ pub fn index_pkb(
         let mut store = store.write();
         for doc in metadata_only_updates {
             let id = doc.id();
-            // Extract data in a separate scope so the immutable borrow of `store`
-            // is released before the mutable borrow in insert_precomputed.
-            let existing_data = store
-                .get_entry(&id)
-                .map(|e| (e.chunk_embeddings.clone(), e.chunk_texts.clone()));
-            if let Some((embeddings, chunks)) = existing_data {
-                store.insert_precomputed(&doc, chunks, embeddings);
+            if store.get_entry(&id).is_some() {
+                let patch = vectordb::VectorStore::prepare_metadata_patch(&doc);
+                store.apply_prepared(vectordb::PreparedUpsert::MetadataOnly(patch));
                 indexed += 1;
             }
         }
@@ -515,10 +511,11 @@ mod tests {
             .get_entry(&parsed.id())
             .expect("entry must exist")
             .clone();
-        let stored_embedding = &entry.chunk_embeddings[0];
-        assert_eq!(
-            stored_embedding[0], 99.0,
-            "embedding[0] should be sentinel 99.0 — encode_batch must not have been called"
+        let stored_embedding = entry.chunk_embeddings[0].dequantize();
+        assert!(
+            (stored_embedding[0] - 99.0).abs() < 0.5,
+            "embedding[0] should be sentinel ~99.0 (got {}) — encode_batch must not have been called",
+            stored_embedding[0]
         );
 
         // Verify body hash is preserved (not overwritten with full-file hash)

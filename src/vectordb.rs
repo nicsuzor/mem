@@ -3,7 +3,6 @@
 //! Simple brute-force cosine similarity search, persisted to disk via bincode.
 //! Sufficient for <10k documents typical of a personal knowledge base.
 
-use crate::distance;
 use crate::embeddings;
 use crate::pkb::PkbDocument;
 use anyhow::Result;
@@ -82,8 +81,8 @@ pub struct DocumentEntry {
     /// Deprecated: use content_hash instead.
     #[serde(default)]
     pub body_hash: Option<String>,
-    /// Embedding vectors for each chunk of the document
-    pub chunk_embeddings: Vec<Vec<f32>>,
+    /// Embedding vectors for each chunk of the document (8-bit uniform SQ8)
+    pub chunk_embeddings: Vec<crate::distance::Sq8Vector>,
     /// The text chunks that were embedded (for returning snippets)
     pub chunk_texts: Vec<String>,
     /// Body-only text chunks for display snippets (excludes frontmatter metadata)
@@ -92,18 +91,28 @@ pub struct DocumentEntry {
 }
 
 impl DocumentEntry {
+    /// Dequantize all chunk embeddings into FP32 vectors.
+    pub fn chunk_embeddings_f32(&self) -> Vec<Vec<f32>> {
+        self.chunk_embeddings
+            .iter()
+            .map(crate::distance::Sq8Vector::dequantize)
+            .collect()
+    }
+
     /// Mean of chunk vectors for compatibility (AC3).
     pub fn vector(&self) -> Vec<f32> {
-        crate::chunker::mean_vector(&self.chunk_embeddings)
+        let f32_chunks = self.chunk_embeddings_f32();
+        crate::chunker::mean_vector(&f32_chunks)
     }
 
     /// Convert to DocumentRecord view (AC3).
     pub fn to_document_record(&self) -> crate::chunker::DocumentRecord {
+        let f32_chunks = self.chunk_embeddings_f32();
         let chunks = self
             .chunk_texts
             .iter()
             .zip(self.body_chunks.iter().chain(std::iter::repeat(&String::new())))
-            .zip(self.chunk_embeddings.iter().map(|v| Some(v.clone())).chain(std::iter::repeat(None)))
+            .zip(f32_chunks.into_iter().map(Some).chain(std::iter::repeat(None)))
             .map(|((text, body), vector)| crate::chunker::ChunkRecord {
                 text: text.clone(),
                 body: body.clone(),
@@ -314,6 +323,82 @@ pub enum PreparedUpsert {
 /// 2. `VectorStore::load_or_create` falls back to `OldVectorStore` on primary decode failure,
 ///    verifies matching embedding dimension, maps salvaged fields into the new schema, and
 ///    persists the upgraded store to disk.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct LegacyFp32VectorStore {
+    documents: HashMap<String, LegacyFp32DocumentEntry>,
+    dimension: usize,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct LegacyFp32DocumentEntry {
+    #[serde(with = "path_serde")]
+    path: PathBuf,
+    title: String,
+    doc_type: Option<String>,
+    status: Option<String>,
+    tags: Vec<String>,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    date: Option<String>,
+    #[serde(default)]
+    consolidated: Option<bool>,
+    #[serde(default)]
+    consolidated_at: Option<String>,
+    #[serde(default)]
+    modified: Option<String>,
+    #[serde(default)]
+    confidence: Option<f64>,
+    #[serde(default)]
+    content_hash: Option<String>,
+    #[serde(default)]
+    file_hash: Option<String>,
+    #[serde(default)]
+    body_hash: Option<String>,
+    chunk_embeddings: Vec<Vec<f32>>,
+    chunk_texts: Vec<String>,
+    #[serde(default)]
+    body_chunks: Vec<String>,
+}
+
+impl LegacyFp32DocumentEntry {
+    fn into_sq8(self) -> DocumentEntry {
+        DocumentEntry {
+            path: self.path,
+            title: self.title,
+            doc_type: self.doc_type,
+            status: self.status,
+            tags: self.tags,
+            id: self.id,
+            date: self.date,
+            consolidated: self.consolidated,
+            consolidated_at: self.consolidated_at,
+            modified: self.modified,
+            confidence: self.confidence,
+            content_hash: self.content_hash,
+            file_hash: self.file_hash,
+            body_hash: self.body_hash,
+            chunk_embeddings: self
+                .chunk_embeddings
+                .iter()
+                .map(|v| crate::distance::Sq8Vector::quantize(v))
+                .collect(),
+            chunk_texts: self.chunk_texts,
+            body_chunks: self.body_chunks,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+enum LegacyFp32WalRecord {
+    Upsert(Box<LegacyFp32DocumentEntry>),
+    MetadataOnly(MetadataPatch),
+    Remove(String),
+}
+
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
 struct OldVectorStore {
@@ -835,10 +920,31 @@ impl VectorStore {
                                 }
                                 count += 1;
                             }
-                            Err(e) => {
-                                tracing::warn!("WAL record deserialization error at record {count}: {e}. Stopping replay.");
-                                break;
-                            }
+                            Err(e) => match bincode::deserialize::<LegacyFp32WalRecord>(&record_buf)
+                            {
+                                Ok(record) => {
+                                    match record {
+                                        LegacyFp32WalRecord::Upsert(entry) => {
+                                            let sq8_entry = entry.into_sq8();
+                                            self.documents
+                                                .insert(sq8_entry.id.clone(), sq8_entry);
+                                        }
+                                        LegacyFp32WalRecord::MetadataOnly(patch) => {
+                                            self.apply_prepared(PreparedUpsert::MetadataOnly(
+                                                patch,
+                                            ));
+                                        }
+                                        LegacyFp32WalRecord::Remove(id) => {
+                                            self.remove(&id);
+                                        }
+                                    }
+                                    count += 1;
+                                }
+                                Err(_) => {
+                                    tracing::warn!("WAL record deserialization error at record {count}: {e}. Stopping replay.");
+                                    break;
+                                }
+                            },
                         },
                         Err(_) => {
                             tracing::warn!("Truncated WAL record at {count}. Stopping replay.");
@@ -856,6 +962,14 @@ impl VectorStore {
             tracing::info!("Replayed {count} WAL records from {wal_path:?}");
         }
         Ok(count)
+    }
+
+    fn migrate_legacy_fp32_store(old_store: LegacyFp32VectorStore, dimension: usize) -> Self {
+        let mut new_store = Self::new(dimension);
+        for (key, old_entry) in old_store.documents {
+            new_store.documents.insert(key, old_entry.into_sq8());
+        }
+        new_store
     }
 
     fn migrate_legacy_store(old_store: OldVectorStore, dimension: usize) -> Self {
@@ -878,7 +992,11 @@ impl VectorStore {
                     content_hash: old_entry.content_hash,
                     file_hash: old_entry.file_hash,
                     body_hash: old_entry.body_hash,
-                    chunk_embeddings: old_entry.chunk_embeddings,
+                    chunk_embeddings: old_entry
+                        .chunk_embeddings
+                        .iter()
+                        .map(|v| crate::distance::Sq8Vector::quantize(v))
+                        .collect(),
                     chunk_texts: old_entry.chunk_texts,
                     body_chunks: old_entry.body_chunks,
                 },
@@ -935,20 +1053,31 @@ impl VectorStore {
                 store
             }
             Err(e) => {
-                let old_store = bincode::deserialize::<OldVectorStore>(&data).map_err(|_| {
-                    anyhow::anyhow!(
-                        "Failed to deserialize vector store from {}: {e}",
-                        path.display()
-                    )
-                })?;
-                if old_store.dimension != dimension {
-                    anyhow::bail!(
-                        "Vector store dimension mismatch in legacy store: stored={}, expected={}",
-                        old_store.dimension,
-                        dimension
-                    );
+                if let Ok(legacy_fp32) = bincode::deserialize::<LegacyFp32VectorStore>(&data) {
+                    if legacy_fp32.dimension != dimension {
+                        anyhow::bail!(
+                            "Vector store dimension mismatch in legacy FP32 store: stored={}, expected={}",
+                            legacy_fp32.dimension,
+                            dimension
+                        );
+                    }
+                    Self::migrate_legacy_fp32_store(legacy_fp32, dimension)
+                } else {
+                    let old_store = bincode::deserialize::<OldVectorStore>(&data).map_err(|_| {
+                        anyhow::anyhow!(
+                            "Failed to deserialize vector store from {}: {e}",
+                            path.display()
+                        )
+                    })?;
+                    if old_store.dimension != dimension {
+                        anyhow::bail!(
+                            "Vector store dimension mismatch in legacy store: stored={}, expected={}",
+                            old_store.dimension,
+                            dimension
+                        );
+                    }
+                    Self::migrate_legacy_store(old_store, dimension)
                 }
-                Self::migrate_legacy_store(old_store, dimension)
             }
         };
 
@@ -974,6 +1103,7 @@ impl VectorStore {
     /// Replays any uncompacted records from `pkb_vectors.wal.compacting` (if present from a crashed save)
     /// and `pkb_vectors.wal` on top of the snapshot.
     pub fn load_or_create(path: &Path, dimension: usize) -> Result<Self> {
+        let mut needs_persist = false;
         let mut store = if path.exists() {
             tracing::info!("Loading vector store from {path:?}");
             let t_read = std::time::Instant::now();
@@ -1006,8 +1136,25 @@ impl VectorStore {
                     }
                 }
                 Err(e) => {
-                    tracing::info!("Failed to deserialize vector store as new schema ({e}). Attempting legacy migration...");
-                    if let Ok(old_store) = bincode::deserialize::<OldVectorStore>(&data) {
+                    tracing::info!("Failed to deserialize vector store as SQ8 schema ({e}). Attempting legacy migration...");
+                    if let Ok(legacy_fp32) = bincode::deserialize::<LegacyFp32VectorStore>(&data) {
+                        if legacy_fp32.dimension != dimension {
+                            tracing::warn!(
+                                "Vector store dimension mismatch in legacy FP32 store: stored={}, expected={}. \
+                                 Creating fresh store (full reindex required).",
+                                legacy_fp32.dimension,
+                                dimension
+                            );
+                            Self::new(dimension)
+                        } else {
+                            tracing::info!(
+                                "Migrated vector DB from FP32 to SQ8 format ({} documents).",
+                                legacy_fp32.documents.len()
+                            );
+                            needs_persist = true;
+                            Self::migrate_legacy_fp32_store(legacy_fp32, dimension)
+                        }
+                    } else if let Ok(old_store) = bincode::deserialize::<OldVectorStore>(&data) {
                         if old_store.dimension != dimension {
                             tracing::warn!(
                                 "Vector store dimension mismatch in legacy store: stored={}, expected={}. \
@@ -1021,16 +1168,8 @@ impl VectorStore {
                                 "Successfully migrated vector DB from legacy format. Salvaged {} documents.",
                                 old_store.documents.len()
                             );
-                            let new_store = Self::migrate_legacy_store(old_store, dimension);
-
-                            // Persist the migrated store immediately so subsequent runs do not re-migrate
-                            if let Err(e) = new_store.save(path) {
-                                tracing::warn!(
-                                    "Failed to persist migrated vector store to {path:?}: {e}"
-                                );
-                            }
-
-                            new_store
+                            needs_persist = true;
+                            Self::migrate_legacy_store(old_store, dimension)
                         }
                     } else {
                         tracing::warn!(
@@ -1046,6 +1185,11 @@ impl VectorStore {
         };
 
         store.replay_wal_files(path);
+        if needs_persist {
+            if let Err(e) = store.save(path) {
+                tracing::warn!("Failed to persist migrated vector store to {path:?}: {e}");
+            }
+        }
 
         store.sync_bm25_all();
         store.set_db_path(path.to_path_buf());
@@ -1258,7 +1402,11 @@ impl VectorStore {
         let chunks: Vec<String> = doc_chunks.iter().map(|c| c.text.clone()).collect();
         let body_chunks: Vec<String> = doc_chunks.into_iter().map(|c| c.body).collect();
         let chunk_refs: Vec<&str> = chunks.iter().map(|s| s.as_str()).collect();
-        let chunk_embeddings = embedder.encode_batch(&chunk_refs)?;
+        let raw_chunk_embeddings = embedder.encode_batch(&chunk_refs)?;
+        let chunk_embeddings: Vec<crate::distance::Sq8Vector> = raw_chunk_embeddings
+            .iter()
+            .map(|v| crate::distance::Sq8Vector::quantize(v))
+            .collect();
 
         let (id, confidence, date) = Self::extract_frontmatter_fields(doc);
         let canonical_id = id.unwrap_or_else(|| doc.id());
@@ -1734,6 +1882,11 @@ impl VectorStore {
 
         let norm_path = PathBuf::from(doc.path.to_string_lossy().replace('\\', "/"));
 
+        let sq8_chunks: Vec<crate::distance::Sq8Vector> = chunk_embeddings
+            .iter()
+            .map(|v| crate::distance::Sq8Vector::quantize(v))
+            .collect();
+
         let entry = DocumentEntry {
             path: norm_path.clone(),
             title: doc.title.clone(),
@@ -1749,7 +1902,7 @@ impl VectorStore {
             content_hash: Some(body_hash.clone()),
             file_hash: Some(doc.file_hash.clone()),
             body_hash: Some(body_hash),
-            chunk_embeddings,
+            chunk_embeddings: sq8_chunks,
             chunk_texts: chunks.clone(),
             body_chunks: body_chunks.clone(),
         };
@@ -1985,12 +2138,13 @@ impl VectorStore {
                         pkb_root.join(&entry.path)
                     };
 
+                    let sq8_query = crate::distance::Sq8Query::new(query_embedding);
                     let mut best_score = 0.0f32;
                     let mut best_chunk_idx = 0usize;
                     if !entry.chunk_embeddings.is_empty() {
                         best_score = f32::NEG_INFINITY;
                         for (i, chunk_emb) in entry.chunk_embeddings.iter().enumerate() {
-                            let score = distance::cosine_similarity(query_embedding, chunk_emb);
+                            let score = sq8_query.cosine_similarity(chunk_emb);
                             if score > best_score {
                                 best_score = score;
                                 best_chunk_idx = i;
@@ -2128,6 +2282,8 @@ impl VectorStore {
             Err(_) => return Vec::new(),
         };
 
+        let sq8_query = crate::distance::Sq8Query::new(query_embedding);
+
         for entry in self.documents.values() {
             // Filter by document type
             if !matches_type_filter(entry.doc_type.as_deref(), type_filter) {
@@ -2144,7 +2300,7 @@ impl VectorStore {
             let mut best_chunk_idx = 0usize;
 
             for (i, chunk_emb) in entry.chunk_embeddings.iter().enumerate() {
-                let score = distance::cosine_similarity(query_embedding, chunk_emb);
+                let score = sq8_query.cosine_similarity(chunk_emb);
                 if score > best_score {
                     best_score = score;
                     best_chunk_idx = i;
@@ -2324,7 +2480,8 @@ impl VectorStore {
         self.documents
             .iter()
             .filter_map(|(path, entry)| {
-                crate::batch_ops::similarity::average_embedding(&entry.chunk_embeddings)
+                let f32_chunks = entry.chunk_embeddings_f32();
+                crate::batch_ops::similarity::average_embedding(&f32_chunks)
                     .map(|avg| (path.clone(), avg))
             })
             .collect()
@@ -2376,7 +2533,7 @@ mod tests {
             content_hash: Some("test_hash_123".to_string()),
             file_hash: Some("test_hash_123".to_string()),
             body_hash: Some("test_body_hash_123".to_string()),
-            chunk_embeddings: vec![embedding],
+            chunk_embeddings: vec![crate::distance::Sq8Vector::quantize(&embedding)],
             chunk_texts: vec![format!("body of {title}")],
             body_chunks: vec![format!("body of {title}")],
         }
@@ -3126,7 +3283,7 @@ mod tests {
         let path = PathBuf::from("tasks/cheap-meta.md");
         let body = "the unchanging body of the document".to_string();
         let body_hash = blake3::hash(body.as_bytes()).to_hex().to_string();
-        let original_embedding = vec![vec![0.1, 0.2, 0.3]];
+        let original_embedding = vec![crate::distance::Sq8Vector::quantize(&[0.1, 0.2, 0.3])];
         let original_chunks = vec!["seeded chunk text".to_string()];
         let original_body_chunks = vec!["seeded body chunk".to_string()];
         store.documents.insert(
@@ -3226,7 +3383,7 @@ mod tests {
                 content_hash: Some(old_body_hash.clone()),
                 file_hash: Some("file_v1".to_string()),
                 body_hash: Some(old_body_hash),
-                chunk_embeddings: vec![vec![1.0, 0.0, 0.0]],
+                chunk_embeddings: vec![crate::distance::Sq8Vector::quantize(&[1.0, 0.0, 0.0])],
                 chunk_texts: vec!["old".to_string()],
                 body_chunks: vec!["old".to_string()],
             },
@@ -3299,7 +3456,7 @@ mod tests {
         let item = store.get_entry("task-wal-1").expect("item exists");
         assert_eq!(item.title, "Task WAL 1 (Updated)");
         assert_eq!(item.status.as_deref(), Some("done"));
-        assert_eq!(item.chunk_embeddings, vec![vec![1.0, 0.0, 0.0]]);
+        assert_eq!(item.chunk_embeddings_f32(), vec![vec![1.0, 0.0, 0.0]]);
 
         // Append Remove record
         VectorStore::append_wal_record(&wal, &WalRecord::Remove("task-wal-1".to_string())).unwrap();
@@ -3618,7 +3775,7 @@ mod tests {
         assert_eq!(doc1.tags, vec!["legacy", "vectordb"]);
         assert_eq!(doc1.consolidated, None);
         assert_eq!(doc1.consolidated_at, None);
-        assert_eq!(doc1.chunk_embeddings, vec![vec![1.0, 0.0, 0.0]]);
+        assert_eq!(doc1.chunk_embeddings_f32(), vec![vec![1.0, 0.0, 0.0]]);
 
         let doc2 = migrated
             .get_entry("legacy-note-2")
@@ -3629,7 +3786,7 @@ mod tests {
         assert_eq!(doc2.tags, vec!["notes"]);
         assert_eq!(doc2.consolidated, None);
         assert_eq!(doc2.consolidated_at, None);
-        assert_eq!(doc2.chunk_embeddings, vec![vec![0.0, 1.0, 0.0]]);
+        assert_eq!(doc2.chunk_embeddings_f32(), vec![vec![0.0, 1.0, 0.0]]);
 
         // 5. Verify the migrated store was persisted in the new VectorStore schema format:
         // Reading the file now MUST deserialize cleanly as VectorStore directly
@@ -3661,6 +3818,84 @@ mod tests {
             corrupt_store.is_empty(),
             "Corrupted binary must discard and create fresh empty store"
         );
+    }
+
+    #[test]
+    fn test_legacy_fp32_store_and_wal_migration_to_sq8() {
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("pkb_vectors.bin");
+
+        let mut docs = HashMap::new();
+        docs.insert(
+            "fp32-doc".to_string(),
+            LegacyFp32DocumentEntry {
+                path: PathBuf::from("notes/fp32.md"),
+                title: "FP32 Doc".to_string(),
+                doc_type: Some("note".to_string()),
+                status: Some("active".to_string()),
+                tags: vec!["sq8".to_string()],
+                id: "fp32-doc".to_string(),
+                date: None,
+                consolidated: Some(true),
+                consolidated_at: Some("2026-11-01".to_string()),
+                modified: None,
+                confidence: Some(0.9),
+                content_hash: Some("h1".to_string()),
+                file_hash: Some("f1".to_string()),
+                body_hash: Some("b1".to_string()),
+                chunk_embeddings: vec![vec![0.6, 0.8, 0.0]],
+                chunk_texts: vec!["fp32 chunk".to_string()],
+                body_chunks: vec!["fp32 chunk".to_string()],
+            },
+        );
+        let legacy_store = LegacyFp32VectorStore {
+            documents: docs,
+            dimension: 3,
+        };
+        std::fs::write(&db_path, bincode::serialize(&legacy_store).unwrap()).unwrap();
+
+        // Also write a legacy FP32 WAL record
+        let wal_file = wal_path(&db_path);
+        let wal_rec = LegacyFp32WalRecord::Upsert(Box::new(LegacyFp32DocumentEntry {
+            path: PathBuf::from("notes/wal_fp32.md"),
+            title: "WAL FP32 Doc".to_string(),
+            doc_type: Some("note".to_string()),
+            status: None,
+            tags: vec![],
+            id: "wal-fp32-doc".to_string(),
+            date: None,
+            consolidated: None,
+            consolidated_at: None,
+            modified: None,
+            confidence: None,
+            content_hash: None,
+            file_hash: None,
+            body_hash: None,
+            chunk_embeddings: vec![vec![0.0, 1.0, 0.0]],
+            chunk_texts: vec!["wal chunk".to_string()],
+            body_chunks: vec!["wal chunk".to_string()],
+        }));
+        let encoded_wal = bincode::serialize(&wal_rec).unwrap();
+        let mut wal_buf = Vec::with_capacity(4 + encoded_wal.len());
+        wal_buf.extend_from_slice(&(encoded_wal.len() as u32).to_le_bytes());
+        wal_buf.extend_from_slice(&encoded_wal);
+        std::fs::write(&wal_file, &wal_buf).unwrap();
+
+        // load_read_only should migrate both snapshot and WAL without mutating disk
+        let ro = VectorStore::load_read_only(&db_path, 3).unwrap();
+        let keys: Vec<_> = ro.documents().map(|(k, _)| k.clone()).collect();
+        assert_eq!(ro.len(), 2, "keys={keys:?}");
+        let d1 = ro.get_entry("fp32-doc").unwrap();
+        assert_eq!(d1.consolidated, Some(true));
+        let f32_v = &d1.chunk_embeddings_f32()[0];
+        assert!((f32_v[0] - 0.6).abs() < 0.01 && (f32_v[1] - 0.8).abs() < 0.01);
+
+        // load_or_create should migrate and persist in SQ8 format
+        let migrated = VectorStore::load_or_create(&db_path, 3).unwrap();
+        assert_eq!(migrated.len(), 2);
+        let persisted = std::fs::read(&db_path).unwrap();
+        assert!(bincode::deserialize::<VectorStore>(&persisted).is_ok());
     }
 
     #[test]

@@ -182,6 +182,165 @@ pub fn top_k_similar<T: Clone>(
         .collect()
 }
 
+// =============================================================================
+// SQ8 SCALAR QUANTIZATION (8-BIT UNIFORM)
+// =============================================================================
+
+/// 8-bit uniform scalar-quantized vector (`x ≈ min + scale * q`).
+///
+/// Reduces storage from 4 bytes/dim (FP32) to ~1 byte/dim + 12 bytes metadata
+/// (~3.95x reduction at 1024 dims) while preserving cosine similarity within
+/// ~0.001–0.002 max error.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Sq8Vector {
+    pub data: Vec<u8>,
+    pub min: f32,
+    pub scale: f32,
+    pub norm: f32,
+}
+
+impl Sq8Vector {
+    /// Quantize an FP32 vector into 8-bit uniform scalar representation.
+    pub fn quantize(v: &[f32]) -> Self {
+        if v.is_empty() {
+            return Self {
+                data: Vec::new(),
+                min: 0.0,
+                scale: 1.0,
+                norm: 0.0,
+            };
+        }
+
+        let mut min_v = f32::INFINITY;
+        let mut max_v = f32::NEG_INFINITY;
+        for &raw in v {
+            let x = if raw.is_finite() { raw } else { 0.0 };
+            if x < min_v {
+                min_v = x;
+            }
+            if x > max_v {
+                max_v = x;
+            }
+        }
+
+        let range_f64 = max_v as f64 - min_v as f64;
+        let scale = if range_f64 > 1e-12 {
+            (range_f64 / 255.0) as f32
+        } else {
+            1.0
+        };
+        let inv_scale = 1.0 / (scale as f64);
+
+        let mut data = Vec::with_capacity(v.len());
+        let mut norm_sq = 0.0f64;
+        for &raw in v {
+            let x = if raw.is_finite() { raw } else { 0.0 };
+            let q = (((x as f64) - (min_v as f64)) * inv_scale)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let dq = (min_v as f64) + (scale as f64) * (q as f64);
+            norm_sq += dq * dq;
+            data.push(q);
+        }
+
+        Self {
+            data,
+            min: min_v,
+            scale,
+            norm: norm_sq.sqrt() as f32,
+        }
+    }
+
+    /// Reconstruct an approximate FP32 vector.
+    pub fn dequantize(&self) -> Vec<f32> {
+        self.data
+            .iter()
+            .map(|&q| self.min + self.scale * (q as f32))
+            .collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+}
+
+/// Precomputed query state for fast SQ8 cosine similarity scans.
+pub struct Sq8Query<'a> {
+    pub vec: &'a [f32],
+    pub sum: f32,
+    pub norm: f32,
+}
+
+impl<'a> Sq8Query<'a> {
+    /// Precompute query sum and L2 norm once per query.
+    pub fn new(vec: &'a [f32]) -> Self {
+        let mut sum = 0.0f32;
+        let mut norm_sq = 0.0f32;
+        for &x in vec {
+            sum += x;
+            norm_sq += x * x;
+        }
+        Self {
+            vec,
+            sum,
+            norm: norm_sq.sqrt(),
+        }
+    }
+
+    /// Compute cosine similarity between this FP32 query and an [`Sq8Vector`].
+    #[inline]
+    pub fn cosine_similarity(&self, target: &Sq8Vector) -> f32 {
+        if self.vec.len() != target.data.len()
+            || self.norm == 0.0
+            || target.norm == 0.0
+            || !self.norm.is_finite()
+            || !self.sum.is_finite()
+        {
+            return 0.0;
+        }
+
+        let mut s0 = 0.0f32;
+        let mut s1 = 0.0f32;
+        let mut s2 = 0.0f32;
+        let mut s3 = 0.0f32;
+        let mut s4 = 0.0f32;
+        let mut s5 = 0.0f32;
+        let mut s6 = 0.0f32;
+        let mut s7 = 0.0f32;
+
+        let (q_chunks, q_rem) = self.vec.as_chunks::<8>();
+        let (d_chunks, d_rem) = target.data.as_chunks::<8>();
+
+        for (qc, dc) in q_chunks.iter().zip(d_chunks.iter()) {
+            s0 += qc[0] * (dc[0] as f32);
+            s1 += qc[1] * (dc[1] as f32);
+            s2 += qc[2] * (dc[2] as f32);
+            s3 += qc[3] * (dc[3] as f32);
+            s4 += qc[4] * (dc[4] as f32);
+            s5 += qc[5] * (dc[5] as f32);
+            s6 += qc[6] * (dc[6] as f32);
+            s7 += qc[7] * (dc[7] as f32);
+        }
+
+        let mut acc = (s0 + s1) + (s2 + s3) + (s4 + s5) + (s6 + s7);
+        for (&qf, &qb) in q_rem.iter().zip(d_rem.iter()) {
+            acc += qf * (qb as f32);
+        }
+
+        let dot = target.min * self.sum + target.scale * acc;
+        dot / (self.norm * target.norm)
+    }
+}
+
+/// Convenience one-shot cosine similarity between an FP32 query and an [`Sq8Vector`].
+pub fn sq8_cosine_similarity(query: &[f32], target: &Sq8Vector) -> f32 {
+    Sq8Query::new(query).cosine_similarity(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +354,72 @@ mod tests {
         let a = vec![1.0, 0.0, 0.0];
         let b = vec![0.0, 1.0, 0.0];
         assert!(cosine_similarity(&a, &b).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_sq8_quantize_and_cosine_accuracy() {
+        let mut a = Vec::with_capacity(1024);
+        let mut b = Vec::with_capacity(1024);
+        for i in 0..1024 {
+            a.push(((i as f32) * 0.017).sin());
+            b.push(((i as f32) * 0.013 + 0.5).cos());
+        }
+        let sq_b = Sq8Vector::quantize(&b);
+        assert_eq!(sq_b.len(), 1024);
+
+        let exact = cosine_similarity(&a, &b);
+        let approx = sq8_cosine_similarity(&a, &sq_b);
+        assert!(
+            (exact - approx).abs() < 0.005,
+            "exact={exact}, approx={approx}"
+        );
+
+        let dq = sq_b.dequantize();
+        assert_eq!(dq.len(), 1024);
+        assert!((cosine_similarity(&b, &dq) - 1.0).abs() < 0.002);
+    }
+
+    #[test]
+    fn test_sq8_edge_cases() {
+        let empty = Sq8Vector::quantize(&[]);
+        assert!(empty.is_empty());
+        assert_eq!(sq8_cosine_similarity(&[], &empty), 0.0);
+
+        let zeros = Sq8Vector::quantize(&[0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(sq8_cosine_similarity(&[1.0, 2.0, 3.0, 4.0], &zeros), 0.0);
+
+        let constant = Sq8Vector::quantize(&[0.5; 16]);
+        let q = vec![0.5; 16];
+        assert!((sq8_cosine_similarity(&q, &constant) - 1.0).abs() < 1e-4);
+
+        let with_nan = Sq8Vector::quantize(&[1.0, f32::NAN, 0.0, f32::INFINITY]);
+        assert!(with_nan.norm.is_finite());
+        assert!((sq8_cosine_similarity(&[1.0, 0.0, 0.0, 0.0], &with_nan) - 1.0).abs() < 0.01);
+
+        // Non-multiple-of-8 dimension (> 8) exercises as_chunks::<8>() + remainder
+        let q11: Vec<f32> = (0..11).map(|i| (i as f32) * 0.7 - 2.0).collect();
+        let t11: Vec<f32> = (0..11).map(|i| -((i as f32) * 0.5 + 1.0)).collect();
+        let sq11 = Sq8Vector::quantize(&t11);
+        let exact11 = cosine_similarity(&q11, &t11);
+        let approx11 = sq8_cosine_similarity(&q11, &sq11);
+        assert!(
+            (exact11 - approx11).abs() < 0.01,
+            "exact11={exact11}, approx11={approx11}"
+        );
+
+        // Non-finite query values return 0.0 rather than NaN
+        assert_eq!(
+            sq8_cosine_similarity(&[f32::NAN, 1.0, 0.0, 0.0], &with_nan),
+            0.0
+        );
+        assert_eq!(
+            sq8_cosine_similarity(&[f32::INFINITY, 1.0, 0.0, 0.0], &with_nan),
+            0.0
+        );
+
+        // Extreme opposite-sign finite values do not overflow f32 range into NaN
+        let extreme = Sq8Vector::quantize(&[-2.0e38, 2.0e38, 0.0, 0.0]);
+        assert!(extreme.scale.is_finite());
+        assert!(extreme.norm.is_finite());
     }
 }

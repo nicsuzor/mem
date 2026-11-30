@@ -161,7 +161,8 @@ fn get_node_embedding(id: &str, _path: &str, store: &VectorStore) -> Option<Vec<
     let entry = store.get_entry(id);
 
     if let Some(entry) = entry {
-        average_embedding(&entry.chunk_embeddings)
+        let f32_chunks = entry.chunk_embeddings_f32();
+        average_embedding(&f32_chunks)
     } else {
         None
     }
