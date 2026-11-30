@@ -126,10 +126,12 @@ Document fields are weighted in the lexical index:
 | `aliases` | 3.0 | Frontmatter `alias` and `aliases` (and synced `GraphStore` permalinks) |
 | `tags` | 2.0 | Explicit tags in frontmatter |
 | `headings` | 2.0 | ATX markdown `#` headings (outside fenced code blocks) and contextual `heading_path` |
+| `inbound_anchors` | 1.5 | Inbound wikilink anchor texts (`[[target\|alias]]` or referrer title, chunk 0) |
 | `body_chunk` | 1.0 | Clean chunk body content (`body_chunks`, stripped of contextual headers) |
 | `id_tokens` | 1.0 | Sub-token fragments of ID |
 
-- **Bincode-Compatible Alias Storage**: Frontmatter `alias` and `aliases` are held in an in-memory `VectorStore::doc_aliases` map (`#[serde(skip)]`) populated during document upserts and synchronized from `GraphStore` on server startup and graph rebuild (`sync_aliases_from_graph`), preserving full binary compatibility with `pkb_vectors.bin` and `pkb_vectors.wal`.
+- **Bincode-Compatible Alias & Inbound-Anchor Storage**: Frontmatter `alias` and `aliases` (`doc_aliases`) and inbound wikilink anchor texts (`doc_inbound_anchors`) are held in `#[serde(skip)]` maps on `VectorStore` and synchronized on startup/rebuild (`sync_aliases_from_graph` / `sync_inbound_anchors` / `sync_bm25_all`), preserving full binary compatibility with `pkb_vectors.bin` and `pkb_vectors.wal`.
+- **Positional Phrase & Proximity Boost**: For multi-term queries ($\ge 2$ non-stopword tokens) matching $\ge 2$ terms in a chunk, BM25 v2 multiplies the chunk score by $1.0 + 0.50 \cdot \text{proximity\_ratio}$, rewarding adjacent query bigrams ($1.0$) and 4-token window pairs ($0.5$) over scattered term matches.
 - **Full Posting Refresh on Metadata Edits**: Applying `PreparedUpsert::MetadataOnly` (or `VectorStore::set_doc_aliases`) rebuilds that document's BM25 postings via `upsert_entry_to_bm25` so changes to `title`, `tags`, or `aliases` take effect immediately in lexical search without re-embedding.
 
 ---
@@ -252,13 +254,13 @@ When `include_done: true` is passed by the caller, completed nodes (`done`, `com
 
 ### 5.3. Graph Topology Prior ($m_{\text{graph}}$)
 
-A bounded multiplier rewards structural hubs and referenced notes using outward link degree $\text{deg}^+(d)$ (provided directly via `GraphStructuralLookup for GraphStore`):
+A bounded multiplier rewards structural centrality in search fusion (`GraphStructuralLookup for GraphStore`), using normalized PageRank when `max_pagerank > 0.0` (mapped onto $[0, 20]$ as $\text{round}(20 \cdot \text{pagerank}(d) / \max_x \text{pagerank}(x))$) and falling back to outward link degree $\text{deg}^+(d)$ otherwise (`specs/ranking.md` restricts PageRank only from task flow, not search):
 
-$$m_{\text{graph}}(d) = 1 + 0.08 \cdot \min\left(1, \frac{\ln(1 + \max(0, \text{deg}^+(d)))}{\ln(21)}\right)$$
+$$m_{\text{graph}}(d) = 1 + 0.08 \cdot \min\left(1, \frac{\ln(1 + \max(0, \text{deg}_{\text{eff}}(d)))}{\ln(21)}\right)$$
 
-- For nodes with no outward links ($\text{deg}^+ = 0$): $m_{\text{graph}} = 1.0$.
-- For nodes with $20$ outward links ($\text{deg}^+ = 20$): $m_{\text{graph}} = 1 + 0.08 \cdot \frac{\ln(21)}{\ln(21)} = 1.08$.
-- For nodes with $\text{deg}^+ > 20$: clamped at $1.08$.
+- For nodes with $\text{deg}_{\text{eff}} = 0$: $m_{\text{graph}} = 1.0$.
+- For nodes at the top of the PageRank distribution (or $20$ outward links when falling back): $m_{\text{graph}} = 1 + 0.08 \cdot \frac{\ln(21)}{\ln(21)} = 1.08$.
+- Clamped strictly in $[1.0, 1.08]$.
 
 ### 5.4. Bounded Stemmed Title Relevance (`title_match_boost`)
 
@@ -433,9 +435,9 @@ The automated test suite verifies all ranking and retrieval invariants:
 - **Single-Pass Fusion & Soft-Knee Ceiling**: `test_single_soft_knee_ceiling_not_double_compressed`, `test_search_fetch_limit_does_not_truncate_at_20_and_single_pass_graph_priors`, `test_include_done_neutralizes_done_status_discount`, `test_search_include_done_neutralizes_done_discount_end_to_end`
 - **Single-Candidate Pools**: `test_single_candidate_dense_surviving`, `test_single_candidate_lex_surviving`
 - **Adaptive Alpha Routing**: `test_alpha_routing_identifier_queries`, `test_alpha_routing_prose_queries`
-- **Structural Priors**: `test_m_struct_overall_bounds`, `test_m_status_values`, `test_m_graph_outdegree_formula_and_bounds`
+- **Structural Priors**: `test_m_struct_overall_bounds`, `test_m_status_values`, `test_m_graph_outdegree_formula_and_bounds`, `test_m_graph_pagerank_bounds_and_fallback`
 - **Chunking & Contextual Headers**: `test_contextual_header_formatting`, `test_line_boundary_splitting_and_overlap` in `src/chunker.rs`
-- **BM25 Lexical Index**: `test_bm25_exact_match_retrieval`, `test_bm25_pure_scoring_and_matched_terms`, `test_tokenizer_preserves_identifiers_and_splits`, `test_short_acronyms_and_alphanumeric_case_variants` in `src/bm25.rs`; `test_bm25_aliases_indexed_without_breaking_bincode`, `test_bm25_headings_extracted_without_double_counting_contextual_header`, `test_metadata_only_update_refreshes_bm25_postings_immediately`, `test_short_acronyms_and_alphanumeric_hybrid_search_with_low_dense` in `src/vectordb.rs`
+- **BM25 Lexical Index**: `test_bm25_exact_match_retrieval`, `test_bm25_pure_scoring_and_matched_terms`, `test_tokenizer_preserves_identifiers_and_splits`, `test_short_acronyms_and_alphanumeric_case_variants`, `test_bm25_inbound_anchor_text_boosts_target`, `test_bm25_positional_phrase_proximity_prefers_adjacent_names` in `src/bm25.rs`; `test_bm25_aliases_indexed_without_breaking_bincode`, `test_bm25_inbound_wikilink_anchors_indexed_without_breaking_bincode`, `test_bm25_headings_extracted_without_double_counting_contextual_header`, `test_metadata_only_update_refreshes_bm25_postings_immediately`, `test_short_acronyms_and_alphanumeric_hybrid_search_with_low_dense` in `src/vectordb.rs`
 - **Repetitive Series Collapse**: `test_collapse_repetitive_series_caps_unfiltered_and_preserves_exact_and_explicit` in `src/ranking.rs`, `test_search_collapses_repetitive_daily_and_transcript_series_unless_explicitly_filtered` in `src/mcp_server/handlers_search.rs`
 - **Recency Decay & Salience**: `test_salience_growth_decay_and_monotonic_boost` in `src/salience.rs`, `tests/salience_tests.rs`, `src/mcp_server/tests/salience_mcp_tests.rs`
 - **Top Hits Score Discrimination (C1)**: `test_search_scores_are_discriminating_and_do_not_saturate_at_one`

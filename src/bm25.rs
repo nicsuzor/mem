@@ -20,8 +20,12 @@ pub const WEIGHT_TITLE: f32 = 3.0;
 pub const WEIGHT_ALIASES: f32 = 3.0;
 pub const WEIGHT_TAGS: f32 = 2.0;
 pub const WEIGHT_HEADING: f32 = 2.0;
+pub const WEIGHT_INBOUND_ANCHOR: f32 = 1.5;
 pub const WEIGHT_BODY: f32 = 1.0;
 pub const WEIGHT_ID_TOKENS: f32 = 1.0;
+
+/// Multiplicative boost weight for positional phrase/proximity matching in BM25 v2.
+const PHRASE_PROXIMITY_WEIGHT: f32 = 0.50;
 
 /// Standard English stopword list for lexical retrieval.
 static ENGLISH_STOPWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
@@ -75,6 +79,58 @@ fn is_combining_mark(c: char) -> bool {
 pub fn stem_word(word: &str) -> String {
     let stemmer = rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English);
     stemmer.stem(word).to_string()
+}
+
+/// Ordered, non-stopword Porter-stemmed content tokens for positional phrase/proximity matching.
+pub fn ordered_content_tokens(text: &str) -> Vec<String> {
+    let folded = nfkd_fold(text).to_ascii_lowercase();
+    let stemmer = rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English);
+    let mut out = Vec::new();
+    for part in folded.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
+        let p = part.trim_matches(|c: char| c == '_' || c == '-');
+        if p.is_empty() || is_stopword(p) {
+            continue;
+        }
+        out.push(stemmer.stem(p).to_string());
+    }
+    out
+}
+
+/// Compute positional phrase/proximity ratio in `[0.0, 1.0]` over ordered query content tokens.
+/// Adjacent bigram matches score `1.0`; pairs within a 4-token window score `0.5`.
+fn proximity_ratio(query_tokens: &[String], doc_tokens: &[String]) -> f32 {
+    if query_tokens.len() < 2 || doc_tokens.len() < 2 {
+        return 0.0;
+    }
+    let mut pos_map: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, t) in doc_tokens.iter().enumerate() {
+        pos_map.entry(t.as_str()).or_default().push(i);
+    }
+    let total_pairs = (query_tokens.len() - 1) as f32;
+    let mut score_sum = 0.0f32;
+    for w in query_tokens.windows(2) {
+        let (a, b) = (w[0].as_str(), w[1].as_str());
+        let (Some(pa), Some(pb)) = (pos_map.get(a), pos_map.get(b)) else {
+            continue;
+        };
+        let mut best_pair = 0.0f32;
+        for &ia in pa {
+            for &ib in pb {
+                if ib == ia + 1 {
+                    best_pair = 1.0;
+                    break;
+                }
+                if ia.abs_diff(ib) <= 4 {
+                    best_pair = best_pair.max(0.5);
+                }
+            }
+            if best_pair >= 1.0 {
+                break;
+            }
+        }
+        score_sum += best_pair;
+    }
+    (score_sum / total_pairs).clamp(0.0, 1.0)
 }
 
 static WIKILINK_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -322,6 +378,9 @@ pub struct Bm25Chunk {
     pub length: usize,
     /// Term frequencies: term -> weighted frequency
     pub term_freqs: HashMap<String, f32>,
+    /// Ordered stemmed content tokens (title + body) for positional proximity scoring
+    #[serde(default)]
+    pub ordered_tokens: Vec<String>,
 }
 
 /// BM25 inverted index.
@@ -382,6 +441,7 @@ impl Bm25Index {
     }
 
     /// Index a document chunk.
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_chunk(
         &mut self,
         id: &str,
@@ -398,6 +458,47 @@ impl Bm25Index {
         chunk_text: String,
         heading: Option<&str>,
         aliases: &[String],
+        body_text: &str,
+    ) {
+        self.upsert_chunk_with_anchors(
+            id,
+            chunk_id,
+            path,
+            title,
+            doc_type,
+            status,
+            tags,
+            modified,
+            date,
+            confidence,
+            snippet,
+            chunk_text,
+            heading,
+            aliases,
+            &[],
+            body_text,
+        );
+    }
+
+    /// Index a document chunk with optional inbound wikilink anchor texts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_chunk_with_anchors(
+        &mut self,
+        id: &str,
+        chunk_id: usize,
+        path: PathBuf,
+        title: &str,
+        doc_type: Option<String>,
+        status: Option<String>,
+        tags: Vec<String>,
+        modified: Option<String>,
+        date: Option<String>,
+        confidence: Option<f64>,
+        snippet: String,
+        chunk_text: String,
+        heading: Option<&str>,
+        aliases: &[String],
+        inbound_anchors: &[String],
         body_text: &str,
     ) {
         // Remove prior chunk entry if it exists to maintain posting list integrity
@@ -493,6 +594,23 @@ impl Bm25Index {
             *term_freqs.entry(t).or_insert(0.0) += WEIGHT_BODY;
         }
 
+        // 8. Inbound wikilink anchor text (chunk 0 only, deduplicated per term)
+        if chunk_id == 0 && !inbound_anchors.is_empty() {
+            let mut anchor_seen = HashSet::new();
+            for anchor in inbound_anchors {
+                let anchor_tokens = tokenizer(anchor);
+                for t in anchor_tokens {
+                    if anchor_seen.insert(t.clone()) {
+                        doc_len += 1;
+                        *term_freqs.entry(t).or_insert(0.0) += WEIGHT_INBOUND_ANCHOR;
+                    }
+                }
+            }
+        }
+
+        let mut ordered_tokens = ordered_content_tokens(title);
+        ordered_tokens.extend(ordered_content_tokens(body_text));
+
         self.total_length += doc_len;
 
         // Update postings
@@ -519,6 +637,7 @@ impl Bm25Index {
             heading: heading.map(String::from),
             length: doc_len.max(1),
             term_freqs,
+            ordered_tokens,
         };
 
         self.chunks.insert((id.to_string(), chunk_id), chunk);
@@ -697,6 +816,12 @@ impl Bm25Index {
             }
         }
 
+        let ord_q = if self.rank_v1 {
+            Vec::new()
+        } else {
+            ordered_content_tokens(&clean_query)
+        };
+
         let mut best_by_doc: HashMap<String, crate::vectordb::SearchResult> = HashMap::new();
 
         let date_filter = match crate::date_filter::DateFilter::parse(since, before) {
@@ -704,7 +829,7 @@ impl Bm25Index {
             Err(_) => return Vec::new(),
         };
 
-        for ((doc_id, chunk_id), score) in scores {
+        for ((doc_id, chunk_id), mut score) in scores {
             let m_terms = matched_terms
                 .get(&(doc_id.clone(), chunk_id))
                 .copied()
@@ -713,6 +838,13 @@ impl Bm25Index {
                 Some(c) => c,
                 None => continue,
             };
+
+            if !self.rank_v1 && m_terms >= 2 && ord_q.len() >= 2 {
+                let ratio = proximity_ratio(&ord_q, &chunk.ordered_tokens);
+                if ratio > 0.0 {
+                    score *= 1.0 + PHRASE_PROXIMITY_WEIGHT * ratio;
+                }
+            }
 
             // Filter by document type
             if !crate::vectordb::matches_type_filter(chunk.doc_type.as_deref(), type_filter) {
@@ -1104,5 +1236,109 @@ mod tests {
                 "Query {query:?} must match {expected_id} #1; got {hits:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_bm25_inbound_anchor_text_boosts_target() {
+        let mut idx = Bm25Index::new();
+        let root = Path::new("/pkb");
+
+        idx.upsert_chunk_with_anchors(
+            "target_doc",
+            0,
+            PathBuf::from("notes/target.md"),
+            "Storage Architecture",
+            Some("note".to_string()),
+            None,
+            vec![],
+            None,
+            None,
+            None,
+            "Architecture overview.".to_string(),
+            "Architecture overview.".to_string(),
+            None,
+            &[],
+            &["object store replication guide".to_string()],
+            "Architecture overview for durable blobs.",
+        );
+        idx.upsert_chunk_with_anchors(
+            "distractor",
+            0,
+            PathBuf::from("notes/other.md"),
+            "Unrelated Note",
+            Some("note".to_string()),
+            None,
+            vec![],
+            None,
+            None,
+            None,
+            "Mentioned replication once.".to_string(),
+            "Mentioned replication once.".to_string(),
+            None,
+            &[],
+            &[],
+            "Mentioned replication once in passing.",
+        );
+
+        let hits = idx.search(
+            "object store replication guide",
+            5,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(
+            !hits.is_empty() && hits[0].id == "target_doc",
+            "Inbound wikilink anchor text must rank target_doc #1; got {hits:?}"
+        );
+    }
+
+    #[test]
+    fn test_bm25_positional_phrase_proximity_prefers_adjacent_names() {
+        let mut idx = Bm25Index::new();
+        let root = Path::new("/pkb");
+
+        idx.upsert_chunk(
+            "doc_scattered",
+            0,
+            PathBuf::from("notes/scattered.md"),
+            "Supervision Notes",
+            Some("note".to_string()),
+            None,
+            vec![],
+            None,
+            None,
+            None,
+            "Scattered words".to_string(),
+            "Scattered words".to_string(),
+            None,
+            &[],
+            "Ada attended a seminar. Several paragraphs later, after many unrelated topics about budgets and schedules, Lovelace sent an email.",
+        );
+        idx.upsert_chunk(
+            "doc_adjacent",
+            0,
+            PathBuf::from("notes/adjacent.md"),
+            "Supervision Notes",
+            Some("note".to_string()),
+            None,
+            vec![],
+            None,
+            None,
+            None,
+            "Adjacent name".to_string(),
+            "Adjacent name".to_string(),
+            None,
+            &[],
+            "Ada Lovelace submitted a research proposal.",
+        );
+
+        let hits = idx.search("Ada Lovelace", 5, root, None, None, None, None);
+        assert!(
+            hits.len() == 2 && hits[0].id == "doc_adjacent" && hits[0].score > hits[1].score,
+            "Positional phrase proximity must rank adjacent 'Ada Lovelace' above scattered terms; got {hits:?}"
+        );
     }
 }
