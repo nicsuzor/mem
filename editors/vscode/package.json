@@ -2,7 +2,7 @@
   "name": "mem-vscode",
   "displayName": "Mem PKB Language Server",
   "description": "VS Code extension backed by pkb lsp for previewing PKB references on mouseover and opening referenced files in a new tab",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "publisher": "nicsuzor",
   "repository": {
     "type": "git",
@@ -126,6 +126,10 @@
       {
         "id": "pkbNodeDefault",
         "description": "Default PKB node reference"
+      },
+      {
+        "id": "pkbTaskInProgress",
+        "description": "PKB in-progress task reference"
       }
     ],
     "semanticTokenModifiers": [
@@ -175,8 +179,8 @@
             "markup.strikethrough"
           ],
           "pkbTaskBlocked": [
-            "invalid.illegal",
-            "markup.deleted"
+            "markup.deleted",
+            "constant.language"
           ],
           "pkbTaskOther": [
             "entity.name.function"
@@ -191,6 +195,14 @@
           ],
           "pkbNodeChapter": [
             "keyword.control"
+          ],
+          "pkbNodeDefault": [
+            "markup.underline.link",
+            "variable.other"
+          ],
+          "pkbTaskInProgress": [
+            "entity.name.class",
+            "variable.parameter"
           ]
         }
       }

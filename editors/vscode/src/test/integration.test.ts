@@ -489,22 +489,54 @@ It must be shown in hover preview and opened in a new tab.
     assert.ok(resp.result.data.length >= 5, 'Must contain at least 1 encoded semantic token');
   });
 
-  it('Live LSP returns CodeLens header bar with parent, backlinks, subtasks, and dispatch action', async () => {
-    const docUri = `file://${path.join(tmpDir, 'notes', 'referencing.md')}`;
+  it('Live LSP returns CodeLens header bar with parent, backlinks, subtasks, and dispatch action for active PKB tasks and empty for non-PKB files', async () => {
+    const nonPkbUri = `file://${path.join(tmpDir, 'notes', 'referencing.md')}`;
     writeLspMessage(pkbProc.stdin, {
       jsonrpc: '2.0',
       id: 6,
       method: 'textDocument/codeLens',
       params: {
-        textDocument: { uri: docUri },
+        textDocument: { uri: nonPkbUri },
+      },
+    });
+
+    const nonPkbResp = await reader.nextMessage();
+    assert.strictEqual(nonPkbResp.id, 6);
+    assert.deepStrictEqual(nonPkbResp.result, [], 'Non-PKB file must return empty CodeLens array');
+
+    const projPath = path.join(tmpDir, 'tasks', 'proj-integration.md');
+    const projUri = `file://${projPath}`;
+    writeLspMessage(pkbProc.stdin, {
+      jsonrpc: '2.0',
+      method: 'textDocument/didOpen',
+      params: {
+        textDocument: {
+          uri: projUri,
+          languageId: 'markdown',
+          version: 1,
+          text: fs.readFileSync(projPath, 'utf8'),
+        },
+      },
+    });
+
+    writeLspMessage(pkbProc.stdin, {
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'textDocument/codeLens',
+      params: {
+        textDocument: { uri: projUri },
       },
     });
 
     const resp = await reader.nextMessage();
-    assert.strictEqual(resp.id, 6);
+    assert.strictEqual(resp.id, 8);
     assert.ok(Array.isArray(resp.result), 'CodeLens result must be an array');
-    assert.ok(resp.result.length >= 2, 'Should have header bar lens and dispatch lens');
+    assert.ok(resp.result.length >= 2, 'Should have header bar lenses and dispatch lens');
     const titles = resp.result.map((cl: any) => cl.command?.title);
+    assert.ok(titles.some((t: string) => t && t.startsWith('Parent:')), `Must include Parent lens, got: ${titles}`);
+    const subtaskLens = resp.result.find((cl: any) => cl.command?.title?.startsWith('Subtasks:'));
+    assert.ok(subtaskLens, `Must include Subtasks lens, got: ${titles}`);
+    assert.strictEqual(subtaskLens.command?.command, 'mem.showSubtree');
     assert.ok(titles.some((t: string) => t && t.includes('Dispatch')), `Must include Dispatch lens, got: ${titles}`);
   });
 

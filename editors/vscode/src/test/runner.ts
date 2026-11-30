@@ -67,7 +67,9 @@ async function main() {
 
   // Load test files
   require('./extension.test');
-  require('./integration.test');
+  if (!process.argv.includes('--unit')) {
+    require('./integration.test');
+  }
 
   let passed = 0;
   let failed = 0;

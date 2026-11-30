@@ -5,6 +5,7 @@ import * as os from 'os';
 import {
   activate,
   collectDescendants,
+  collectSubtreeEntries,
   computeDocumentLinks,
   computeGutterBadges,
   computeHeaderCodeLenses,
@@ -15,28 +16,35 @@ import {
   formatBodyMicroHeadersHtml,
   formatPlainTooltip,
   getOutputChannel,
+  getQuickActionsForNode,
   getTraceOutputChannel,
   handleActiveEditorChanged,
+  hardenHoverContents,
   isTaskNode,
   logDebug,
   logError,
   logInfo,
   logWarn,
   openReferencedFile,
+  parseMarkdownNode,
+  PKB_GUTTER_BADGE_NAMES,
+  PKB_TRUSTED_COMMANDS,
   PkbDocumentLinkProvider,
   PkbPreviewIndex,
   PkbPreviewNode,
   renderHoverCardHtml,
   renderSubtreeText,
   resetOutputChannelsForTesting,
+  resolveBadgeUri,
   resolvePkbExecutable,
   resolvePkbRoot,
+  SEMANTIC_TOKEN_TYPES,
   statusCodicon,
   typeCodicon,
   updateFrontmatterStatusInContent,
   updateTaskStatus,
 } from '../extension';
-import { createdOutputChannels, mockVscode, MockUri } from './mock-vscode';
+import { createdOutputChannels, MockMarkdownString, mockVscode, MockUri } from './mock-vscode';
 
 describe('VS Code Extension - Unit & Behavior Tests', () => {
   it('extracts wikilinks, aliased wikilinks, markdown links, and bare IDs at cursor position', () => {
@@ -116,7 +124,17 @@ describe('VS Code Extension - Unit & Behavior Tests', () => {
     logInfo('Server starting test');
     logWarn('Missing optional config');
     logError('Connection failed', new Error('EPIPE broken pipe'));
-    logDebug('Verbose trace check');
+    logDebug('Suppressed by default');
+
+    const origGetConfiguration = mockVscode.workspace.getConfiguration;
+    try {
+      mockVscode.workspace.getConfiguration = () => ({
+        get: (key: string, defaultValue?: any) => (key === 'debug' ? true : defaultValue),
+      });
+      logDebug('Verbose trace check');
+    } finally {
+      mockVscode.workspace.getConfiguration = origGetConfiguration;
+    }
 
     const joined = channel.lines.join('\n');
     assert.ok(joined.includes('[INFO] Server starting test'), 'Should log INFO message');
@@ -125,7 +143,8 @@ describe('VS Code Extension - Unit & Behavior Tests', () => {
       joined.includes('[ERROR] Connection failed: EPIPE broken pipe'),
       'Should log ERROR message with error details'
     );
-    assert.ok(joined.includes('[DEBUG] Verbose trace check'), 'Should log DEBUG message');
+    assert.ok(!joined.includes('Suppressed by default'), 'Debug logging must default to false');
+    assert.ok(joined.includes('[DEBUG] Verbose trace check'), 'Should log DEBUG message when debug=true');
   });
 
   it('provides working LogOutputChannel methods (.error, .warn, .info, .debug, .trace) on OutputChannel', () => {
@@ -290,18 +309,14 @@ describe('VS Code Extension - Unit & Behavior Tests', () => {
       fs.mkdirSync(emptyHome, { recursive: true });
 
       const newerPathPkb = path.join(pathDir, 'pkb');
+      const secondaryPathPkb = path.join(usrLocalBin, 'pkb');
       const explicitPkb = path.join(customBinDir, 'pkb-custom');
       fs.writeFileSync(newerPathPkb, '#!/bin/sh\necho "pkb 0.3.104"\n', { mode: 0o755 });
+      fs.writeFileSync(secondaryPathPkb, '#!/bin/sh\necho "pkb 0.1.0"\n', { mode: 0o755 });
       fs.writeFileSync(explicitPkb, '#!/bin/sh\necho "pkb custom"\n', { mode: 0o755 });
 
-      // Ensure /usr/local/bin/pkb also exists on disk (as in the container/host environment)
-      assert.ok(
-        fs.existsSync('/usr/local/bin/pkb'),
-        'Precondition: /usr/local/bin/pkb exists on disk'
-      );
-
       process.env.HOME = emptyHome;
-      process.env.PATH = `${pathDir}${path.delimiter}/usr/local/bin${path.delimiter}${origPath || ''}`;
+      process.env.PATH = `${pathDir}${path.delimiter}${usrLocalBin}${path.delimiter}${origPath || ''}`;
 
       // Case 1: Default setting ('pkb' or '') resolves the first pkb on PATH rather than /usr/local/bin/pkb
       const logsPath: string[] = [];
@@ -400,7 +415,7 @@ Detailed architecture notes for PKB preview.
         `Rendered HTML must wrap reference in .mem-pkb-ref-wrapper container, got: ${html}`
       );
       assert.ok(
-        html.includes('class="mem-pkb-ref-link"'),
+        html.includes('class="mem-pkb-ref-link'),
         `Rendered HTML must include .mem-pkb-ref-link anchor, got: ${html}`
       );
       assert.ok(
@@ -428,7 +443,7 @@ Detailed architecture notes for PKB preview.
       assert.ok(html.includes('mem-pkb-hover-card'), 'Must embed .mem-pkb-hover-card for mouseover');
       assert.ok(html.includes('Markdown Preview Feature Task'), 'Hover card must include node title');
       assert.ok(html.includes('task-preview-1'), 'Hover card must include node ID');
-      assert.ok(html.includes('in_progress'), 'Hover card must include node status');
+      assert.ok(html.includes('in progress'), 'Hover card must include humanized node status');
       assert.ok(html.includes('proj-mem'), 'Hover card must include parent reference');
       assert.ok(!html.includes('[[proj-mem]]'), 'Hover card must not contain raw [[id]] wikilink syntax');
       assert.ok(
@@ -529,7 +544,7 @@ Detailed architecture notes for PKB preview.
     );
   });
 
-  it('renderHoverCardHtml renders compact interactive card with codicons, human titles, micro-headers, and action footer', () => {
+  it('renderHoverCardHtml renders compact interactive card with SVG actions, status-filtered buttons, human titles, micro-headers, and breadcrumb parent', () => {
     const parentNode: PkbPreviewNode = {
       id: 'proj-card-parent',
       label: 'Parent Project',
@@ -552,7 +567,7 @@ Detailed architecture notes for PKB preview.
       tags: ['ui', 'compact'],
       parent: 'proj-card-parent',
       aliases: [],
-      bodyExcerpt: '## Summary\nCompact card design.\n### Criteria\n- AC1\n- AC2',
+      bodyExcerpt: '## Summary\nCompact **card** design with [[proj-card-parent]] and `inline` *note*.\n### Criteria\n- AC1\n- AC2',
       hasMoreBody: false,
       absPath: '/tmp/task-card-child.md',
       relPath: 'tasks/task-card-child.md',
@@ -564,18 +579,26 @@ Detailed architecture notes for PKB preview.
 
     const cardHtml = renderHoverCardHtml(node, mockIndex);
 
-    // 1. Top bar clean text & compact labels (no raw codicon syntax in HTML)
+    // 1. Clean text & compact labels (no raw codicon syntax or middots in metadata HTML)
     assert.ok(!cardHtml.includes('$(checklist)'), 'Top bar HTML must not contain raw codicon string $(checklist)');
     assert.ok(!cardHtml.includes('$(sync~spin)'), 'Top bar HTML must not contain raw codicon string $(sync~spin)');
     assert.ok(!cardHtml.includes('$(flame)'), 'Top bar HTML must not contain raw codicon string $(flame)');
     assert.ok(!cardHtml.includes('$(tag)'), 'Top bar HTML must not contain raw codicon string $(tag)');
+    assert.ok(!cardHtml.includes('  ·  '), 'Metadata badges must not include literal middot separators');
     assert.ok(cardHtml.includes('task'), 'Top bar must contain type label');
-    assert.ok(cardHtml.includes('in_progress'), 'Top bar must contain status label');
+    assert.ok(cardHtml.includes('in progress'), 'Top bar must contain humanized status label');
+    assert.ok(cardHtml.includes('mem-pkb-status-badge status-in-progress'), 'Status pill must have status-in-progress class');
     assert.ok(cardHtml.includes('intent 3'), 'Top bar must contain intent label');
-    assert.ok(cardHtml.includes('#ui') && cardHtml.includes('#compact'), 'Top bar must contain styled tags');
+    assert.ok(cardHtml.includes('#ui') && cardHtml.includes('#compact'), 'Card must contain styled tags');
 
-    // 2. Human title for parent link, no raw [[id]]
+    // Tags must be in their own sibling row, not nested inside .mem-pkb-hover-meta
+    const metaStart = cardHtml.indexOf('class="mem-pkb-hover-meta"');
+    const tagsStart = cardHtml.indexOf('class="mem-pkb-hover-tags"');
+    assert.ok(metaStart !== -1 && tagsStart > metaStart, 'Tags row must follow metadata row as sibling');
+
+    // 2. Human title for parent breadcrumb link, no raw [[id]], not styled as action button
     assert.ok(cardHtml.includes('Parent Project'), 'Card must resolve parent to human title');
+    assert.ok(cardHtml.includes('class="mem-pkb-parent-link"'), 'Parent link must use .mem-pkb-parent-link breadcrumb class');
     assert.ok(
       cardHtml.includes('command:mem.openReference?%5B%22proj-card-parent%22%5D') ||
         cardHtml.includes('data-parent-uri="file:///tmp/proj-card-parent.md"'),
@@ -583,62 +606,39 @@ Detailed architecture notes for PKB preview.
     );
     assert.ok(!cardHtml.includes('[[proj-card-parent]]'), 'Card must not contain raw [[id]] syntax');
 
-    // 3. Body headings formatted as inline micro-headers
+    // 3. Body headings formatted as inline micro-headers + inline markdown + resolved wikilinks + bullets
     assert.ok(
-      cardHtml.includes('<strong>Summary:</strong> Compact card design.'),
-      'Body heading must render as inline bold micro-header'
+      cardHtml.includes('<strong>Summary:</strong> Compact <strong>card</strong> design with <span class="mem-pkb-body-ref">Parent Project</span> and <code>inline</code> <em>note</em>.'),
+      `Body heading must render inline micro-header, markdown, and resolved wikilink title; got: ${cardHtml}`
     );
     assert.ok(
-      cardHtml.includes('<strong>Criteria:</strong>\n- AC1\n- AC2'),
-      'List heading must render as compact bold inline micro-header'
+      cardHtml.includes('<strong>Criteria:</strong>\n<span class="mem-pkb-body-bullet"><span class="mem-pkb-bullet-dot">•</span> AC1</span>'),
+      'List heading and bullets must render cleanly'
     );
 
-    // 4. Top Quick-Action Bar with extension command links
+    // 4. Top Quick-Action Bar with status-filtered SVG action buttons for in_progress
     const encId = encodeURIComponent(JSON.stringify(['task-card-child']));
     assert.ok(
       cardHtml.includes('class="mem-pkb-hover-top-actions"'),
       'Card must contain .mem-pkb-hover-top-actions container'
     );
-    assert.ok(
-      cardHtml.includes(`href="command:mem.completeTask?${encId}"`),
-      'Top actions must contain command:mem.completeTask link for task node'
-    );
-    assert.ok(
-      cardHtml.includes(`href="command:mem.readyTask?${encId}"`),
-      'Top actions must contain command:mem.readyTask link for task node'
-    );
-    assert.ok(
-      cardHtml.includes(`href="command:mem.queueTask?${encId}"`),
-      'Top actions must contain command:mem.queueTask link for task node'
-    );
-    assert.ok(
-      cardHtml.includes(`href="command:mem.pauseTask?${encId}"`),
-      'Top actions must contain command:mem.pauseTask link for task node'
-    );
-    assert.ok(
-      cardHtml.includes(`href="command:mem.cancelTask?${encId}"`),
-      'Top actions must contain command:mem.cancelTask link for task node'
-    );
-    assert.ok(
-      cardHtml.includes(`href="command:mem.startTask?${encId}"`),
-      'Top actions must contain command:mem.startTask link for task node'
-    );
-    assert.ok(
-      cardHtml.includes(`href="command:mem.openReference?${encId}"`),
-      'Top actions must contain command:mem.openReference link'
-    );
-    assert.ok(
-      cardHtml.includes(`href="command:mem.showSubtree?${encId}"`),
-      'Top actions must contain command:mem.showSubtree link'
-    );
-    assert.ok(cardHtml.includes('>Done</a>'), 'Done command link must display clean text Done');
-    assert.ok(cardHtml.includes('>Ready</a>'), 'Ready command link must display clean text Ready');
-    assert.ok(cardHtml.includes('>Queue</a>'), 'Queue command link must display clean text Queue');
-    assert.ok(cardHtml.includes('>Pause</a>'), 'Pause command link must display clean text Pause');
-    assert.ok(cardHtml.includes('>Cancel</a>'), 'Cancel command link must display clean text Cancel');
-    assert.ok(cardHtml.includes('>Start</a>'), 'Start command link must display clean text Start');
-    assert.ok(cardHtml.includes('>Open</a>'), 'Open command link must display clean text Open');
-    assert.ok(cardHtml.includes('>Subtree</a>'), 'Subtree command link must display clean text Subtree');
+    assert.ok(cardHtml.includes('class="mem-pkb-action-group mem-pkb-action-mutations"'));
+    assert.ok(cardHtml.includes('class="mem-pkb-action-group mem-pkb-action-utilities"'));
+    assert.ok(cardHtml.includes('<svg class="mem-pkb-action-icon"'), 'Action buttons must embed 12x12 inline SVG icons');
+    assert.ok(cardHtml.includes(`href="command:mem.completeTask?${encId}"`), 'in_progress must offer Done');
+    assert.ok(cardHtml.includes(`href="command:mem.pauseTask?${encId}"`), 'in_progress must offer Pause');
+    assert.ok(cardHtml.includes(`href="command:mem.readyTask?${encId}"`), 'in_progress must offer Ready');
+    assert.ok(cardHtml.includes(`href="command:mem.cancelTask?${encId}"`), 'in_progress must offer Cancel');
+    assert.ok(!cardHtml.includes(`href="command:mem.startTask?${encId}"`), 'in_progress must not offer redundant Start');
+    assert.ok(!cardHtml.includes(`href="command:mem.queueTask?${encId}"`), 'in_progress must not offer Queue');
+    assert.ok(cardHtml.includes(`href="command:mem.openReference?${encId}"`), 'Must include Open');
+    assert.ok(cardHtml.includes(`href="command:mem.showSubtree?${encId}"`), 'Must include Subtree');
+    assert.ok(cardHtml.includes('<span>Done</span></a>'), 'Done button must display clean text Done');
+    assert.ok(cardHtml.includes('<span>Ready</span></a>'), 'Ready button must display clean text Ready');
+    assert.ok(cardHtml.includes('<span>Pause</span></a>'), 'Pause button must display clean text Pause');
+    assert.ok(cardHtml.includes('<span>Cancel</span></a>'), 'Cancel button must display clean text Cancel');
+    assert.ok(cardHtml.includes('<span>Open</span></a>'), 'Open button must display clean text Open');
+    assert.ok(cardHtml.includes('<span>Subtree</span></a>'), 'Subtree button must display clean text Subtree');
     assert.ok(!cardHtml.includes('$(check)'), 'Preview HTML must not contain raw codicon code $(check)');
 
     // Placement: Top quick actions must appear BEFORE metadata and body
@@ -666,6 +666,7 @@ Detailed architecture notes for PKB preview.
     assert.ok(nonTaskHtml.includes('mem-pkb-hover-top-actions'));
     assert.ok(nonTaskHtml.includes('command:mem.openReference?'));
     assert.ok(nonTaskHtml.includes('command:mem.showSubtree?'));
+    assert.ok(!nonTaskHtml.includes('mem-pkb-action-mutations'));
     assert.ok(!nonTaskHtml.includes('command:mem.completeTask?'));
     assert.ok(!nonTaskHtml.includes('command:mem.readyTask?'));
     assert.ok(!nonTaskHtml.includes('command:mem.cancelTask?'));
@@ -936,6 +937,14 @@ Body text.
         '---\nid: sub-done\ntitle: Child 2\ntype: task\nstatus: done\nparent: main-doc\n---\n'
       );
       fs.writeFileSync(
+        path.join(tmpPkb, 'sub-inprog.md'),
+        '---\nid: sub-inprog\ntitle: Child 3\ntype: task\nstatus: in_progress\nparent: main-doc\n---\n'
+      );
+      fs.writeFileSync(
+        path.join(tmpPkb, 'done-task.md'),
+        '---\nid: done-task\ntitle: Finished Task\ntype: task\nstatus: done\n---\n'
+      );
+      fs.writeFileSync(
         path.join(tmpPkb, 'linker.md'),
         '---\nid: linker\ntitle: Linker\ntype: note\n---\nReferences [[main-doc]] here.\n'
       );
@@ -959,14 +968,41 @@ Body text.
         titles.some((t) => t.includes('backlink')),
         `Should show backlink count, got: ${titles.join(' | ')}`
       );
+      const subtaskLens = lenses.find((l) => l.command?.title?.startsWith('Subtasks:'));
+      assert.ok(subtaskLens, `Should include Subtasks lens, got: ${titles.join(' | ')}`);
       assert.ok(
-        titles.some((t) => t.includes('Subtasks:') && t.includes('ready') && t.includes('done')),
-        `Should show subtasks by status, got: ${titles.join(' | ')}`
+        subtaskLens.command?.title.includes('ready') &&
+          subtaskLens.command?.title.includes('done') &&
+          subtaskLens.command?.title.includes('in progress'),
+        `Subtasks lens should humanize in_progress, got: ${subtaskLens.command?.title}`
       );
+      assert.strictEqual(subtaskLens.command?.command, 'mem.showSubtree');
+      assert.deepStrictEqual(subtaskLens.command?.arguments, ['main-doc']);
       assert.ok(
         lenses.some((l) => l.command?.command === 'mem.dispatch'),
-        `Should include dispatch command action, got: ${titles.join(' | ')}`
+        `Should include dispatch command action for active task, got: ${titles.join(' | ')}`
       );
+
+      // Non-PKB files must return empty lenses
+      assert.deepStrictEqual(
+        computeHeaderCodeLenses(path.join(tmpPkb, 'outside.md'), '# Plain markdown\n', index),
+        []
+      );
+
+      // Notes and done/cancelled/archived tasks must omit Dispatch
+      const noteLenses = computeHeaderCodeLenses(
+        path.join(tmpPkb, 'linker.md'),
+        fs.readFileSync(path.join(tmpPkb, 'linker.md'), 'utf8'),
+        index
+      );
+      assert.ok(!noteLenses.some((l) => l.command?.command === 'mem.dispatch'));
+
+      const doneLenses = computeHeaderCodeLenses(
+        path.join(tmpPkb, 'done-task.md'),
+        fs.readFileSync(path.join(tmpPkb, 'done-task.md'), 'utf8'),
+        index
+      );
+      assert.ok(!doneLenses.some((l) => l.command?.command === 'mem.dispatch'));
     } finally {
       fs.rmSync(tmpPkb, { recursive: true, force: true });
     }
@@ -1201,7 +1237,7 @@ Only body.`;
     assert.ok(outputCrlf.includes('status: done\r\n'), 'Must update status to done with CRLF');
   });
 
-  it('formatPlainTooltip includes task action hints for tasks and excludes for non-tasks', () => {
+  it('formatPlainTooltip produces clean readable text without codicon syntax or raw mem.* command strings', () => {
     const mkNode = (partial: Partial<PkbPreviewNode>): PkbPreviewNode => ({
       id: 'default-id',
       label: 'Default',
@@ -1218,15 +1254,15 @@ Only body.`;
       id: 'task-tooltip',
       label: 'Tooltip Task',
       type: 'task',
-      status: 'ready',
+      status: 'in_progress',
+      intent: 2,
+      tags: ['ui'],
     });
     const taskTip = formatPlainTooltip(taskNode);
-    assert.ok(taskTip.includes('Done: mem.completeTask'));
-    assert.ok(taskTip.includes('Ready: mem.readyTask'));
-    assert.ok(taskTip.includes('Queue: mem.queueTask'));
-    assert.ok(taskTip.includes('Cancel: mem.cancelTask'));
-    assert.ok(taskTip.includes('Start: mem.startTask'));
-    assert.ok(taskTip.includes('Pause: mem.pauseTask'));
+    assert.ok(!/\$\([^)]+\)/.test(taskTip), `Tooltip must not contain $(...) codicons: ${taskTip}`);
+    assert.ok(!taskTip.includes('mem.'), `Tooltip must not contain raw mem.* command names: ${taskTip}`);
+    assert.ok(taskTip.includes('in progress'), 'Tooltip should humanize status');
+    assert.ok(taskTip.includes('Actions: Done, Pause, Ready, Cancel, Open, Subtree'));
 
     const noteNode = mkNode({
       id: 'note-tooltip',
@@ -1234,13 +1270,9 @@ Only body.`;
       type: 'note',
     });
     const noteTip = formatPlainTooltip(noteNode);
-    assert.ok(noteTip.includes('Open: mem.openReference'));
-    assert.ok(!noteTip.includes('Done: mem.completeTask'));
-    assert.ok(!noteTip.includes('Ready: mem.readyTask'));
-    assert.ok(!noteTip.includes('Cancel: mem.cancelTask'));
-    assert.ok(!noteTip.includes('Queue: mem.queueTask'));
-    assert.ok(!noteTip.includes('Start: mem.startTask'));
-    assert.ok(!noteTip.includes('Pause: mem.pauseTask'));
+    assert.ok(!/\$\([^)]+\)/.test(noteTip));
+    assert.ok(!noteTip.includes('mem.'));
+    assert.ok(noteTip.includes('Actions: Open, Subtree'));
   });
 
   it('updateTaskStatus updates status on disk and reloads preview index', async () => {
@@ -1273,6 +1305,320 @@ Task description on disk.
       assert.ok(updatedOnDisk.includes('Task description on disk.'));
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('hardenHoverContents sets supportThemeIcons, supportHtml, and trusted enabledCommands on string and untrusted MarkdownString items', () => {
+    const hover: { contents: any[] } = {
+      contents: [
+        'Plain hover string with $(play) icon',
+        new MockMarkdownString('Untrusted markdown string'),
+      ],
+    };
+
+    const hardened = hardenHoverContents(hover);
+    assert.ok(hardened && Array.isArray(hardened.contents));
+    assert.strictEqual(hardened.contents.length, 2);
+
+    for (const rawItem of hardened.contents) {
+      const item = rawItem as any;
+      assert.strictEqual(item.supportThemeIcons, true, 'Must enable supportThemeIcons');
+      assert.strictEqual(item.supportHtml, true, 'Must enable supportHtml');
+      assert.ok(
+        item.isTrusted && Array.isArray(item.isTrusted.enabledCommands),
+        'Must set isTrusted.enabledCommands'
+      );
+      for (const cmd of PKB_TRUSTED_COMMANDS) {
+        assert.ok(
+          item.isTrusted.enabledCommands.includes(cmd),
+          `Must trust command ${cmd}`
+        );
+      }
+    }
+
+    const singleHover = hardenHoverContents({ contents: 'Single string hover' as any });
+    assert.ok(singleHover && !Array.isArray(singleHover.contents));
+    assert.strictEqual((singleHover.contents as any).supportThemeIcons, true);
+    assert.strictEqual((singleHover.contents as any).supportHtml, true);
+  });
+
+  it('getQuickActionsForNode filters task actions by status across all task states', () => {
+    const mkTask = (status?: string): PkbPreviewNode => ({
+      id: 't-1',
+      label: 'Task',
+      type: 'task',
+      status,
+      tags: [],
+      aliases: [],
+      bodyExcerpt: '',
+      hasMoreBody: false,
+      absPath: '/tmp/t-1.md',
+      relPath: 't-1.md',
+    });
+    const labels = (status?: string) =>
+      getQuickActionsForNode(mkTask(status)).mutations.map((a) => a.label);
+
+    assert.deepStrictEqual(labels('done'), ['Ready', 'Queue']);
+    assert.deepStrictEqual(labels('cancelled'), ['Ready', 'Queue']);
+    assert.deepStrictEqual(labels('in_progress'), ['Done', 'Pause', 'Ready', 'Cancel']);
+    assert.deepStrictEqual(labels('paused'), ['Start', 'Ready', 'Done', 'Cancel']);
+    assert.deepStrictEqual(labels('queued'), ['Done', 'Start', 'Ready', 'Cancel']);
+    assert.deepStrictEqual(labels('ready'), ['Done', 'Start', 'Queue', 'Pause', 'Cancel']);
+    assert.deepStrictEqual(labels('blocked'), ['Done', 'Ready', 'Queue', 'Start', 'Cancel']);
+    assert.deepStrictEqual(labels(undefined), ['Done', 'Ready', 'Queue', 'Start', 'Cancel']);
+  });
+
+  it('Markdown Preview output omits native title attributes, resolves body wikilinks, and distinguishes monospace vs prose refs', () => {
+    const tmpPkb = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-preview-polish-'));
+    try {
+      fs.writeFileSync(
+        path.join(tmpPkb, 'proj-alpha.md'),
+        '---\nid: proj-alpha\ntitle: Project Alpha\ntype: project\nstatus: ready\n---\nProject body.\n'
+      );
+      fs.writeFileSync(
+        path.join(tmpPkb, 'task_beta_1.md'),
+        '---\nid: task_beta_1\ntitle: Task Beta\ntype: task\nstatus: queued\nparent: [[proj-alpha]]\n---\nDepends on [[proj-alpha]] right now.\n'
+      );
+
+      const index = new PkbPreviewIndex(tmpPkb);
+      const plugin = createMarkdownItPlugin(index);
+      const html = plugin.render(
+        'Bare: [[task_beta_1]] | Aliased: [[task_beta_1|Beta Link]] | Missing: [[ghost-node]]'
+      );
+
+      assert.ok(!/\btitle="/.test(html), 'Rendered preview HTML must not contain native title="..." attributes');
+      assert.ok(html.includes('aria-label="'), 'Rendered anchors must preserve aria-label');
+      assert.ok(html.includes('<span class="mem-pkb-body-ref">Project Alpha</span>'), 'Body wikilink must resolve to human title');
+      assert.ok(html.includes('class="mem-pkb-ref-wrapper mem-pkb-ref mem-pkb-ref-mono"'), 'Bare wikilink must get .mem-pkb-ref-mono');
+      assert.ok(html.includes('class="mem-pkb-ref-wrapper mem-pkb-ref" data-pkb-id="task_beta_1"'), 'Aliased wikilink must omit .mem-pkb-ref-mono to inherit prose font');
+    } finally {
+      fs.rmSync(tmpPkb, { recursive: true, force: true });
+    }
+  });
+
+  it('resolveBadgeUri uses extension root rather than parent directory and all 9 badge SVGs exist on disk', () => {
+    const tmpExtRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-badge-prod-'));
+    try {
+      const prodBadgesDir = path.join(tmpExtRoot, 'media', 'badges');
+      fs.mkdirSync(prodBadgesDir, { recursive: true });
+      const fakeSvg = path.join(prodBadgesDir, 'ready.svg');
+      fs.writeFileSync(fakeSvg, '<svg></svg>');
+
+      // Simulate production VS Code context where extensionPath is extension root (and NOT extensionRoot/out)
+      const uriFromExtPath = resolveBadgeUri({ extensionPath: tmpExtRoot }, 'ready');
+      assert.strictEqual(uriFromExtPath?.fsPath, fakeSvg);
+
+      const uriFromAbsPath = resolveBadgeUri(
+        { asAbsolutePath: (rel: string) => path.join(tmpExtRoot, rel) },
+        'ready'
+      );
+      assert.strictEqual(uriFromAbsPath?.fsPath, fakeSvg);
+    } finally {
+      fs.rmSync(tmpExtRoot, { recursive: true, force: true });
+    }
+
+    const repoBadgesDir = path.resolve(__dirname, '../../media/badges');
+    for (const badgeName of PKB_GUTTER_BADGE_NAMES) {
+      const svgPath = path.join(repoBadgesDir, `${badgeName}.svg`);
+      assert.ok(fs.existsSync(svgPath), `Badge SVG must exist: ${svgPath}`);
+    }
+  });
+
+  it('computeGutterBadges skips YAML frontmatter, detects bare IDs and markdown links, and maps all 9 statuses', () => {
+    const tmpPkb = fs.mkdtempSync(path.join(os.tmpdir(), 'pkb-gutter-all-'));
+    try {
+      const statuses = ['ready', 'done', 'blocked', 'in_progress', 'queued', 'inbox', 'paused', 'cancelled', 'failed', 'archived'];
+      for (const st of statuses) {
+        fs.writeFileSync(
+          path.join(tmpPkb, `task_${st}.md`),
+          `---\nid: task_${st}\ntitle: Task ${st}\ntype: task\nstatus: ${st}\n---\n`
+        );
+      }
+      fs.writeFileSync(
+        path.join(tmpPkb, 'task_generic.md'),
+        '---\nid: task_generic\ntitle: Generic Task\ntype: task\n---\n'
+      );
+
+      const index = new PkbPreviewIndex(tmpPkb);
+      const docText = [
+        '---',
+        'id: parent-doc',
+        'parent: [[task_ready]]',
+        '---',
+        'Bare ID: task_queued',
+        'Markdown link: [Paused](task_paused)',
+        'Wikilink inbox: [[task_inbox]]',
+        'Wikilink cancelled: [[task_cancelled]]',
+        'Wikilink in_progress: [[task_in_progress]]',
+        'Wikilink generic: [[task_generic]]',
+        'Wikilink failed: [[task_failed]]',
+        'Wikilink archived: [[task_archived]]',
+      ].join('\n');
+
+      const badges = computeGutterBadges(docText, index);
+      assert.strictEqual(badges.length, 8, 'Frontmatter line 2 must be skipped, leaving 8 body badges');
+      assert.strictEqual(badges[0].line, 4);
+      assert.strictEqual(badges[0].badge, 'queued');
+      assert.strictEqual(badges[1].badge, 'paused');
+      assert.strictEqual(badges[2].badge, 'inbox');
+      assert.strictEqual(badges[3].badge, 'cancelled');
+      assert.strictEqual(badges[4].badge, 'in_progress');
+      assert.strictEqual(badges[5].badge, 'task');
+      assert.strictEqual(badges[6].badge, 'cancelled');
+      assert.strictEqual(badges[7].badge, 'cancelled');
+    } finally {
+      fs.rmSync(tmpPkb, { recursive: true, force: true });
+    }
+  });
+
+  it('computeInlayHints skips frontmatter, truncates long titles, avoids w: on intent, and humanizes in_progress', () => {
+    const tmpPkb = fs.mkdtempSync(path.join(os.tmpdir(), 'pkb-inlay-polish-'));
+    try {
+      fs.writeFileSync(
+        path.join(tmpPkb, 'task-long.md'),
+        '---\nid: task-long\ntitle: A Very Long Task Title That Definitely Exceeds Thirty Six Characters\ntype: task\nstatus: in_progress\nintent: 2\n---\n'
+      );
+
+      const index = new PkbPreviewIndex(tmpPkb);
+      const docText = [
+        '---',
+        'parent: [[task-long]]',
+        '---',
+        'See [[task-long]] here.',
+      ].join('\n');
+
+      const hints = computeInlayHints(docText, index);
+      assert.strictEqual(hints.length, 1, 'Frontmatter must be skipped');
+      assert.strictEqual(hints[0].position.line, 3);
+      assert.ok(hints[0].label.includes('…'), 'Long title must be truncated with ellipsis');
+      assert.ok(hints[0].label.includes('in progress'), 'in_progress must be humanized to in progress');
+      assert.ok(hints[0].label.includes('intent 2'), 'intent must display as intent 2');
+      assert.ok(!hints[0].label.includes('w:'), 'intent must not be labeled with w:');
+    } finally {
+      fs.rmSync(tmpPkb, { recursive: true, force: true });
+    }
+  });
+
+  it('computeSemanticTokens assigns pkbTaskInProgress (index 8) for in_progress tasks', () => {
+    const tmpPkb = fs.mkdtempSync(path.join(os.tmpdir(), 'pkb-sem-inprog-'));
+    try {
+      fs.writeFileSync(
+        path.join(tmpPkb, 't-prog.md'),
+        '---\nid: t-prog\ntitle: In Progress\ntype: task\nstatus: in_progress\n---\n'
+      );
+      const index = new PkbPreviewIndex(tmpPkb);
+      const tokens = computeSemanticTokens('[[t-prog]]', index);
+      assert.strictEqual(tokens.length, 1);
+      assert.strictEqual(SEMANTIC_TOKEN_TYPES[8], 'pkbTaskInProgress');
+      assert.strictEqual(tokens[0].tokenType, 8);
+    } finally {
+      fs.rmSync(tmpPkb, { recursive: true, force: true });
+    }
+  });
+
+  it('collectSubtreeEntries and mem.showSubtree build tree-indented QuickPick items without popping OutputChannel', async () => {
+    resetOutputChannelsForTesting();
+    createdOutputChannels.clear();
+    const tmpPkb = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-subtree-qp-'));
+    const origShowQuickPick = mockVscode.window.showQuickPick;
+    try {
+      fs.writeFileSync(
+        path.join(tmpPkb, 'root-node.md'),
+        '---\nid: root-node\ntitle: Root Node\ntype: epic\nstatus: in_progress\n---\n'
+      );
+      fs.writeFileSync(
+        path.join(tmpPkb, 'child-a.md'),
+        '---\nid: child-a\ntitle: Child A\ntype: task\nstatus: ready\nparent: [[root-node]]\n---\n'
+      );
+      fs.writeFileSync(
+        path.join(tmpPkb, 'grandchild-a1.md'),
+        '---\nid: grandchild-a1\ntitle: Grandchild A1\ntype: subtask\nstatus: done\nparent: [[child-a]]\n---\n'
+      );
+
+      const index = new PkbPreviewIndex(tmpPkb);
+      const entries = collectSubtreeEntries('root-node', index);
+      assert.strictEqual(entries.length, 2);
+      assert.strictEqual(entries[0].node.id, 'child-a');
+      assert.strictEqual(entries[0].depth, 0);
+      assert.ok(entries[0].prefix.includes('└─ '));
+      assert.strictEqual(entries[1].node.id, 'grandchild-a1');
+      assert.strictEqual(entries[1].depth, 1);
+      assert.ok(entries[1].prefix.includes('└─ '));
+
+      let capturedItems: any[] = [];
+      mockVscode.window.showQuickPick = async (items: any[]) => {
+        capturedItems = items;
+        return undefined;
+      };
+
+      process.env.ACA_DATA = tmpPkb;
+      process.env.MEM_TEST_NO_LSP_CLIENT = '1';
+      activate({
+        subscriptions: [],
+        extensionUri: MockUri.file(tmpPkb),
+        asAbsolutePath: (rel: string) => path.join(tmpPkb, rel),
+      } as any);
+
+      await mockVscode.commands.executeCommand('mem.showSubtree', 'root-node');
+      const channel: any = getOutputChannel();
+      assert.strictEqual(channel.shown, false, 'mem.showSubtree must not force OutputChannel open');
+      assert.strictEqual(capturedItems.length, 2);
+      assert.ok(capturedItems[0].label.includes('$(play) Child A'));
+      assert.ok(capturedItems[1].label.includes('$(check) Grandchild A1'));
+    } finally {
+      mockVscode.window.showQuickPick = origShowQuickPick;
+      delete process.env.ACA_DATA;
+      delete process.env.MEM_TEST_NO_LSP_CLIENT;
+      fs.rmSync(tmpPkb, { recursive: true, force: true });
+    }
+  });
+
+  it('parseMarkdownNode unescapes YAML single-quoted apostrophes and double-quoted escapes', () => {
+    const sqNode = parseMarkdownNode(
+      "---\nid: task-sq\ntitle: 'Track Alice''s progress & ''quotes'''\ntype: task\nstatus: ready\n---\nBody\n",
+      '/tmp/task-sq.md',
+      '/tmp'
+    );
+    assert.strictEqual(sqNode.label, "Track Alice's progress & 'quotes'");
+
+    const dqNode = parseMarkdownNode(
+      '---\nid: task-dq\ntitle: "Say \\"hi\\" \\\\ check"\ntype: task\n---\nBody\n',
+      '/tmp/task-dq.md',
+      '/tmp'
+    );
+    assert.strictEqual(dqNode.label, 'Say "hi" \\ check');
+  });
+
+  it('Markdown Preview attaches semantic status classes on inline .mem-pkb-ref-link pills', () => {
+    const tmpPkb = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-preview-status-pills-'));
+    try {
+      fs.writeFileSync(
+        path.join(tmpPkb, 'task-blk.md'),
+        '---\nid: task-blk\ntitle: Blocked Task\ntype: task\nstatus: blocked\n---\n'
+      );
+      fs.writeFileSync(
+        path.join(tmpPkb, 'task-rdy.md'),
+        '---\nid: task-rdy\ntitle: Ready Task\ntype: task\nstatus: ready\n---\n'
+      );
+      fs.writeFileSync(
+        path.join(tmpPkb, 'task-wip.md'),
+        '---\nid: task-wip\ntitle: Active Task\ntype: task\nstatus: in_progress\n---\n'
+      );
+      fs.writeFileSync(
+        path.join(tmpPkb, 'task-fin.md'),
+        '---\nid: task-fin\ntitle: Done Task\ntype: task\nstatus: done\n---\n'
+      );
+
+      const index = new PkbPreviewIndex(tmpPkb);
+      const plugin = createMarkdownItPlugin(index);
+      const html = plugin.render('[[task-blk]] [[task-rdy]] [[task-wip]] [[task-fin]]');
+
+      assert.ok(html.includes('class="mem-pkb-ref-link mem-pkb-ref-blocked"'));
+      assert.ok(html.includes('class="mem-pkb-ref-link mem-pkb-ref-ready"'));
+      assert.ok(html.includes('class="mem-pkb-ref-link mem-pkb-ref-in-progress"'));
+      assert.ok(html.includes('class="mem-pkb-ref-link mem-pkb-ref-done"'));
+    } finally {
+      fs.rmSync(tmpPkb, { recursive: true, force: true });
     }
   });
 

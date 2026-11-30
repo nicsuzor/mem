@@ -21,7 +21,21 @@ let statusBarItem: vscode.StatusBarItem | undefined;
 let previewIndex: PkbPreviewIndex | undefined;
 let currentPkbRoot: string = '.';
 let currentExecutable: string = 'pkb';
-let currentExtVersion: string = '0.1.3';
+function readLocalPackageVersion(): string {
+  try {
+    const pkgPath = path.resolve(__dirname, '..', 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const data = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (data.version) {
+        return String(data.version);
+      }
+    }
+  } catch {
+    // fallback
+  }
+  return '0.1.13';
+}
+let currentExtVersion: string = readLocalPackageVersion();
 let serverStatus: 'stopped' | 'starting' | 'running' | 'error' = 'stopped';
 let lastServerError: string | undefined;
 
@@ -183,8 +197,8 @@ export function logDebug(message: string): string {
   const line = formatLogLine('DEBUG', message);
   const debugEnabled = vscode.workspace
     ?.getConfiguration?.('mem.lsp')
-    ?.get<boolean>('debug', true);
-  if (debugEnabled !== false) {
+    ?.get<boolean>('debug', false);
+  if (debugEnabled === true) {
     getOutputChannel().appendLine(line);
   }
   return line;
@@ -411,7 +425,7 @@ export function parseMarkdownNode(
         if (valRaw === '') {
           currentListKey = key;
           fields[key] = [];
-        } else if (valRaw.startsWith('[') && valRaw.endsWith(']')) {
+        } else if (valRaw.startsWith('[') && valRaw.endsWith(']') && !valRaw.startsWith('[[')) {
           currentListKey = null;
           const inner = valRaw.slice(1, -1).trim();
           fields[key] = inner
@@ -503,11 +517,11 @@ export function parseMarkdownNode(
 }
 
 function stripYamlQuotes(val: string): string {
-  if (
-    (val.startsWith('"') && val.endsWith('"')) ||
-    (val.startsWith("'") && val.endsWith("'"))
-  ) {
-    return val.slice(1, -1);
+  if (val.startsWith("'") && val.endsWith("'") && val.length >= 2) {
+    return val.slice(1, -1).replace(/''/g, "'");
+  }
+  if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
+    return val.slice(1, -1).replace(/\\([\\"])/g, '$1');
   }
   return val;
 }
@@ -773,6 +787,7 @@ export function reloadIndex(pkbRoot?: string): PkbPreviewIndex {
   } else {
     previewIndex.loadFromDirectory(rootToUse);
   }
+  updateStatusBar();
   return previewIndex;
 }
 
@@ -790,15 +805,30 @@ export interface PkbInlayHintItem {
   tooltip?: string;
 }
 
+export function findFrontmatterEndLine(lines: string[]): number {
+  if (lines.length === 0 || lines[0].trim() !== '---') {
+    return -1;
+  }
+  for (let i = 1; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed === '---' || trimmed === '...') {
+      return i;
+    }
+  }
+  return -1;
+}
+
 export function computeInlayHints(
   documentText: string,
   index: PkbPreviewIndex
 ): PkbInlayHintItem[] {
   const hints: PkbInlayHintItem[] = [];
   const lines = documentText.split('\n');
+  const fmEnd = findFrontmatterEndLine(lines);
+  const startLine = fmEnd >= 0 ? fmEnd + 1 : 0;
   const wikiRe = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
 
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+  for (let lineIdx = startLine; lineIdx < lines.length; lineIdx++) {
     const line = lines[lineIdx];
     let match: RegExpExecArray | null;
     wikiRe.lastIndex = 0;
@@ -808,23 +838,23 @@ export function computeInlayHints(
       const endChar = match.index + fullMatch.length;
       const node = index.resolve(target);
       if (node) {
-        let weightStr: string | undefined;
+        const shortTitle =
+          node.label.length > 36 ? `${node.label.slice(0, 35)}…` : node.label;
+        const statusStr = node.status ? node.status.replace(/_/g, ' ') : undefined;
+        const metaParts: string[] = [];
+        if (statusStr) {
+          metaParts.push(statusStr);
+        }
         if (node.weight !== undefined && node.weight !== '') {
-          weightStr = String(node.weight);
+          metaParts.push(`w:${node.weight}`);
         } else if (node.intent !== undefined && node.intent !== '') {
-          weightStr = String(node.intent);
+          metaParts.push(`intent ${node.intent}`);
         }
 
-        let label: string;
-        if (node.status && weightStr) {
-          label = `: ${node.label} [${node.status} · w:${weightStr}]`;
-        } else if (node.status) {
-          label = `: ${node.label} [${node.status}]`;
-        } else if (weightStr) {
-          label = `: ${node.label} [w:${weightStr}]`;
-        } else {
-          label = `: ${node.label}`;
-        }
+        const label =
+          metaParts.length > 0
+            ? `: ${shortTitle} [${metaParts.join(' · ')}]`
+            : `: ${shortTitle}`;
 
         hints.push({
           position: { line: lineIdx, character: endChar },
@@ -919,12 +949,12 @@ export function computeHeaderCodeLenses(
     const parts: string[] = [];
     for (const key of order) {
       if (counts[key]) {
-        parts.push(`${counts[key]} ${key}`);
+        parts.push(`${counts[key]} ${key.replace(/_/g, ' ')}`);
       }
     }
     for (const key of Object.keys(counts)) {
       if (!order.includes(key)) {
-        parts.push(`${counts[key]} ${key}`);
+        parts.push(`${counts[key]} ${key.replace(/_/g, ' ')}`);
       }
     }
     subtaskTitle = `Subtasks: ${parts.join(' · ')}`;
@@ -933,19 +963,28 @@ export function computeHeaderCodeLenses(
     range,
     command: {
       title: subtaskTitle,
-      command: '',
-    },
-  });
-
-  // 4. Dispatch action
-  lenses.push({
-    range,
-    command: {
-      title: 'Dispatch',
-      command: 'mem.dispatch',
+      command: 'mem.showSubtree',
       arguments: [node.id],
     },
   });
+
+  // 4. Dispatch action (active PKB tasks only)
+  const normalizedStatus = (node.status || '').toLowerCase();
+  if (
+    isTaskNode(node) &&
+    normalizedStatus !== 'done' &&
+    normalizedStatus !== 'cancelled' &&
+    normalizedStatus !== 'archived'
+  ) {
+    lenses.push({
+      range,
+      command: {
+        title: 'Dispatch',
+        command: 'mem.dispatch',
+        arguments: [node.id],
+      },
+    });
+  }
 
   return lenses;
 }
@@ -959,6 +998,7 @@ export const SEMANTIC_TOKEN_TYPES = [
   'pkbNodeIndex',
   'pkbNodeChapter',
   'pkbNodeDefault',
+  'pkbTaskInProgress',
 ];
 
 export const SEMANTIC_TOKEN_MODIFIERS = [
@@ -1021,7 +1061,7 @@ export function computeSemanticTokens(
             tokenType = 2;
             tokenModifiers = 4 | 16;
           } else if (status === 'in_progress') {
-            tokenType = 3;
+            tokenType = 8;
             tokenModifiers = 8 | 16;
           } else {
             tokenType = 3;
@@ -1051,13 +1091,52 @@ export function computeSemanticTokens(
   return tokens;
 }
 
+export const PKB_GUTTER_BADGE_NAMES = [
+  'ready',
+  'done',
+  'blocked',
+  'in_progress',
+  'queued',
+  'inbox',
+  'paused',
+  'cancelled',
+  'task',
+] as const;
+
+export type PkbGutterBadgeKind = (typeof PKB_GUTTER_BADGE_NAMES)[number];
+
 export interface PkbGutterBadge {
   line: number;
   taskId: string;
   title: string;
   status?: string;
   weight?: number;
-  badge: 'ready' | 'done' | 'blocked' | 'in_progress' | 'task';
+  badge: PkbGutterBadgeKind;
+}
+
+export function mapStatusToGutterBadge(status?: string): PkbGutterBadgeKind {
+  switch (status?.toLowerCase()) {
+    case 'ready':
+      return 'ready';
+    case 'done':
+      return 'done';
+    case 'blocked':
+      return 'blocked';
+    case 'in_progress':
+      return 'in_progress';
+    case 'queued':
+      return 'queued';
+    case 'inbox':
+      return 'inbox';
+    case 'paused':
+      return 'paused';
+    case 'cancelled':
+    case 'failed':
+    case 'archived':
+      return 'cancelled';
+    default:
+      return 'task';
+  }
 }
 
 export function computeGutterBadges(
@@ -1066,41 +1145,79 @@ export function computeGutterBadges(
 ): PkbGutterBadge[] {
   const badges: PkbGutterBadge[] = [];
   const lines = documentText.split('\n');
+  const fmEnd = findFrontmatterEndLine(lines);
+  const startLine = fmEnd >= 0 ? fmEnd + 1 : 0;
   const wikiRe = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
+  const mdLinkRe = /\[([^\]]+)\]\(([^)]+)\)/g;
+  const wordRe = /[a-zA-Z0-9_\-\.]+/g;
 
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+  const toBadge = (lineIdx: number, node: PkbPreviewNode): PkbGutterBadge | null => {
+    if (!isTaskNode(node)) {
+      return null;
+    }
+    return {
+      line: lineIdx,
+      taskId: node.id,
+      title: node.label,
+      status: node.status,
+      weight: typeof node.weight === 'number' ? node.weight : undefined,
+      badge: mapStatusToGutterBadge(node.status),
+    };
+  };
+
+  for (let lineIdx = startLine; lineIdx < lines.length; lineIdx++) {
     const line = lines[lineIdx];
     let match: RegExpExecArray | null;
     let foundTask: PkbGutterBadge | null = null;
+
+    // 1. Wikilinks [[target]] or [[target|alias]]
     wikiRe.lastIndex = 0;
-
     while ((match = wikiRe.exec(line)) !== null) {
-      const target = match[1].trim();
-      const node = index.resolve(target);
+      const node = index.resolve(match[1].trim());
       if (node) {
-        const ntype = node.type || 'task';
-        if (
-          ntype === 'task' ||
-          ntype === 'subtask' ||
-          ntype === 'epic' ||
-          ntype === 'project' ||
-          node.id.startsWith('task-')
-        ) {
-          let badge: PkbGutterBadge['badge'] = 'task';
-          if (node.status === 'ready') badge = 'ready';
-          else if (node.status === 'done') badge = 'done';
-          else if (node.status === 'blocked') badge = 'blocked';
-          else if (node.status === 'in_progress') badge = 'in_progress';
+        foundTask = toBadge(lineIdx, node);
+        if (foundTask) break;
+      }
+    }
 
-          foundTask = {
-            line: lineIdx,
-            taskId: node.id,
-            title: node.label,
-            status: node.status,
-            weight: typeof node.weight === 'number' ? node.weight : undefined,
-            badge,
-          };
-          break;
+    // 2. Markdown links [label](target)
+    if (!foundTask) {
+      mdLinkRe.lastIndex = 0;
+      while ((match = mdLinkRe.exec(line)) !== null) {
+        const rawTarget = match[2].trim();
+        if (
+          !rawTarget.startsWith('http://') &&
+          !rawTarget.startsWith('https://') &&
+          !rawTarget.startsWith('mailto:') &&
+          !rawTarget.startsWith('#')
+        ) {
+          const node = index.resolve(rawTarget);
+          if (node) {
+            foundTask = toBadge(lineIdx, node);
+            if (foundTask) break;
+          }
+        }
+      }
+    }
+
+    // 3. Bare PKB IDs
+    if (!foundTask) {
+      wordRe.lastIndex = 0;
+      while ((match = wordRe.exec(line)) !== null) {
+        let word = match[0];
+        while (
+          word.endsWith('.') ||
+          word.endsWith(',') ||
+          word.endsWith(';') ||
+          word.endsWith(':')
+        ) {
+          word = word.slice(0, -1);
+        }
+        if (!word) continue;
+        const node = index.resolveBareId(word);
+        if (node) {
+          foundTask = toBadge(lineIdx, node);
+          if (foundTask) break;
         }
       }
     }
@@ -1115,25 +1232,36 @@ export function computeGutterBadges(
 
 export function applyGutterBadges(
   editor: vscode.TextEditor,
-  badges: Array<{ line: number; badge?: string; [key: string]: any }>,
+  badges: Array<{ line: number; badge?: string; title?: string; status?: string; [key: string]: any }>,
   decorationTypes: Record<string, vscode.TextEditorDecorationType>
 ): void {
   if (!editor || !editor.document) {
     return;
   }
-  const grouped: Record<string, vscode.Range[]> = {
-    ready: [],
-    done: [],
-    blocked: [],
-    in_progress: [],
-    task: [],
-  };
+  const grouped: Record<string, vscode.DecorationOptions[]> = {};
+  for (const name of PKB_GUTTER_BADGE_NAMES) {
+    grouped[name] = [];
+  }
 
   for (const b of badges) {
     const line = typeof b.line === 'number' ? b.line : 0;
     const range = new vscode.Range(line, 0, line, 0);
     const badgeKey = b.badge && grouped[b.badge] ? b.badge : 'task';
-    grouped[badgeKey].push(range);
+    const rawStatus = b.status || (b.badge && b.badge !== 'task' ? b.badge : undefined);
+    const statusLabel = rawStatus ? rawStatus.replace(/_/g, ' ') : undefined;
+    const hoverText = b.title
+      ? statusLabel
+        ? `${b.title} · ${statusLabel}`
+        : b.title
+      : undefined;
+    if (hoverText) {
+      grouped[badgeKey].push({
+        range,
+        hoverMessage: new vscode.MarkdownString(hoverText),
+      });
+    } else {
+      grouped[badgeKey].push({ range });
+    }
   }
 
   for (const [badgeKey, decType] of Object.entries(decorationTypes)) {
@@ -1437,6 +1565,38 @@ export function collectDescendants(
   return descendants;
 }
 
+export interface SubtreeEntry {
+  node: PkbPreviewNode;
+  depth: number;
+  prefix: string;
+}
+
+export function collectSubtreeEntries(
+  rootId: string,
+  index?: PkbPreviewIndex
+): SubtreeEntry[] {
+  if (!index) return [];
+  const allNodes = index.getAllNodes();
+  const entries: SubtreeEntry[] = [];
+  const visited = new Set<string>([rootId]);
+
+  const walk = (parentId: string, depth: number, ancestorPrefix: string) => {
+    const children = allNodes.filter((n) => n.parent === parentId && !visited.has(n.id));
+    children.forEach((child, idx) => {
+      visited.add(child.id);
+      const isLast = idx === children.length - 1;
+      const connector = isLast ? '└─ ' : '├─ ';
+      const prefix = `${ancestorPrefix}${connector}`;
+      entries.push({ node: child, depth, prefix });
+      const nextAncestorPrefix = `${ancestorPrefix}${isLast ? '   ' : '│  '}`;
+      walk(child.id, depth + 1, nextAncestorPrefix);
+    });
+  };
+
+  walk(rootId, 0, '');
+  return entries;
+}
+
 export function renderSubtreeText(
   rootId: string,
   index?: PkbPreviewIndex
@@ -1587,14 +1747,169 @@ export async function updateTaskStatus(
   }
 }
 
+export interface QuickActionDef {
+  command: string;
+  cls: string;
+  label: string;
+  iconSvg: string;
+}
+
+const ACTION_ICONS: Record<string, string> = {
+  done: '<svg class="mem-pkb-action-icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.4l3 3 6.6-6.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  start: '<svg class="mem-pkb-action-icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5l7.5 4.5L5 12.5z" fill="currentColor"/></svg>',
+  ready: '<svg class="mem-pkb-action-icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="2.2" fill="currentColor"/></svg>',
+  queue: '<svg class="mem-pkb-action-icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M2.8 9.2h2.7l1 1.5h3l1-1.5h2.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  pause: '<svg class="mem-pkb-action-icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><rect x="4.5" y="3.5" width="2.4" height="9" rx="0.8" fill="currentColor"/><rect x="9.1" y="3.5" width="2.4" height="9" rx="0.8" fill="currentColor"/></svg>',
+  cancel: '<svg class="mem-pkb-action-icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  open: '<svg class="mem-pkb-action-icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3H13v3.5M13 3L7.5 8.5M11.5 9.2V12.5A1 1 0 0 1 10.5 13.5H3.5A1 1 0 0 1 2.5 12.5V5.5A1 1 0 0 1 3.5 4.5H6.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  subtree: '<svg class="mem-pkb-action-icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.6" fill="currentColor"/><circle cx="12" cy="8" r="1.6" fill="currentColor"/><circle cx="12" cy="12.5" r="1.6" fill="currentColor"/><path d="M4 5.6V12.5h6.4M4 8h6.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+const QUICK_ACTION_CATALOG: Record<string, QuickActionDef> = {
+  done: { command: 'mem.completeTask', cls: 'done', label: 'Done', iconSvg: ACTION_ICONS.done },
+  ready: { command: 'mem.readyTask', cls: 'ready', label: 'Ready', iconSvg: ACTION_ICONS.ready },
+  queue: { command: 'mem.queueTask', cls: 'queue', label: 'Queue', iconSvg: ACTION_ICONS.queue },
+  pause: { command: 'mem.pauseTask', cls: 'pause', label: 'Pause', iconSvg: ACTION_ICONS.pause },
+  cancel: { command: 'mem.cancelTask', cls: 'cancel', label: 'Cancel', iconSvg: ACTION_ICONS.cancel },
+  start: { command: 'mem.startTask', cls: 'start', label: 'Start', iconSvg: ACTION_ICONS.start },
+  open: { command: 'mem.openReference', cls: 'open', label: 'Open', iconSvg: ACTION_ICONS.open },
+  subtree: { command: 'mem.showSubtree', cls: 'subtree', label: 'Subtree', iconSvg: ACTION_ICONS.subtree },
+};
+
+export function getQuickActionsForNode(node: PkbPreviewNode): {
+  mutations: QuickActionDef[];
+  utilities: QuickActionDef[];
+} {
+  const utilities: QuickActionDef[] = [QUICK_ACTION_CATALOG.open, QUICK_ACTION_CATALOG.subtree];
+  if (!isTaskNode(node)) {
+    return { mutations: [], utilities };
+  }
+
+  const st = (node.status || '').toLowerCase();
+  let mutationKeys: string[];
+  if (st === 'done' || st === 'cancelled') {
+    mutationKeys = ['ready', 'queue'];
+  } else if (st === 'in_progress') {
+    mutationKeys = ['done', 'pause', 'ready', 'cancel'];
+  } else if (st === 'paused') {
+    mutationKeys = ['start', 'ready', 'done', 'cancel'];
+  } else if (st === 'queued') {
+    mutationKeys = ['done', 'start', 'ready', 'cancel'];
+  } else if (st === 'ready') {
+    mutationKeys = ['done', 'start', 'queue', 'pause', 'cancel'];
+  } else {
+    mutationKeys = ['done', 'ready', 'queue', 'start', 'cancel'];
+  }
+
+  return {
+    mutations: mutationKeys.map((k) => QUICK_ACTION_CATALOG[k]),
+    utilities,
+  };
+}
+
+function formatInlineHoverMarkdown(rawText: string, index?: PkbPreviewIndex): string {
+  const slots: string[] = [];
+  const hold = (html: string): string => {
+    const token = `\u0001H${slots.length}H\u0001`;
+    slots.push(html);
+    return token;
+  };
+
+  let working = rawText.replace(/`([^`\n]+)`/g, (_m, code) =>
+    hold(`<code>${escapeHtml(code)}</code>`)
+  );
+
+  working = working.replace(/\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g, (_m, rawTarget, rawAlias) => {
+    const target = String(rawTarget).trim();
+    const alias = rawAlias !== undefined ? String(rawAlias).trim() : undefined;
+    const resolved = !alias ? index?.resolve(target) : undefined;
+    const display = alias || resolved?.label || target;
+    return hold(`<span class="mem-pkb-body-ref">${escapeHtml(display)}</span>`);
+  });
+
+  working = escapeHtml(working);
+  working = working.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  working = working.replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+
+  return working.replace(/\u0001H(\d+)H\u0001/g, (_m, idxStr) => slots[Number(idxStr)] ?? '');
+}
+
+export function formatHoverBodyHtml(body: string, index?: PkbPreviewIndex): string {
+  const lines = body.split('\n');
+  const outLines: string[] = [];
+  let i = 0;
+
+  const formatLine = (line: string): string => {
+    const bulletMatch = /^\s*[-*+]\s+(.+)$/.exec(line);
+    if (bulletMatch) {
+      return `<span class="mem-pkb-body-bullet"><span class="mem-pkb-bullet-dot">•</span> ${formatInlineHoverMarkdown(bulletMatch[1], index)}</span>`;
+    }
+    return formatInlineHoverMarkdown(line, index);
+  };
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (trimmed.startsWith('#')) {
+      const hashes = trimmed.match(/^#+/)?.[0]?.length || 0;
+      if (hashes > 0 && trimmed.charAt(hashes) === ' ') {
+        const headingText = trimmed.slice(hashes).trim();
+        const microHeader = `<strong>${escapeHtml(headingText)}:</strong>`;
+
+        let nextIdx = i + 1;
+        while (nextIdx < lines.length && lines[nextIdx].trim() === '') {
+          nextIdx++;
+        }
+
+        if (nextIdx < lines.length) {
+          const nextTrimmed = lines[nextIdx].trim();
+          const isBlock =
+            nextTrimmed.startsWith('-') ||
+            nextTrimmed.startsWith('*') ||
+            nextTrimmed.startsWith('+') ||
+            nextTrimmed.startsWith('>') ||
+            nextTrimmed.startsWith('```') ||
+            /^\d+\.\s/.test(nextTrimmed);
+
+          if (isBlock) {
+            outLines.push(microHeader);
+            i = nextIdx;
+            continue;
+          } else if (!nextTrimmed.startsWith('#')) {
+            outLines.push(`${microHeader} ${formatInlineHoverMarkdown(nextTrimmed, index)}`);
+            i = nextIdx + 1;
+            continue;
+          }
+        }
+
+        outLines.push(microHeader);
+        i = nextIdx;
+        continue;
+      }
+    }
+
+    if (trimmed === '') {
+      if (outLines.length > 0 && outLines[outLines.length - 1] !== '') {
+        outLines.push('');
+      }
+    } else {
+      outLines.push(formatLine(line));
+    }
+    i++;
+  }
+
+  return outLines.join('\n');
+}
+
 export function formatPlainTooltip(node: PkbPreviewNode, index?: PkbPreviewIndex): string {
   const lines: string[] = [`${node.label} (${node.id})`];
   const meta: string[] = [];
-  if (node.type) meta.push(`${typeCodicon(node.type)} ${node.type}`);
-  if (node.status) meta.push(`${statusCodicon(node.status)} ${node.status}`);
-  if (node.intent !== undefined) meta.push(`$(flame) intent ${node.intent}`);
+  if (node.type) meta.push(node.type);
+  if (node.status) meta.push(node.status.replace(/_/g, ' '));
+  if (node.intent !== undefined) meta.push(`intent ${node.intent}`);
   if (node.tags.length > 0) {
-    meta.push(`$(tag) ${node.tags.map((t) => `#${t}`).join(' ')}`);
+    meta.push(node.tags.map((t) => `#${t}`).join(' '));
   }
   if (meta.length > 0) lines.push(meta.join(' · '));
   if (node.parent) {
@@ -1606,14 +1921,10 @@ export function formatPlainTooltip(node: PkbPreviewNode, index?: PkbPreviewIndex
     lines.push('');
     lines.push(node.bodyExcerpt);
   }
+  const { mutations, utilities } = getQuickActionsForNode(node);
+  const actionLabels = [...mutations, ...utilities].map((a) => a.label);
   lines.push('');
-  if (isTaskNode(node)) {
-    lines.push(
-      'Done: mem.completeTask · Ready: mem.readyTask · Queue: mem.queueTask · Cancel: mem.cancelTask · Start: mem.startTask · Pause: mem.pauseTask · Open: mem.openReference · Subtree: mem.showSubtree'
-    );
-  } else {
-    lines.push('Open: mem.openReference · Subtree: mem.showSubtree');
-  }
+  lines.push(`Actions: ${actionLabels.join(', ')}`);
   return lines.join('\n');
 }
 
@@ -1629,64 +1940,53 @@ export function renderHoverCardHtml(
       `</span>`
   );
 
-  // Top Quick Actions Bar: prominently located immediately below header
+  // Top Quick Actions Bar: status-filtered mutations + utility actions
   const encId = encodeURIComponent(JSON.stringify([node.id]));
-  const topActions: string[] = [];
-  if (isTaskNode(node)) {
-    topActions.push(
-      `<a href="command:mem.completeTask?${encId}" class="mem-pkb-action-btn done">Done</a>`
-    );
-    topActions.push(
-      `<a href="command:mem.readyTask?${encId}" class="mem-pkb-action-btn ready">Ready</a>`
-    );
-    topActions.push(
-      `<a href="command:mem.queueTask?${encId}" class="mem-pkb-action-btn queue">Queue</a>`
-    );
-    topActions.push(
-      `<a href="command:mem.pauseTask?${encId}" class="mem-pkb-action-btn pause">Pause</a>`
-    );
-    topActions.push(
-      `<a href="command:mem.cancelTask?${encId}" class="mem-pkb-action-btn cancel">Cancel</a>`
-    );
-    topActions.push(
-      `<a href="command:mem.startTask?${encId}" class="mem-pkb-action-btn start">Start</a>`
+  const { mutations, utilities } = getQuickActionsForNode(node);
+  const renderBtn = (a: QuickActionDef) =>
+    `<a href="command:${a.command}?${encId}" class="mem-pkb-action-btn ${a.cls}">${a.iconSvg}<span>${escapeHtml(a.label)}</span></a>`;
+
+  const actionGroups: string[] = [];
+  if (mutations.length > 0) {
+    actionGroups.push(
+      `<span class="mem-pkb-action-group mem-pkb-action-mutations">${mutations.map(renderBtn).join('')}</span>`
     );
   }
-  topActions.push(
-    `<a href="command:mem.openReference?${encId}" class="mem-pkb-action-btn open">Open</a>`
-  );
-  topActions.push(
-    `<a href="command:mem.showSubtree?${encId}" class="mem-pkb-action-btn subtree">Subtree</a>`
+  actionGroups.push(
+    `<span class="mem-pkb-action-group mem-pkb-action-utilities">${utilities.map(renderBtn).join('')}</span>`
   );
 
   parts.push(
-    `<span class="mem-pkb-hover-top-actions">${topActions.join('')}</span>`
+    `<span class="mem-pkb-hover-top-actions">${actionGroups.join('')}</span>`
   );
 
-  const topBar: string[] = [];
+  const metaBadges: string[] = [];
   if (node.type) {
-    topBar.push(
+    metaBadges.push(
       `<span class="mem-pkb-hover-badge">${escapeHtml(node.type)}</span>`
     );
   }
   if (node.status) {
-    topBar.push(
-      `<span class="mem-pkb-hover-badge">${escapeHtml(node.status)}</span>`
+    const statusClass = node.status.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const statusDisplay = node.status.replace(/_/g, ' ');
+    metaBadges.push(
+      `<span class="mem-pkb-hover-badge mem-pkb-status-badge status-${escapeHtml(statusClass)}">${escapeHtml(statusDisplay)}</span>`
     );
   }
   if (node.intent !== undefined && node.intent !== null) {
-    topBar.push(
+    metaBadges.push(
       `<span class="mem-pkb-hover-badge">intent ${escapeHtml(String(node.intent))}</span>`
     );
   }
+  if (metaBadges.length > 0) {
+    parts.push(`<span class="mem-pkb-hover-meta">${metaBadges.join('')}</span>`);
+  }
+
   if (node.tags && node.tags.length > 0) {
     const tagSpans = node.tags
       .map((t) => `<span class="mem-pkb-hover-tag">#${escapeHtml(t)}</span>`)
-      .join(' ');
-    topBar.push(`<span class="mem-pkb-hover-tags">${tagSpans}</span>`);
-  }
-  if (topBar.length > 0) {
-    parts.push(`<span class="mem-pkb-hover-meta">${topBar.join('  ·  ')}</span>`);
+      .join('');
+    parts.push(`<span class="mem-pkb-hover-tags">${tagSpans}</span>`);
   }
 
   if (node.parent) {
@@ -1702,32 +2002,40 @@ export function renderHoverCardHtml(
       }
     }
     parts.push(
-      `<span class="mem-pkb-hover-parent"><strong>Parent:</strong> <a class="mem-pkb-action-btn parent" href="command:mem.openReference?${encParentId}" data-parent-uri="${escapeHtml(parentUri)}">${escapeHtml(parentTitle)}</a></span>`
+      `<span class="mem-pkb-hover-parent"><span class="mem-pkb-parent-prefix">Parent:</span> <a class="mem-pkb-parent-link" href="command:mem.openReference?${encParentId}" data-parent-uri="${escapeHtml(parentUri)}">${escapeHtml(parentTitle)}</a></span>`
     );
   }
 
   if (node.bodyExcerpt) {
     const suffix = node.hasMoreBody ? '\n...' : '';
-    const compactBody = formatBodyMicroHeadersHtml(node.bodyExcerpt + suffix);
+    const compactBody = formatHoverBodyHtml(node.bodyExcerpt + suffix, index);
     parts.push(`<span class="mem-pkb-hover-body">${compactBody}</span>`);
   }
 
   return `<span class="mem-pkb-hover-card">${parts.join('')}</span>`;
 }
 
-function renderResolvedRefAnchor(node: PkbPreviewNode, displayHtml: string, index?: PkbPreviewIndex): string {
+function renderResolvedRefAnchor(
+  node: PkbPreviewNode,
+  displayHtml: string,
+  index?: PkbPreviewIndex,
+  options?: { monospace?: boolean }
+): string {
   const fileUri = `file://${node.absPath}`;
   const encId = encodeURIComponent(JSON.stringify([node.id]));
   const tooltip = formatPlainTooltip(node, index);
   const hoverCard = renderHoverCardHtml(node, index);
+  const monoClass = options?.monospace ? ' mem-pkb-ref-mono' : '';
+  const statusSlug = node.status ? node.status.toLowerCase().replace(/[^a-z0-9]+/g, '-') : '';
+  const linkStatusClass = statusSlug ? ` mem-pkb-ref-${escapeHtml(statusSlug)}` : '';
   return (
-    `<span class="mem-pkb-ref-wrapper mem-pkb-ref" ` +
+    `<span class="mem-pkb-ref-wrapper mem-pkb-ref${monoClass}" ` +
     `data-pkb-id="${escapeHtml(node.id)}" ` +
     `data-pkb-path="${escapeHtml(node.absPath)}" ` +
     `data-pkb-uri="${escapeHtml(fileUri)}">` +
-    `<a class="mem-pkb-ref-link" href="command:mem.openReference?${encId}" ` +
+    `<a class="mem-pkb-ref-link${linkStatusClass}" href="command:mem.openReference?${encId}" ` +
     `data-file-uri="${escapeHtml(fileUri)}" ` +
-    `title="${escapeHtml(tooltip)}">` +
+    `aria-label="${escapeHtml(tooltip)}">` +
     `<span class="mem-pkb-ref-label">${displayHtml}</span>` +
     `</a>` +
     `${hoverCard}` +
@@ -1738,9 +2046,11 @@ function renderResolvedRefAnchor(node: PkbPreviewNode, displayHtml: string, inde
 function renderUnresolvedRefAnchor(
   target: string,
   displayText: string,
-  pkbRoot: string
+  pkbRoot: string,
+  options?: { monospace?: boolean }
 ): string {
   const diag = `Unresolved PKB reference: ${target} (pkbRoot: ${pkbRoot})`;
+  const monoClass = options?.monospace ? ' mem-pkb-ref-mono' : '';
   const card =
     `<span class="mem-pkb-hover-card">` +
     `<span class="mem-pkb-hover-header">` +
@@ -1750,10 +2060,10 @@ function renderUnresolvedRefAnchor(
     `<span class="mem-pkb-hover-body">Target node <code>${escapeHtml(target)}</code> was not found in PKB root: <code>${escapeHtml(pkbRoot)}</code></span>` +
     `</span>`;
   return (
-    `<span class="mem-pkb-ref-wrapper mem-pkb-ref mem-pkb-unresolved" ` +
+    `<span class="mem-pkb-ref-wrapper mem-pkb-ref mem-pkb-unresolved${monoClass}" ` +
     `data-pkb-id="${escapeHtml(target)}" ` +
     `data-pkb-unresolved="true" ` +
-    `title="${escapeHtml(diag)}">` +
+    `aria-label="${escapeHtml(diag)}">` +
     `<span class="mem-pkb-ref-label">${escapeHtml(displayText)}</span>` +
     `${card}` +
     `</span>`
@@ -1828,18 +2138,22 @@ export function transformPreviewHtml(html: string, index: PkbPreviewIndex): stri
       const node = index.resolve(target);
       if (node) {
         return savePlaceholder(
-          renderResolvedRefAnchor(node, `<code>${escapeHtml(alias || target)}</code>`, index)
+          renderResolvedRefAnchor(node, `<code>${escapeHtml(alias || target)}</code>`, index, {
+            monospace: true,
+          })
         );
       }
       return savePlaceholder(
-        renderUnresolvedRefAnchor(target, alias || target, index.pkbRoot)
+        renderUnresolvedRefAnchor(target, alias || target, index.pkbRoot, { monospace: true })
       );
     }
 
     const node = index.resolveBareId(trimmed);
     if (node) {
       return savePlaceholder(
-        renderResolvedRefAnchor(node, `<code>${escapeHtml(trimmed)}</code>`, index)
+        renderResolvedRefAnchor(node, `<code>${escapeHtml(trimmed)}</code>`, index, {
+          monospace: true,
+        })
       );
     }
 
@@ -1854,11 +2168,16 @@ export function transformPreviewHtml(html: string, index: PkbPreviewIndex): stri
     const target = String(rawTarget).trim();
     const alias = rawAlias !== undefined ? String(rawAlias).trim() : undefined;
     const display = alias || target;
+    const isMono = !alias;
     const node = index.resolve(target);
     if (node) {
-      return savePlaceholder(renderResolvedRefAnchor(node, escapeHtml(display), index));
+      return savePlaceholder(
+        renderResolvedRefAnchor(node, escapeHtml(display), index, { monospace: isMono })
+      );
     }
-    return savePlaceholder(renderUnresolvedRefAnchor(target, display, index.pkbRoot));
+    return savePlaceholder(
+      renderUnresolvedRefAnchor(target, display, index.pkbRoot, { monospace: isMono })
+    );
   });
 
   // 3b. Transform raw obsidian:// URIs in plain text
@@ -1868,7 +2187,9 @@ export function transformPreviewHtml(html: string, index: PkbPreviewIndex): stri
     }
     const node = index.resolve(rawUri);
     if (node) {
-      return savePlaceholder(renderResolvedRefAnchor(node, escapeHtml(rawUri), index));
+      return savePlaceholder(
+        renderResolvedRefAnchor(node, escapeHtml(rawUri), index, { monospace: true })
+      );
     }
     return rawUri;
   });
@@ -1894,7 +2215,11 @@ export function transformPreviewHtml(html: string, index: PkbPreviewIndex): stri
     }
     const node = index.resolveBareId(clean);
     if (node) {
-      return savePlaceholder(renderResolvedRefAnchor(node, escapeHtml(clean), index)) + suffix;
+      return (
+        savePlaceholder(
+          renderResolvedRefAnchor(node, escapeHtml(clean), index, { monospace: true })
+        ) + suffix
+      );
     }
     return token;
   });
@@ -2174,7 +2499,84 @@ export function getExtensionVersion(context: vscode.ExtensionContext): string {
   } catch {
     // fallback
   }
-  return '0.1.3';
+  return readLocalPackageVersion();
+}
+
+export const PKB_TRUSTED_COMMANDS = [
+  'mem.completeTask',
+  'mem.readyTask',
+  'mem.queueTask',
+  'mem.pauseTask',
+  'mem.cancelTask',
+  'mem.startTask',
+  'mem.openReference',
+  'mem.showSubtree',
+  'mem.dispatch',
+];
+
+function hardenHoverItem(item: any): vscode.MarkdownString {
+  if (typeof item === 'string') {
+    const ms = new vscode.MarkdownString(item, true);
+    ms.isTrusted = { enabledCommands: [...PKB_TRUSTED_COMMANDS] };
+    ms.supportThemeIcons = true;
+    ms.supportHtml = true;
+    return ms;
+  }
+  if (item && typeof item === 'object') {
+    const rawValue = typeof item.value === 'string' ? item.value : String(item);
+    const text =
+      typeof item.language === 'string' && item.language.trim() !== ''
+        ? `\`\`\`${item.language}\n${rawValue}\n\`\`\``
+        : rawValue;
+    const ms =
+      item.supportThemeIcons === true && typeof (item as any).appendMarkdown === 'function'
+        ? (item as vscode.MarkdownString)
+        : new vscode.MarkdownString(text, true);
+    ms.isTrusted = { enabledCommands: [...PKB_TRUSTED_COMMANDS] };
+    ms.supportThemeIcons = true;
+    ms.supportHtml = true;
+    return ms;
+  }
+  const ms = new vscode.MarkdownString(String(item ?? ''), true);
+  ms.isTrusted = { enabledCommands: [...PKB_TRUSTED_COMMANDS] };
+  ms.supportThemeIcons = true;
+  ms.supportHtml = true;
+  return ms;
+}
+
+export function hardenHoverContents<T extends { contents?: any } | undefined | null>(hover: T): T {
+  if (!hover || !hover.contents) {
+    return hover;
+  }
+  if (Array.isArray(hover.contents)) {
+    hover.contents = hover.contents.map((item: any) => hardenHoverItem(item));
+  } else {
+    hover.contents = hardenHoverItem(hover.contents);
+  }
+  return hover;
+}
+
+export function resolveBadgeUri(
+  context: { asAbsolutePath?: (rel: string) => string; extensionPath?: string },
+  name: string
+): vscode.Uri | undefined {
+  const relPath = path.join('media', 'badges', `${name}.svg`);
+  const candidates: string[] = [];
+  if (typeof context.asAbsolutePath === 'function') {
+    candidates.push(context.asAbsolutePath(relPath));
+  }
+  if (context.extensionPath) {
+    candidates.push(path.join(context.extensionPath, relPath));
+  }
+  candidates.push(path.join(__dirname, '..', relPath));
+  candidates.push(path.join(__dirname, relPath));
+
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) {
+      return vscode.Uri.file(candidate);
+    }
+  }
+  return undefined;
 }
 
 function updateStatusBar(): void {
@@ -2183,13 +2585,13 @@ function updateStatusBar(): void {
   }
   const nodeCount = previewIndex?.size ?? 0;
   if (serverStatus === 'starting') {
-    statusBarItem.text = `$(sync~spin) Mem PKB v${currentExtVersion}`;
+    statusBarItem.text = `$(sync~spin) Mem PKB`;
     statusBarItem.tooltip = `Mem PKB Language Server v${currentExtVersion} (Starting...)\nBinary: ${currentExecutable}\nPKB Root: ${currentPkbRoot}`;
   } else if (serverStatus === 'running') {
-    statusBarItem.text = `$(plug) Mem PKB v${currentExtVersion}`;
+    statusBarItem.text = `$(plug) Mem PKB · ${nodeCount}`;
     statusBarItem.tooltip = `Mem PKB Language Server v${currentExtVersion} (Running)\nBinary: ${currentExecutable}\nPKB Root: ${currentPkbRoot}\nIndexed Nodes: ${nodeCount}\nClick for status & logs`;
   } else {
-    statusBarItem.text = `$(error) Mem PKB v${currentExtVersion} (Error)`;
+    statusBarItem.text = `$(error) Mem PKB · Error`;
     statusBarItem.tooltip = `Mem PKB Language Server v${currentExtVersion} (${serverStatus})\nBinary: ${currentExecutable}\nPKB Root: ${currentPkbRoot}\nLast Error: ${lastServerError || 'Server stopped'}\nClick for diagnostics & logs`;
   }
 }
@@ -2293,6 +2695,7 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
     markdown: {
       isTrusted: true,
       supportThemeIcons: true,
+      supportHtml: true,
     },
     outputChannel: outChannel,
     traceOutputChannel: traceChannel,
@@ -2303,16 +2706,7 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
     middleware: {
       provideHover: async (document: any, position: any, token: any, next: any) => {
         const hover = await next(document, position, token);
-        if (hover && hover.contents) {
-          const contents = Array.isArray(hover.contents) ? hover.contents : [hover.contents];
-          for (const item of contents) {
-            if (item && typeof item === 'object') {
-              (item as any).isTrusted = true;
-              (item as any).supportThemeIcons = true;
-            }
-          }
-        }
-        return hover;
+        return hardenHoverContents(hover);
       },
     },
     errorHandler: {
@@ -2344,6 +2738,9 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
       return false;
     },
   };
+
+  let refreshActiveGutter: (() => void) | undefined;
+  let ensureFallbackDocLinkProvider: (() => void) | undefined;
 
   if (!process.env.MEM_TEST_NO_LSP_CLIENT) {
     logInfo(`Starting LanguageClient with binary="${currentExecutable}" args=["lsp", "--root", "${currentPkbRoot}"]`);
@@ -2380,12 +2777,14 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
         lastServerError = undefined;
         logInfo(`Mem PKB LSP server started (pkbRoot=${currentPkbRoot})`);
         updateStatusBar();
+        refreshActiveGutter?.();
       })
       .catch((err: unknown) => {
         lastServerError = err instanceof Error ? err.message : String(err);
         serverStatus = 'error';
         logError(`Failed to start Mem PKB LSP server (binary=${currentExecutable}, pkbRoot=${currentPkbRoot})`, err);
         updateStatusBar();
+        ensureFallbackDocLinkProvider?.();
         void promptErrorWithLogs(`Failed to start Mem PKB LSP server: ${lastServerError}`);
       });
   }
@@ -2439,34 +2838,45 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
       }
 
       logInfo(`Executing mem.showSubtree for node: ${nodeId}`);
-      const channel = getOutputChannel();
-      channel.appendLine(`\n[${new Date().toISOString()}] === PKB Subtree View: ${nodeId} ===`);
 
       let treeOutput = '';
       try {
-        const { execSync } = require('child_process');
-        treeOutput = execSync(
-          `"${currentExecutable}" deps --plain "${nodeId}" --root "${currentPkbRoot}"`,
-          { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }
-        );
-      } catch (err: any) {
+        const { execFile } = require('child_process');
+        treeOutput = await new Promise<string>((resolve, reject) => {
+          execFile(
+            currentExecutable,
+            ['deps', '--plain', nodeId, '--root', currentPkbRoot],
+            { encoding: 'utf8', timeout: 5000 },
+            (err: Error | null, stdout: string) => {
+              if (err) {
+                reject(err);
+              } else {
+                resolve(stdout);
+              }
+            }
+          );
+        });
+      } catch {
         treeOutput = renderSubtreeText(nodeId, getPreviewIndex());
       }
 
-      channel.appendLine(treeOutput);
-      channel.show(true);
-
-      const descendants = collectDescendants(nodeId, getPreviewIndex());
-      if (descendants.length > 0 && typeof vscode.window.showQuickPick === 'function') {
-        const items = descendants.map((d) => ({
-          label: `$(chevron-right) ${d.label}`,
-          description: d.id,
-          detail: `${d.type || 'task'} · ${d.status || 'ready'} · ${d.relPath}`,
-          node: d,
-        }));
+      const idx = getPreviewIndex();
+      const subtreeEntries = collectSubtreeEntries(nodeId, idx);
+      const descendants = subtreeEntries.map((e) => e.node);
+      if (subtreeEntries.length > 0 && typeof vscode.window.showQuickPick === 'function') {
+        const items = subtreeEntries.map((entry) => {
+          const d = entry.node;
+          const statusText = d.status ? d.status.replace(/_/g, ' ') : undefined;
+          return {
+            label: `${entry.prefix}${statusCodicon(d.status)} ${d.label}`,
+            description: statusText ? `${d.id} · ${statusText}` : d.id,
+            detail: `${d.type || 'task'} · ${d.relPath}`,
+            node: d,
+          };
+        });
         void vscode.window
           .showQuickPick(items, {
-            placeHolder: `Subtree of ${nodeId} (${descendants.length} descendant nodes) - Select to open`,
+            placeHolder: `Subtree of ${nodeId} (${subtreeEntries.length} descendant nodes) - Select to open`,
           })
           .then((selected) => {
             if (selected?.node?.absPath) {
@@ -2605,6 +3015,7 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
           serverStatus = 'running';
           lastServerError = undefined;
           updateStatusBar();
+          refreshActiveGutter?.();
           logInfo(`Mem PKB Language Server (v${currentExtVersion}) restarted successfully.`);
           vscode.window.showInformationMessage(
             `Mem PKB Language Server (v${currentExtVersion}) restarted.`
@@ -2762,45 +3173,14 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
   const startTaskCmd = registerTaskMutationCommand('mem.startTask', 'in_progress', 'Start');
   const pauseTaskCmd = registerTaskMutationCommand('mem.pauseTask', 'paused', 'Pause');
 
-  // Setup gutter badge decorations
-  const badgesDir = path.join(context.extensionPath || __dirname, '..', 'media', 'badges');
-  const getBadgeUri = (name: string) => {
-    const file = path.join(badgesDir, `${name}.svg`);
-    if (fs.existsSync(file)) {
-      return vscode.Uri.file(file);
-    }
-    const altFile = path.join(__dirname, 'media', 'badges', `${name}.svg`);
-    if (fs.existsSync(altFile)) {
-      return vscode.Uri.file(altFile);
-    }
-    return undefined;
-  };
-
-  const decorationTypes: Record<string, vscode.TextEditorDecorationType> = {
-    ready: vscode.window.createTextEditorDecorationType({
-      gutterIconPath: getBadgeUri('ready'),
+  // Setup gutter badge decorations for all 9 PKB statuses
+  const decorationTypes: Record<string, vscode.TextEditorDecorationType> = {};
+  for (const badgeName of PKB_GUTTER_BADGE_NAMES) {
+    decorationTypes[badgeName] = vscode.window.createTextEditorDecorationType({
+      gutterIconPath: resolveBadgeUri(context, badgeName),
       gutterIconSize: 'contain',
-    }),
-    done: vscode.window.createTextEditorDecorationType({
-      gutterIconPath: getBadgeUri('done'),
-      gutterIconSize: 'contain',
-    }),
-    blocked: vscode.window.createTextEditorDecorationType({
-      gutterIconPath: getBadgeUri('blocked'),
-      gutterIconSize: 'contain',
-    }),
-    in_progress: vscode.window.createTextEditorDecorationType({
-      gutterIconPath: getBadgeUri('in_progress'),
-      gutterIconSize: 'contain',
-    }),
-    task: vscode.window.createTextEditorDecorationType({
-      gutterIconPath: getBadgeUri('task'),
-      gutterIconSize: 'contain',
-    }),
-  };
-
-  for (const dec of Object.values(decorationTypes)) {
-    context.subscriptions.push(dec);
+    });
+    context.subscriptions.push(decorationTypes[badgeName]);
   }
 
   const triggerGutterUpdate = async (editor?: vscode.TextEditor) => {
@@ -2824,14 +3204,39 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
     updateEditorGutterBadges(editor, getPreviewIndex(), decorationTypes);
   };
 
+  refreshActiveGutter = () => {
+    if (vscode.window.activeTextEditor) {
+      void triggerGutterUpdate(vscode.window.activeTextEditor);
+    }
+  };
+
+  let gutterDebounceTimer: NodeJS.Timeout | undefined;
+  const scheduleGutterUpdate = (editor?: vscode.TextEditor) => {
+    if (gutterDebounceTimer) {
+      clearTimeout(gutterDebounceTimer);
+    }
+    gutterDebounceTimer = setTimeout(() => {
+      gutterDebounceTimer = undefined;
+      void triggerGutterUpdate(editor);
+    }, 200);
+  };
+  context.subscriptions.push({
+    dispose: () => {
+      if (gutterDebounceTimer) {
+        clearTimeout(gutterDebounceTimer);
+        gutterDebounceTimer = undefined;
+      }
+    },
+  });
+
   if (vscode.window.activeTextEditor) {
-    triggerGutterUpdate(vscode.window.activeTextEditor);
+    void triggerGutterUpdate(vscode.window.activeTextEditor);
   }
 
   if (typeof vscode.window.onDidChangeActiveTextEditor === 'function') {
     context.subscriptions.push(
       vscode.window.onDidChangeActiveTextEditor((editor) => {
-        triggerGutterUpdate(editor);
+        void triggerGutterUpdate(editor);
       })
     );
   }
@@ -2842,20 +3247,30 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
           vscode.window.activeTextEditor &&
           event.document === vscode.window.activeTextEditor.document
         ) {
-          triggerGutterUpdate(vscode.window.activeTextEditor);
+          scheduleGutterUpdate(vscode.window.activeTextEditor);
         }
       })
     );
   }
 
-  // Register document link provider for markdown files to translate PKB links into editor links
-  const linkProvider = new PkbDocumentLinkProvider();
-  if (typeof vscode.languages?.registerDocumentLinkProvider === 'function') {
-    const docLinkDisposable = vscode.languages.registerDocumentLinkProvider(
-      { language: 'markdown' },
-      linkProvider
-    );
-    context.subscriptions.push(docLinkDisposable);
+  // Register fallback document link provider only when the LSP client is not active
+  let fallbackDocLinkRegistered = false;
+  ensureFallbackDocLinkProvider = () => {
+    if (fallbackDocLinkRegistered) {
+      return;
+    }
+    if (typeof vscode.languages?.registerDocumentLinkProvider === 'function') {
+      const linkProvider = new PkbDocumentLinkProvider();
+      const docLinkDisposable = vscode.languages.registerDocumentLinkProvider(
+        { language: 'markdown' },
+        linkProvider
+      );
+      context.subscriptions.push(docLinkDisposable);
+      fallbackDocLinkRegistered = true;
+    }
+  };
+  if (!client) {
+    ensureFallbackDocLinkProvider();
   }
 
   context.subscriptions.push(

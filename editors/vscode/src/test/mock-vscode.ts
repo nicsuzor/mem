@@ -55,7 +55,15 @@ export class MockSnippetString {
 }
 
 export class MockMarkdownString {
-  constructor(public value: string = '') {}
+  public isTrusted?: boolean | { enabledCommands: string[] };
+  public supportThemeIcons?: boolean;
+  public supportHtml?: boolean;
+
+  constructor(public value: string = '', supportThemeIcons?: boolean) {
+    if (supportThemeIcons !== undefined) {
+      this.supportThemeIcons = supportThemeIcons;
+    }
+  }
 }
 
 export class MockCancellationError extends Error {
