@@ -370,6 +370,10 @@ pub struct VectorStore {
     /// populated on upsert and synced from GraphStore on startup/rebuild).
     #[serde(skip)]
     doc_aliases: parking_lot::RwLock<HashMap<String, Vec<String>>>,
+    /// In-memory inbound wikilink anchor texts per target document ID (not serialized
+    /// in bincode; derived from body wikilinks and synced on startup/rebuild).
+    #[serde(skip)]
+    doc_inbound_anchors: parking_lot::RwLock<HashMap<String, Vec<String>>>,
 }
 
 /// Category 2 Reference types expanding under the `note` / `notes` family.
@@ -502,6 +506,7 @@ impl VectorStore {
             stamps: Arc::new(parking_lot::RwLock::new(HashMap::new())),
             db_path: parking_lot::RwLock::new(None),
             doc_aliases: parking_lot::RwLock::new(HashMap::new()),
+            doc_inbound_anchors: parking_lot::RwLock::new(HashMap::new()),
         }
     }
 
@@ -540,7 +545,18 @@ impl VectorStore {
         };
         if changed {
             if let Some(entry) = self.documents.get(id) {
-                Self::upsert_entry_to_bm25(&mut self.bm25.write(), entry, &aliases);
+                let anchors = self
+                    .doc_inbound_anchors
+                    .read()
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_default();
+                Self::upsert_entry_to_bm25_with_anchors(
+                    &mut self.bm25.write(),
+                    entry,
+                    &aliases,
+                    &anchors,
+                );
             }
         }
     }
@@ -590,10 +606,111 @@ impl VectorStore {
         }
 
         if !updates.is_empty() {
+            let anchors_map = self.doc_inbound_anchors.read();
             let mut bm25 = self.bm25.write();
             for (doc_id, aliases) in updates {
                 if let Some(entry) = self.documents.get(&doc_id) {
-                    Self::upsert_entry_to_bm25(&mut bm25, entry, &aliases);
+                    let anchors = anchors_map
+                        .get(&doc_id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    Self::upsert_entry_to_bm25_with_anchors(&mut bm25, entry, &aliases, anchors);
+                }
+            }
+        }
+        self.sync_inbound_anchors();
+    }
+
+    /// Extract inbound wikilink anchor texts (`[[target|alias]]` or source title for
+    /// `[[target]]`) across all indexed documents, returning `target_id -> anchors`.
+    fn compute_inbound_anchors(&self) -> HashMap<String, Vec<String>> {
+        static WIKILINK_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\[\[([^\]\|#]+)(?:#([^\]\|]+))?(?:\|([^\]]+))?\]\]").unwrap()
+        });
+
+        let mut id_lookup: HashMap<String, String> = HashMap::new();
+        for entry in self.documents.values() {
+            id_lookup.insert(entry.id.to_ascii_lowercase(), entry.id.clone());
+            if let Some(stem) = entry.path.file_stem().and_then(|s| s.to_str()) {
+                id_lookup
+                    .entry(stem.to_ascii_lowercase())
+                    .or_insert_with(|| entry.id.clone());
+            }
+        }
+        for (doc_id, aliases) in self.doc_aliases.read().iter() {
+            for alias in aliases {
+                id_lookup
+                    .entry(alias.to_ascii_lowercase())
+                    .or_insert_with(|| doc_id.clone());
+            }
+        }
+
+        let mut anchors_by_target: HashMap<String, Vec<String>> = HashMap::new();
+        for entry in self.documents.values() {
+            let text_iter = if entry.body_chunks.is_empty() {
+                entry.chunk_texts.iter()
+            } else {
+                entry.body_chunks.iter()
+            };
+            for chunk in text_iter {
+                for caps in WIKILINK_RE.captures_iter(chunk) {
+                    let raw_target = caps.get(1).map_or("", |m| m.as_str().trim());
+                    let Some(target_id) = id_lookup.get(&raw_target.to_ascii_lowercase()) else {
+                        continue;
+                    };
+                    if target_id == &entry.id {
+                        continue;
+                    }
+                    let anchor_text = caps
+                        .get(3)
+                        .map(|m| m.as_str().trim())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| entry.title.trim());
+                    if !anchor_text.is_empty() {
+                        anchors_by_target
+                            .entry(target_id.clone())
+                            .or_default()
+                            .push(anchor_text.to_string());
+                    }
+                }
+            }
+        }
+        for list in anchors_by_target.values_mut() {
+            list.sort();
+            list.dedup();
+        }
+        anchors_by_target
+    }
+
+    /// Recompute inbound wikilink anchor texts from indexed documents and refresh BM25
+    /// postings for any target whose anchor list changed.
+    pub fn sync_inbound_anchors(&self) {
+        let new_anchors = self.compute_inbound_anchors();
+        let mut changed_ids: Vec<String> = Vec::new();
+        {
+            let mut map = self.doc_inbound_anchors.write();
+            for id in map.keys() {
+                if !new_anchors.contains_key(id) {
+                    changed_ids.push(id.clone());
+                }
+            }
+            for (id, anchors) in &new_anchors {
+                if map.get(id) != Some(anchors) {
+                    changed_ids.push(id.clone());
+                }
+            }
+            *map = new_anchors;
+        }
+
+        if !changed_ids.is_empty() {
+            let aliases_map = self.doc_aliases.read();
+            let anchors_map = self.doc_inbound_anchors.read();
+            let mut bm25 = self.bm25.write();
+            for id in changed_ids {
+                if let Some(entry) = self.documents.get(&id) {
+                    let aliases = aliases_map.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+                    let anchors = anchors_map.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+                    Self::upsert_entry_to_bm25_with_anchors(&mut bm25, entry, aliases, anchors);
                 }
             }
         }
@@ -1302,10 +1419,11 @@ impl VectorStore {
         }
     }
 
-    fn upsert_entry_to_bm25(
+    fn upsert_entry_to_bm25_with_anchors(
         bm25: &mut crate::bm25::Bm25Index,
         entry: &DocumentEntry,
         aliases: &[String],
+        inbound_anchors: &[String],
     ) {
         bm25.remove(&entry.id);
         let chunks: &[String] = if !entry.chunk_texts.is_empty() {
@@ -1317,7 +1435,7 @@ impl VectorStore {
         };
 
         if chunks.is_empty() {
-            bm25.upsert_chunk(
+            bm25.upsert_chunk_with_anchors(
                 &entry.id,
                 0,
                 entry.path.clone(),
@@ -1332,6 +1450,7 @@ impl VectorStore {
                 String::new(),
                 None,
                 aliases,
+                inbound_anchors,
                 "",
             );
         } else {
@@ -1359,7 +1478,7 @@ impl VectorStore {
                 let trunc = clean_body.floor_char_boundary(300.min(clean_body.len()));
                 let snippet = clean_body[..trunc].to_string();
 
-                bm25.upsert_chunk(
+                bm25.upsert_chunk_with_anchors(
                     &entry.id,
                     chunk_id,
                     entry.path.clone(),
@@ -1374,6 +1493,7 @@ impl VectorStore {
                     clean_body.to_string(),
                     heading.as_deref(),
                     aliases,
+                    inbound_anchors,
                     clean_body,
                 );
             }
@@ -1382,7 +1502,11 @@ impl VectorStore {
 
     /// Synchronize the in-memory BM25 index with all documents currently in the store.
     pub fn sync_bm25_all(&self) {
+        let new_anchors = self.compute_inbound_anchors();
+        *self.doc_inbound_anchors.write() = new_anchors;
+
         let aliases_map = self.doc_aliases.read();
+        let anchors_map = self.doc_inbound_anchors.read();
         let mut bm25 = self.bm25.write();
         bm25.clear();
         for entry in self.documents.values() {
@@ -1390,7 +1514,11 @@ impl VectorStore {
                 .get(&entry.id)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            Self::upsert_entry_to_bm25(&mut bm25, entry, aliases);
+            let anchors = anchors_map
+                .get(&entry.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            Self::upsert_entry_to_bm25_with_anchors(&mut bm25, entry, aliases, anchors);
         }
     }
 
@@ -1506,7 +1634,18 @@ impl VectorStore {
                         .get(&entry.id)
                         .cloned()
                         .unwrap_or_default();
-                    Self::upsert_entry_to_bm25(&mut self.bm25.write(), entry, &aliases);
+                    let anchors = self
+                        .doc_inbound_anchors
+                        .read()
+                        .get(&entry.id)
+                        .cloned()
+                        .unwrap_or_default();
+                    Self::upsert_entry_to_bm25_with_anchors(
+                        &mut self.bm25.write(),
+                        entry,
+                        &aliases,
+                        &anchors,
+                    );
                 } else {
                     // Race: the entry was removed between prepare and apply.
                     // Drop the patch — there's nothing to update.
@@ -1539,6 +1678,7 @@ impl VectorStore {
                     );
                     self.bm25.write().remove(&old_id);
                     self.doc_aliases.write().remove(&old_id);
+                    self.doc_inbound_anchors.write().remove(&old_id);
                     self.documents.remove(&old_id);
                 }
 
@@ -1548,7 +1688,18 @@ impl VectorStore {
                     .get(&entry.id)
                     .cloned()
                     .unwrap_or_default();
-                Self::upsert_entry_to_bm25(&mut self.bm25.write(), &entry, &aliases);
+                let anchors = self
+                    .doc_inbound_anchors
+                    .read()
+                    .get(&entry.id)
+                    .cloned()
+                    .unwrap_or_default();
+                Self::upsert_entry_to_bm25_with_anchors(
+                    &mut self.bm25.write(),
+                    &entry,
+                    &aliases,
+                    &anchors,
+                );
                 self.documents.insert(entry.id.clone(), *entry);
             }
         }
@@ -1603,7 +1754,13 @@ impl VectorStore {
             body_chunks: body_chunks.clone(),
         };
 
-        Self::upsert_entry_to_bm25(&mut self.bm25.write(), &entry, &aliases);
+        let anchors = self
+            .doc_inbound_anchors
+            .read()
+            .get(&entry.id)
+            .cloned()
+            .unwrap_or_default();
+        Self::upsert_entry_to_bm25_with_anchors(&mut self.bm25.write(), &entry, &aliases, &anchors);
 
         self.documents.insert(canonical_id, entry);
     }
@@ -1614,6 +1771,7 @@ impl VectorStore {
     pub fn remove(&mut self, id: &str) -> bool {
         self.bm25.write().remove(id);
         self.doc_aliases.write().remove(id);
+        self.doc_inbound_anchors.write().remove(id);
         if let Some(entry) = self.documents.remove(id) {
             self.stamps.write().remove(&entry.path);
             true
@@ -4260,5 +4418,65 @@ mod tests {
                 "Hybrid search for {query:?} under low dense scores must rank {expected_id} #1; got {hits:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_bm25_inbound_wikilink_anchors_indexed_without_breaking_bincode() {
+        let mut store = VectorStore::new(3);
+        let root = Path::new("/pkb");
+
+        let target = PkbDocument {
+            path: PathBuf::from("notes/canonical_target.md"),
+            title: "Canonical Spec".to_string(),
+            doc_type: Some("note".to_string()),
+            status: None,
+            tags: vec![],
+            body: "Core specification document.".to_string(),
+            consolidated: None,
+            consolidated_at: None,
+            modified: None,
+            content_hash: "ch_target".to_string(),
+            file_hash: "fh_target".to_string(),
+            frontmatter: Some(serde_json::json!({
+                "id": "canonical_target",
+                "title": "Canonical Spec",
+                "type": "note",
+            })),
+        };
+        let referrer = PkbDocument {
+            path: PathBuf::from("notes/referrer.md"),
+            title: "Referrer Note".to_string(),
+            doc_type: Some("note".to_string()),
+            status: None,
+            tags: vec![],
+            body: "See [[canonical_target|fancy formatting Telegram]] for details.".to_string(),
+            consolidated: None,
+            consolidated_at: None,
+            modified: None,
+            content_hash: "ch_ref".to_string(),
+            file_hash: "fh_ref".to_string(),
+            frontmatter: Some(serde_json::json!({
+                "id": "referrer_doc",
+                "title": "Referrer Note",
+                "type": "note",
+            })),
+        };
+
+        for d in [&target, &referrer] {
+            let chunks = crate::chunker::chunk_document(&d.title, d.doc_type.as_deref(), &d.body);
+            let texts: Vec<String> = chunks.into_iter().map(|c| c.text).collect();
+            store.insert_precomputed(d, texts, vec![vec![0.0, 1.0, 0.0]]);
+        }
+
+        // Bincode roundtrip + sync_bm25_all populates inbound wikilink anchors
+        let bytes = bincode::serialize(&store).expect("serialize");
+        let reloaded: VectorStore = bincode::deserialize(&bytes).expect("deserialize");
+        reloaded.sync_bm25_all();
+
+        let hits = reloaded.search_bm25("fancy formatting Telegram", 5, root, None, None, None, None);
+        assert!(
+            hits.iter().any(|h| h.id == "canonical_target"),
+            "Inbound wikilink anchor text must match canonical_target via BM25; got {hits:?}"
+        );
     }
 }

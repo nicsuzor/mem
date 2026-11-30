@@ -62,6 +62,12 @@ pub trait GraphStructuralLookup {
     fn outdegree(&self, _id: &str) -> i32 {
         0
     }
+    fn pagerank(&self, _id: &str) -> f64 {
+        0.0
+    }
+    fn max_pagerank(&self) -> f64 {
+        0.0
+    }
     fn aliases(&self, _id: &str) -> Vec<String> {
         Vec::new()
     }
@@ -84,6 +90,17 @@ impl GraphStructuralLookup for crate::graph_store::GraphStore {
             .or_else(|| self.resolve(id))
             .map(|n| n.outdegree)
             .unwrap_or(0)
+    }
+
+    fn pagerank(&self, id: &str) -> f64 {
+        self.get_node(id)
+            .or_else(|| self.resolve(id))
+            .map(|n| n.pagerank)
+            .unwrap_or(0.0)
+    }
+
+    fn max_pagerank(&self) -> f64 {
+        self.nodes().map(|n| n.pagerank).fold(0.0f64, f64::max)
     }
 
     fn aliases(&self, id: &str) -> Vec<String> {
@@ -428,6 +445,19 @@ pub fn compute_m_graph(outdegree: i32) -> f32 {
     1.0 + 0.08 * ratio.min(1.0)
 }
 
+/// Compute bounded `m_graph(d) in [1.0, 1.08]` using normalized PageRank when
+/// `max_pagerank > 0.0`, falling back to `compute_m_graph(outdegree)` otherwise.
+pub fn compute_m_graph_with_pagerank(outdegree: i32, pagerank: f64, max_pagerank: f64) -> f32 {
+    if max_pagerank > 0.0 {
+        if pagerank <= 0.0 {
+            return 1.0;
+        }
+        let scaled = ((pagerank / max_pagerank) * 20.0).round() as i32;
+        return compute_m_graph(scaled);
+    }
+    compute_m_graph(outdegree)
+}
+
 /// Compute bounded M_struct(q, d) = m_id(q, d) * m_status(d) * m_graph(d) with `include_done`.
 pub fn compute_m_struct_with_config(
     query: &str,
@@ -687,8 +717,10 @@ pub fn try_fuse_tm2c2_with_exact<G: GraphStructuralLookup>(
     // 5. Single-pass post-fusion priors: M_struct, title_match_boost, type_boost,
     // proximity_boost, temporal/access hook, floor invariance, and single soft_knee_ceiling.
     let floor = config.floor.clamp(0.0, 1.0);
+    let max_pagerank = graph_lookup.max_pagerank();
     for r in &mut intermediate {
         let outdegree = graph_lookup.outdegree(&r.id);
+        let pagerank = graph_lookup.pagerank(&r.id);
         let aliases = graph_lookup.aliases(&r.id);
         let is_exact = is_exact_id_match(query, &r.id, &r.path, &aliases);
         if is_exact {
@@ -696,15 +728,10 @@ pub fn try_fuse_tm2c2_with_exact<G: GraphStructuralLookup>(
             continue;
         }
 
-        let m_struct = compute_m_struct_with_config(
-            query,
-            &r.id,
-            &r.path,
-            &aliases,
-            r.status.as_deref(),
-            outdegree,
-            config.include_done,
-        );
+        let m_graph = compute_m_graph_with_pagerank(outdegree, pagerank, max_pagerank);
+        let m_struct = compute_m_id(query, &r.id, &r.path, &aliases)
+            * compute_m_status_for_query(r.status.as_deref(), config.include_done)
+            * m_graph;
         let title_boost = title_match_boost(query, &r.title);
         let type_boost = if config.apply_type_boost {
             type_boost_for(r.doc_type.as_deref())
@@ -1308,6 +1335,23 @@ mod tests {
         // deg+ = 1 -> strictly between 1.0 and 1.08
         let m_1 = compute_m_graph(1);
         assert!(m_1 > 1.0 && m_1 < 1.08);
+    }
+
+    #[test]
+    fn test_m_graph_pagerank_bounds_and_fallback() {
+        // When max_pagerank <= 0.0, falls back to compute_m_graph(outdegree)
+        assert_eq!(compute_m_graph_with_pagerank(0, 0.0, 0.0), 1.0);
+        assert_eq!(
+            compute_m_graph_with_pagerank(20, 0.0, 0.0),
+            compute_m_graph(20)
+        );
+
+        // When max_pagerank > 0.0, bounded strictly in [1.0, 1.08]
+        assert_eq!(compute_m_graph_with_pagerank(10, 0.0, 0.5), 1.0);
+        let top_pr = compute_m_graph_with_pagerank(0, 0.5, 0.5);
+        assert!((top_pr - 1.08).abs() < 1e-5);
+        let mid_pr = compute_m_graph_with_pagerank(0, 0.25, 0.5);
+        assert!(mid_pr > 1.0 && mid_pr < 1.08);
     }
 
     #[test]
