@@ -155,7 +155,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn test_embedded_manifest_has_pinned_tokenizer_and_unpinned_models() {
+    fn test_embedded_manifest_pins_bge_m3_models_and_leaves_reranker_unpinned() {
         let manifest = ModelManifest::load();
         let tok = manifest
             .find_asset("tokenizer.json")
@@ -166,13 +166,80 @@ mod tests {
         );
         assert!(tok.bytes.is_none());
 
-        for unpinned in ["model.onnx", "model_fp16.onnx", "model_quantized.onnx", "reranker.onnx"] {
+        let expected_pinned = [
+            (
+                "model.onnx",
+                724_923_u64,
+                "f84251230831afb359ab26d9fd37d5936d4d9bb5d1d5410e66442f630f24435b",
+            ),
+            (
+                "model.onnx_data",
+                2_266_820_608_u64,
+                "1eebfb28493f67bba03ce0ef64bfdc7fc5a3bd9d7493f818bb1d78cd798416b4",
+            ),
+            (
+                "model_fp16.onnx",
+                1_133_992_936_u64,
+                "4f1a646a3d4f39985589e9991a717044ede8278617fe55e3d246838bc05055e9",
+            ),
+            (
+                "model_quantized.onnx",
+                568_765_709_u64,
+                "26bef76f749434be144f2144fc148fac1bf5b58e16ec2c23fe315125bf98d14c",
+            ),
+        ];
+
+        for (name, expected_bytes, expected_sha256) in expected_pinned {
             let asset = manifest
-                .find_asset(unpinned)
-                .unwrap_or_else(|| panic!("{unpinned} should be in models.toml"));
-            assert!(asset.sha256.is_none(), "{unpinned} must remain unpinned");
-            assert!(asset.bytes.is_none(), "{unpinned} must have no fabricated bytes");
+                .find_asset(name)
+                .unwrap_or_else(|| panic!("{name} should be in models.toml"));
+            assert_eq!(asset.bytes, Some(expected_bytes), "{name} bytes mismatch");
+            assert_eq!(
+                asset.sha256.as_deref(),
+                Some(expected_sha256),
+                "{name} sha256 mismatch"
+            );
         }
+
+        let reranker = manifest
+            .find_asset("reranker.onnx")
+            .expect("reranker.onnx should be in models.toml");
+        assert!(reranker.sha256.is_none(), "reranker.onnx must remain unpinned");
+        assert!(reranker.bytes.is_none(), "reranker.onnx must remain unpinned");
+    }
+
+    #[test]
+    fn test_verify_asset_rejects_pinned_onnx_mismatches() {
+        let dir = tempdir().unwrap();
+
+        // Byte-length mismatch fails loudly for all four pinned ONNX assets
+        for name in [
+            "model.onnx",
+            "model.onnx_data",
+            "model_fp16.onnx",
+            "model_quantized.onnx",
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"corrupt-onnx-bytes").unwrap();
+            let err = verify_asset(&path, name)
+                .expect_err("corrupt ONNX asset must fail byte length verification")
+                .to_string();
+            assert!(
+                err.contains("byte length mismatch"),
+                "expected byte length mismatch for {name}, got: {err}"
+            );
+        }
+
+        // Exact byte length with wrong content fails loudly on SHA-256 verification
+        let model_path = dir.path().join("model.onnx");
+        std::fs::write(&model_path, vec![0u8; 724_923]).unwrap();
+        let err = verify_asset(&model_path, "model.onnx")
+            .expect_err("wrong-hash model.onnx must fail SHA-256 verification")
+            .to_string();
+        assert!(
+            err.contains("SHA-256 hash mismatch"),
+            "expected SHA-256 mismatch for model.onnx, got: {err}"
+        );
     }
 
     #[test]

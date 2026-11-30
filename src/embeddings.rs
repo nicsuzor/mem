@@ -828,10 +828,6 @@ impl SessionPool {
         if !config.tokenizer_path.exists() {
             bail!("Tokenizer file not found: {:?}", config.tokenizer_path);
         }
-        if let Some(model_name) = config.model_path.file_name().and_then(|n| n.to_str()) {
-            crate::model_manifest::verify_asset(&config.model_path, model_name)
-                .with_context(|| format!("Model asset verification failed for {:?}", config.model_path))?;
-        }
         if let Some(tok_name) = config.tokenizer_path.file_name().and_then(|n| n.to_str()) {
             crate::model_manifest::verify_asset(&config.tokenizer_path, tok_name)
                 .with_context(|| {
@@ -840,6 +836,17 @@ impl SessionPool {
                         config.tokenizer_path
                     )
                 })?;
+        }
+        if let Some(model_name) = config.model_path.file_name().and_then(|n| n.to_str()) {
+            crate::model_manifest::verify_asset(&config.model_path, model_name)
+                .with_context(|| format!("Model asset verification failed for {:?}", config.model_path))?;
+            if model_name == "model.onnx" {
+                let data_path = config.model_path.with_file_name("model.onnx_data");
+                crate::model_manifest::verify_asset(&data_path, "model.onnx_data")
+                    .with_context(|| {
+                        format!("Model data asset verification failed for {data_path:?}")
+                    })?;
+            }
         }
 
         let threads = if override_threads > 0 {

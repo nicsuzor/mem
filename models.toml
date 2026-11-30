@@ -8,16 +8,29 @@ sha256 = "6710678b12670bc442b99edc952c4d996ae309a7020c1fa0096dd245c2faf790"
 name = "model.onnx"
 repo = "BAAI/bge-m3"
 filename = "model.onnx"
+sha256 = "f84251230831afb359ab26d9fd37d5936d4d9bb5d1d5410e66442f630f24435b"
+bytes = 724923
+
+[[assets]]
+name = "model.onnx_data"
+repo = "BAAI/bge-m3"
+filename = "model.onnx_data"
+sha256 = "1eebfb28493f67bba03ce0ef64bfdc7fc5a3bd9d7493f818bb1d78cd798416b4"
+bytes = 2266820608
 
 [[assets]]
 name = "model_fp16.onnx"
 repo = "Xenova/bge-m3"
 filename = "model_fp16.onnx"
+sha256 = "4f1a646a3d4f39985589e9991a717044ede8278617fe55e3d246838bc05055e9"
+bytes = 1133992936
 
 [[assets]]
 name = "model_quantized.onnx"
 repo = "BAAI/bge-m3"
 filename = "model_quantized.onnx"
+sha256 = "26bef76f749434be144f2144fc148fac1bf5b58e16ec2c23fe315125bf98d14c"
+bytes = 568765709
 
 [[assets]]
 name = "reranker.onnx"
