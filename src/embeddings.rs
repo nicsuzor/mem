@@ -822,6 +822,12 @@ impl SessionPool {
     ) -> Result<Self> {
         use ort::session::builder::GraphOptimizationLevel;
 
+        if !config.model_path.exists() {
+            bail!("Model file not found: {:?}", config.model_path);
+        }
+        if !config.tokenizer_path.exists() {
+            bail!("Tokenizer file not found: {:?}", config.tokenizer_path);
+        }
         if let Some(model_name) = config.model_path.file_name().and_then(|n| n.to_str()) {
             crate::model_manifest::verify_asset(&config.model_path, model_name)
                 .with_context(|| format!("Model asset verification failed for {:?}", config.model_path))?;
@@ -1392,6 +1398,20 @@ impl Embedder {
 
     pub fn is_dummy(&self) -> bool {
         self.is_dummy
+    }
+
+    /// Return true when the embedder is usable: dummy mode is always ready,
+    /// an initialized ONNX pool must have succeeded, and an uninitialized
+    /// real embedder must have both model and tokenizer files present on disk.
+    pub fn is_available(&self) -> bool {
+        if self.is_dummy {
+            return true;
+        }
+        match self.pool.get() {
+            Some(Ok(_)) => true,
+            Some(Err(_)) => false,
+            None => self.config.model_path.exists() && self.config.tokenizer_path.exists(),
+        }
     }
 
     pub fn set_dummy_delay(&mut self, delay: std::time::Duration) {

@@ -327,7 +327,7 @@ Multi-select → `t` (type) → select new type from picker → confirm.
 
 ### 5. `find_duplicates`
 
-Detect potential duplicate tasks using title similarity and/or semantic embedding similarity.
+Detect potential duplicate tasks using title similarity and/or semantic embedding similarity. *(Retired from MCP `tools/list`; remains callable via `tools/call` compatibility shim.)*
 
 **Parameters:**
 

@@ -294,6 +294,17 @@ impl PkbSearchServer {
             .values()
             .filter(|n| !n.path.as_os_str().is_empty())
             .count();
+        let (initial_vector_count, initial_empty_embeddings) = {
+            let s = store.read();
+            (s.len(), s.count_docs_missing_embeddings())
+        };
+        let initial_outcome = Self::compute_reindex_outcome(
+            initial_scanned,
+            initial_file_backed,
+            initial_file_backed,
+            initial_vector_count,
+            initial_empty_embeddings,
+        );
         {
             let g = graph.read();
             store.read().sync_aliases_from_graph(&g);
@@ -327,7 +338,7 @@ impl PkbSearchServer {
             embed_worker_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             last_reindex: Arc::new(RwLock::new(ReindexStatus {
                 timestamp: chrono::Utc::now().to_rfc3339(),
-                outcome: "ok".to_string(),
+                outcome: initial_outcome,
             })),
             last_rebuild_stats: Arc::new(RwLock::new(RebuildStats {
                 scanned_files: initial_scanned,
@@ -345,6 +356,23 @@ impl PkbSearchServer {
         self.owns_index_lock.store(owns, Ordering::SeqCst);
     }
 
+    /// Derive an honest `last_reindex.outcome` from scan/parse counts.
+    fn compute_reindex_outcome(
+        scanned: usize,
+        parsed: usize,
+        _file_backed: usize,
+        _vector_count: usize,
+        _empty_embeddings: usize,
+    ) -> String {
+        if scanned > 0 && parsed == 0 {
+            format!("error: all {scanned} file(s) unparseable")
+        } else if parsed < scanned {
+            format!("partial: {} unparseable file(s)", scanned - parsed)
+        } else {
+            "ok".to_string()
+        }
+    }
+
     /// Compute server health and readiness status for `GET /health`.
     pub fn health_status(&self) -> (axum::http::StatusCode, serde_json::Value) {
         let graph_doc_count = self
@@ -359,10 +387,12 @@ impl PkbSearchServer {
             (store.len(), store.count_docs_missing_embeddings())
         };
         let embed_pending = self.embed_pending.lock().len();
+        let embedder_loaded = self.embedder.is_available();
         let reranker_loaded = self.reranker.is_model_loaded();
+        let reranker_ready = !self.reranker.is_enabled() || reranker_loaded;
         let last_reindex = self.last_reindex.read().clone();
         let index_empty = graph_doc_count > 0 && vector_count == 0;
-        let ready = !index_empty;
+        let ready = !index_empty && embedder_loaded && reranker_ready;
         let status_code = if ready {
             axum::http::StatusCode::OK
         } else {
@@ -376,6 +406,7 @@ impl PkbSearchServer {
             "vector_count": vector_count,
             "empty_embeddings": empty_embeddings,
             "embed_pending": embed_pending,
+            "embedder_loaded": embedder_loaded,
             "reranker_loaded": reranker_loaded,
             "last_reindex": last_reindex,
         });
@@ -636,9 +667,20 @@ impl PkbSearchServer {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             count
         };
+        let (vector_count, empty_embeddings) = {
+            let s = self.acquire_store_read();
+            (s.len(), s.count_docs_missing_embeddings())
+        };
+        let outcome = Self::compute_reindex_outcome(
+            scanned,
+            parsed,
+            parsed,
+            vector_count,
+            empty_embeddings,
+        );
         *self.last_reindex.write() = ReindexStatus {
             timestamp: chrono::Utc::now().to_rfc3339(),
-            outcome: "ok".to_string(),
+            outcome,
         };
         *self.last_rebuild_stats.write() = RebuildStats {
             scanned_files: scanned,
@@ -943,6 +985,11 @@ impl PkbSearchServer {
             // Preserve the live generation stamp (which may have been updated
             // by in-place node removals or concurrent mutations during rebuild)
             // so the swap does not clobber it with the older scan from build start.
+            let file_backed = merged
+                .nodes_map()
+                .values()
+                .filter(|n| !n.path.as_os_str().is_empty())
+                .count();
             merged.set_generation(g.generation());
             *g = merged;
             #[cfg(test)]
@@ -961,9 +1008,20 @@ impl PkbSearchServer {
             let n_merged = initial_patched.len() + late.len();
             let _ = reclassified;
 
+            let (vector_count, empty_embeddings) = {
+                let s = store.read();
+                (s.len(), s.count_docs_missing_embeddings())
+            };
+            let outcome = Self::compute_reindex_outcome(
+                file_backed,
+                file_backed,
+                file_backed,
+                vector_count,
+                empty_embeddings,
+            );
             *last_reindex.write() = ReindexStatus {
                 timestamp: chrono::Utc::now().to_rfc3339(),
-                outcome: "ok".to_string(),
+                outcome,
             };
 
             executions.fetch_add(1, Ordering::Relaxed);
@@ -2672,6 +2730,105 @@ mod index_integrity_and_health_tests {
         assert!(body_ok.get("embed_pending").is_some());
         assert!(body_ok.get("reranker_loaded").is_some());
         assert!(body_ok.get("last_reindex").is_some());
+    }
+
+    #[test]
+    fn health_status_reflects_embedder_and_reranker_load_state_and_reindex_outcome() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(
+            root.join("notes/sample.md"),
+            "---\nid: note-h1\ntitle: Health\ntype: note\n---\nBody.\n",
+        )
+        .unwrap();
+
+        // 1. All files unparseable at startup -> last_reindex.outcome reports error, not "ok"
+        let tmp_bad = tempfile::tempdir().unwrap();
+        let bad_root = tmp_bad.path();
+        std::fs::create_dir_all(bad_root.join("notes")).unwrap();
+        std::fs::write(bad_root.join("notes/broken.md"), [0xff, 0xfe, 0x00]).unwrap();
+        let store_empty = Arc::new(RwLock::new(VectorStore::new(3)));
+        let graph = Arc::new(RwLock::new(GraphStore::build_from_directory(bad_root)));
+        let server_bad = PkbSearchServer::new(
+            store_empty,
+            Arc::new(Embedder::new_dummy()),
+            bad_root.to_path_buf(),
+            bad_root.join("db"),
+            graph,
+        );
+        let (_, body_bad_parse) = server_bad.health_status();
+        assert_ne!(body_bad_parse["last_reindex"]["outcome"], "ok");
+        assert!(
+            body_bad_parse["last_reindex"]["outcome"]
+                .as_str()
+                .unwrap()
+                .starts_with("error:"),
+            "expected error outcome when all files are unparseable, got: {}",
+            body_bad_parse["last_reindex"]["outcome"]
+        );
+
+        // 2. Populated store + missing real embedder -> /health 503, ready=false, embedder_loaded=false
+        let doc = crate::pkb::parse_file_relative(&root.join("notes/sample.md"), root).unwrap();
+        let mut store_pop = VectorStore::new(3);
+        store_pop.insert_precomputed(&doc, vec![doc.body.clone()], vec![vec![0.1; 3]]);
+        let missing_embedder = Arc::new(Embedder::from_config(
+            crate::embeddings::EmbeddingConfig::for_dir(
+                &root.join("missing-embedder"),
+                crate::embeddings::ModelVariant::Fp32,
+            ),
+        ));
+        let server_no_emb = PkbSearchServer::new(
+            Arc::new(RwLock::new(store_pop)),
+            missing_embedder,
+            root.to_path_buf(),
+            root.join("db"),
+            Arc::new(RwLock::new(GraphStore::build_from_directory(root))),
+        );
+        let (code_emb, body_emb) = server_no_emb.health_status();
+        assert_eq!(code_emb, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body_emb["ready"], false);
+        assert_eq!(body_emb["embedder_loaded"], false);
+
+        // 3. Dummy embedder + enabled-but-unloaded reranker -> /health 503, ready=false, reranker_loaded=false
+        let mut store_pop2 = VectorStore::new(3);
+        store_pop2.insert_precomputed(&doc, vec![doc.body.clone()], vec![vec![0.1; 3]]);
+        let reranker = Arc::new(crate::rerank::CrossEncoderReranker::new(
+            crate::rerank::RerankerConfig {
+                model_path: Some(PathBuf::from("/nonexistent/model.onnx")),
+                tokenizer_path: Some(PathBuf::from("/nonexistent/tokenizer.json")),
+                top_n_candidates: 10,
+                query_token_cap: 160,
+                chunk_token_cap: 352,
+                enabled: true,
+                tau_h: crate::rerank::DEFAULT_TAU_H,
+                tau_cos: crate::rerank::DEFAULT_TAU_COS,
+                tau_s: crate::rerank::DEFAULT_TAU_S,
+            },
+        ));
+        let server_no_rerank = PkbSearchServer::new(
+            Arc::new(RwLock::new(store_pop2)),
+            Arc::new(Embedder::new_dummy()),
+            root.to_path_buf(),
+            root.join("db"),
+            Arc::new(RwLock::new(GraphStore::build_from_directory(root))),
+        )
+        .with_reranker(reranker);
+        let (code_rr, body_rr) = server_no_rerank.health_status();
+        assert_eq!(code_rr, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body_rr["ready"], false);
+        assert_eq!(body_rr["embedder_loaded"], true);
+        assert_eq!(body_rr["reranker_loaded"], false);
+
+        // 4. Unparseable file on disk -> rebuild_graph sets partial outcome
+        std::fs::write(root.join("notes/broken.md"), [0xff, 0xfe, 0x00]).unwrap();
+        server_no_rerank.rebuild_graph();
+        let (_, body_partial) = server_no_rerank.health_status();
+        let outcome = body_partial["last_reindex"]["outcome"].as_str().unwrap();
+        assert!(
+            outcome.starts_with("partial:"),
+            "expected partial outcome on unparseable file, got: {outcome}"
+        );
     }
 
     #[test]

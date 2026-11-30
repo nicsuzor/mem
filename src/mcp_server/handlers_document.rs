@@ -1851,7 +1851,7 @@ impl PkbSearchServer {
 
         let query_embedding = self.embedder.encode(query).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Embedding error: {e}")),
+            message: Cow::from(format!("embedder_unavailable: {e}")),
             data: None,
         })?;
 

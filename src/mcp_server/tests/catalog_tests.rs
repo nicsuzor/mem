@@ -143,6 +143,27 @@ fn test_retired_tools_behaviours_preserved() {
 }
 
 #[test]
+fn test_published_and_retired_tools_are_disjoint_and_find_duplicates_is_retired() {
+    let published: std::collections::HashSet<&str> = PkbSearchServer::published_tools()
+        .iter()
+        .map(|t| t.name.as_ref())
+        .collect();
+    let retired = PkbSearchServer::get_retired_tools();
+    let retired_names: std::collections::HashSet<&str> =
+        retired.iter().map(|t| t.name.as_ref()).collect();
+
+    let overlap: Vec<&&str> = published.intersection(&retired_names).collect();
+    assert!(
+        overlap.is_empty(),
+        "Published and retired tool sets must be disjoint, overlap: {overlap:?}"
+    );
+    assert!(
+        retired_names.contains("find_duplicates") && !published.contains("find_duplicates"),
+        "find_duplicates must sit exclusively in retired tools"
+    );
+}
+
+#[test]
 fn test_release_task_schema_carries_checklist_validation_docstrings() {
     let tools = PkbSearchServer::get_published_tools();
     let release_tool = tools
