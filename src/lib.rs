@@ -278,13 +278,9 @@ pub fn index_pkb(
         let mut store = store.write();
         for doc in metadata_only_updates {
             let id = doc.id();
-            // Extract data in a separate scope so the immutable borrow of `store`
-            // is released before the mutable borrow in insert_precomputed.
-            let existing_data = store
-                .get_entry(&id)
-                .map(|e| (e.chunk_embeddings_f32(), e.chunk_texts.clone()));
-            if let Some((embeddings, chunks)) = existing_data {
-                store.insert_precomputed(&doc, chunks, embeddings);
+            if store.get_entry(&id).is_some() {
+                let patch = vectordb::VectorStore::prepare_metadata_patch(&doc);
+                store.apply_prepared(vectordb::PreparedUpsert::MetadataOnly(patch));
                 indexed += 1;
             }
         }

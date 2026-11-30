@@ -223,16 +223,22 @@ impl Sq8Vector {
             }
         }
 
-        let range = max_v - min_v;
-        let scale = if range > 1e-12 { range / 255.0 } else { 1.0 };
-        let inv_scale = 1.0 / scale;
+        let range_f64 = max_v as f64 - min_v as f64;
+        let scale = if range_f64 > 1e-12 {
+            (range_f64 / 255.0) as f32
+        } else {
+            1.0
+        };
+        let inv_scale = 1.0 / (scale as f64);
 
         let mut data = Vec::with_capacity(v.len());
-        let mut norm_sq = 0.0f32;
+        let mut norm_sq = 0.0f64;
         for &raw in v {
             let x = if raw.is_finite() { raw } else { 0.0 };
-            let q = ((x - min_v) * inv_scale).round().clamp(0.0, 255.0) as u8;
-            let dq = min_v + scale * (q as f32);
+            let q = (((x as f64) - (min_v as f64)) * inv_scale)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let dq = (min_v as f64) + (scale as f64) * (q as f64);
             norm_sq += dq * dq;
             data.push(q);
         }
@@ -241,7 +247,7 @@ impl Sq8Vector {
             data,
             min: min_v,
             scale,
-            norm: norm_sq.sqrt(),
+            norm: norm_sq.sqrt() as f32,
         }
     }
 
@@ -288,7 +294,12 @@ impl<'a> Sq8Query<'a> {
     /// Compute cosine similarity between this FP32 query and an [`Sq8Vector`].
     #[inline]
     pub fn cosine_similarity(&self, target: &Sq8Vector) -> f32 {
-        if self.vec.len() != target.data.len() || self.norm == 0.0 || target.norm == 0.0 {
+        if self.vec.len() != target.data.len()
+            || self.norm == 0.0
+            || target.norm == 0.0
+            || !self.norm.is_finite()
+            || !self.sum.is_finite()
+        {
             return 0.0;
         }
 
@@ -384,5 +395,31 @@ mod tests {
         let with_nan = Sq8Vector::quantize(&[1.0, f32::NAN, 0.0, f32::INFINITY]);
         assert!(with_nan.norm.is_finite());
         assert!((sq8_cosine_similarity(&[1.0, 0.0, 0.0, 0.0], &with_nan) - 1.0).abs() < 0.01);
+
+        // Non-multiple-of-8 dimension (> 8) exercises as_chunks::<8>() + remainder
+        let q11: Vec<f32> = (0..11).map(|i| (i as f32) * 0.7 - 2.0).collect();
+        let t11: Vec<f32> = (0..11).map(|i| -((i as f32) * 0.5 + 1.0)).collect();
+        let sq11 = Sq8Vector::quantize(&t11);
+        let exact11 = cosine_similarity(&q11, &t11);
+        let approx11 = sq8_cosine_similarity(&q11, &sq11);
+        assert!(
+            (exact11 - approx11).abs() < 0.01,
+            "exact11={exact11}, approx11={approx11}"
+        );
+
+        // Non-finite query values return 0.0 rather than NaN
+        assert_eq!(
+            sq8_cosine_similarity(&[f32::NAN, 1.0, 0.0, 0.0], &with_nan),
+            0.0
+        );
+        assert_eq!(
+            sq8_cosine_similarity(&[f32::INFINITY, 1.0, 0.0, 0.0], &with_nan),
+            0.0
+        );
+
+        // Extreme opposite-sign finite values do not overflow f32 range into NaN
+        let extreme = Sq8Vector::quantize(&[-2.0e38, 2.0e38, 0.0, 0.0]);
+        assert!(extreme.scale.is_finite());
+        assert!(extreme.norm.is_finite());
     }
 }
