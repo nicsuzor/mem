@@ -241,8 +241,8 @@ impl PkbSearchServer {
 
                 msg.push_str(
                     "\nEfficiency guidance:\n\
-                     1. For tasks, call 'get_task' with `{\"session_id\": \"<session_id>\", \"id\": \"...\", \"detail\": \"summary\"}` to inspect 'depends_on', 'blocks', 'children', 'parent', 'links_in', 'links_out', and 'display' without route pathfinding.\n\
-                     2. For documents/notes, call 'get_document' with `{\"session_id\": \"<session_id>\", \"id\": \"...\", \"detail\": \"summary\"}` to inspect 'frontmatter' and 'links_in'."
+                     1. For tasks, call 'get_task' with `{\"session_id\": \"<session_id>\", \"id\": \"...\", \"detail\": \"summary\", \"fields\": [\"id\", \"title\", \"status\", \"depends_on\", \"blocks\", \"children\", \"parent\", \"links_in\", \"links_out\", \"display\"]}` to inspect relationships without body or route pathfinding.\n\
+                     2. For documents/notes, call 'get_document' with `{\"session_id\": \"<session_id>\", \"id\": \"...\", \"detail\": \"summary\", \"format\": \"json\", \"fields\": [\"id\", \"title\", \"frontmatter\", \"links_in\"]}`."
                 );
 
                 Ok(

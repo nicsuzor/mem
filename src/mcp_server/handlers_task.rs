@@ -502,7 +502,9 @@ impl PkbSearchServer {
                                 data: None,
                             });
                         }
-                        if let Err(msg) = graph.reject_non_task_child_of_task(parent_id, task_type_str) {
+                        if let Err(msg) =
+                            graph.reject_non_task_child_of_task(parent_id, task_type_str)
+                        {
                             return Err(McpError {
                                 code: ErrorCode::INVALID_PARAMS,
                                 message: Cow::from(msg),
@@ -693,9 +695,7 @@ impl PkbSearchServer {
             } else {
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(
-                        "Invalid detail. Valid values: metadata, summary, full",
-                    ),
+                    message: Cow::from("Invalid detail. Valid values: metadata, summary, full"),
                     data: None,
                 });
             }
@@ -728,9 +728,7 @@ impl PkbSearchServer {
                     Ok(res) => {
                         if let Some(val) = res.structured_content {
                             items.push(val);
-                        } else if let Some(first) =
-                            res.content.first().and_then(|c| c.as_text())
-                        {
+                        } else if let Some(first) = res.content.first().and_then(|c| c.as_text()) {
                             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&first.text) {
                                 items.push(v);
                             }
@@ -814,9 +812,7 @@ impl PkbSearchServer {
             } else {
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(
-                        "Invalid detail. Valid values: metadata, summary, full",
-                    ),
+                    message: Cow::from("Invalid detail. Valid values: metadata, summary, full"),
                     data: None,
                 });
             }
@@ -1038,24 +1034,6 @@ impl PkbSearchServer {
                 .map(|due_date| (due_date - today).num_days())
         });
 
-        let contributes_to: Vec<serde_json::Value> = node
-            .contributes_to
-            .iter()
-            .map(|c| {
-                let mut res = serde_json::to_value(c).unwrap_or_else(|_| serde_json::json!({}));
-                let target_id = c.resolved_to.as_deref().unwrap_or(&c.to);
-                if let Some(n) = graph.resolve(target_id) {
-                    if let Some(obj) = res.as_object_mut() {
-                        obj.insert("title".to_string(), serde_json::json!(n.label));
-                        if let Some(ref s) = n.status {
-                            obj.insert("status".to_string(), serde_json::json!(s));
-                        }
-                    }
-                }
-                res
-            })
-            .collect();
-
         let fields_filter: Option<HashSet<String>> = args.get("fields").and_then(|v| {
             if let Some(arr) = v.as_array() {
                 Some(
@@ -1084,6 +1062,31 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
             || detail == Some("metadata");
+        let is_lean_detail = metadata_only || detail == Some("summary");
+        let wants_field = |k: &str| -> bool {
+            !is_lean_detail || fields_filter.as_ref().is_some_and(|f| f.contains(k))
+        };
+
+        let contributes_to: Vec<serde_json::Value> = if wants_field("contributes_to") {
+            node.contributes_to
+                .iter()
+                .map(|c| {
+                    let mut res = serde_json::to_value(c).unwrap_or_else(|_| serde_json::json!({}));
+                    let target_id = c.resolved_to.as_deref().unwrap_or(&c.to);
+                    if let Some(n) = graph.resolve(target_id) {
+                        if let Some(obj) = res.as_object_mut() {
+                            obj.insert("title".to_string(), serde_json::json!(n.label));
+                            if let Some(ref s) = n.status {
+                                obj.insert("status".to_string(), serde_json::json!(s));
+                            }
+                        }
+                    }
+                    res
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let buffer_days = crate::display_rank::DISPLAY_CLIFF_BUFFER_DAYS;
         let eff = crate::display_rank::resolve_effort_days(node.effort.as_deref());
@@ -1106,66 +1109,71 @@ impl PkbSearchServer {
             buffer_days,
         );
 
-        let mut node_flow = node.flow.clone();
-        if let Some(ref mut flow) = node_flow {
-            if flow.flow_status == crate::flow::FlowStatus::Ok {
-                let is_stale = {
-                    let store = self.store.read();
-                    if store.is_empty() {
-                        false
-                    } else {
-                        let mut nodes_to_check = vec![node];
-                        for link in graph.links_out(&node.id) {
-                            if let Some(to) = &link.to {
-                                if let Some(target_node) = graph.resolve(to) {
-                                    nodes_to_check.push(target_node);
+        let node_flow = if include_routes || wants_field("flow") {
+            let mut nf = node.flow.clone();
+            if let Some(ref mut flow) = nf {
+                if flow.flow_status == crate::flow::FlowStatus::Ok {
+                    let is_stale = {
+                        let store = self.store.read();
+                        if store.is_empty() {
+                            false
+                        } else {
+                            let mut nodes_to_check = vec![node];
+                            for link in graph.links_out(&node.id) {
+                                if let Some(to) = &link.to {
+                                    if let Some(target_node) = graph.resolve(to) {
+                                        nodes_to_check.push(target_node);
+                                    }
                                 }
                             }
+                            nodes_to_check.iter().any(|chk| {
+                                if chk.path.as_os_str().is_empty() {
+                                    return false;
+                                }
+                                let abs_path = if chk.path.is_absolute() {
+                                    chk.path.clone()
+                                } else {
+                                    self.pkb_root.join(&chk.path)
+                                };
+                                let Ok(meta) = abs_path.metadata() else {
+                                    return false;
+                                };
+                                let Some(disk_stamp) =
+                                    crate::vectordb::FileStamp::from_metadata(&meta)
+                                else {
+                                    return false;
+                                };
+                                let rel_path = if chk.path.is_relative() {
+                                    chk.path.as_path()
+                                } else if let Ok(stripped) = chk.path.strip_prefix(&self.pkb_root) {
+                                    stripped
+                                } else {
+                                    chk.path.as_path()
+                                };
+                                if let Some(stored_stamp) = store.get_stamp(rel_path) {
+                                    disk_stamp != stored_stamp
+                                } else if let Some(doc) =
+                                    crate::pkb::parse_file_relative(&abs_path, &self.pkb_root)
+                                {
+                                    store.needs_update(&doc.id(), &doc.file_hash)
+                                } else {
+                                    false
+                                }
+                            })
                         }
-                        nodes_to_check.iter().any(|chk| {
-                            if chk.path.as_os_str().is_empty() {
-                                return false;
-                            }
-                            let abs_path = if chk.path.is_absolute() {
-                                chk.path.clone()
-                            } else {
-                                self.pkb_root.join(&chk.path)
-                            };
-                            let Ok(meta) = abs_path.metadata() else {
-                                return false;
-                            };
-                            let Some(disk_stamp) =
-                                crate::vectordb::FileStamp::from_metadata(&meta)
-                            else {
-                                return false;
-                            };
-                            let rel_path = if chk.path.is_relative() {
-                                chk.path.as_path()
-                            } else if let Ok(stripped) = chk.path.strip_prefix(&self.pkb_root) {
-                                stripped
-                            } else {
-                                chk.path.as_path()
-                            };
-                            if let Some(stored_stamp) = store.get_stamp(rel_path) {
-                                disk_stamp != stored_stamp
-                            } else if let Some(doc) =
-                                crate::pkb::parse_file_relative(&abs_path, &self.pkb_root)
-                            {
-                                store.needs_update(&doc.id(), &doc.file_hash)
-                            } else {
-                                false
-                            }
-                        })
-                    }
-                };
+                    };
 
-                if is_stale {
-                    flow.flow_status = crate::flow::FlowStatus::Stale;
-                } else if graph.has_disagreeing_inputs(node) {
-                    flow.flow_status = crate::flow::FlowStatus::DisagreeingInputs;
+                    if is_stale {
+                        flow.flow_status = crate::flow::FlowStatus::Stale;
+                    } else if graph.has_disagreeing_inputs(node) {
+                        flow.flow_status = crate::flow::FlowStatus::DisagreeingInputs;
+                    }
                 }
             }
-        }
+            nf
+        } else {
+            None
+        };
 
         let mut result = serde_json::json!({
             "id": node.task_id.as_deref().unwrap_or(&node.id),
@@ -1173,27 +1181,47 @@ impl PkbSearchServer {
             "status": node.status,
             "project": node.project,
             "classification": node.classification,
-            "frontmatter": frontmatter,
             "depends_on": depends_on,
             "blocks": blocks,
             "children": children,
-            "subtasks": subtask_nodes_sorted,
             "parent": parent,
-            "closes": closes,
-            "goals": node.goals,
-            "contributes_to": contributes_to,
-            "contributed_by": node.contributed_by,
             "blocked": graph.is_blocked(&node.id),
-            "parse_warnings": node.parse_warnings,
             "days_until_due": days_until_due,
-            "links_out": graph.links_out(&node.id),
-            "links_in": graph.links_in(&node.id),
-            "flow": node_flow,
             "display": display,
             "truncated": truncated,
             "body_bytes": total_bytes,
             "salience": self.salience_store.write().record_access(&node.id, crate::salience::AccessType::McpRetrieval),
         });
+        if wants_field("frontmatter") {
+            result["frontmatter"] = frontmatter;
+        }
+        if wants_field("subtasks") {
+            result["subtasks"] = serde_json::json!(subtask_nodes_sorted);
+        }
+        if wants_field("closes") {
+            result["closes"] = serde_json::json!(closes);
+        }
+        if wants_field("goals") {
+            result["goals"] = serde_json::json!(node.goals);
+        }
+        if wants_field("contributes_to") {
+            result["contributes_to"] = serde_json::json!(contributes_to);
+        }
+        if wants_field("contributed_by") {
+            result["contributed_by"] = serde_json::json!(node.contributed_by);
+        }
+        if wants_field("parse_warnings") {
+            result["parse_warnings"] = serde_json::json!(node.parse_warnings);
+        }
+        if wants_field("links_out") {
+            result["links_out"] = serde_json::json!(graph.links_out(&node.id));
+        }
+        if wants_field("links_in") {
+            result["links_in"] = serde_json::json!(graph.links_in(&node.id));
+        }
+        if wants_field("flow") {
+            result["flow"] = serde_json::json!(node_flow);
+        }
 
         if include_routes {
             if let Some((routes, truncated, explanation)) = graph.routes_for_node(&node.id) {
@@ -1563,6 +1591,7 @@ impl PkbSearchServer {
         let has_superseded_by = args.get("has_superseded_by").and_then(|v| v.as_bool());
         let limit =
             (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize).min(MAX_RESULTS);
+        let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let date_filter = crate::date_filter::DateFilter::from_args(args)?;
         let released_since =
             crate::date_filter::DateFilter::parse_since_arg(args, "released_since")?;
@@ -1822,6 +1851,7 @@ impl PkbSearchServer {
             let zero = serde_json::json!({
                 "total": 0,
                 "showing": 0,
+                "offset": offset,
                 "tasks": [],
             });
             return Ok(Self::structured_result(label.to_string(), zero));
@@ -1838,7 +1868,7 @@ impl PkbSearchServer {
         GraphStore::sort_by_display_with_sort(&mut tasks, task_sort, today, buffer_days);
 
         let total = tasks.len();
-        tasks.truncate(limit);
+        let tasks: Vec<_> = tasks.into_iter().skip(offset).take(limit).collect();
 
         let nested = args
             .get("nested")
@@ -1886,6 +1916,7 @@ impl PkbSearchServer {
             let result = serde_json::json!({
                 "total": total,
                 "showing": tasks.len(),
+                "offset": offset,
                 "tasks": tasks_val,
             });
             return Ok(CallToolResult::success(vec![ContentBlock::text(
@@ -1982,6 +2013,7 @@ impl PkbSearchServer {
                     "tags": t.tags,
                     "parent": t.parent,
                     "depends_on": t.depends_on,
+                    "type": t.node_type,
                     "node_type": t.node_type,
                     "consequence": t.consequence,
                     "severity": t.severity,
@@ -2059,6 +2091,45 @@ impl PkbSearchServer {
                 }
                 if let Some(ref filter) = fields_filter {
                     if let Some(map) = obj.as_object_mut() {
+                        if filter.contains("flow") {
+                            map.insert("flow".to_string(), serde_json::json!(flow));
+                        }
+                        if filter.contains("links") {
+                            map.insert("links".to_string(), serde_json::json!(t.links));
+                        }
+                        if filter.contains("links_in") {
+                            map.insert(
+                                "links_in".to_string(),
+                                serde_json::json!(graph.links_in(&t.id)),
+                            );
+                        }
+                        if filter.contains("links_out") {
+                            map.insert(
+                                "links_out".to_string(),
+                                serde_json::json!(graph.links_out(&t.id)),
+                            );
+                        }
+                        if filter.contains("alias") || filter.contains("aliases") {
+                            let mut exact: HashSet<String> = HashSet::new();
+                            exact.insert(t.id.to_lowercase());
+                            if let Some(ref tid) = t.task_id {
+                                exact.insert(tid.to_lowercase());
+                            }
+                            if let Some(ref pl) = t.permalink {
+                                exact.insert(pl.to_lowercase());
+                            }
+                            let aliases: Vec<&String> = t
+                                .permalinks
+                                .iter()
+                                .filter(|p| !exact.contains(*p))
+                                .collect();
+                            if filter.contains("alias") {
+                                map.insert("alias".to_string(), serde_json::json!(aliases));
+                            }
+                            if filter.contains("aliases") {
+                                map.insert("aliases".to_string(), serde_json::json!(aliases));
+                            }
+                        }
                         map.retain(|k, _| filter.contains(k));
                     }
                 }
@@ -2068,6 +2139,7 @@ impl PkbSearchServer {
             let mut result = serde_json::json!({
                 "total": total,
                 "showing": json_tasks.len(),
+                "offset": offset,
                 "tasks": json_tasks,
             });
             if budget_ms.is_some() || !timed_out.is_empty() {
@@ -2334,6 +2406,7 @@ impl PkbSearchServer {
         let payload = serde_json::json!({
             "total": total,
             "showing": tasks.len(),
+            "offset": offset,
             "tasks": tasks.iter().map(|t| {
                 let mut row = serde_json::json!({
                     "id": t.task_id.as_deref().unwrap_or(&t.id),
@@ -2367,6 +2440,27 @@ impl PkbSearchServer {
                     }
                     if let Some(ref v) = t.reason {
                         map.insert("reason".to_string(), serde_json::json!(v));
+                    }
+                    if let Some(ref filter) = fields_filter {
+                        if filter.contains("type") {
+                            map.insert("type".to_string(), serde_json::json!(t.node_type));
+                        }
+                        if filter.contains("node_type") {
+                            map.insert("node_type".to_string(), serde_json::json!(t.node_type));
+                        }
+                        if filter.contains("project") {
+                            map.insert("project".to_string(), serde_json::json!(t.project));
+                        }
+                        if filter.contains("parent") {
+                            map.insert("parent".to_string(), serde_json::json!(t.parent));
+                        }
+                        if filter.contains("flow") {
+                            map.insert("flow".to_string(), serde_json::json!(t.flow));
+                        }
+                        if filter.contains("links") {
+                            map.insert("links".to_string(), serde_json::json!(t.links));
+                        }
+                        map.retain(|k, _| filter.contains(k));
                     }
                 }
                 row

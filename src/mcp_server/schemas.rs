@@ -114,7 +114,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "get_document",
-                "Read PKB document by ID, title, or filename stem. Supports batch reads (ids) and projection (fields). Returns full body by default. Detail levels: 'full' (complete body and metadata), 'summary' (excerpt up to 300 chars), 'metadata' (frontmatter and metadata without body).",
+                "Read PKB document by ID, title, or filename stem. Supports batch reads (ids) and projection (fields). Returns full body by default. Detail levels: 'full' (complete body, frontmatter, links_in), 'summary' (excerpt up to 300 chars, omits links_in unless requested), 'metadata' (frontmatter without body or links_in unless requested).",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -127,7 +127,7 @@ impl PkbSearchServer {
                             "description": "Level of detail: full, summary, metadata."
                         },
                         "fields": {
-                            "description": "Optional: return only specific fields per document in JSON mode (e.g. ['id', 'title', 'body']).",
+                            "description": "Optional: return only specific fields per document (defaults format to 'json' when set, e.g. ['id', 'title', 'body']).",
                             "anyOf": [
                                 { "type": "string" },
                                 { "type": "array", "items": { "type": "string" } }
@@ -145,7 +145,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "get_task",
-                "Read task metadata, body, and graph flow (gain, loss_averted, decision_value). Returns full body by default. Detail: 'full', 'summary', 'metadata'.",
+                "Read task metadata, body, and graph flow (gain, loss_averted, decision_value). Returns full body by default. Detail: 'full' (complete body, frontmatter, flow, links), 'summary' (excerpt up to 300 chars + core refs, omits frontmatter/flow/links unless requested in fields), 'metadata' (core refs without body/frontmatter/flow/links unless requested in fields).",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -205,7 +205,7 @@ impl PkbSearchServer {
                         "since": { "type": "string", "description": "Filter documents modified on or after this ISO date/datetime" },
                         "before": { "type": "string", "description": "Filter documents modified on or before this ISO date/datetime" },
                         "fields": {
-                            "description": "Optional: return only specific fields per document in JSON mode (e.g. ['id', 'title']).",
+                            "description": "Optional: return only specific fields per document (defaults format to 'json' when set, e.g. ['id', 'title']).",
                             "anyOf": [
                                 { "type": "string" },
                                 { "type": "array", "items": { "type": "string" } }
@@ -253,6 +253,7 @@ impl PkbSearchServer {
                         "released_since": { "type": "string" },
                         "unhandled": { "type": "boolean" },
                         "limit": { "type": "integer" },
+                        "offset": { "type": "integer" },
                         "include_subtasks": { "type": "boolean" },
                         "include_done": { "type": "boolean" },
                         "budget_ms": { "type": "integer" },
@@ -1155,6 +1156,7 @@ impl PkbSearchServer {
                 "properties": {
                     "total": { "type": "integer" },
                     "showing": { "type": "integer" },
+                    "offset": { "type": "integer" },
                     "documents": { "type": "array", "items": { "type": "object" } },
                     "timed_out": { "type": "array", "items": { "type": "string" } }
                 }
@@ -1308,6 +1310,7 @@ impl PkbSearchServer {
                 "properties": {
                     "total": { "type": "integer" },
                     "showing": { "type": "integer" },
+                    "offset": { "type": "integer" },
                     "tasks": { "type": "array", "items": { "type": "object" } },
                     "timed_out": { "type": "array", "items": { "type": "string" } }
                 }
