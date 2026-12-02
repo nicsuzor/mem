@@ -24,9 +24,7 @@ impl PkbSearchServer {
             } else {
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(
-                        "Invalid detail. Valid values: metadata, summary, full",
-                    ),
+                    message: Cow::from("Invalid detail. Valid values: metadata, summary, full"),
                     data: None,
                 });
             }
@@ -66,9 +64,7 @@ impl PkbSearchServer {
                     Ok(res) => {
                         if let Some(val) = res.structured_content {
                             items.push(val);
-                        } else if let Some(first) =
-                            res.content.first().and_then(|c| c.as_text())
-                        {
+                        } else if let Some(first) = res.content.first().and_then(|c| c.as_text()) {
                             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&first.text) {
                                 items.push(v);
                             }
@@ -168,30 +164,29 @@ impl PkbSearchServer {
             } else {
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(
-                        "Invalid detail. Valid values: metadata, summary, full",
-                    ),
+                    message: Cow::from("Invalid detail. Valid values: metadata, summary, full"),
                     data: None,
                 });
             }
         }
 
-        let fields_filter: Option<std::collections::HashSet<String>> = args.get("fields").and_then(|v| {
-            if let Some(arr) = v.as_array() {
-                Some(
-                    arr.iter()
-                        .filter_map(|s| s.as_str().map(|k| k.to_string()))
-                        .collect(),
-                )
-            } else {
-                v.as_str().map(|s| {
-                    s.split(',')
-                        .map(|k| k.trim().to_string())
-                        .filter(|k| !k.is_empty())
-                        .collect()
-                })
-            }
-        });
+        let fields_filter: Option<std::collections::HashSet<String>> =
+            args.get("fields").and_then(|v| {
+                if let Some(arr) = v.as_array() {
+                    Some(
+                        arr.iter()
+                            .filter_map(|s| s.as_str().map(|k| k.to_string()))
+                            .collect(),
+                    )
+                } else {
+                    v.as_str().map(|s| {
+                        s.split(',')
+                            .map(|k| k.trim().to_string())
+                            .filter(|k| !k.is_empty())
+                            .collect()
+                    })
+                }
+            });
 
         let max_bytes = args
             .get("max_bytes")
@@ -202,10 +197,18 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
             || detail == Some("metadata");
-        let format = args
-            .get("format")
-            .and_then(|v| v.as_str())
-            .unwrap_or("markdown");
+        let is_lean_detail = metadata_only || detail == Some("summary");
+        let wants_links_in = !is_lean_detail
+            || fields_filter
+                .as_ref()
+                .is_some_and(|f| f.contains("links_in"));
+        let format = args.get("format").and_then(|v| v.as_str()).unwrap_or(
+            if args.get("fields").is_some() || args.get("budget_ms").is_some() {
+                "json"
+            } else {
+                "markdown"
+            },
+        );
 
         let matter = gray_matter::Matter::<gray_matter::engine::YAML>::new();
         let parsed = matter.parse(&content);
@@ -231,20 +234,22 @@ impl PkbSearchServer {
             .write()
             .record_access(&node_id, crate::salience::AccessType::McpRetrieval);
 
-        let links_in = {
-            let graph = self.graph.read();
-            graph.links_in(&node_id)
-        };
-
         let mut structured = serde_json::json!({
             "id": node_id,
             "title": label,
             "frontmatter": frontmatter,
-            "links_in": links_in,
             "truncated": truncated,
             "body_bytes": total_bytes,
             "salience": salience_score,
         });
+
+        if wants_links_in {
+            let links_in = {
+                let graph = self.graph.read();
+                graph.links_in(&node_id)
+            };
+            structured["links_in"] = serde_json::json!(links_in);
+        }
 
         if !metadata_only {
             structured["body"] = serde_json::json!(truncated_body);
@@ -317,31 +322,36 @@ impl PkbSearchServer {
         let doc_type = args.get("type").and_then(|v| v.as_str());
         let status = args.get("status").and_then(|v| v.as_str());
         let title_contains = args.get("title_contains").and_then(|v| v.as_str());
-        let date_filter = crate::date_filter::DateFilter::from_args(args).map_err(|e| McpError {
-            code: ErrorCode::INVALID_PARAMS,
-            message: Cow::from(format!("Invalid date filter: {e}")),
-            data: None,
-        })?;
-        let format = args
-            .get("format")
-            .and_then(|v| v.as_str())
-            .unwrap_or("markdown");
-        let fields_filter: Option<std::collections::HashSet<String>> = args.get("fields").and_then(|v| {
-            if let Some(arr) = v.as_array() {
-                Some(
-                    arr.iter()
-                        .filter_map(|s| s.as_str().map(|k| k.to_string()))
-                        .collect(),
-                )
+        let date_filter =
+            crate::date_filter::DateFilter::from_args(args).map_err(|e| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!("Invalid date filter: {e}")),
+                data: None,
+            })?;
+        let format = args.get("format").and_then(|v| v.as_str()).unwrap_or(
+            if args.get("fields").is_some() || args.get("budget_ms").is_some() {
+                "json"
             } else {
-                v.as_str().map(|s| {
-                    s.split(',')
-                        .map(|k| k.trim().to_string())
-                        .filter(|k| !k.is_empty())
-                        .collect()
-                })
-            }
-        });
+                "markdown"
+            },
+        );
+        let fields_filter: Option<std::collections::HashSet<String>> =
+            args.get("fields").and_then(|v| {
+                if let Some(arr) = v.as_array() {
+                    Some(
+                        arr.iter()
+                            .filter_map(|s| s.as_str().map(|k| k.to_string()))
+                            .collect(),
+                    )
+                } else {
+                    v.as_str().map(|s| {
+                        s.split(',')
+                            .map(|k| k.trim().to_string())
+                            .filter(|k| !k.is_empty())
+                            .collect()
+                    })
+                }
+            });
         let limit = args
             .get("limit")
             .and_then(|v| v.as_u64())
@@ -444,6 +454,18 @@ impl PkbSearchServer {
                     obj["status"] = serde_json::json!(st);
                 }
                 if let Some(ref filter) = fields_filter {
+                    if let Some(node) = graph.resolve(&r.id) {
+                        if filter.contains("project") {
+                            if let Some(ref proj) = node.project {
+                                obj["project"] = serde_json::json!(proj);
+                            }
+                        }
+                        if filter.contains("parent") {
+                            if let Some(ref par) = node.parent {
+                                obj["parent"] = serde_json::json!(par);
+                            }
+                        }
+                    }
                     if let Some(map) = obj.as_object_mut() {
                         map.retain(|k, _| filter.contains(k));
                     }
@@ -502,6 +524,23 @@ impl PkbSearchServer {
             });
             if let Some(ref st) = r.status {
                 obj["status"] = serde_json::json!(st);
+            }
+            if let Some(ref filter) = fields_filter {
+                if let Some(node) = graph.resolve(&r.id) {
+                    if filter.contains("project") {
+                        if let Some(ref proj) = node.project {
+                            obj["project"] = serde_json::json!(proj);
+                        }
+                    }
+                    if filter.contains("parent") {
+                        if let Some(ref par) = node.parent {
+                            obj["parent"] = serde_json::json!(par);
+                        }
+                    }
+                }
+                if let Some(map) = obj.as_object_mut() {
+                    map.retain(|k, _| filter.contains(k));
+                }
             }
             rendered_items.push(obj);
         }
@@ -597,13 +636,13 @@ impl PkbSearchServer {
 
         if fields.id.is_some() {
             let (explicit_id, target_path) =
-                crate::document_crud::preview_memory_path(&self.pkb_root, &fields).map_err(|e| {
-                    McpError {
+                crate::document_crud::preview_memory_path(&self.pkb_root, &fields).map_err(
+                    |e| McpError {
                         code: ErrorCode::INVALID_PARAMS,
                         message: Cow::from(e.to_string()),
                         data: None,
-                    }
-                })?;
+                    },
+                )?;
             self.check_create_duplicate_id(Some(&explicit_id), &target_path)?;
         }
 
@@ -1429,7 +1468,9 @@ impl PkbSearchServer {
             message: Cow::from(format!("Failed to serialize response: {e}")),
             data: None,
         })?;
-        Ok(CallToolResult::success(vec![ContentBlock::text(response_text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            response_text,
+        )]))
     }
 
     pub(crate) fn handle_delete_observations(
@@ -1520,7 +1561,9 @@ impl PkbSearchServer {
             message: Cow::from(format!("Failed to serialize response: {e}")),
             data: None,
         })?;
-        Ok(CallToolResult::success(vec![ContentBlock::text(response_text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            response_text,
+        )]))
     }
 
     pub(crate) fn handle_delete_document(
@@ -1530,13 +1573,12 @@ impl PkbSearchServer {
         let type_guard = args.get("type").and_then(|v| v.as_str());
 
         // Check if batch deletion (`ids`) was passed:
-        let ids_opt: Option<Vec<String>> =
-            args.get("ids").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            });
+        let ids_opt: Option<Vec<String>> = args.get("ids").and_then(|v| v.as_array()).map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        });
 
         if let Some(ids) = ids_opt {
             let mut deleted_count = 0;
@@ -1565,7 +1607,9 @@ impl PkbSearchServer {
                     let node_type = node.node_type.as_deref().unwrap_or("");
                     let matches = if guard.eq_ignore_ascii_case("memory") {
                         let memory_types = ["memory", "note", "insight", "observation"];
-                        memory_types.iter().any(|mt| node_type.eq_ignore_ascii_case(mt))
+                        memory_types
+                            .iter()
+                            .any(|mt| node_type.eq_ignore_ascii_case(mt))
                     } else {
                         node_type.eq_ignore_ascii_case(guard)
                     };
@@ -1711,10 +1755,7 @@ impl PkbSearchServer {
             "deleted": true,
             "message": msg,
         });
-        Ok(Self::structured_result(
-            msg,
-            payload,
-        ))
+        Ok(Self::structured_result(msg, payload))
     }
 
     pub(crate) fn handle_convert_document(
@@ -1732,9 +1773,18 @@ impl PkbSearchServer {
                 })
         };
         let id = required("id")?;
-        let new_type = args.get("type").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
-        let new_title = args.get("title").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
-        let slug = args.get("slug").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+        let new_type = args
+            .get("type")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty());
+        let new_title = args
+            .get("title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty());
+        let slug = args
+            .get("slug")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty());
         let dir = args.get("dir").and_then(|v| v.as_str());
         let status = args.get("status").and_then(|v| v.as_str());
 
@@ -1814,10 +1864,7 @@ impl PkbSearchServer {
             "retyped": result.retyped,
             "moved": result.moved,
         });
-        Ok(Self::structured_result(
-            payload.to_string(),
-            payload,
-        ))
+        Ok(Self::structured_result(payload.to_string(), payload))
     }
 
     /// Build the compact "mutation neighborhood" returned by `complete_task` and

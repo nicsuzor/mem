@@ -707,7 +707,9 @@ fn test_ac1_payload_carried_once_per_named_tool() {
     let search_res = server
         .handle_pkb_search(&json!({"query": "AC1", "format": "json"}))
         .expect("search should succeed");
-    let search_val = search_res.structured_content.expect("search structured content");
+    let search_val = search_res
+        .structured_content
+        .expect("search structured content");
     assert!(
         search_val.get("results").is_some(),
         "search response must carry 'results'"
@@ -721,7 +723,9 @@ fn test_ac1_payload_carried_once_per_named_tool() {
     let doc_res = server
         .handle_get_document(&json!({"id": "task-ac1"}))
         .expect("get_document should succeed");
-    let doc_val = doc_res.structured_content.expect("get_document structured content");
+    let doc_val = doc_res
+        .structured_content
+        .expect("get_document structured content");
     assert!(
         doc_val.get("body").is_some(),
         "get_document response must carry 'body'"
@@ -756,7 +760,9 @@ fn test_ac1_payload_carried_once_per_named_tool() {
     let list_docs_res = server
         .handle_list_documents(&json!({"format": "json"}))
         .expect("list_documents should succeed");
-    let list_docs_val = list_docs_res.structured_content.expect("list_documents structured content");
+    let list_docs_val = list_docs_res
+        .structured_content
+        .expect("list_documents structured content");
     assert!(
         list_docs_val.get("documents").is_some(),
         "list_documents response must carry 'documents'"
@@ -770,7 +776,9 @@ fn test_ac1_payload_carried_once_per_named_tool() {
     let list_tasks_res = server
         .handle_list_tasks(&json!({"format": "json"}))
         .expect("list_tasks should succeed");
-    let list_tasks_val = list_tasks_res.structured_content.expect("list_tasks structured content");
+    let list_tasks_val = list_tasks_res
+        .structured_content
+        .expect("list_tasks structured content");
     assert!(
         list_tasks_val.get("tasks").is_some(),
         "list_tasks response must carry 'tasks'"
@@ -876,7 +884,10 @@ fn test_ac3_search_metadata_detail_lean_and_under_2k_tokens() {
         .expect("search should succeed");
 
     let val = search_res.structured_content.expect("structured content");
-    let results = val.get("results").and_then(|v| v.as_array()).expect("results array");
+    let results = val
+        .get("results")
+        .and_then(|v| v.as_array())
+        .expect("results array");
     assert_eq!(results.len(), 10, "should return 10 results");
 
     for hit in results {
@@ -887,11 +898,23 @@ fn test_ac3_search_metadata_detail_lean_and_under_2k_tokens() {
         assert!(hit.get("score").is_some(), "hit must have score");
 
         // Must omit ranking internals and tag lists
-        assert!(hit.get("recency_decay").is_none(), "metadata detail must omit recency_decay");
-        assert!(hit.get("recent_read_boost").is_none(), "metadata detail must omit recent_read_boost");
-        assert!(hit.get("salience").is_none(), "metadata detail must omit salience");
+        assert!(
+            hit.get("recency_decay").is_none(),
+            "metadata detail must omit recency_decay"
+        );
+        assert!(
+            hit.get("recent_read_boost").is_none(),
+            "metadata detail must omit recent_read_boost"
+        );
+        assert!(
+            hit.get("salience").is_none(),
+            "metadata detail must omit salience"
+        );
         assert!(hit.get("tags").is_none(), "metadata detail must omit tags");
-        assert!(hit.get("extract").is_none(), "metadata detail must omit extract");
+        assert!(
+            hit.get("extract").is_none(),
+            "metadata detail must omit extract"
+        );
     }
 
     // Token estimate check: 10 hits must stay well under 2k tokens (~4 chars per token)
@@ -945,13 +968,22 @@ fn test_ac4_batch_reads_honour_fields_projection_and_single_reads_keep_full_body
         }))
         .expect("batch get_document should succeed");
     let batch_doc_val = batch_doc_res.structured_content.unwrap();
-    let items = batch_doc_val.get("items").and_then(|v| v.as_array()).unwrap();
+    let items = batch_doc_val
+        .get("items")
+        .and_then(|v| v.as_array())
+        .unwrap();
     assert_eq!(items.len(), 2);
     for item in items {
         assert!(item.get("id").is_some());
         assert!(item.get("title").is_some());
-        assert!(item.get("body").is_none(), "projected fields must omit body");
-        assert!(item.get("frontmatter").is_none(), "projected fields must omit frontmatter");
+        assert!(
+            item.get("body").is_none(),
+            "projected fields must omit body"
+        );
+        assert!(
+            item.get("frontmatter").is_none(),
+            "projected fields must omit frontmatter"
+        );
     }
 
     // 2. Batch read on get_task honours fields projection
@@ -962,13 +994,22 @@ fn test_ac4_batch_reads_honour_fields_projection_and_single_reads_keep_full_body
         }))
         .expect("batch get_task should succeed");
     let batch_task_val = batch_task_res.structured_content.unwrap();
-    let task_items = batch_task_val.get("items").and_then(|v| v.as_array()).unwrap();
+    let task_items = batch_task_val
+        .get("items")
+        .and_then(|v| v.as_array())
+        .unwrap();
     assert_eq!(task_items.len(), 2);
     for item in task_items {
         assert!(item.get("id").is_some());
         assert!(item.get("status").is_some());
-        assert!(item.get("title").is_none(), "projected fields must omit title");
-        assert!(item.get("body").is_none(), "projected fields must omit body");
+        assert!(
+            item.get("title").is_none(),
+            "projected fields must omit title"
+        );
+        assert!(
+            item.get("body").is_none(),
+            "projected fields must omit body"
+        );
     }
 
     // 3. Single-target reads keep full body by default
@@ -981,7 +1022,10 @@ fn test_ac4_batch_reads_honour_fields_projection_and_single_reads_keep_full_body
         Some(false)
     );
     assert_eq!(
-        single_doc_val.get("body").and_then(|v| v.as_str()).map(|s| s.len()),
+        single_doc_val
+            .get("body")
+            .and_then(|v| v.as_str())
+            .map(|s| s.len()),
         Some(long_body.trim().len())
     );
 
@@ -994,7 +1038,10 @@ fn test_ac4_batch_reads_honour_fields_projection_and_single_reads_keep_full_body
         Some(false)
     );
     assert_eq!(
-        single_task_val.get("body").and_then(|v| v.as_str()).map(|s| s.len()),
+        single_task_val
+            .get("body")
+            .and_then(|v| v.as_str())
+            .map(|s| s.len()),
         Some(long_body.trim().len())
     );
 
@@ -1003,10 +1050,22 @@ fn test_ac4_batch_reads_honour_fields_projection_and_single_reads_keep_full_body
         .handle_get_document(&json!({"id": "doc-prune"}))
         .expect("get_document on doc-prune should succeed");
     let prune_val = prune_res.structured_content.unwrap();
-    let fm = prune_val.get("frontmatter").and_then(|v| v.as_object()).expect("frontmatter object");
-    assert!(fm.get("empty_str").is_none(), "empty string frontmatter key must be stripped");
-    assert!(fm.get("empty_arr").is_none(), "empty array frontmatter key must be stripped");
-    assert!(fm.get("empty_obj").is_none(), "empty object frontmatter key must be stripped");
+    let fm = prune_val
+        .get("frontmatter")
+        .and_then(|v| v.as_object())
+        .expect("frontmatter object");
+    assert!(
+        fm.get("empty_str").is_none(),
+        "empty string frontmatter key must be stripped"
+    );
+    assert!(
+        fm.get("empty_arr").is_none(),
+        "empty array frontmatter key must be stripped"
+    );
+    assert!(
+        fm.get("empty_obj").is_none(),
+        "empty object frontmatter key must be stripped"
+    );
     assert_eq!(
         fm.get("valid_key").and_then(|v| v.as_str()),
         Some("keep_me")
@@ -1018,7 +1077,10 @@ fn test_ac5_schema_descriptions_document_detail_levels() {
     let tools = PkbSearchServer::get_published_tools();
 
     // 1. search schema description
-    let search_tool = tools.iter().find(|t| t.name == "search").expect("search tool");
+    let search_tool = tools
+        .iter()
+        .find(|t| t.name == "search")
+        .expect("search tool");
     let search_desc = search_tool.description.as_deref().unwrap_or_default();
     let search_schema = serde_json::to_value(search_tool.input_schema.as_ref()).unwrap();
     let search_detail_desc = search_schema
@@ -1034,7 +1096,10 @@ fn test_ac5_schema_descriptions_document_detail_levels() {
     }
 
     // 2. get_document schema description
-    let doc_tool = tools.iter().find(|t| t.name == "get_document").expect("get_document tool");
+    let doc_tool = tools
+        .iter()
+        .find(|t| t.name == "get_document")
+        .expect("get_document tool");
     let doc_desc = doc_tool.description.as_deref().unwrap_or_default();
     let doc_schema = serde_json::to_value(doc_tool.input_schema.as_ref()).unwrap();
     let doc_detail_desc = doc_schema
@@ -1050,7 +1115,10 @@ fn test_ac5_schema_descriptions_document_detail_levels() {
     }
 
     // 3. get_task schema description
-    let task_tool = tools.iter().find(|t| t.name == "get_task").expect("get_task tool");
+    let task_tool = tools
+        .iter()
+        .find(|t| t.name == "get_task")
+        .expect("get_task tool");
     let task_desc = task_tool.description.as_deref().unwrap_or_default();
     let task_schema = serde_json::to_value(task_tool.input_schema.as_ref()).unwrap();
     let task_detail_desc = task_schema
@@ -1087,13 +1155,30 @@ fn test_search_summary_detail_hit_carries_type_status_snippet_and_metadata_omits
         }))
         .expect("search summary should succeed");
     let val_summary = res_summary.structured_content.expect("structured content");
-    let results_summary = val_summary.get("results").and_then(|v| v.as_array()).expect("results array");
+    let results_summary = val_summary
+        .get("results")
+        .and_then(|v| v.as_array())
+        .expect("results array");
     assert!(!results_summary.is_empty(), "must return hits");
     let hit_summary = &results_summary[0];
-    assert_eq!(hit_summary.get("type").and_then(|v| v.as_str()), Some("task"));
-    assert_eq!(hit_summary.get("status").and_then(|v| v.as_str()), Some("ready"));
-    assert!(hit_summary.get("snippet").is_some(), "summary detail hit must carry snippet");
-    assert!(!hit_summary.get("snippet").unwrap().as_str().unwrap().is_empty());
+    assert_eq!(
+        hit_summary.get("type").and_then(|v| v.as_str()),
+        Some("task")
+    );
+    assert_eq!(
+        hit_summary.get("status").and_then(|v| v.as_str()),
+        Some("ready")
+    );
+    assert!(
+        hit_summary.get("snippet").is_some(),
+        "summary detail hit must carry snippet"
+    );
+    assert!(!hit_summary
+        .get("snippet")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .is_empty());
 
     // 2. Search with detail: "metadata"
     let res_metadata = server
@@ -1103,9 +1188,277 @@ fn test_search_summary_detail_hit_carries_type_status_snippet_and_metadata_omits
         }))
         .expect("search metadata should succeed");
     let val_metadata = res_metadata.structured_content.expect("structured content");
-    let results_metadata = val_metadata.get("results").and_then(|v| v.as_array()).expect("results array");
+    let results_metadata = val_metadata
+        .get("results")
+        .and_then(|v| v.as_array())
+        .expect("results array");
     assert!(!results_metadata.is_empty());
     let hit_metadata = &results_metadata[0];
-    assert!(hit_metadata.get("snippet").is_none(), "metadata detail must omit snippet");
-    assert!(hit_metadata.get("extract").is_none(), "metadata detail must omit extract");
+    assert!(
+        hit_metadata.get("snippet").is_none(),
+        "metadata detail must omit snippet"
+    );
+    assert!(
+        hit_metadata.get("extract").is_none(),
+        "metadata detail must omit extract"
+    );
+}
+
+#[test]
+fn test_get_task_and_get_document_metadata_and_summary_omit_heavy_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let server = make_test_server(root);
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+
+    std::fs::write(
+        root.join("tasks/hub-task.md"),
+        "---\nid: hub-task\ntitle: Hub Task\ntype: task\nstatus: ready\nproject: proj-test\n---\n\nDetailed hub task body for testing.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/hub-doc.md"),
+        "---\nid: hub-doc\ntitle: Hub Doc\ntype: note\n---\n\nDetailed hub doc body for testing.\n",
+    )
+    .unwrap();
+
+    for i in 0..15 {
+        std::fs::write(
+            root.join(format!("notes/ref-{i}.md")),
+            format!(
+                "---\nid: ref-{i}\ntitle: Ref {i}\ntype: note\n---\n\nLinks to [[hub-task]] and [[hub-doc]].\n"
+            ),
+        )
+        .unwrap();
+    }
+    server.handle_refresh_graph(&json!({})).unwrap();
+
+    // 1. get_task detail="metadata", metadata_only=true, and detail="summary" omit heavy graph blobs
+    for args in [
+        json!({"id": "hub-task", "detail": "metadata"}),
+        json!({"id": "hub-task", "metadata_only": true}),
+        json!({"id": "hub-task", "detail": "summary"}),
+    ] {
+        let res = server.handle_get_task(&args).unwrap();
+        let val = res.structured_content.unwrap();
+        assert!(
+            val.get("links_in").is_none(),
+            "lean get_task must omit links_in for {args}"
+        );
+        assert!(
+            val.get("links_out").is_none(),
+            "lean get_task must omit links_out for {args}"
+        );
+        assert!(
+            val.get("frontmatter").is_none(),
+            "lean get_task must omit frontmatter for {args}"
+        );
+        assert!(
+            val.get("flow").is_none(),
+            "lean get_task must omit flow for {args}"
+        );
+        assert_eq!(val.get("id").and_then(|v| v.as_str()), Some("hub-task"));
+    }
+
+    // 2. get_task detail="full" and explicit fields=["id","links_in"] still include links_in
+    let full_task = server
+        .handle_get_task(&json!({"id": "hub-task", "detail": "full"}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        full_task
+            .get("links_in")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len()),
+        Some(15)
+    );
+    let field_task = server
+        .handle_get_task(
+            &json!({"id": "hub-task", "detail": "metadata", "fields": ["id", "links_in"]}),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        field_task
+            .get("links_in")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len()),
+        Some(15)
+    );
+
+    // 3. get_document detail="metadata" and detail="summary" omit links_in unless requested
+    for args in [
+        json!({"id": "hub-doc", "detail": "metadata"}),
+        json!({"id": "hub-doc", "metadata_only": true}),
+        json!({"id": "hub-doc", "detail": "summary"}),
+    ] {
+        let res = server.handle_get_document(&args).unwrap();
+        let val = res.structured_content.unwrap();
+        assert!(
+            val.get("links_in").is_none(),
+            "lean get_document must omit links_in for {args}"
+        );
+    }
+
+    let full_doc = server
+        .handle_get_document(&json!({"id": "hub-doc", "detail": "full"}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        full_doc
+            .get("links_in")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len()),
+        Some(15)
+    );
+}
+
+#[test]
+fn test_list_documents_honours_fields_in_default_and_markdown_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("tasks")).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    write_test_polecat_yaml(root);
+
+    std::fs::write(
+        root.join("tasks/proj-alpha.md"),
+        "---\nid: proj-alpha\ntitle: Project Alpha\ntype: project\nproject: proj-alpha\n---\nProject body\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/d1.md"),
+        "---\nid: d1\ntitle: Doc One\ntype: note\ntags: [a, b]\nparent: proj-alpha\n---\nBody\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/d2.md"),
+        "---\nid: d2\ntitle: Doc Two\ntype: note\ntags: [c]\n---\nBody\n",
+    )
+    .unwrap();
+
+    let docs: Vec<_> = crate::pkb::scan_directory_all(root)
+        .into_iter()
+        .filter_map(|p| crate::pkb::parse_file_relative(&p, root))
+        .collect();
+    let graph = GraphStore::build(&docs, root);
+    let mut store = VectorStore::new(3);
+    for doc in &docs {
+        store.insert_precomputed(doc, vec![doc.body.clone()], vec![vec![1.0, 0.0, 0.0]]);
+    }
+    let server = PkbSearchServer::new(
+        Arc::new(RwLock::new(store)),
+        Arc::new(Embedder::new_dummy()),
+        root.to_path_buf(),
+        root.join("db"),
+        Arc::new(RwLock::new(graph)),
+    );
+
+    // Default format with fields specified should emit projected JSON (like list_tasks)
+    let res_default = server
+        .handle_list_documents(
+            &json!({"type": "note", "fields": ["id", "title", "project", "parent"]}),
+        )
+        .unwrap();
+    let text_default = res_default.content[0].as_text().unwrap().text.as_str();
+    let parsed: serde_json::Value =
+        serde_json::from_str(text_default).expect("fields without format must default to JSON");
+    let docs_json = parsed["documents"].as_array().unwrap();
+    assert_eq!(docs_json.len(), 2);
+    for doc in docs_json {
+        let map = doc.as_object().unwrap();
+        assert!(map.contains_key("id"));
+        assert!(map.contains_key("title"));
+        assert!(!map.contains_key("tags"), "tags should be projected out");
+        assert!(
+            !map.contains_key("modified"),
+            "modified should be projected out"
+        );
+        assert!(!map.contains_key("type"), "type should be projected out");
+        if map["id"] == "d1" {
+            assert_eq!(
+                map.get("parent").and_then(|v| v.as_str()),
+                Some("proj-alpha")
+            );
+            assert_eq!(
+                map.get("project").and_then(|v| v.as_str()),
+                Some("proj-alpha")
+            );
+        }
+    }
+
+    // Explicit markdown format with fields still projects structuredContent
+    let res_md = server
+        .handle_list_documents(
+            &json!({"type": "note", "fields": ["id", "title"], "format": "markdown"}),
+        )
+        .unwrap();
+    let md_val = res_md.structured_content.unwrap();
+    for doc in md_val["documents"].as_array().unwrap() {
+        let map = doc.as_object().unwrap();
+        assert_eq!(map.len(), 2, "expected only id and title, got {map:?}");
+    }
+}
+
+#[test]
+fn test_list_tasks_honours_type_field_and_offset_pagination() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let server = make_test_server(root);
+
+    for i in 1..=5 {
+        std::fs::write(
+            root.join(format!("tasks/lt-{i}.md")),
+            format!("---\nid: lt-{i}\ntitle: Task {i}\ntype: task\nstatus: ready\n---\nBody {i}\n"),
+        )
+        .unwrap();
+    }
+    server.handle_refresh_graph(&json!({})).unwrap();
+
+    // 1. fields=["id","title","type"] must return "type"
+    let res_fields = server
+        .handle_list_tasks(&json!({"fields": ["id", "title", "type"]}))
+        .unwrap();
+    let val_fields = res_fields.structured_content.unwrap();
+    let tasks_fields = val_fields["tasks"].as_array().unwrap();
+    assert_eq!(tasks_fields.len(), 5);
+    for row in tasks_fields {
+        assert_eq!(row.get("type").and_then(|v| v.as_str()), Some("task"));
+        assert!(row.get("status").is_none());
+    }
+
+    // 2. limit + offset pagination
+    let p1 = server
+        .handle_list_tasks(&json!({"limit": 2, "offset": 0, "format": "json"}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let p2 = server
+        .handle_list_tasks(&json!({"limit": 2, "offset": 2, "format": "json"}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(p1["total"].as_u64(), Some(5));
+    assert_eq!(p1["showing"].as_u64(), Some(2));
+    assert_eq!(p1["offset"].as_u64(), Some(0));
+    assert_eq!(p2["total"].as_u64(), Some(5));
+    assert_eq!(p2["showing"].as_u64(), Some(2));
+    assert_eq!(p2["offset"].as_u64(), Some(2));
+
+    let ids1: std::collections::HashSet<&str> = p1["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    let ids2: std::collections::HashSet<&str> = p2["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    assert!(ids1.is_disjoint(&ids2), "paginated slices must not overlap");
 }
