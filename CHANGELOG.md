@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.14](https://github.com/nicsuzor/mem/compare/mem-v0.5.13...mem-v0.5.14) (2026-12-05)
+
+
+### Features
+
+* **search:** add inbound wikilink anchors, positional proximity, and PageRank prior ([#887](https://github.com/nicsuzor/mem/issues/887)) ([9eca887](https://github.com/nicsuzor/mem/commit/9eca8874e929e7229e324480cb4a648f44e24dd8))
+* **vectordb:** adopt SQ8 scalar vector quantization with legacy migration ([#888](https://github.com/nicsuzor/mem/issues/888)) ([e5d4fcf](https://github.com/nicsuzor/mem/commit/e5d4fcffe0d1f7d0acc00b48bdc36bb875eea6c2))
+
+
+### Bug Fixes
+
+* **crud:** escape control chars in YAML strings and validate frontmatter before write ([#890](https://github.com/nicsuzor/mem/issues/890)) ([a31ccb4](https://github.com/nicsuzor/mem/commit/a31ccb483a7b1130df0c6c3f61b901fe14c31e10))
+* **mcp:** align tool catalog specs, health/reindex status honesty, and default search hit fields ([#884](https://github.com/nicsuzor/mem/issues/884)) ([93ac95a](https://github.com/nicsuzor/mem/commit/93ac95a77c2e0b9f623e71c9596ec33eea56bbb0))
+* **mcp:** keep detail=metadata/summary lean and honour fields/type/offset on lists ([#889](https://github.com/nicsuzor/mem/issues/889)) ([463721e](https://github.com/nicsuzor/mem/commit/463721e69a1d34f78f457f5d2f8bce77c43ecc65))
+* **models:** pin SHA-256 and byte length for BGE-M3 ONNX model files ([#886](https://github.com/nicsuzor/mem/issues/886)) ([59882ba](https://github.com/nicsuzor/mem/commit/59882bad4101290ac3db8cc4742250877897f217))
+
 ## [0.5.13](https://github.com/nicsuzor/mem/compare/mem-v0.5.12...mem-v0.5.13) (2026-11-28)
 
 
