@@ -1,0 +1,37 @@
+PR 883's CI is running after I approved the held workflow, and I'm waiting for it to finish. Access to nicwin looks limited: this container has no Docker socket or `docker compose`. My command probing SSH and credentials was denied, so I won't retry it or work around it.
+
+**Original Ask (`aops_e4b05927`):** Get nicsuzor/mem PR 883 green and merged; confirm the release workflow publishes ghcr.io/nicsuzor/pkb 0.5.13 and latest; confirm whether this container can pull and restart the pkb compose service on nicwin; if it can, do it and check that a PKB tool call without session_id succeeds; report the result on the task.
+
+**Main Conclusion:** mem 0.5.13 is merged and published but not deployed, so the live PKB is still 0.5.12 and the call without session_id is untested against the new version. I found no permitted way to deploy from this container. The report is on `aops_e4b05927`, which I left `in_progress`.
+
+### Merge and checks
+
+(1) `gh pr view 883` reports `state: MERGED`, `mergedAt: 2026-11-29T04:50:02Z`, `mergedBy: nicsuzor`, merge commit `81a02ade`.
+(2) CI run 46138918684 on head `1c7ff8ff` shows Rust CI started 04:49:47Z and completed `success` at 04:59:12Z. Detect Changes and Extension CI also succeeded.
+(3) That run was held at `action_required` until I approved it through the GitHub API. I did not merge the PR.
+-- Comparing the merge time with the check times shows the order of events. --
+(4) So the PR's checks all passed, but the merge happened before Rust CI finished, which was ahead of the "merge once CI is green" ruling.
+
+### Release
+
+(1) Release run 46226509602 concluded `success`, including `publish-image`.
+(2) The GitHub package listing shows `sha256:ed980d49d123…` tagged `v0.5.13,mem-v0.5.13,latest`.
+-- The registry listing is direct evidence of what was published. The workflow tags the version with a `v` prefix. --
+(3) So pkb 0.5.13 and latest are published. The version tag is `v0.5.13`, not a bare `0.5.13`.
+
+### Deployment
+
+(1) `ls /var/run/docker.sock` returned "No such file or directory", and `docker compose ls` returned "unknown command".
+(2) The polecat tools my search listed for containers and images include no image pull or compose restart, and `polecat_stop_container` says it "Refuses any container that is not a worker".
+(3) The permission mode denied my command that probed SSH to nicwin and listed credentials. I did not retry it, so SSH access is untested.
+(4) After publication, `pkb_status` reported `version: 0.5.12`, `git_hash: 57fc5ce`.
+-- Without a local Docker route or a suitable tool, and with the SSH probe denied, deploying is not something I can do here. This does not show that nicwin is unreachable by every container. --
+(5) So I did not pull or restart anything, and the session_id fix is not yet live.
+
+### Remaining step
+
+(1) The running `overwhelm-dash` and `polecat-mcp` containers carry compose labels giving project `nicwin` with working directory `/home/nic/dotfiles/containers/nicwin`, and they depend on a service named `pkb`.
+(2) The local image list shows the 25 November image also tagged `ghcr.io/nicsuzor/pkb:rollback-20261128`.
+-- A plain `docker compose restart` would keep the old image, so the service has to be pulled and recreated. I have not run these commands. --
+(3) So someone with host access to nicwin should run `cd /home/nic/dotfiles/containers/nicwin && docker compose pull pkb && docker compose up -d pkb`, then call PKB status without session_id and expect version 0.5.13. The rollback tag above is the fallback.
+EXIT=0
