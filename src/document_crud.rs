@@ -632,6 +632,7 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
     fm.push_str(&body);
     fm.push('\n');
 
+    validate_frontmatter_before_write(&fm)?;
     atomic_write_file(&path, &fm, "create_document")
         .with_context(|| format!("Failed to write file: {}", path.display()))?;
 
@@ -715,6 +716,7 @@ pub fn create_subtask(root: &Path, fields: SubtaskFields) -> Result<PathBuf> {
     fm.push_str(&body);
     fm.push('\n');
 
+    validate_frontmatter_before_write(&fm)?;
     atomic_write_file(&path, &fm, "create_subtask")
         .with_context(|| format!("Failed to write sub-task file: {}", path.display()))?;
 
@@ -1117,6 +1119,7 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
     fm.push_str(&body);
     fm.push('\n');
 
+    validate_frontmatter_before_write(&fm)?;
     atomic_write_file(&path, &fm, "create_task")
         .with_context(|| format!("Failed to write task file: {}", path.display()))?;
 
@@ -1365,6 +1368,7 @@ pub fn claim_template_instance(root: &Path, fields: TemplateInstanceFields) -> R
         fm.push('\n');
     }
 
+    validate_frontmatter_before_write(&fm)?;
     atomic_write_file(&path, &fm, "instantiate_template")
         .with_context(|| format!("Failed to write instance file: {}", path.display()))?;
 
@@ -1521,6 +1525,7 @@ pub fn create_memory(root: &Path, fields: MemoryFields) -> Result<PathBuf> {
     fm.push_str(&body);
     fm.push('\n');
 
+    validate_frontmatter_before_write(&fm)?;
     atomic_write_file(&path, &fm, "create_memory")
         .with_context(|| format!("Failed to write memory file: {}", path.display()))?;
 
@@ -3851,10 +3856,45 @@ pub(crate) fn yaml_escape_double_quoted(s: &str) -> String {
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => {
+                use std::fmt::Write;
+                let code = c as u32;
+                if code <= 0xffff {
+                    let _ = write!(out, "\\u{:04x}", code);
+                } else {
+                    let _ = write!(out, "\\U{:08x}", code);
+                }
+            }
             _ => out.push(c),
         }
     }
     out
+}
+
+/// Validate that a generated markdown document's YAML frontmatter parses cleanly
+/// as a mapping with `id` and `title` before writing to disk.
+pub(crate) fn validate_frontmatter_before_write(content: &str) -> Result<()> {
+    let matter = gray_matter::Matter::<gray_matter::engine::YAML>::new();
+    let parsed = matter.parse(content);
+    let data = parsed
+        .data
+        .ok_or_else(|| anyhow::anyhow!("Generated frontmatter is missing or unparseable YAML"))?;
+    let val = data
+        .deserialize::<serde_json::Value>()
+        .context("Generated frontmatter failed YAML deserialization")?;
+    let obj = val.as_object().ok_or_else(|| {
+        anyhow::anyhow!("Generated frontmatter did not deserialize to a YAML mapping")
+    })?;
+    if !obj.contains_key("id") || !obj.contains_key("title") {
+        anyhow::bail!("Generated frontmatter is missing required 'id' or 'title' key");
+    }
+    Ok(())
 }
 
 fn append_goal_type_field(fm: &mut String, gt: &str) {
@@ -7285,6 +7325,92 @@ Clean new body without duplicates\n";
         assert_eq!(
             escaped,
             "Line 1\\nLine 2\\r\\n\\\"Quoted\\\" \\\\ Backslash"
+        );
+    }
+
+    #[test]
+    fn create_round_trips_tricky_titles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        let tricky_titles = [
+            "Universal research workflows: let writing overlap analysis (two generic edits)",
+            "Title with \"quotes\", \\backslash, and #hash",
+            "Multi\nline\r\ntitle\n---\nwith frontmatter fence",
+            "Control chars:\t\x07\x08\x1b\x7f and null:\0",
+            "Unicode line seps:\u{0085}\u{2028}\u{2029}",
+            "YAML specials: *alias &anchor [1, 2] {k: v} > | !tag",
+        ];
+
+        for (i, title) in tricky_titles.iter().enumerate() {
+            let task_path = create_task(
+                root,
+                TaskFields {
+                    title: (*title).to_string(),
+                    id: Some(format!("task_tricky_{i}")),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("create_task failed for title {title:?}: {e}"));
+            let parsed_task = crate::pkb::parse_file(&task_path)
+                .unwrap_or_else(|| panic!("parse_file returned None for task {title:?}"));
+            assert_eq!(
+                parsed_task.title, *title,
+                "task title did not round-trip for {title:?}"
+            );
+
+            let doc_path = create_document(
+                root,
+                DocumentFields {
+                    title: (*title).to_string(),
+                    doc_type: "note".to_string(),
+                    id: Some(format!("note_tricky_{i}")),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("create_document failed for title {title:?}: {e}"));
+            let parsed_doc = crate::pkb::parse_file(&doc_path)
+                .unwrap_or_else(|| panic!("parse_file returned None for doc {title:?}"));
+            assert_eq!(
+                parsed_doc.title, *title,
+                "document title did not round-trip for {title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_fails_loudly_without_leaving_file_on_invalid_frontmatter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        // A tag containing unclosed flow-sequence syntax breaks YAML parsing when emitted unquoted.
+        let err = create_task(
+            root,
+            TaskFields {
+                title: "Valid title".to_string(),
+                id: Some("task_invalid_fm".to_string()),
+                tags: vec!["[unclosed".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect_err("create_task must fail when generated frontmatter is invalid YAML");
+
+        assert!(
+            !err.to_string().is_empty(),
+            "error message must explain the frontmatter failure"
+        );
+        let tasks_dir = root.join("tasks");
+        let left_files: Vec<_> = if tasks_dir.is_dir() {
+            std::fs::read_dir(&tasks_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .collect()
+        } else {
+            vec![]
+        };
+        assert!(
+            left_files.is_empty(),
+            "no file may be left on disk when frontmatter validation fails, found: {left_files:?}"
         );
     }
 
