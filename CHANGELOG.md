@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.15](https://github.com/nicsuzor/mem/compare/mem-v0.5.14...mem-v0.5.15) (2026-12-06)
+
+
+### Bug Fixes
+
+* add _add_links/_remove_links delta updates and INVALID_PARAMS mapping on release_task validation ([#891](https://github.com/nicsuzor/mem/issues/891)) ([1602a55](https://github.com/nicsuzor/mem/commit/1602a5595aa0ee9afdda552021b4e6ac5c7d2b2f))
+
 ## [0.5.14](https://github.com/nicsuzor/mem/compare/mem-v0.5.13...mem-v0.5.14) (2026-12-05)
 
 
