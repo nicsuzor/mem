@@ -277,9 +277,30 @@ impl PkbSearchServer {
         }
         let is_dashboard = super::is_dashboard_client(args);
         let mut updates_obj = updates.clone();
+        if updates_obj.contains_key("links")
+            && (updates_obj.contains_key("_add_links")
+                || updates_obj.contains_key("_remove_links"))
+        {
+            drop(graph);
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(
+                    "Cannot specify 'links' alongside '_add_links' or '_remove_links'.",
+                ),
+                data: None,
+            });
+        }
         if let Some(links_val) = updates_obj.get_mut("links") {
             super::process_tool_links(links_val, is_dashboard)?;
             crate::graph::validate_links_value(links_val).map_err(|e| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(e),
+                data: None,
+            })?;
+        }
+        if let Some(add_links_val) = updates_obj.get_mut("_add_links") {
+            super::process_tool_links(add_links_val, is_dashboard)?;
+            crate::graph::validate_links_value(add_links_val).map_err(|e| McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(e),
                 data: None,

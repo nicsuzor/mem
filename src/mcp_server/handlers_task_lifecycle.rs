@@ -487,11 +487,8 @@ impl PkbSearchServer {
         }
 
         let t = std::time::Instant::now();
-        crate::document_crud::update_document(&abs_path, updates).map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Failed to complete task: {e}")),
-            data: None,
-        })?;
+        crate::document_crud::update_document(&abs_path, updates)
+            .map_err(|e| Self::write_error_to_mcp("complete task", e))?;
 
         // Append completion evidence to the document body
         Self::append_evidence(&abs_path, evidence, pr_url)?;
@@ -909,6 +906,40 @@ impl PkbSearchServer {
             });
         }
 
+        let optional_str_param = |key: &str| -> Result<Option<&str>, McpError> {
+            match args.get(key) {
+                None | Some(JsonValue::Null) => Ok(None),
+                Some(JsonValue::String(s)) => Ok(Some(s.as_str())),
+                Some(other) => Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Invalid parameter: '{key}' must be a string; got {other}"
+                    )),
+                    data: None,
+                }),
+            }
+        };
+
+        let pr_url = optional_str_param("pr_url")?;
+        let branch = optional_str_param("branch")?;
+        let blocker = optional_str_param("blocker")?;
+        let reason = optional_str_param("reason")?;
+        let session_id_arg = match args.get("_baggage_session_id") {
+            Some(JsonValue::String(s)) => Some(s.as_str()),
+            _ => optional_str_param("session_id")?,
+        };
+        let issue_url = optional_str_param("issue_url")?;
+        if args.get("follow_up_tasks").is_some() {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(
+                    "'follow_up_tasks' is no longer supported. The PKB no longer accepts follow-up task input.",
+                ),
+                data: None,
+            });
+        }
+        let release_summary = optional_str_param("release_summary")?;
+
         let mut created_id = None;
         let id_val = match args.get("id").and_then(|v| v.as_str()) {
             Some(id) if !id.is_empty() => id.to_string(),
@@ -919,26 +950,6 @@ impl PkbSearchServer {
             }
         };
         let id = &id_val;
-
-        let pr_url = args.get("pr_url").and_then(|v| v.as_str());
-        let branch = args.get("branch").and_then(|v| v.as_str());
-        let blocker = args.get("blocker").and_then(|v| v.as_str());
-        let reason = args.get("reason").and_then(|v| v.as_str());
-        let session_id_arg = args
-            .get("_baggage_session_id")
-            .or_else(|| args.get("session_id"))
-            .and_then(|v| v.as_str());
-        let issue_url = args.get("issue_url").and_then(|v| v.as_str());
-        if args.get("follow_up_tasks").is_some() {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(
-                    "'follow_up_tasks' is no longer supported. The PKB no longer accepts follow-up task input.",
-                ),
-                data: None,
-            });
-        }
-        let release_summary = args.get("release_summary").and_then(|v| v.as_str());
 
         // Resolve task
         let graph = self.graph.read();
@@ -1054,72 +1065,7 @@ impl PkbSearchServer {
             }
         }
 
-        // Cascade-close open descendants when recursive=true. Batch the
-        // graph patches into a single write lock + one reclassify, and queue
-        // re-embeds for the background worker, so 100 descendants don't cost
-        // 100 sequential write-lock acquisitions and 100 reclassify passes.
-        let t_total = std::time::Instant::now();
-
-        if !recursive_close_descs.is_empty() {
-            let desc_updates: std::collections::HashMap<String, serde_json::Value> = [(
-                "status".to_string(),
-                serde_json::Value::String(status.to_string()),
-            )]
-            .into_iter()
-            .collect();
-
-            // Phase 1: rewrite descendant files + parse them. Sequential — the
-            // file writes are I/O bound and not worth rayon for typical
-            // cascades (<100 docs). Errors fail loud instead of being silently skipped.
-            let mut parsed_descs: Vec<crate::pkb::PkbDocument> =
-                Vec::with_capacity(recursive_close_descs.len());
-            for (desc_id, desc_path) in &recursive_close_descs {
-                crate::document_crud::update_document(desc_path, desc_updates.clone()).map_err(
-                    |e| McpError {
-                        code: ErrorCode::INTERNAL_ERROR,
-                        message: Cow::from(format!(
-                            "Failed: recursively close child task {e} for '{desc_id}'"
-                        )),
-                        data: None,
-                    },
-                )?;
-                if let Some(doc) = crate::pkb::parse_file_relative(desc_path, &self.pkb_root) {
-                    parsed_descs.push(doc);
-                }
-            }
-
-            if !parsed_descs.is_empty() {
-                // Phase 2: single graph write lock — patch all nodes, then one
-                // reclassify pass for the whole batch. Insert into
-                // patched_during_rebuild inside the same lock to prevent a
-                // concurrent Tier-2 swap from dropping these nodes.
-                {
-                    let mut g = self.graph.write();
-                    let mut patched = self.patched_during_rebuild.lock();
-                    for doc in &parsed_descs {
-                        let node = crate::graph::GraphNode::from_pkb_document(doc);
-                        patched.insert(node.id.clone());
-                        g.upsert_node_in_place(node, &self.pkb_root);
-                    }
-                    g.reclassify();
-                }
-
-                // Phase 3: queue vector-store work. Each call patches
-                // metadata synchronously and schedules background embed if
-                // body changed (no body changes here — status is frontmatter
-                // only — so this is just metadata patch + save dispatch).
-                for doc in &parsed_descs {
-                    self.try_upsert_document(doc);
-                }
-
-                // Phase 4: schedule a single background rebuild for the
-                // whole batch (the per-node schedule calls are coalesced, but
-                // an explicit one here is harmless and documents intent).
-                self.schedule_graph_rebuild();
-            }
-        }
-
-        // Build frontmatter updates
+        // Build and validate frontmatter updates before closing any child tasks.
         let mut updates = std::collections::HashMap::new();
         updates.insert(
             "status".to_string(),
@@ -1184,6 +1130,96 @@ impl PkbSearchServer {
             }
         }
 
+        let max_len = crate::document_crud::max_frontmatter_scalar_len();
+        for (key, value) in &updates {
+            if key != "title" {
+                crate::document_crud::validate_scalar_lengths(key, value, max_len)
+                    .map_err(|e| Self::write_error_to_mcp("validate release fields", e))?;
+            }
+            crate::document_crud::validate_update_field(key, value).map_err(|e| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(e),
+                data: None,
+            })?;
+        }
+
+        // Cascade-close open descendants when recursive=true. Batch the
+        // graph patches into a single write lock + one reclassify, and queue
+        // re-embeds for the background worker, so 100 descendants don't cost
+        // 100 sequential write-lock acquisitions and 100 reclassify passes.
+        let t_total = std::time::Instant::now();
+
+        if !recursive_close_descs.is_empty() {
+            let desc_updates: std::collections::HashMap<String, serde_json::Value> = [(
+                "status".to_string(),
+                serde_json::Value::String(status.to_string()),
+            )]
+            .into_iter()
+            .collect();
+
+            // Phase 1: rewrite descendant files + parse them. Sequential — the
+            // file writes are I/O bound and not worth rayon for typical
+            // cascades (<100 docs). Errors fail loud instead of being silently skipped.
+            let mut parsed_descs: Vec<crate::pkb::PkbDocument> =
+                Vec::with_capacity(recursive_close_descs.len());
+            for (desc_id, desc_path) in &recursive_close_descs {
+                crate::document_crud::update_document(desc_path, desc_updates.clone()).map_err(
+                    |e| {
+                        if let Some(val_err) =
+                            e.downcast_ref::<crate::document_crud::ValidationError>()
+                        {
+                            McpError {
+                                code: ErrorCode::INVALID_PARAMS,
+                                message: Cow::from(val_err.0.clone()),
+                                data: None,
+                            }
+                        } else {
+                            McpError {
+                                code: ErrorCode::INTERNAL_ERROR,
+                                message: Cow::from(format!(
+                                    "Failed: recursively close child task {e} for '{desc_id}'"
+                                )),
+                                data: None,
+                            }
+                        }
+                    },
+                )?;
+                if let Some(doc) = crate::pkb::parse_file_relative(desc_path, &self.pkb_root) {
+                    parsed_descs.push(doc);
+                }
+            }
+
+            if !parsed_descs.is_empty() {
+                // Phase 2: single graph write lock — patch all nodes, then one
+                // reclassify pass for the whole batch. Insert into
+                // patched_during_rebuild inside the same lock to prevent a
+                // concurrent Tier-2 swap from dropping these nodes.
+                {
+                    let mut g = self.graph.write();
+                    let mut patched = self.patched_during_rebuild.lock();
+                    for doc in &parsed_descs {
+                        let node = crate::graph::GraphNode::from_pkb_document(doc);
+                        patched.insert(node.id.clone());
+                        g.upsert_node_in_place(node, &self.pkb_root);
+                    }
+                    g.reclassify();
+                }
+
+                // Phase 3: queue vector-store work. Each call patches
+                // metadata synchronously and schedules background embed if
+                // body changed (no body changes here — status is frontmatter
+                // only — so this is just metadata patch + save dispatch).
+                for doc in &parsed_descs {
+                    self.try_upsert_document(doc);
+                }
+
+                // Phase 4: schedule a single background rebuild for the
+                // whole batch (the per-node schedule calls are coalesced, but
+                // an explicit one here is harmless and documents intent).
+                self.schedule_graph_rebuild();
+            }
+        }
+
         let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
         updates.insert(
             "released_at".to_string(),
@@ -1196,11 +1232,8 @@ impl PkbSearchServer {
         updates.insert("handled_by".to_string(), serde_json::Value::Null);
 
         let t = std::time::Instant::now();
-        crate::document_crud::update_document(&abs_path, updates).map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Failed to update task: {e}")),
-            data: None,
-        })?;
+        crate::document_crud::update_document(&abs_path, updates)
+            .map_err(|e| Self::write_error_to_mcp("update task", e))?;
 
         // Build and append release evidence block
         let mut evidence_block = format!(
@@ -1225,13 +1258,8 @@ impl PkbSearchServer {
         }
         evidence_block.push('\n');
 
-        crate::document_crud::append_to_document(&abs_path, &evidence_block, None, None).map_err(
-            |e| McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(format!("Failed to append release evidence: {e}")),
-                data: None,
-            },
-        )?;
+        crate::document_crud::append_to_document(&abs_path, &evidence_block, None, None)
+            .map_err(|e| Self::write_error_to_mcp("append release evidence", e))?;
         let elapsed_write = t.elapsed();
         tracing::debug!(target: "perf::release_task", phase = "write_file", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
 

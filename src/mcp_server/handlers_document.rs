@@ -1060,6 +1060,15 @@ impl PkbSearchServer {
                 })),
             };
         }
+        if let Some(val_err) = e.downcast_ref::<crate::document_crud::ValidationError>() {
+            return McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(val_err.0.clone()),
+                data: Some(serde_json::json!({
+                    "error_type": "validation_error",
+                })),
+            };
+        }
         McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Failed to {action}: {e}")),

@@ -1265,6 +1265,9 @@ pub struct GraphNode {
     /// Consolidated flow links (spec pkb-flow-engine §3.1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
+    /// Raw `links:` entries as stored in YAML frontmatter (excluding mapped old keys).
+    #[serde(skip)]
+    pub links_raw: Vec<serde_json::Value>,
     /// Target worth in [-1.0, 1.0] (spec pkb-flow-engine §3.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worth: Option<f64>,
@@ -2629,6 +2632,12 @@ impl GraphNode {
         };
 
         // Consolidated flow links (§3.1, R4, R5, R6, R7, R26)
+        let links_raw: Vec<serde_json::Value> = fm
+            .as_ref()
+            .and_then(|f| f.get("links"))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
         let mut links: Vec<Link> = Vec::new();
         if let Some(links_val) = fm.as_ref().and_then(|f| f.get("links")) {
             if let Some(arr) = links_val.as_array() {
@@ -3371,6 +3380,7 @@ impl GraphNode {
             standing_weight,
             edge_template,
             links,
+            links_raw,
             worth,
             deadline_class,
             flow: None,
