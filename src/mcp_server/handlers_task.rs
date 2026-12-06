@@ -2672,14 +2672,7 @@ impl PkbSearchServer {
         }
 
         let is_dashboard = super::is_dashboard_client(args);
-        if let Some(links_val) = updates.get_mut("links") {
-            super::process_tool_links(links_val, is_dashboard)?;
-            crate::graph::validate_links_value(links_val).map_err(|e| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(e),
-                data: None,
-            })?;
-        }
+        super::prepare_tool_links_updates(&mut updates, is_dashboard)?;
         if let Some(worth_val) = updates.get("worth") {
             crate::graph::validate_worth_value(worth_val).map_err(|e| McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -3009,11 +3002,8 @@ impl PkbSearchServer {
         }
 
         let t = std::time::Instant::now();
-        crate::document_crud::update_document(&path, update_map).map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Failed to update task: {e}")),
-            data: None,
-        })?;
+        crate::document_crud::update_document(&path, update_map)
+            .map_err(|e| Self::write_error_to_mcp("update task", e))?;
         let elapsed_write = t.elapsed();
         tracing::debug!(target: "perf::update_task", phase = "write_file", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
 

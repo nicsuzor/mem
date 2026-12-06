@@ -1729,13 +1729,12 @@ where
 pub fn validate_str_scalar(field_name: &str, s: &str, max_len: usize) -> Result<()> {
     let char_count = s.chars().count();
     if char_count > max_len {
-        anyhow::bail!(
+        return Err(ValidationError(format!(
             "Frontmatter field '{}' value is too long ({} characters, maximum is {}). \
              Frontmatter is reserved for concise metadata; write longer prose to the document body.",
-            field_name,
-            char_count,
-            max_len
-        );
+            field_name, char_count, max_len
+        ))
+        .into());
     }
     Ok(())
 }
@@ -1865,13 +1864,16 @@ fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value
     }
 
     if let Some(links_val) = updates.get("links") {
-        crate::graph::validate_links_value(links_val).map_err(|e| anyhow::anyhow!("{e}"))?;
+        crate::graph::validate_links_value(links_val)
+            .map_err(|e| anyhow::Error::new(ValidationError(e)))?;
     }
     if let Some(worth_val) = updates.get("worth") {
-        crate::graph::validate_worth_value(worth_val).map_err(|e| anyhow::anyhow!("{e}"))?;
+        crate::graph::validate_worth_value(worth_val)
+            .map_err(|e| anyhow::Error::new(ValidationError(e)))?;
     }
     if let Some(dc_val) = updates.get("deadline_class") {
-        crate::graph::validate_deadline_class_value(dc_val).map_err(|e| anyhow::anyhow!("{e}"))?;
+        crate::graph::validate_deadline_class_value(dc_val)
+            .map_err(|e| anyhow::Error::new(ValidationError(e)))?;
     }
 
     use gray_matter::engine::YAML;
@@ -1985,7 +1987,7 @@ fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value
         }
 
         // Validation for updated fields (mem_07e63c6c)
-        validate_update_field(key, value).map_err(|e| anyhow::anyhow!("{e}"))?;
+        validate_update_field(key, value).map_err(|e| anyhow::Error::new(ValidationError(e)))?;
 
         if key == "status" {
             if let Some(s) = value.as_str() {
@@ -2025,6 +2027,15 @@ fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value
                 fm.remove(key);
             } else {
                 fm.insert(key.clone(), serde_json::Value::Array(resolved));
+            }
+        } else if key == "links" {
+            match value {
+                serde_json::Value::Array(arr) if arr.is_empty() => {
+                    fm.remove(key);
+                }
+                _ => {
+                    fm.insert(key.clone(), value.clone());
+                }
             }
         } else {
             fm.insert(key.clone(), value.clone());
@@ -2116,6 +2127,19 @@ impl std::fmt::Display for SelectorNotFound {
 }
 
 impl std::error::Error for SelectorNotFound {}
+
+/// Error returned when caller-supplied frontmatter or update input fails validation
+/// (e.g. scalar length exceeded, invalid field shape or value).
+#[derive(Debug)]
+pub struct ValidationError(pub String);
+
+impl std::fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ValidationError {}
 
 /// Helper to write a file atomically via temp file in the same directory, sync to storage, and rename.
 pub(crate) fn atomic_write_file(path: &Path, content: &str, op_name: &str) -> Result<()> {
@@ -8012,7 +8036,7 @@ pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(),
     if key == "follow_up_tasks" {
         return Err("'follow_up_tasks' is no longer supported and cannot be set. The PKB no longer accepts follow-up task input.".to_string());
     }
-    if value.is_null() {
+    if value.is_null() && !matches!(key, "_add_links" | "_remove_links") {
         if key == "title" {
             return Err("title cannot be null or empty; task must have a title".to_string());
         }
@@ -8123,6 +8147,15 @@ pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(),
         }
         "contributes_to" => crate::graph::validate_contributes_to_value(value),
         "links" => crate::graph::validate_links_value(value),
+        "_add_links" => {
+            if !value.is_array() {
+                return Err(format!(
+                    "_add_links must be an array of objects; got {value}"
+                ));
+            }
+            crate::graph::validate_links_value_for("_add_links", value)
+        }
+        "_remove_links" => validate_remove_links_value(value),
         "worth" => crate::graph::validate_worth_value(value),
         "deadline_class" => crate::graph::validate_deadline_class_value(value),
         "parent" => {
@@ -8208,6 +8241,104 @@ pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(),
     }
 }
 
+/// Validate `_remove_links` entries: array of objects each specifying one of `to` or `from`
+/// and an optional valid `label`.
+pub(crate) fn validate_remove_links_value(val: &serde_json::Value) -> Result<(), String> {
+    let arr = val
+        .as_array()
+        .ok_or_else(|| format!("_remove_links must be an array of objects; got {val}"))?;
+    for (i, entry) in arr.iter().enumerate() {
+        let obj = entry
+            .as_object()
+            .ok_or_else(|| format!("_remove_links[{i}] must be an object; got {entry}"))?;
+        let has_to = obj
+            .get("to")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+        let has_from = obj
+            .get("from")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+        if has_to && has_from {
+            return Err(format!(
+                "_remove_links[{i}] cannot have both 'to' and 'from'"
+            ));
+        }
+        if !has_to && !has_from {
+            return Err(format!(
+                "_remove_links[{i}] must have exactly one of 'to' or 'from'"
+            ));
+        }
+        if let Some(lbl_val) = obj.get("label") {
+            if !lbl_val.is_null() {
+                let s = lbl_val
+                    .as_str()
+                    .ok_or_else(|| format!("_remove_links[{i}].label must be a string"))?;
+                if crate::graph::LinkLabel::from_str(s).is_none() {
+                    return Err(format!(
+                        "_remove_links[{i}].label \"{s}\" {}",
+                        crate::graph::LinkLabel::rejection(s)
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+struct RawLinkIdentity {
+    is_to: bool,
+    target: String,
+    /// `None` if `label` was omitted or null; `Some(parsed)` if a non-null label was present.
+    explicit_label: Option<Option<crate::graph::LinkLabel>>,
+}
+
+impl RawLinkIdentity {
+    fn effective_label(&self) -> Option<crate::graph::LinkLabel> {
+        match self.explicit_label {
+            None => Some(crate::graph::LinkLabel::Serves),
+            Some(lbl) => lbl,
+        }
+    }
+
+    fn selector_label(&self) -> Option<crate::graph::LinkLabel> {
+        self.explicit_label.flatten()
+    }
+}
+
+/// Extract endpoint direction, target, and optional label from a raw link JSON value.
+fn raw_link_identity(val: &serde_json::Value) -> Option<RawLinkIdentity> {
+    let obj = val.as_object()?;
+    let to_val = obj
+        .get("to")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let from_val = obj
+        .get("from")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (is_to, target) = match (to_val, from_val) {
+        (Some(t), None) => (true, t.to_string()),
+        (None, Some(f)) => (false, f.to_string()),
+        _ => return None,
+    };
+    let explicit_label = obj
+        .get("label")
+        .filter(|v| !v.is_null())
+        .map(|v| v.as_str().and_then(crate::graph::LinkLabel::from_str));
+    Some(RawLinkIdentity {
+        is_to,
+        target,
+        explicit_label,
+    })
+}
+
 /// Expand special update keys like `_add_depends_on` and `_remove_tags` into effective document state updates.
 pub fn expand_special_update_keys(
     node: &crate::graph::GraphNode,
@@ -8219,7 +8350,15 @@ pub fn expand_special_update_keys(
         "_remove_tags",
         "_add_depends_on",
         "_remove_depends_on",
+        "_add_links",
+        "_remove_links",
     ];
+
+    if updates_map.contains_key("links")
+        && (updates_map.contains_key("_add_links") || updates_map.contains_key("_remove_links"))
+    {
+        anyhow::bail!("Cannot specify 'links' alongside '_add_links' or '_remove_links'");
+    }
 
     for (key, value) in updates_map {
         if special_keys.contains(&key.as_str()) {
@@ -8391,6 +8530,72 @@ pub fn expand_special_update_keys(
                         .map(serde_json::Value::String)
                         .collect(),
                 ),
+            );
+        }
+    }
+
+    // Handle _remove_links and _add_links against raw frontmatter links (preserving surviving entries verbatim)
+    if updates_map.contains_key("_remove_links") || updates_map.contains_key("_add_links") {
+        let mut updated_links = node.links_raw.clone();
+        let mut links_changed = false;
+
+        if let Some(remove_links_val) = updates_map.get("_remove_links") {
+            validate_remove_links_value(remove_links_val)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let remove_arr = remove_links_val.as_array().expect("checked by validate_remove_links_value");
+            let selectors: Vec<RawLinkIdentity> =
+                remove_arr.iter().filter_map(raw_link_identity).collect();
+            let before_len = updated_links.len();
+            updated_links.retain(|entry| {
+                let Some(ex) = raw_link_identity(entry) else {
+                    return true;
+                };
+                !selectors.iter().any(|sel| {
+                    sel.is_to == ex.is_to
+                        && sel.target == ex.target
+                        && match sel.selector_label() {
+                            Some(lbl) => ex.effective_label() == Some(lbl),
+                            None => true,
+                        }
+                })
+            });
+            if updated_links.len() != before_len {
+                links_changed = true;
+            }
+        }
+
+        if let Some(add_links_val) = updates_map.get("_add_links") {
+            if !add_links_val.is_array() {
+                anyhow::bail!("_add_links must be an array of objects; got {add_links_val}");
+            }
+            crate::graph::validate_links_value_for("_add_links", add_links_val)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let add_arr = add_links_val.as_array().expect("checked is_array");
+            for new_entry in add_arr {
+                let Some(add) = raw_link_identity(new_entry) else {
+                    continue;
+                };
+                let Some(add_lbl) = add.effective_label() else {
+                    continue;
+                };
+                let already_exists = updated_links.iter().any(|existing| {
+                    raw_link_identity(existing).is_some_and(|ex| {
+                        ex.is_to == add.is_to
+                            && ex.target == add.target
+                            && ex.effective_label() == Some(add_lbl)
+                    })
+                });
+                if !already_exists {
+                    updated_links.push(new_entry.clone());
+                    links_changed = true;
+                }
+            }
+        }
+
+        if links_changed {
+            effective.insert(
+                "links".to_string(),
+                serde_json::Value::Array(updated_links),
             );
         }
     }

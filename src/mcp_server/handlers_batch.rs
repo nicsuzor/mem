@@ -261,6 +261,10 @@ impl PkbSearchServer {
             });
         }
 
+        let is_dashboard = super::is_dashboard_client(args);
+        let mut updates_obj = updates.clone();
+        super::prepare_tool_links_updates(&mut updates_obj, is_dashboard)?;
+
         let graph = self.graph.read();
         // Reject target/goal nodes as structural parents when the batch sets `parent`.
         if let Some(new_parent) = updates.get("parent").and_then(|v| v.as_str()) {
@@ -274,16 +278,6 @@ impl PkbSearchServer {
                     });
                 }
             }
-        }
-        let is_dashboard = super::is_dashboard_client(args);
-        let mut updates_obj = updates.clone();
-        if let Some(links_val) = updates_obj.get_mut("links") {
-            super::process_tool_links(links_val, is_dashboard)?;
-            crate::graph::validate_links_value(links_val).map_err(|e| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(e),
-                data: None,
-            })?;
         }
         let updates_val = JsonValue::Object(updates_obj);
         let summary = crate::batch_ops::update::batch_update(

@@ -2615,7 +2615,9 @@ pub(crate) fn process_tool_links(links_val: &mut JsonValue, is_dashboard: bool) 
             if let Some(obj) = link_val.as_object_mut() {
                 let set_by = obj.get("set_by").and_then(|v| v.as_str());
                 if !is_dashboard {
-                    if set_by == Some("nic") {
+                    if set_by.and_then(crate::graph::LinkSetBy::from_str)
+                        == Some(crate::graph::LinkSetBy::Nic)
+                    {
                         return Err(McpError {
                             code: ErrorCode::INVALID_PARAMS,
                             message: Cow::from(
@@ -2630,6 +2632,61 @@ pub(crate) fn process_tool_links(links_val: &mut JsonValue, is_dashboard: bool) 
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// Validate and normalize `links`, `_add_links`, and `_remove_links` inside an update map.
+pub(crate) fn prepare_tool_links_updates(
+    updates: &mut serde_json::Map<String, JsonValue>,
+    is_dashboard: bool,
+) -> Result<(), McpError> {
+    if updates.contains_key("links")
+        && (updates.contains_key("_add_links") || updates.contains_key("_remove_links"))
+    {
+        return Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(
+                "Cannot specify 'links' alongside '_add_links' or '_remove_links'.",
+            ),
+            data: None,
+        });
+    }
+    if let Some(links_val) = updates.get_mut("links") {
+        process_tool_links(links_val, is_dashboard)?;
+        crate::graph::validate_links_value_for("links", links_val).map_err(|e| McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(e),
+            data: None,
+        })?;
+    }
+    if let Some(add_links_val) = updates.get_mut("_add_links") {
+        if !add_links_val.is_array() {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "_add_links must be an array of objects; got {add_links_val}"
+                )),
+                data: None,
+            });
+        }
+        process_tool_links(add_links_val, is_dashboard)?;
+        crate::graph::validate_links_value_for("_add_links", add_links_val).map_err(|e| {
+            McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(e),
+                data: None,
+            }
+        })?;
+    }
+    if let Some(remove_links_val) = updates.get("_remove_links") {
+        crate::document_crud::validate_remove_links_value(remove_links_val).map_err(|e| {
+            McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(e),
+                data: None,
+            }
+        })?;
     }
     Ok(())
 }
