@@ -940,6 +940,85 @@ impl PkbSearchServer {
         }
         let release_summary = optional_str_param("release_summary")?;
 
+        // Build and validate frontmatter updates before creating an ad-hoc task or closing child tasks.
+        let mut updates = std::collections::HashMap::new();
+        updates.insert(
+            "status".to_string(),
+            serde_json::Value::String(status.to_string()),
+        );
+        if let Some(url) = pr_url {
+            updates.insert(
+                "pr_url".to_string(),
+                serde_json::Value::String(url.to_string()),
+            );
+        }
+        if let Some(b) = branch {
+            updates.insert(
+                "branch".to_string(),
+                serde_json::Value::String(b.to_string()),
+            );
+        }
+
+        // session_id: arg or env $AOPS_SESSION_ID
+        let final_session_id = session_id_arg
+            .map(|s| s.to_string())
+            .or_else(|| std::env::var("AOPS_SESSION_ID").ok());
+        if let Some(sid) = final_session_id {
+            updates.insert("session_id".to_string(), serde_json::Value::String(sid));
+        }
+
+        if let Some(url) = issue_url {
+            updates.insert(
+                "issue_url".to_string(),
+                serde_json::Value::String(url.to_string()),
+            );
+        }
+
+        if let Some(rs) = release_summary {
+            updates.insert(
+                "release_summary".to_string(),
+                serde_json::Value::String(rs.to_string()),
+            );
+        }
+
+        // mem_8a8aeb2a: the evidence-or-failure-reason contract requires
+        // `reason`/`blocker` on handback statuses, but until now the values
+        // were only appended as prose into the release-evidence body block —
+        // never persisted to frontmatter, so no query or read could find them.
+        // Persist both as frontmatter fields, matching the convention already
+        // used elsewhere in the corpus (e.g. a `reason:` field on cancelled
+        // nodes).
+        if let Some(r) = reason {
+            if !r.trim().is_empty() {
+                updates.insert(
+                    "reason".to_string(),
+                    serde_json::Value::String(r.trim().to_string()),
+                );
+            }
+        }
+        if let Some(b) = blocker {
+            if !b.trim().is_empty() {
+                updates.insert(
+                    "blocker".to_string(),
+                    serde_json::Value::String(b.trim().to_string()),
+                );
+            }
+        }
+
+        let max_len = crate::document_crud::max_frontmatter_scalar_len();
+        for (key, value) in &updates {
+            if key != "title" {
+                crate::document_crud::validate_scalar_lengths(key, value, max_len)
+                    .map_err(|e| Self::write_error_to_mcp("validate release fields", e))?;
+            }
+            crate::document_crud::validate_update_field(key, value).map_err(|e| {
+                Self::write_error_to_mcp(
+                    "validate release fields",
+                    anyhow::Error::new(crate::document_crud::ValidationError(e)),
+                )
+            })?;
+        }
+
         let mut created_id = None;
         let id_val = match args.get("id").and_then(|v| v.as_str()) {
             Some(id) if !id.is_empty() => id.to_string(),
@@ -1065,84 +1144,6 @@ impl PkbSearchServer {
             }
         }
 
-        // Build and validate frontmatter updates before closing any child tasks.
-        let mut updates = std::collections::HashMap::new();
-        updates.insert(
-            "status".to_string(),
-            serde_json::Value::String(status.to_string()),
-        );
-        if let Some(url) = pr_url {
-            updates.insert(
-                "pr_url".to_string(),
-                serde_json::Value::String(url.to_string()),
-            );
-        }
-        if let Some(b) = branch {
-            updates.insert(
-                "branch".to_string(),
-                serde_json::Value::String(b.to_string()),
-            );
-        }
-
-        // session_id: arg or env $AOPS_SESSION_ID
-        let final_session_id = session_id_arg
-            .map(|s| s.to_string())
-            .or_else(|| std::env::var("AOPS_SESSION_ID").ok());
-        if let Some(sid) = final_session_id {
-            updates.insert("session_id".to_string(), serde_json::Value::String(sid));
-        }
-
-        if let Some(url) = issue_url {
-            updates.insert(
-                "issue_url".to_string(),
-                serde_json::Value::String(url.to_string()),
-            );
-        }
-
-        if let Some(rs) = release_summary {
-            updates.insert(
-                "release_summary".to_string(),
-                serde_json::Value::String(rs.to_string()),
-            );
-        }
-
-        // mem_8a8aeb2a: the evidence-or-failure-reason contract requires
-        // `reason`/`blocker` on handback statuses, but until now the values
-        // were only appended as prose into the release-evidence body block —
-        // never persisted to frontmatter, so no query or read could find them.
-        // Persist both as frontmatter fields, matching the convention already
-        // used elsewhere in the corpus (e.g. a `reason:` field on cancelled
-        // nodes).
-        if let Some(r) = reason {
-            if !r.trim().is_empty() {
-                updates.insert(
-                    "reason".to_string(),
-                    serde_json::Value::String(r.trim().to_string()),
-                );
-            }
-        }
-        if let Some(b) = blocker {
-            if !b.trim().is_empty() {
-                updates.insert(
-                    "blocker".to_string(),
-                    serde_json::Value::String(b.trim().to_string()),
-                );
-            }
-        }
-
-        let max_len = crate::document_crud::max_frontmatter_scalar_len();
-        for (key, value) in &updates {
-            if key != "title" {
-                crate::document_crud::validate_scalar_lengths(key, value, max_len)
-                    .map_err(|e| Self::write_error_to_mcp("validate release fields", e))?;
-            }
-            crate::document_crud::validate_update_field(key, value).map_err(|e| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(e),
-                data: None,
-            })?;
-        }
-
         // Cascade-close open descendants when recursive=true. Batch the
         // graph patches into a single write lock + one reclassify, and queue
         // re-embeds for the background worker, so 100 descendants don't cost
@@ -1165,14 +1166,13 @@ impl PkbSearchServer {
             for (desc_id, desc_path) in &recursive_close_descs {
                 crate::document_crud::update_document(desc_path, desc_updates.clone()).map_err(
                     |e| {
-                        if let Some(val_err) =
-                            e.downcast_ref::<crate::document_crud::ValidationError>()
+                        if e.downcast_ref::<crate::document_crud::ValidationError>()
+                            .is_some()
                         {
-                            McpError {
-                                code: ErrorCode::INVALID_PARAMS,
-                                message: Cow::from(val_err.0.clone()),
-                                data: None,
-                            }
+                            Self::write_error_to_mcp(
+                                &format!("recursively close child task '{desc_id}'"),
+                                e,
+                            )
                         } else {
                             McpError {
                                 code: ErrorCode::INTERNAL_ERROR,
@@ -1296,11 +1296,6 @@ impl PkbSearchServer {
             && reason.is_none_or(|r| r.trim().is_empty())
         {
             warnings.push("WARNING: No reason provided. Future you will want to know why.");
-        }
-        if let Some(rs) = release_summary {
-            if rs.len() > 500 {
-                warnings.push("WARNING: release_summary exceeds 500 characters.");
-            }
         }
 
         let mut response_text = format!("Released {node_type}: {} → {} (`{}`)", label, status, id);

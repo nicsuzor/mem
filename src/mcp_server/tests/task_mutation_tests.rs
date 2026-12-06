@@ -3854,7 +3854,7 @@ fn test_update_task_schema_advertises_no_field_the_validator_rejects_by_name() {
         .as_object()
         .expect("properties must exist");
     for key in props.keys() {
-        for probe in [json!("x"), json!(["x"]), json!(true)] {
+        for probe in [json!("x"), json!(["x"]), json!([{"to": "x"}]), json!(true)] {
             if let Err(msg) = crate::document_crud::validate_update_field(key, &probe) {
                 assert!(
                     !msg.contains("reserved computed keyword")
@@ -3863,34 +3863,16 @@ fn test_update_task_schema_advertises_no_field_the_validator_rejects_by_name() {
                 );
             }
         }
+        if props[key]["type"] == "array" && props[key]["items"]["type"] == "object" {
+            crate::document_crud::validate_update_field(key, &json!([{"to": "x"}])).unwrap_or_else(
+                |msg| {
+                    panic!(
+                        "update_task schema declares '{key}' as array of objects, but validator rejected valid probe: {msg}"
+                    )
+                },
+            );
+        }
     }
-}
-
-#[test]
-fn test_update_task_schema_advertises_add_and_remove_links() {
-    let tools = PkbSearchServer::get_published_tools();
-    let update_tool = tools
-        .iter()
-        .find(|t| t.name.as_ref() == "update_task")
-        .expect("update_task tool must exist");
-    let schema = serde_json::Value::Object((*update_tool.input_schema).clone());
-    let props = schema["properties"]
-        .as_object()
-        .expect("update_task properties must exist");
-
-    for key in ["_add_links", "_remove_links"] {
-        let prop = props
-            .get(key)
-            .unwrap_or_else(|| panic!("update_task schema must advertise '{key}'"));
-        assert_eq!(prop["type"], "array", "{key} must be array");
-        assert_eq!(prop["items"]["type"], "object", "{key} items must be object");
-    }
-
-    let desc = update_tool.description.as_deref().unwrap_or_default();
-    assert!(
-        desc.contains("_add_links") && desc.contains("_remove_links"),
-        "update_task description must mention _add_links and _remove_links, got: {desc}"
-    );
 }
 
 #[test]
@@ -4007,16 +3989,18 @@ fn test_update_task_add_links_preserves_surviving_attribution_and_enforces_agent
         "agent-proposed"
     );
 
-    // 2. Non-dashboard agent cannot forge set_by: "nic" via _add_links
-    let forge_err = server
-        .handle_update_task(&json!({
-            "id": "task-links",
-            "_add_links": [
-                { "to": "target-e", "label": "serves", "quantum": 0.9, "set_by": "nic" }
-            ]
-        }))
-        .expect_err("agent forging set_by: nic in _add_links must fail");
-    assert_eq!(forge_err.code, ErrorCode::INVALID_PARAMS);
+    // 2. Non-dashboard agent cannot forge set_by: "nic" (or case/whitespace variants) via _add_links
+    for bad_set_by in ["nic", "Nic", " nic "] {
+        let forge_err = server
+            .handle_update_task(&json!({
+                "id": "task-links",
+                "_add_links": [
+                    { "to": "target-e", "label": "serves", "quantum": 0.9, "set_by": bad_set_by }
+                ]
+            }))
+            .expect_err("agent forging nic attribution in _add_links must fail");
+        assert_eq!(forge_err.code, ErrorCode::INVALID_PARAMS);
+    }
 
     // 3. Adding duplicate (to, label) does not duplicate or overwrite surviving nic attribution
     server
@@ -4056,7 +4040,7 @@ fn test_update_task_add_links_preserves_surviving_attribution_and_enforces_agent
 }
 
 #[test]
-fn test_update_task_remove_links_preserves_surviving_attribution_and_removes_empty_key() {
+fn test_update_task_remove_links_matches_target_and_label_while_preserving_attribution() {
     let (tmp, server) = build_disk_backed_server(&[
         (
             "tasks/parent-epic.md",
@@ -4073,10 +4057,6 @@ fn test_update_task_remove_links_preserves_surviving_attribution_and_removes_emp
         (
             "tasks/target-b.md",
             "---\nid: target-b\ntitle: Target B\ntype: target\nstatus: open\nworth: 0.5\n---\n\n# B\n",
-        ),
-        (
-            "tasks/target-c.md",
-            "---\nid: target-c\ntitle: Target C\ntype: target\nstatus: open\nworth: 0.4\n---\n\n# C\n",
         ),
         (
             "tasks/task-rem.md",
@@ -4120,8 +4100,9 @@ fn test_update_task_remove_links_preserves_surviving_attribution_and_removes_emp
         .expect("_remove_links specific label must succeed");
 
     let parsed1 = crate::pkb::parse_file_relative(&task_path, tmp.path()).unwrap();
-    let fm1 = parsed1.frontmatter.as_ref().unwrap();
-    let links1 = fm1["links"].as_array().unwrap();
+    let links1 = parsed1.frontmatter.as_ref().unwrap()["links"]
+        .as_array()
+        .unwrap();
     assert_eq!(links1.len(), 2, "only target-b/serves should be removed: {links1:?}");
     assert_eq!(links1.iter().find(|l| l["to"] == "target-a").unwrap()["set_by"], "nic");
     assert_eq!(links1.iter().find(|l| l["to"] == "target-b").unwrap()["set_by"], "migrated");
@@ -4138,12 +4119,14 @@ fn test_update_task_remove_links_preserves_surviving_attribution_and_removes_emp
         .expect("agent removing a link while passing set_by: nic selector must succeed");
 
     let parsed2 = crate::pkb::parse_file_relative(&task_path, tmp.path()).unwrap();
-    let links2 = parsed2.frontmatter.as_ref().unwrap()["links"].as_array().unwrap();
+    let links2 = parsed2.frontmatter.as_ref().unwrap()["links"]
+        .as_array()
+        .unwrap();
     assert_eq!(links2.len(), 1);
     assert_eq!(links2[0]["to"], "target-b");
     assert_eq!(links2[0]["set_by"], "migrated");
 
-    // 3. Remove last remaining link by target only (label omitted); "links" key must be removed entirely
+    // 3. Remove last remaining link by target only (omitted label acts as wildcard); "links" key must be removed entirely
     server
         .handle_update_task(&json!({
             "id": "task-rem",
@@ -4164,7 +4147,7 @@ fn test_update_task_remove_links_preserves_surviving_attribution_and_removes_emp
         "frontmatter must not contain links key after removing last link"
     );
 
-    // 4. Removing a non-existent link is a clean no-op (does not bump modified)
+    // 4. Removing a non-existent link is a clean no-op
     let noop_res = server
         .handle_update_task(&json!({
             "id": "task-rem",
@@ -4182,20 +4165,83 @@ fn test_update_task_remove_links_preserves_surviving_attribution_and_removes_emp
         noop_text.contains("unchanged"),
         "removing absent link must return unchanged: {noop_text}"
     );
+}
 
-    // 5. Add two links, then clear via direct `links: []`: must also remove key (no `links: []`)
+#[test]
+fn test_update_task_links_empty_array_removes_frontmatter_key() {
+    let (tmp, server) = build_disk_backed_server(&[(
+        "tasks/task-clear.md",
+        concat!(
+            "---\n",
+            "id: task-clear\n",
+            "title: Clear Links Task\n",
+            "type: task\n",
+            "status: ready\n",
+            "links:\n",
+            "  - to: target-a\n",
+            "    label: serves\n",
+            "    quantum: 0.5\n",
+            "    set_by: agent-proposed\n",
+            "---\n\n# Clear Links Task\n",
+        ),
+    )]);
+
     server
         .handle_update_task(&json!({
-            "id": "task-rem",
-            "_add_links": [
-                { "to": "target-a", "label": "serves", "quantum": 0.5 },
-                { "to": "target-c", "label": "serves", "quantum": 0.5 }
-            ]
+            "id": "task-clear",
+            "links": []
         }))
-        .unwrap();
+        .expect("links: [] must succeed");
+
+    let disk = std::fs::read_to_string(tmp.path().join("tasks/task-clear.md")).unwrap();
+    assert!(
+        !disk.contains("links:"),
+        "links: [] must remove links key from frontmatter:\n{disk}"
+    );
+}
+
+#[test]
+fn test_update_task_atomic_remove_and_add_links_and_conflict_rejection() {
+    let (tmp, server) = build_disk_backed_server(&[
+        (
+            "tasks/target-a.md",
+            "---\nid: target-a\ntitle: Target A\ntype: target\nstatus: open\nworth: 0.8\n---\n\n# A\n",
+        ),
+        (
+            "tasks/target-b.md",
+            "---\nid: target-b\ntitle: Target B\ntype: target\nstatus: open\nworth: 0.5\n---\n\n# B\n",
+        ),
+        (
+            "tasks/target-c.md",
+            "---\nid: target-c\ntitle: Target C\ntype: target\nstatus: open\nworth: 0.4\n---\n\n# C\n",
+        ),
+        (
+            "tasks/task-atomic.md",
+            concat!(
+                "---\n",
+                "id: task-atomic\n",
+                "title: Atomic Links Task\n",
+                "type: task\n",
+                "status: ready\n",
+                "links:\n",
+                "  - to: target-a\n",
+                "    label: serves\n",
+                "    quantum: 0.5\n",
+                "    set_by: agent-proposed\n",
+                "  - to: target-c\n",
+                "    label: serves\n",
+                "    quantum: 0.5\n",
+                "    set_by: nic\n",
+                "---\n\n# Atomic Links Task\n",
+            ),
+        ),
+    ]);
+
+    let task_path = tmp.path().join("tasks/task-atomic.md");
+
     server
         .handle_update_task(&json!({
-            "id": "task-rem",
+            "id": "task-atomic",
             "updates": {
                 "_remove_links": [{ "to": "target-a", "label": "serves" }],
                 "_add_links": [{ "to": "target-b", "label": "serves", "quantum": 0.7 }]
@@ -4203,39 +4249,36 @@ fn test_update_task_remove_links_preserves_surviving_attribution_and_removes_emp
         }))
         .expect("atomic _remove_links + _add_links in one call must succeed");
 
-    let parsed_atomic = crate::pkb::parse_file_relative(&task_path, tmp.path()).unwrap();
-    let links_atomic = parsed_atomic.frontmatter.as_ref().unwrap()["links"].as_array().unwrap();
-    assert_eq!(links_atomic.len(), 2);
-    assert!(links_atomic.iter().any(|l| l["to"] == "target-c"));
-    assert!(links_atomic.iter().any(|l| l["to"] == "target-b"));
+    let parsed = crate::pkb::parse_file_relative(&task_path, tmp.path()).unwrap();
+    let links = parsed.frontmatter.as_ref().unwrap()["links"]
+        .as_array()
+        .unwrap();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links.iter().find(|l| l["to"] == "target-c").unwrap()["set_by"], "nic");
+    assert_eq!(links.iter().find(|l| l["to"] == "target-b").unwrap()["set_by"], "agent-proposed");
 
-    // Combine `links` and `_add_links` -> must fail with INVALID_PARAMS
     let conflict_err = server
         .handle_update_task(&json!({
-            "id": "task-rem",
+            "id": "task-atomic",
             "links": [],
             "_add_links": [{ "to": "target-a", "label": "serves" }]
         }))
         .expect_err("combining links and _add_links must fail");
     assert_eq!(conflict_err.code, ErrorCode::INVALID_PARAMS);
+}
 
-    // Direct `links: []` clears the key completely without leaving `links: []`
+#[test]
+fn test_update_task_from_direction_links_add_and_remove() {
+    let (tmp, server) = build_disk_backed_server(&[(
+        "tasks/task-dir.md",
+        "---\nid: task-dir\ntitle: Direction Task\ntype: task\nstatus: ready\n---\n\n# Direction\n",
+    )]);
+
+    let task_path = tmp.path().join("tasks/task-dir.md");
+
     server
         .handle_update_task(&json!({
-            "id": "task-rem",
-            "links": []
-        }))
-        .expect("links: [] must succeed");
-    let disk_cleared = std::fs::read_to_string(&task_path).unwrap();
-    assert!(
-        !disk_cleared.contains("links:"),
-        "links: [] must remove links key from frontmatter:\n{disk_cleared}"
-    );
-
-    // 6. `from` direction edges add/remove cleanly without affecting `to` edges
-    server
-        .handle_update_task(&json!({
-            "id": "task-rem",
+            "id": "task-dir",
             "_add_links": [
                 { "from": "dep-task", "label": "needs", "quantum": 0.9 },
                 { "to": "dep-task", "label": "serves", "quantum": 0.4 }
@@ -4244,37 +4287,88 @@ fn test_update_task_remove_links_preserves_surviving_attribution_and_removes_emp
         .expect("adding from and to links to same peer must succeed");
     server
         .handle_update_task(&json!({
-            "id": "task-rem",
+            "id": "task-dir",
             "_remove_links": [
                 { "from": "dep-task", "label": "needs" }
             ]
         }))
         .expect("removing from link must succeed");
-    let parsed_from = crate::pkb::parse_file_relative(&task_path, tmp.path()).unwrap();
-    let links_from = parsed_from.frontmatter.as_ref().unwrap()["links"].as_array().unwrap();
-    assert_eq!(links_from.len(), 1);
-    assert_eq!(links_from[0]["to"], "dep-task", "to link must survive removing from link");
 
-    // 7. Invalid `_remove_links` selector and oversized `_add_links` scalar both return INVALID_PARAMS
+    let parsed = crate::pkb::parse_file_relative(&task_path, tmp.path()).unwrap();
+    let links = parsed.frontmatter.as_ref().unwrap()["links"]
+        .as_array()
+        .unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0]["to"], "dep-task", "to link must survive removing from link");
+}
+
+#[test]
+fn test_update_task_rejects_invalid_link_delta_selectors() {
+    let (_tmp, server) = build_disk_backed_server(&[(
+        "tasks/task-val.md",
+        "---\nid: task-val\ntitle: Validation Task\ntype: task\nstatus: ready\n---\n\n# Validation\n",
+    )]);
+
+    let null_rem_err = server
+        .handle_update_task(&json!({
+            "id": "task-val",
+            "_remove_links": null
+        }))
+        .expect_err("_remove_links: null must fail");
+    assert_eq!(null_rem_err.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        null_rem_err.message.contains("_remove_links"),
+        "error must name _remove_links: {}",
+        null_rem_err.message
+    );
+
+    let null_add_err = server
+        .handle_update_task(&json!({
+            "id": "task-val",
+            "_add_links": null
+        }))
+        .expect_err("_add_links: null must fail");
+    assert_eq!(null_add_err.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        null_add_err.message.contains("_add_links"),
+        "error must name _add_links: {}",
+        null_add_err.message
+    );
+
     let bad_sel_err = server
         .handle_update_task(&json!({
-            "id": "task-rem",
+            "id": "task-val",
             "_remove_links": [{ "label": "serves" }]
         }))
         .expect_err("_remove_links without to/from must fail");
     assert_eq!(bad_sel_err.code, ErrorCode::INVALID_PARAMS);
+    assert!(bad_sel_err.message.contains("_remove_links"));
 
     let bad_lbl_err = server
         .handle_update_task(&json!({
-            "id": "task-rem",
+            "id": "task-val",
             "_remove_links": [{ "to": "dep-task", "label": "bogus" }]
         }))
         .expect_err("_remove_links with unknown label must fail");
     assert_eq!(bad_lbl_err.code, ErrorCode::INVALID_PARAMS);
+    assert!(bad_lbl_err.message.contains("_remove_links"));
+
+    let bad_add_lbl_err = server
+        .handle_update_task(&json!({
+            "id": "task-val",
+            "_add_links": [{ "to": "target-a", "label": "bogus" }]
+        }))
+        .expect_err("_add_links with unknown label must fail");
+    assert_eq!(bad_add_lbl_err.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        bad_add_lbl_err.message.contains("_add_links[0].label"),
+        "error must name _add_links, got: {}",
+        bad_add_lbl_err.message
+    );
 
     let long_just_err = server
         .handle_update_task(&json!({
-            "id": "task-rem",
+            "id": "task-val",
             "_add_links": [{ "to": "target-a", "label": "serves", "justification": "z".repeat(501) }]
         }))
         .expect_err("oversized justification in _add_links must fail");
@@ -4311,6 +4405,18 @@ fn test_batch_update_add_and_remove_links_preserves_set_by_and_clears_empty() {
     ]);
 
     let task_path = tmp.path().join("tasks/task-batch-links.md");
+
+    // Non-dashboard batch_update _remove_links upfront validation
+    let bad_batch_rem_err = server
+        .handle_batch_update(&json!({
+            "ids": ["task-batch-links"],
+            "updates": {
+                "_remove_links": null
+            },
+            "dry_run": false
+        }))
+        .expect_err("batch_update _remove_links: null must fail upfront with INVALID_PARAMS");
+    assert_eq!(bad_batch_rem_err.code, ErrorCode::INVALID_PARAMS);
 
     // Non-dashboard batch_update _add_links rejecting set_by: nic
     let forge_err = server
@@ -4495,5 +4601,42 @@ async fn test_release_task_validation_errors_return_invalid_params_not_internal_
         io_err.code,
         ErrorCode::INTERNAL_ERROR,
         "genuine I/O failure must still return INTERNAL_ERROR (-32603)"
+    );
+}
+
+#[test]
+fn test_adhoc_release_task_rejects_oversized_reason_or_branch_before_creating_task() {
+    let (tmp, server) = build_disk_backed_server(&[]);
+    let tasks_dir = tmp.path().join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let long_scalar = "x".repeat(501);
+
+    let reason_err = server
+        .handle_release_task(&json!({
+            "project": "proj-alpha",
+            "status": "failed",
+            "summary": "Step failed",
+            "reason": long_scalar,
+        }))
+        .expect_err("ad-hoc release with oversized reason must fail");
+    assert_eq!(reason_err.code, ErrorCode::INVALID_PARAMS);
+
+    let branch_err = server
+        .handle_release_task(&json!({
+            "project": "proj-alpha",
+            "status": "done",
+            "summary": "Completed",
+            "branch": long_scalar,
+        }))
+        .expect_err("ad-hoc release with oversized branch must fail");
+    assert_eq!(branch_err.code, ErrorCode::INVALID_PARAMS);
+
+    let remaining_files: Vec<_> = std::fs::read_dir(&tasks_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert!(
+        remaining_files.is_empty(),
+        "failed ad-hoc validation must not create orphan task files, found: {remaining_files:?}"
     );
 }

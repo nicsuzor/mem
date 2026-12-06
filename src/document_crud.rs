@@ -8036,7 +8036,7 @@ pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(),
     if key == "follow_up_tasks" {
         return Err("'follow_up_tasks' is no longer supported and cannot be set. The PKB no longer accepts follow-up task input.".to_string());
     }
-    if value.is_null() {
+    if value.is_null() && !matches!(key, "_add_links" | "_remove_links") {
         if key == "title" {
             return Err("title cannot be null or empty; task must have a title".to_string());
         }
@@ -8153,7 +8153,7 @@ pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(),
                     "_add_links must be an array of objects; got {value}"
                 ));
             }
-            crate::graph::validate_links_value(value)
+            crate::graph::validate_links_value_for("_add_links", value)
         }
         "_remove_links" => validate_remove_links_value(value),
         "worth" => crate::graph::validate_worth_value(value),
@@ -8243,10 +8243,7 @@ pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(),
 
 /// Validate `_remove_links` entries: array of objects each specifying one of `to` or `from`
 /// and an optional valid `label`.
-fn validate_remove_links_value(val: &serde_json::Value) -> Result<(), String> {
-    if val.is_null() {
-        return Ok(());
-    }
+pub(crate) fn validate_remove_links_value(val: &serde_json::Value) -> Result<(), String> {
     let arr = val
         .as_array()
         .ok_or_else(|| format!("_remove_links must be an array of objects; got {val}"))?;
@@ -8293,10 +8290,28 @@ fn validate_remove_links_value(val: &serde_json::Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Extract `(is_to, target, optional_explicit_label, has_explicit_label)` from a raw link JSON value.
-fn raw_link_identity(
-    val: &serde_json::Value,
-) -> Option<(bool, String, Option<crate::graph::LinkLabel>, bool)> {
+struct RawLinkIdentity {
+    is_to: bool,
+    target: String,
+    /// `None` if `label` was omitted or null; `Some(parsed)` if a non-null label was present.
+    explicit_label: Option<Option<crate::graph::LinkLabel>>,
+}
+
+impl RawLinkIdentity {
+    fn effective_label(&self) -> Option<crate::graph::LinkLabel> {
+        match self.explicit_label {
+            None => Some(crate::graph::LinkLabel::Serves),
+            Some(lbl) => lbl,
+        }
+    }
+
+    fn selector_label(&self) -> Option<crate::graph::LinkLabel> {
+        self.explicit_label.flatten()
+    }
+}
+
+/// Extract endpoint direction, target, and optional label from a raw link JSON value.
+fn raw_link_identity(val: &serde_json::Value) -> Option<RawLinkIdentity> {
     let obj = val.as_object()?;
     let to_val = obj
         .get("to")
@@ -8313,23 +8328,15 @@ fn raw_link_identity(
         (None, Some(f)) => (false, f.to_string()),
         _ => return None,
     };
-    let label_val = obj.get("label").filter(|v| !v.is_null());
-    let has_explicit_label = label_val.is_some();
-    let label = label_val
-        .and_then(|v| v.as_str())
-        .and_then(crate::graph::LinkLabel::from_str);
-    Some((is_to, target, label, has_explicit_label))
-}
-
-fn effective_link_label(
-    label_opt: Option<crate::graph::LinkLabel>,
-    has_explicit_label: bool,
-) -> Option<crate::graph::LinkLabel> {
-    if has_explicit_label {
-        label_opt
-    } else {
-        Some(crate::graph::LinkLabel::Serves)
-    }
+    let explicit_label = obj
+        .get("label")
+        .filter(|v| !v.is_null())
+        .map(|v| v.as_str().and_then(crate::graph::LinkLabel::from_str));
+    Some(RawLinkIdentity {
+        is_to,
+        target,
+        explicit_label,
+    })
 }
 
 /// Expand special update keys like `_add_depends_on` and `_remove_tags` into effective document state updates.
@@ -8533,30 +8540,21 @@ pub fn expand_special_update_keys(
         let mut links_changed = false;
 
         if let Some(remove_links_val) = updates_map.get("_remove_links") {
-            let remove_arr = remove_links_val
-                .as_array()
-                .ok_or_else(|| anyhow::anyhow!("_remove_links must be an array of objects"))?;
             validate_remove_links_value(remove_links_val)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let selectors: Vec<(bool, String, Option<crate::graph::LinkLabel>)> = remove_arr
-                .iter()
-                .filter_map(|sel| {
-                    let (is_to, target, lbl, has_lbl) = raw_link_identity(sel)?;
-                    Some((is_to, target, if has_lbl { lbl } else { None }))
-                })
-                .collect();
+            let remove_arr = remove_links_val.as_array().expect("checked by validate_remove_links_value");
+            let selectors: Vec<RawLinkIdentity> =
+                remove_arr.iter().filter_map(raw_link_identity).collect();
             let before_len = updated_links.len();
             updated_links.retain(|entry| {
-                let Some((ex_is_to, ex_target, ex_lbl, ex_has_lbl)) = raw_link_identity(entry)
-                else {
+                let Some(ex) = raw_link_identity(entry) else {
                     return true;
                 };
-                let ex_eff_lbl = effective_link_label(ex_lbl, ex_has_lbl);
-                !selectors.iter().any(|(sel_is_to, sel_target, sel_lbl)| {
-                    *sel_is_to == ex_is_to
-                        && *sel_target == ex_target
-                        && match sel_lbl {
-                            Some(lbl) => ex_eff_lbl == Some(*lbl),
+                !selectors.iter().any(|sel| {
+                    sel.is_to == ex.is_to
+                        && sel.target == ex.target
+                        && match sel.selector_label() {
+                            Some(lbl) => ex.effective_label() == Some(lbl),
                             None => true,
                         }
                 })
@@ -8568,29 +8566,24 @@ pub fn expand_special_update_keys(
 
         if let Some(add_links_val) = updates_map.get("_add_links") {
             if !add_links_val.is_array() {
-                anyhow::bail!("_add_links must be an array of objects");
+                anyhow::bail!("_add_links must be an array of objects; got {add_links_val}");
             }
-            crate::graph::validate_links_value(add_links_val)
+            crate::graph::validate_links_value_for("_add_links", add_links_val)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             let add_arr = add_links_val.as_array().expect("checked is_array");
             for new_entry in add_arr {
-                let Some((add_is_to, add_target, add_lbl, add_has_lbl)) =
-                    raw_link_identity(new_entry)
-                else {
+                let Some(add) = raw_link_identity(new_entry) else {
                     continue;
                 };
-                let Some(add_eff_lbl) = effective_link_label(add_lbl, add_has_lbl) else {
+                let Some(add_lbl) = add.effective_label() else {
                     continue;
                 };
                 let already_exists = updated_links.iter().any(|existing| {
-                    let Some((ex_is_to, ex_target, ex_lbl, ex_has_lbl)) =
-                        raw_link_identity(existing)
-                    else {
-                        return false;
-                    };
-                    ex_is_to == add_is_to
-                        && ex_target == add_target
-                        && effective_link_label(ex_lbl, ex_has_lbl) == Some(add_eff_lbl)
+                    raw_link_identity(existing).is_some_and(|ex| {
+                        ex.is_to == add.is_to
+                            && ex.target == add.target
+                            && ex.effective_label() == Some(add_lbl)
+                    })
                 });
                 if !already_exists {
                     updated_links.push(new_entry.clone());

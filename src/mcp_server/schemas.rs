@@ -422,8 +422,8 @@ impl PkbSearchServer {
                         "_remove_tags": { "type": "array", "items": { "type": "string" } },
                         "_add_depends_on": { "type": "array", "items": { "type": "string" } },
                         "_remove_depends_on": { "type": "array", "items": { "type": "string" } },
-                        "_add_links": { "type": "array", "items": { "type": "object" } },
-                        "_remove_links": { "type": "array", "items": { "type": "object" } },
+                        "_add_links": { "type": "array", "items": { "type": "object" }, "description": "Add link objects (each with exactly one of `to` or `from`; omitted `label` defaults to `serves`) without overwriting surviving links or their `set_by` attribution" },
+                        "_remove_links": { "type": "array", "items": { "type": "object" }, "description": "Remove matching link objects (each with exactly one of `to` or `from`; omitted `label` acts as a wildcard matching any label on that endpoint) while preserving surviving links and clearing `links` when empty" },
                         "classification": { "type": "string" },
                         "links": { "type": "array", "items": { "type": "object" } },
                         "worth": { "anyOf": [{ "type": "number" }, { "type": "string" }] },
@@ -838,7 +838,7 @@ impl PkbSearchServer {
                         "stale_days": { "type": "integer", "description": "Filter: not modified in N days" },
                         "orphan": { "type": "boolean", "description": "Filter: no parent and no project" },
                         "title_contains": { "type": "string", "description": "Filter: title substring (case-insensitive)" },
-                        "updates": { "type": "object", "description": "Fields to set (null to remove). Special keys: _add_tags, _remove_tags, _add_depends_on, _remove_depends_on, _add_links, _remove_links. Accepts `links`, `worth`, `deadline_class`. An `intent` or `priority` key is accepted under Nic's standing delegation to agents — set only from Nic's strategic context read across the graph, never a self-assessment of the batch's own importance, and never propagated from one node onto its siblings." },
+                        "updates": { "type": "object", "description": "Fields to set (null to remove). Special keys: _add_tags, _remove_tags, _add_depends_on, _remove_depends_on, _add_links (omitted label defaults to `serves`), _remove_links (omitted label acts as a wildcard matching any label on that `to`/`from` endpoint). Accepts `links`, `worth`, `deadline_class`. An `intent` or `priority` key is accepted under Nic's standing delegation to agents — set only from Nic's strategic context read across the graph, never a self-assessment of the batch's own importance, and never propagated from one node onto its siblings." },
                         "dry_run": { "type": "boolean", "description": "Preview only (default: true — must explicitly set false to execute)" }
                     },
                     "required": ["updates"]

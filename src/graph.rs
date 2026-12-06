@@ -664,18 +664,18 @@ pub fn parse_worth(val: &serde_json::Value) -> Result<Option<f64>, String> {
     }
 }
 
-/// Write-time validation for `links` entries (A31).
-pub fn validate_links_value(val: &serde_json::Value) -> Result<(), String> {
+/// Write-time validation for a link-array field (`links` or `_add_links`) (A31).
+pub fn validate_links_value_for(field_name: &str, val: &serde_json::Value) -> Result<(), String> {
     if val.is_null() {
         return Ok(());
     }
     let arr = val
         .as_array()
-        .ok_or_else(|| format!("links must be an array; got {val}"))?;
+        .ok_or_else(|| format!("{field_name} must be an array; got {val}"))?;
     for (i, entry) in arr.iter().enumerate() {
         let obj = entry
             .as_object()
-            .ok_or_else(|| format!("links[{i}] must be an object; got {entry}"))?;
+            .ok_or_else(|| format!("{field_name}[{i}] must be an object; got {entry}"))?;
         let has_to = obj
             .get("to")
             .and_then(|v| v.as_str())
@@ -689,54 +689,61 @@ pub fn validate_links_value(val: &serde_json::Value) -> Result<(), String> {
             .filter(|s| !s.is_empty())
             .is_some();
         if has_to && has_from {
-            return Err(format!("links[{i}] cannot have both 'to' and 'from'"));
+            return Err(format!("{field_name}[{i}] cannot have both 'to' and 'from'"));
         }
         if !has_to && !has_from {
             return Err(format!(
-                "links[{i}] must have exactly one of 'to' or 'from'"
+                "{field_name}[{i}] must have exactly one of 'to' or 'from'"
             ));
         }
         if let Some(lbl_val) = obj.get("label") {
             let s = lbl_val
                 .as_str()
-                .ok_or_else(|| format!("links[{i}].label must be a string"))?;
+                .ok_or_else(|| format!("{field_name}[{i}].label must be a string"))?;
             if LinkLabel::from_str(s).is_none() {
                 return Err(format!(
-                    "links[{i}].label \"{s}\" {}",
+                    "{field_name}[{i}].label \"{s}\" {}",
                     LinkLabel::rejection(s)
                 ));
             }
         }
         if let Some(q_val) = obj.get("quantum") {
             if let Err(e) = parse_quantum_word_or_float(q_val) {
-                return Err(format!("links[{i}].quantum: {e}"));
+                return Err(format!("{field_name}[{i}].quantum: {e}"));
             }
         }
         if let Some(p_val) = obj.get("probability").or_else(|| obj.get("certainty")) {
             if let Err(e) = parse_probability_word_or_float(p_val) {
-                return Err(format!("links[{i}].probability: {e}"));
+                return Err(format!("{field_name}[{i}].probability: {e}"));
             }
         }
         if let Some(eff_val) = obj.get("effect") {
             let s = eff_val
                 .as_str()
-                .ok_or_else(|| format!("links[{i}].effect must be a string"))?;
+                .ok_or_else(|| format!("{field_name}[{i}].effect must be a string"))?;
             if LinkEffect::from_str(s).is_none() {
-                return Err(format!("links[{i}].effect \"{s}\" not in {{helps, harms}}"));
+                return Err(format!(
+                    "{field_name}[{i}].effect \"{s}\" not in {{helps, harms}}"
+                ));
             }
         }
         if let Some(sb_val) = obj.get("set_by") {
             let s = sb_val
                 .as_str()
-                .ok_or_else(|| format!("links[{i}].set_by must be a string"))?;
+                .ok_or_else(|| format!("{field_name}[{i}].set_by must be a string"))?;
             if LinkSetBy::from_str(s).is_none() {
                 return Err(format!(
-                    "links[{i}].set_by \"{s}\" not in {{nic, agent-proposed, migrated, unattributed}}"
+                    "{field_name}[{i}].set_by \"{s}\" not in {{nic, agent-proposed, migrated, unattributed}}"
                 ));
             }
         }
     }
     Ok(())
+}
+
+/// Write-time validation for `links` entries (A31).
+pub fn validate_links_value(val: &serde_json::Value) -> Result<(), String> {
+    validate_links_value_for("links", val)
 }
 
 /// Write-time validation for `worth` (A31).
