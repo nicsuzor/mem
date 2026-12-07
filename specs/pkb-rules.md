@@ -158,6 +158,7 @@ Resolution registers lookup keys in strict tiers: claimed identity (frontmatter 
 - Never mint a bare-word id that an existing file's name already produces. Where an existing id family needs a root, promote a member; do not mint a shorter id above it. Auto-generated `<slug>-<hex>` ids are safe.
 - Write a whole id in `parent:`, never a shorthand the resolver is expected to widen.
 - Never duplicate an explicit `permalink:` across nodes.
+- Omit `alias` and `permalink` on newly created nodes unless a distinct custom `permalink` is needed; `alias` is added only when a node is renamed and its old name or ID may have external references.
 - A filename stem is frozen at creation and is never evidence of a node's current title; frontmatter `id:` and `title:` are authoritative.
 
 ### 2.6. Linking
