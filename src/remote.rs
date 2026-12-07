@@ -16,11 +16,43 @@ use std::time::Duration;
 /// Environment variable naming the PKB MCP server endpoint.
 pub const SERVER_URL_ENV: &str = "PKB_MCP_URL";
 
+/// Environment variable naming the Cloudflare Access service-token client ID.
+pub const CF_ACCESS_CLIENT_ID_ENV: &str = "CF_ACCESS_CLIENT_ID";
+
+/// Environment variable naming the Cloudflare Access service-token client secret.
+pub const CF_ACCESS_CLIENT_SECRET_ENV: &str = "CF_ACCESS_CLIENT_SECRET";
+
 /// MCP protocol revision the server requires on every request.
 pub const PROTOCOL_VERSION: &str = "2026-07-28";
 
 /// Request timeout for a single tool call.
 const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Resolve required Cloudflare Access service-token headers from `id` and `secret`.
+///
+/// Both values must be present and non-empty after trimming; returns an error
+/// naming any missing variable(s) without exposing secret values.
+pub fn resolve_cf_access_headers(
+    id: Option<&str>,
+    secret: Option<&str>,
+) -> Result<[(&'static str, String); 2]> {
+    let clean = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    match (clean(id), clean(secret)) {
+        (Some(id), Some(secret)) => Ok([
+            ("CF-Access-Client-Id", id),
+            ("CF-Access-Client-Secret", secret),
+        ]),
+        (None, None) => bail!(
+            "missing Cloudflare Access credentials: set {CF_ACCESS_CLIENT_ID_ENV} and {CF_ACCESS_CLIENT_SECRET_ENV}"
+        ),
+        (None, Some(_)) => bail!(
+            "missing Cloudflare Access credential: set {CF_ACCESS_CLIENT_ID_ENV}"
+        ),
+        (Some(_), None) => bail!(
+            "missing Cloudflare Access credential: set {CF_ACCESS_CLIENT_SECRET_ENV}"
+        ),
+    }
+}
 
 /// Resolve the server URL: an explicit URL wins, otherwise `PKB_MCP_URL`.
 /// There is no default — if neither is given this is an error.
@@ -116,15 +148,21 @@ pub fn extract_tool_result(response: Value) -> Result<Value> {
 /// Call `tool` on the PKB MCP server at `url` and return the tool result
 /// (`content`, `structuredContent`, ...).
 pub fn call_tool(url: &str, tool: &str, arguments: Value) -> Result<Value> {
+    let id = std::env::var(CF_ACCESS_CLIENT_ID_ENV).ok();
+    let secret = std::env::var(CF_ACCESS_CLIENT_SECRET_ENV).ok();
+    let cf_headers = resolve_cf_access_headers(id.as_deref(), secret.as_deref())?;
     let body = tool_call_body(tool, arguments, &client_session_id());
-    let resp = ureq::post(url)
+    let mut req = ureq::post(url)
         .timeout(TIMEOUT)
         .set("Content-Type", "application/json")
         .set("Accept", "application/json, text/event-stream")
         .set("MCP-Protocol-Version", PROTOCOL_VERSION)
         .set("Mcp-Method", "tools/call")
-        .set("Mcp-Name", tool)
-        .send_json(body);
+        .set("Mcp-Name", tool);
+    for (name, value) in &cf_headers {
+        req = req.set(name, value);
+    }
+    let resp = req.send_json(body);
     let text = match resp {
         Ok(r) => r
             .into_string()
@@ -188,5 +226,85 @@ mod tests {
         .unwrap_err();
         assert!(e.to_string().contains("boom"));
         assert!(extract_tool_result(json!({"result": {"content": []}})).is_ok());
+    }
+
+    #[test]
+    fn cf_access_headers_require_both_non_empty() {
+        let headers = resolve_cf_access_headers(Some(" id.access "), Some(" sec-val ")).unwrap();
+        assert_eq!(
+            headers,
+            [
+                ("CF-Access-Client-Id", "id.access".to_string()),
+                ("CF-Access-Client-Secret", "sec-val".to_string()),
+            ]
+        );
+
+        let err = resolve_cf_access_headers(None, Some("sec-val")).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains(CF_ACCESS_CLIENT_ID_ENV), "{msg}");
+        assert!(!msg.contains("sec-val"), "{msg}");
+
+        let err = resolve_cf_access_headers(Some("  "), Some("sec-val")).unwrap_err();
+        assert!(err.to_string().contains(CF_ACCESS_CLIENT_ID_ENV));
+
+        let err = resolve_cf_access_headers(Some("id.access"), None).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains(CF_ACCESS_CLIENT_SECRET_ENV), "{msg}");
+        assert!(!msg.contains("id.access"), "{msg}");
+
+        let err = resolve_cf_access_headers(Some("id.access"), Some("")).unwrap_err();
+        assert!(err.to_string().contains(CF_ACCESS_CLIENT_SECRET_ENV));
+
+        let err = resolve_cf_access_headers(None, None).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains(CF_ACCESS_CLIENT_ID_ENV), "{msg}");
+        assert!(msg.contains(CF_ACCESS_CLIENT_SECRET_ENV), "{msg}");
+
+        let err = resolve_cf_access_headers(Some(""), Some("   ")).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains(CF_ACCESS_CLIENT_ID_ENV), "{msg}");
+        assert!(msg.contains(CF_ACCESS_CLIENT_SECRET_ENV), "{msg}");
+    }
+
+    #[test]
+    fn call_tool_fails_before_http_when_cf_access_missing() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct EnvRestore {
+            id: Option<String>,
+            secret: Option<String>,
+        }
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                match &self.id {
+                    Some(v) => std::env::set_var(CF_ACCESS_CLIENT_ID_ENV, v),
+                    None => std::env::remove_var(CF_ACCESS_CLIENT_ID_ENV),
+                }
+                match &self.secret {
+                    Some(v) => std::env::set_var(CF_ACCESS_CLIENT_SECRET_ENV, v),
+                    None => std::env::remove_var(CF_ACCESS_CLIENT_SECRET_ENV),
+                }
+            }
+        }
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = EnvRestore {
+            id: std::env::var(CF_ACCESS_CLIENT_ID_ENV).ok(),
+            secret: std::env::var(CF_ACCESS_CLIENT_SECRET_ENV).ok(),
+        };
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+
+        std::env::remove_var(CF_ACCESS_CLIENT_ID_ENV);
+        std::env::remove_var(CF_ACCESS_CLIENT_SECRET_ENV);
+        let err = call_tool(&url, "search", json!({"query": "x"})).unwrap_err();
+        assert!(err.to_string().contains(CF_ACCESS_CLIENT_ID_ENV));
+        assert!(err.to_string().contains(CF_ACCESS_CLIENT_SECRET_ENV));
+
+        assert!(matches!(
+            listener.accept(),
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+        ));
     }
 }
