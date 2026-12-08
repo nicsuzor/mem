@@ -3788,6 +3788,104 @@ fn is_valid_id(id: &str) -> bool {
             .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
 }
 
+fn fm_has_alias(fm: &serde_json::Map<String, serde_json::Value>, old_id: &str) -> bool {
+    for key in ["alias", "aliases"] {
+        match fm.get(key) {
+            Some(serde_json::Value::String(s))
+                if s.split(',').any(|part| part.trim() == old_id) =>
+            {
+                return true;
+            }
+            Some(serde_json::Value::Array(arr))
+                if arr
+                    .iter()
+                    .any(|item| item.as_str().is_some_and(|s| s.trim() == old_id)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Record `old_id` in the frontmatter `alias` field, handling absent, scalar,
+/// flow-array, and block-array forms without disturbing other frontmatter.
+fn add_alias_to_frontmatter(content: &str, old_id: &str) -> String {
+    if !content.starts_with("---\n") {
+        return content.to_string();
+    }
+    let fm_start = 4;
+    let Some(rel_end) = content[fm_start..].find("\n---") else {
+        return content.to_string();
+    };
+    let fm_end = fm_start + rel_end;
+    let fm_text = &content[fm_start..fm_end];
+
+    let mut lines: Vec<String> = fm_text.lines().map(String::from).collect();
+    let alias_idx = lines.iter().position(|line| {
+        !line.starts_with(' ')
+            && !line.starts_with('\t')
+            && !line.starts_with('-')
+            && line.starts_with("alias:")
+            && line["alias:".len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| c == ' ' || c == '\t')
+    });
+
+    match alias_idx {
+        None => {
+            lines.push("alias:".to_string());
+            lines.push(format!("- {}", old_id));
+        }
+        Some(idx) => {
+            let after = lines[idx]["alias:".len()..].trim().to_string();
+            if after.starts_with('[') && after.ends_with(']') {
+                let inner = after[1..after.len() - 1].trim().trim_end_matches(',').trim();
+                lines[idx] = if inner.is_empty() {
+                    format!("alias: [{}]", old_id)
+                } else {
+                    format!("alias: [{}, {}]", inner, old_id)
+                };
+            } else if after.is_empty() || after == "null" || after == "~" {
+                let mut last_item_idx = None;
+                let mut item_indent = String::new();
+                for (j, line) in lines.iter().enumerate().skip(idx + 1) {
+                    let trimmed = line.trim_start();
+                    if line.trim().is_empty() || trimmed.starts_with('#') {
+                        continue;
+                    }
+                    if trimmed.starts_with("- ") || trimmed == "-" {
+                        if last_item_idx.is_none() {
+                            item_indent = line[..line.len() - trimmed.len()].to_string();
+                        }
+                        last_item_idx = Some(j);
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(last_idx) = last_item_idx {
+                    lines.insert(last_idx + 1, format!("{}- {}", item_indent, old_id));
+                } else {
+                    lines[idx] = "alias:".to_string();
+                    lines.insert(idx + 1, format!("- {}", old_id));
+                }
+            } else if after == "\"\"" || after == "''" {
+                lines[idx] = "alias:".to_string();
+                lines.insert(idx + 1, format!("- {}", old_id));
+            } else {
+                lines[idx] = "alias:".to_string();
+                lines.insert(idx + 1, format!("- {}", after));
+                lines.insert(idx + 2, format!("- {}", old_id));
+            }
+        }
+    }
+
+    let new_fm = lines.join("\n");
+    format!("{}{}{}", &content[..fm_start], new_fm, &content[fm_end..])
+}
+
 pub fn rename_id(pkb_root: &Path, old_id: &str, new_id: &str) -> Result<(usize, usize), String> {
     if !is_valid_id(old_id) {
         return Err(format!(
@@ -3868,6 +3966,9 @@ pub fn rename_id(pkb_root: &Path, old_id: &str, new_id: &str) -> Result<(usize, 
                     new_content = new_content.replacen(&old_line, &new_line, 1);
                     modified = true;
                     refs_updated += 1;
+                    if !fm_has_alias(fm, old_id) {
+                        new_content = add_alias_to_frontmatter(&new_content, old_id);
+                    }
                 }
             }
         }
@@ -5701,5 +5802,117 @@ Real broken link that must be reported:
         assert!(fixed.contains("type: template"), "template must never retype to log:\n{fixed}");
         assert!(!fixed.contains("tier:"), "got:\n{fixed}");
         assert!(fixed.contains("tags: [workflow]"), "got:\n{fixed}");
+    }
+
+    #[test]
+    fn test_rename_id_records_old_id_as_alias_and_resolves() {
+        let dir = tempfile::tempdir().unwrap();
+        let note_path = dir.path().join("my-note.md");
+        let child_path = dir.path().join("child-note.md");
+
+        std::fs::write(
+            &note_path,
+            "---\nid: old-note-id\ntitle: My Note\ntags: [alpha]\n---\n\nBody text.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &child_path,
+            "---\nid: child-note-id\ntitle: Child Note\nparent: old-note-id\n---\n\nSee [[old-note-id]].\n",
+        )
+        .unwrap();
+
+        let (files_mod, _refs) = rename_id(dir.path(), "old-note-id", "new-note-id").unwrap();
+        assert_eq!(files_mod, 2);
+
+        let updated = std::fs::read_to_string(&note_path).unwrap();
+        assert!(updated.contains("id: new-note-id"), "id must be updated:\n{updated}");
+        assert!(updated.contains("tags: [alpha]"), "other frontmatter must stay intact:\n{updated}");
+        assert!(updated.contains("- old-note-id"), "old_id must be recorded in alias:\n{updated}");
+
+        let parsed = crate::pkb::parse_file(&note_path).unwrap();
+        let aliases = parsed.extract_aliases();
+        assert_eq!(aliases, vec!["old-note-id".to_string()]);
+
+        // Verify GraphStore resolves old_id to the renamed node (new-note-id)
+        let docs: Vec<_> = crate::pkb::scan_directory(dir.path())
+            .into_iter()
+            .filter_map(|p| crate::pkb::parse_file(&p))
+            .collect();
+        let graph = crate::graph_store::GraphStore::build(&docs, dir.path());
+        let resolved = graph.resolve("old-note-id").expect("old_id must resolve via alias");
+        assert_eq!(resolved.id, "new-note-id");
+        assert_eq!(
+            graph.resolve("new-note-id").map(|n| n.id.as_str()),
+            Some("new-note-id")
+        );
+    }
+
+    #[test]
+    fn test_rename_id_handles_alias_forms_and_deduplicates() {
+        // 1. Scalar alias
+        let dir1 = tempfile::tempdir().unwrap();
+        let p1 = dir1.path().join("scalar.md");
+        std::fs::write(
+            &p1,
+            "---\nid: old-1\ntitle: Scalar\nalias: legacy-name\n---\n\nBody.\n",
+        )
+        .unwrap();
+        rename_id(dir1.path(), "old-1", "new-1").unwrap();
+        let doc1 = crate::pkb::parse_file(&p1).unwrap();
+        assert_eq!(doc1.id(), "new-1");
+        assert_eq!(doc1.extract_aliases(), vec!["legacy-name", "old-1"]);
+
+        // 2. Flow-array alias
+        let dir2 = tempfile::tempdir().unwrap();
+        let p2 = dir2.path().join("flow.md");
+        std::fs::write(
+            &p2,
+            "---\nid: old-2\ntitle: Flow\nalias: [a1, a2]\n---\n\nBody.\n",
+        )
+        .unwrap();
+        rename_id(dir2.path(), "old-2", "new-2").unwrap();
+        let doc2 = crate::pkb::parse_file(&p2).unwrap();
+        assert_eq!(doc2.id(), "new-2");
+        assert_eq!(doc2.extract_aliases(), vec!["a1", "a2", "old-2"]);
+
+        // 3. Block-array alias (indented)
+        let dir3 = tempfile::tempdir().unwrap();
+        let p3 = dir3.path().join("block.md");
+        std::fs::write(
+            &p3,
+            "---\nid: old-3\nalias:\n  - b1\n  - b2\ntitle: Block\n---\n\nBody.\n",
+        )
+        .unwrap();
+        rename_id(dir3.path(), "old-3", "new-3").unwrap();
+        let text3 = std::fs::read_to_string(&p3).unwrap();
+        assert!(text3.contains("  - old-3\ntitle: Block"), "indentation and order:\n{text3}");
+        let doc3 = crate::pkb::parse_file(&p3).unwrap();
+        assert_eq!(doc3.extract_aliases(), vec!["b1", "b2", "old-3"]);
+
+        // 4. Already present in `alias` -> no duplicate
+        let dir4 = tempfile::tempdir().unwrap();
+        let p4 = dir4.path().join("dup-alias.md");
+        std::fs::write(
+            &p4,
+            "---\nid: old-4\nalias: [keep, old-4]\n---\n\nBody.\n",
+        )
+        .unwrap();
+        rename_id(dir4.path(), "old-4", "new-4").unwrap();
+        let doc4 = crate::pkb::parse_file(&p4).unwrap();
+        assert_eq!(doc4.extract_aliases(), vec!["keep", "old-4"]);
+
+        // 5. Already present in `aliases` -> no duplicate and no extra `alias:` added
+        let dir5 = tempfile::tempdir().unwrap();
+        let p5 = dir5.path().join("dup-aliases.md");
+        std::fs::write(
+            &p5,
+            "---\nid: old-5\naliases: [old-5]\n---\n\nBody.\n",
+        )
+        .unwrap();
+        rename_id(dir5.path(), "old-5", "new-5").unwrap();
+        let text5 = std::fs::read_to_string(&p5).unwrap();
+        assert!(!text5.contains("\nalias:"), "must not add alias when old_id is in aliases:\n{text5}");
+        let doc5 = crate::pkb::parse_file(&p5).unwrap();
+        assert_eq!(doc5.extract_aliases(), vec!["old-5"]);
     }
 }

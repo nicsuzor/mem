@@ -182,8 +182,8 @@ pub struct MemoryFields {
 /// - `id` — auto: `{type_prefix}-{md5[..8]}`
 /// - `title`, `type` — from input
 /// - `created`, `modified` — auto UTC ISO-8601
-/// - `alias` — auto: `["{id}-{slug}", "{id}"]`
-/// - `permalink` — auto: `{id}`
+/// - `status` — defaults to `inbox` for task types when omitted
+/// - `date` — auto `YYYY-MM-DD` for `daily` notes
 ///
 /// Subdirectory routing (overridden by `dir` field):
 /// - `task|bug|epic|feature` → `tasks/`
@@ -479,19 +479,16 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
     fm.push_str(&format!("created: {}\n", now));
     fm.push_str(&format!("modified: {}\n", now));
 
-    // Alias and permalink
-    let slug = title_to_snake_case(&fields.title);
-    fm.push_str("alias:\n");
-    if is_daily || slug.is_empty() {
-        fm.push_str(&format!("  - \"{}\"\n", id));
-    } else {
-        fm.push_str(&format!("  - \"{}_{}\"\n", id, slug));
-        fm.push_str(&format!("  - \"{}\"\n", id));
+    if is_daily {
+        let daily_date = extract_daily_date_from_id(&id)
+            .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+        fm.push_str(&format!("date: {}\n", daily_date));
     }
-    fm.push_str(&format!("permalink: {}\n", id));
 
     if let Some(s) = &fields.status {
         fm.push_str(&format!("status: {}\n", s));
+    } else if crate::graph::TASK_TYPES.contains(&fields.doc_type.as_str()) {
+        fm.push_str("status: inbox\n");
     }
 
     if let Some(p) = fields.intent {
@@ -732,7 +729,7 @@ pub fn create_subtask(root: &Path, fields: SubtaskFields) -> Result<PathBuf> {
 /// task ID and title (slugified).
 /// Ensure the well-known root node for ad-hoc sessions exists.
 /// Creates `projects/adhoc-sessions.md` with canonical id `adhoc-826c89bd`
-/// and permalink/alias `adhoc-sessions` so both resolution forms work.
+/// and explicit permalink `adhoc-sessions` so both resolution forms work.
 pub fn ensure_adhoc_sessions_root(root: &Path) -> Result<()> {
     let adhoc_path = root.join("projects").join("adhoc-sessions.md");
     if adhoc_path.exists() {
@@ -747,13 +744,12 @@ pub fn ensure_adhoc_sessions_root(root: &Path) -> Result<()> {
     }
 
     // Write directly so the filename stays `adhoc-sessions.md` (human-readable)
-    // while the frontmatter id is the canonical ADHOC_SESSIONS_ROOT_ID. The file stem
-    // plus the alias entry both register "adhoc-sessions" in the id_map so
-    // tasks written with either form resolve to the same node.
+    // while the frontmatter id is the canonical ADHOC_SESSIONS_ROOT_ID. The explicit
+    // permalink registers "adhoc-sessions" at Tier 0 in the id_map.
     let now = chrono::Utc::now().to_rfc3339();
     let id = ADHOC_SESSIONS_ROOT_ID;
     let content = format!(
-        "---\nid: {id}\ntitle: \"Ad-hoc Sessions\"\ntype: task\nproject: adhoc-sessions\ncreated: {now}\nmodified: {now}\nalias:\n  - \"{id}-ad-hoc-sessions\"\n  - \"{id}\"\n  - \"adhoc-sessions\"\npermalink: adhoc-sessions\nstatus: in_progress\n---\n\n# Ad-hoc Sessions\n\nRoot node for tasks created during ad-hoc agent sessions.\n"
+        "---\nid: {id}\ntitle: \"Ad-hoc Sessions\"\ntype: task\nproject: adhoc-sessions\ncreated: {now}\nmodified: {now}\npermalink: adhoc-sessions\nstatus: in_progress\n---\n\n# Ad-hoc Sessions\n\nRoot node for tasks created during ad-hoc agent sessions.\n"
     );
     atomic_write_file(&adhoc_path, &content, "ensure_adhoc_sessions_root")?;
     let _ = git_commit_file(
@@ -952,17 +948,6 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
     ));
     fm.push_str(&format!("created: {}\n", now));
     fm.push_str(&format!("modified: {}\n", now));
-
-    // Alias and permalink
-    let slug = title_to_snake_case(&fields.title);
-    fm.push_str("alias:\n");
-    if slug.is_empty() {
-        fm.push_str(&format!("  - \"{}\"\n", id));
-    } else {
-        fm.push_str(&format!("  - \"{}_{}\"\n", id, slug));
-        fm.push_str(&format!("  - \"{}\"\n", id));
-    }
-    fm.push_str(&format!("permalink: {}\n", id));
 
     fm.push_str(&format!(
         "status: {}\n",
@@ -1342,12 +1327,6 @@ pub fn claim_template_instance(root: &Path, fields: TemplateInstanceFields) -> R
     fm.push_str(&format!("created: {}\n", created_at));
     fm.push_str(&format!("modified: {}\n", created_at));
 
-    let slug = slugify(&instance_title);
-    fm.push_str("alias:\n");
-    fm.push_str(&format!("  - \"{}-{}\"\n", instance_id, slug));
-    fm.push_str(&format!("  - \"{}\"\n", instance_id));
-    fm.push_str(&format!("permalink: {}\n", instance_id));
-
     if !fields.tags.is_empty() {
         fm.push_str("tags:\n");
         for tag in &fields.tags {
@@ -1483,15 +1462,6 @@ pub fn create_memory(root: &Path, fields: MemoryFields) -> Result<PathBuf> {
     fm.push_str(&format!("created: {}\n", now));
     fm.push_str(&format!("modified: {}\n", now));
 
-    let slug = title_to_snake_case(&fields.title);
-    fm.push_str("alias:\n");
-    if slug.is_empty() {
-        fm.push_str(&format!("  - \"{}\"\n", id));
-    } else {
-        fm.push_str(&format!("  - \"{}_{}\"\n", id, slug));
-        fm.push_str(&format!("  - \"{}\"\n", id));
-    }
-    fm.push_str(&format!("permalink: {}\n", id));
     if !fields.tags.is_empty() {
         fm.push_str("tags:\n");
         for tag in &fields.tags {
@@ -1970,6 +1940,21 @@ fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value
 
     // `blocked` is no longer a valid writable status. It is computed via `depends_on`.
 
+    // Preserve old `id` in `alias` when a node's `id` is renamed via update
+    // (unless the caller explicitly sets `alias`/`aliases`).
+    let renamed_old_id = updates
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|new_id| {
+            fm.get("id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|old_id| !old_id.is_empty() && *old_id != new_id)
+                .map(String::from)
+        });
+
     // Apply updates, routing body/content keys to the markdown body instead of frontmatter
     let mut new_body_text: Option<String> = None;
     for (key, value) in &updates {
@@ -2043,6 +2028,34 @@ fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value
     }
 
     // Auto-update modified timestamp
+    if let Some(old_id) = renamed_old_id {
+        if !updates.contains_key("alias") && !updates.contains_key("aliases") {
+            let mut aliases = Vec::new();
+            for key in ["alias", "aliases"] {
+                if let Some(arr) = fm.get(key).and_then(|v| v.as_array()) {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            aliases.push(s.to_string());
+                        }
+                    }
+                } else if let Some(s) = fm.get(key).and_then(|v| v.as_str()) {
+                    aliases.push(s.to_string());
+                }
+            }
+            if !aliases.iter().any(|a| a == &old_id) {
+                let mut stored = match fm.get("alias") {
+                    Some(serde_json::Value::Array(arr)) => arr
+                        .iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect::<Vec<_>>(),
+                    Some(serde_json::Value::String(s)) => vec![s.clone()],
+                    _ => Vec::new(),
+                };
+                stored.push(old_id);
+                fm.insert("alias".to_string(), serde_json::json!(stored));
+            }
+        }
+    }
     fm.insert(
         "modified".to_string(),
         serde_json::Value::String(chrono::Utc::now().to_rfc3339()),
@@ -3791,23 +3804,48 @@ pub fn convert_document(
         updates.insert("status".to_string(), serde_json::json!(new_status));
     }
     if moved {
-        if let Some(old_stem) = abs_path.file_stem().and_then(|s| s.to_str()) {
-            let mut aliases = Vec::new();
-            if let Some(arr) = fm.get("alias").and_then(|v| v.as_array()) {
+        let new_stem = new_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        let mut existing_all = Vec::new();
+        for key in ["alias", "aliases"] {
+            if let Some(arr) = fm.get(key).and_then(|v| v.as_array()) {
                 for item in arr {
                     if let Some(s) = item.as_str() {
-                        aliases.push(s.to_string());
+                        existing_all.push(s.to_string());
                     }
                 }
-            } else if let Some(s) = fm.get("alias").and_then(|v| v.as_str()) {
-                aliases.push(s.to_string());
+            } else if let Some(s) = fm.get(key).and_then(|v| v.as_str()) {
+                existing_all.push(s.to_string());
             }
-            if !aliases.iter().any(|a| a == old_stem) {
+        }
+        let mut aliases = match fm.get("alias") {
+            Some(serde_json::Value::Array(arr)) => arr
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect::<Vec<_>>(),
+            Some(serde_json::Value::String(s)) => vec![s.clone()],
+            _ => Vec::new(),
+        };
+        let mut added = false;
+        if let Some(old_stem) = abs_path.file_stem().and_then(|s| s.to_str()) {
+            if old_stem != id
+                && old_stem != new_stem
+                && !existing_all.iter().any(|a| a == old_stem)
+            {
                 aliases.push(old_stem.to_string());
+                existing_all.push(old_stem.to_string());
+                added = true;
             }
-            if !aliases.iter().any(|a| a == id) {
-                aliases.push(id.to_string());
+        }
+        if let Some(old_id) = fm_str("id") {
+            if old_id != id && !existing_all.iter().any(|a| a == &old_id) {
+                aliases.push(old_id);
+                added = true;
             }
+        }
+        if added {
             updates.insert("alias".to_string(), serde_json::json!(aliases));
         }
     }
@@ -4283,6 +4321,20 @@ pub fn is_daily_id(id: &str) -> bool {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(r"^\d{8}-daily$").unwrap());
     re.is_match(id)
+}
+
+/// Extract a `YYYY-MM-DD` date string from a daily note ID (`YYYY-MM-DD`, `daily-YYYY-MM-DD`, or `YYYYMMDD-daily`).
+fn extract_daily_date_from_id(id: &str) -> Option<String> {
+    static RE_DASH: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static RE_COMPACT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re_dash = RE_DASH.get_or_init(|| regex::Regex::new(r"(\d{4}-\d{2}-\d{2})").unwrap());
+    if let Some(cap) = re_dash.captures(id) {
+        return Some(cap[1].to_string());
+    }
+    let re_compact = RE_COMPACT.get_or_init(|| regex::Regex::new(r"^(\d{4})(\d{2})(\d{2})-daily$").unwrap());
+    re_compact
+        .captures(id)
+        .map(|cap| format!("{}-{}-{}", &cap[1], &cap[2], &cap[3]))
 }
 
 /// Helper to generate a unified prefix-based filename.
@@ -8653,5 +8705,165 @@ mod additional_tests {
     #[test]
     fn test_default_subdir_for_type_daily() {
         assert_eq!(default_subdir_for_type("daily"), "daily");
+    }
+
+    #[test]
+    fn create_paths_omit_alias_and_redundant_permalink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("polecat.yaml"), "projects:\n  mem: {}\n").unwrap();
+
+        let doc_path = create_document(
+            root,
+            DocumentFields {
+                title: "My Note".to_string(),
+                doc_type: "note".to_string(),
+                slug: Some("my_note".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let doc_text = std::fs::read_to_string(&doc_path).unwrap();
+        assert!(!doc_text.contains("\nalias:"), "create_document must not write alias: {doc_text}");
+        assert!(!doc_text.contains("\npermalink:"), "create_document must not write redundant permalink: {doc_text}");
+
+        let doc_task_path = create_document(
+            root,
+            DocumentFields {
+                title: "Epic via create".to_string(),
+                doc_type: "task".to_string(),
+                slug: Some("epic_via_create".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let doc_task_text = std::fs::read_to_string(&doc_task_path).unwrap();
+        assert!(doc_task_text.contains("\nstatus: inbox\n"), "create_document(task) must default status to inbox: {doc_task_text}");
+
+        let daily_path = create_document(
+            root,
+            DocumentFields {
+                title: "2026-12-07".to_string(),
+                doc_type: "daily".to_string(),
+                id: Some("2026-12-07".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let daily_text = std::fs::read_to_string(&daily_path).unwrap();
+        assert!(daily_text.contains("\ndate: 2026-12-07\n"), "create_document(daily) must write date: {daily_text}");
+
+        let task_path = create_task(
+            root,
+            TaskFields {
+                title: "My Task".to_string(),
+                project: Some("mem".to_string()),
+                slug: Some("my_task".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let task_text = std::fs::read_to_string(&task_path).unwrap();
+        assert!(!task_text.contains("\nalias:"), "create_task must not write alias: {task_text}");
+        assert!(!task_text.contains("\npermalink:"), "create_task must not write redundant permalink: {task_text}");
+
+        let mem_path = create_memory(
+            root,
+            MemoryFields {
+                title: "My Memory".to_string(),
+                slug: Some("my_memory".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mem_text = std::fs::read_to_string(&mem_path).unwrap();
+        assert!(!mem_text.contains("\nalias:"), "create_memory must not write alias: {mem_text}");
+        assert!(!mem_text.contains("\npermalink:"), "create_memory must not write redundant permalink: {mem_text}");
+
+        let tpl_path = claim_template_instance(
+            root,
+            TemplateInstanceFields {
+                template_title: "Daily Review".to_string(),
+                template_body: "Check items".to_string(),
+                template_id: "tpl_daily".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tpl_text = std::fs::read_to_string(&tpl_path).unwrap();
+        assert!(!tpl_text.contains("\nalias:"), "claim_template_instance must not write alias: {tpl_text}");
+        assert!(!tpl_text.contains("\npermalink:"), "claim_template_instance must not write redundant permalink: {tpl_text}");
+
+        ensure_adhoc_sessions_root(root).unwrap();
+        let adhoc_text = std::fs::read_to_string(root.join("projects/adhoc-sessions.md")).unwrap();
+        assert!(!adhoc_text.contains("\nalias:"), "ensure_adhoc_sessions_root must not write alias: {adhoc_text}");
+        assert!(adhoc_text.contains("\npermalink: adhoc-sessions\n"), "ensure_adhoc_sessions_root must keep distinct permalink: {adhoc_text}");
+    }
+
+    #[test]
+    fn convert_document_rename_adds_old_name_alias_without_self_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+
+        // Case 1: old stem differs from id -> alias records old_stem, NOT id
+        let old_path = root.join("notes/old_custom_name.md");
+        std::fs::write(
+            &old_path,
+            "---\nid: note-1234\ntitle: Old Title\ntype: note\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let res = convert_document(
+            root,
+            &old_path,
+            "note-1234",
+            "Old Title",
+            Some("task"),
+            Some("New Title"),
+            Some("new_slug"),
+            None,
+            None,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&res.new_path).unwrap();
+        assert!(text.contains("old_custom_name"), "alias must preserve old stem: {text}");
+        assert!(!text.contains("- note-1234\n"), "alias must not include self id: {text}");
+
+        // Case 2: old stem equals id -> no alias field written
+        let same_stem_path = root.join("notes/note-5678.md");
+        std::fs::write(
+            &same_stem_path,
+            "---\nid: note-5678\ntitle: Same Stem\ntype: note\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let res2 = convert_document(
+            root,
+            &same_stem_path,
+            "note-5678",
+            "Same Stem",
+            Some("task"),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let text2 = std::fs::read_to_string(&res2.new_path).unwrap();
+        assert!(!text2.contains("\nalias:"), "when old_stem == id, alias must not be written: {text2}");
+    }
+
+    #[test]
+    fn update_document_id_rename_preserves_old_id_in_alias() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("node.md");
+        std::fs::write(&path, "---\nid: old-node-id\ntitle: Node\ntype: note\n---\n\nBody.\n").unwrap();
+
+        let mut updates = HashMap::new();
+        updates.insert("id".to_string(), serde_json::json!("new-node-id"));
+        update_document(&path, updates).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("id: new-node-id"), "{text}");
+        assert!(text.contains("old-node-id"), "old id must be preserved in alias: {text}");
     }
 }

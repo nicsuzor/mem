@@ -380,3 +380,61 @@ async fn mcp_catalog_lists_convert_document_and_dispatches_mobile_capture_conver
     assert_eq!(exec_structured["retyped"], false);
 }
 
+#[test]
+fn convert_document_rename_adds_old_stem_alias_and_resolves_via_old_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_test_polecat_yaml(root);
+    let server = make_server(root);
+
+    // 1. Create a note via handle_create_document — must have no alias or permalink
+    let created = server
+        .handle_create_document(&json!({
+            "title": "Original Note Name",
+            "type": "note",
+            "slug": "original_note_name"
+        }))
+        .unwrap();
+    let created_val = created
+        .structured_content
+        .expect("create must return structured_content");
+    let id = created_val["id"].as_str().unwrap().to_string();
+    let old_stem = format!("{id}_original_note_name");
+    let old_rel = format!("notes/{old_stem}.md");
+    let created_fm = frontmatter(&root.join(&old_rel));
+    assert!(created_fm.get("alias").is_none(), "new note must have no alias: {created_fm:?}");
+    assert!(created_fm.get("permalink").is_none(), "new note must have no redundant permalink: {created_fm:?}");
+
+    // 2. Rename/convert to task with a new title and slug
+    let converted = server
+        .handle_convert_document(&json!({
+            "id": id,
+            "type": "task",
+            "title": "Renamed Task Name",
+            "slug": "renamed_task_name"
+        }))
+        .unwrap();
+    let conv_val = converted
+        .structured_content
+        .expect("convert_document must return structured_content");
+    let new_rel = conv_val["path"].as_str().unwrap().to_string();
+    let new_fm = frontmatter(&root.join(&new_rel));
+    let aliases = new_fm["alias"].as_array().expect("rename must record old_stem in alias");
+    assert!(
+        aliases.iter().any(|v| v.as_str() == Some(old_stem.as_str())),
+        "alias must include old_stem {old_stem}: {aliases:?}"
+    );
+    assert!(
+        !aliases.iter().any(|v| v.as_str() == Some(id.as_str())),
+        "alias must not include self id {id}: {aliases:?}"
+    );
+
+    // 3. Resolution by old_stem still works and returns the canonical ID
+    let resolved = server.handle_get_document(&json!({ "id": old_stem })).unwrap();
+    let res_val = resolved
+        .structured_content
+        .expect("get_document must return structured_content");
+    assert_eq!(res_val["id"].as_str(), Some(id.as_str()));
+}
+
+
