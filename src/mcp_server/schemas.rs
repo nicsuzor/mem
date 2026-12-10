@@ -81,14 +81,14 @@ impl PkbSearchServer {
                         "limit": { "type": "integer" },
                         "type": { "type": "string" },
                         "tiers": {
-                            "description": "Tiers: knowledge (default), log, archive, all.",
+                            "description": "Tiers: knowledge (default), log, archive, all. 'archive' covers status: archived and anything inside an archive/ or archived/ folder.",
                             "anyOf": [
                                 { "type": "string" },
                                 { "type": "array", "items": { "type": "string" } }
                             ]
                         },
                         "include_superseded": { "type": "boolean" },
-                        "include_private": { "type": "boolean" },
+                        "include_private": { "type": "boolean", "description": "Include docs tagged confidential/private/sensitive or inside a sensitive/ folder (default false)." },
                         "actionable_only": { "type": "boolean" },
                         "include_done": { "type": "boolean", "description": "Include done/cancelled" },
                         "since": { "type": "string" },

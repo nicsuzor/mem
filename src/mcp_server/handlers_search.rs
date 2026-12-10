@@ -660,11 +660,13 @@ impl PkbSearchServer {
                 limit * 5
             },
         );
+        let pkb_root: &std::path::Path = &self.pkb_root;
         let pre_pool_gate = |cand: &crate::vectordb::GateCandidate| -> bool {
-            if !allowed_tiers.contains(cand.tier) {
+            if !allowed_tiers.contains(crate::graph::effective_tier(cand.tier, cand.path, pkb_root))
+            {
                 return false;
             }
-            if !include_private && crate::graph::is_private_tags(cand.tags) {
+            if !include_private && crate::graph::is_private_doc(cand.tags, cand.path, pkb_root) {
                 return false;
             }
             if !include_superseded
@@ -2880,6 +2882,130 @@ mod search_status_projection_tests {
             .filter_map(|r| r["id"].as_str())
             .collect();
         assert!(sup_ids.iter().any(|id| id.starts_with("noise-sup-")));
+    }
+
+    #[test]
+    fn test_archive_and_sensitive_folders_hidden_by_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let embedder = Arc::new(crate::embeddings::Embedder::new_dummy());
+        let dim = embedder.encode_query("seed").unwrap().len();
+        let store = Arc::new(RwLock::new(crate::vectordb::VectorStore::new(dim)));
+        let graph = Arc::new(RwLock::new(crate::graph_store::GraphStore::build(
+            &[],
+            dir.path(),
+        )));
+        let server = PkbSearchServer::new(
+            store,
+            embedder,
+            dir.path().to_path_buf(),
+            dir.path().join("db"),
+            graph,
+        );
+        let pkb_root = server.pkb_root.clone();
+
+        let seed_doc = |rel: &str, id: &str, extra_fm: &str| {
+            let path = pkb_root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                format!("---\nid: {id}\n{extra_fm}\n---\n\nfolder gate marmalade beacon"),
+            )
+            .unwrap();
+            let doc = crate::pkb::parse_file(&path).unwrap();
+            let emb = server
+                .embedder
+                .encode_query("folder gate marmalade beacon")
+                .unwrap();
+            server
+                .store
+                .write()
+                .insert_precomputed(&doc, vec![doc.body.clone()], vec![emb]);
+            server
+                .graph
+                .write()
+                .replace_node(crate::graph::GraphNode::from_pkb_document(&doc));
+        };
+
+        seed_doc(
+            "notes/visible.md",
+            "fold-visible",
+            "title: Visible\ntype: note",
+        );
+        // A file or folder merely containing the word is not an archive folder.
+        seed_doc(
+            "notes/archive-plan.md",
+            "fold-archive-word",
+            "title: Archive plan\ntype: note",
+        );
+        seed_doc(
+            "archives-of-war/x.md",
+            "fold-archives-word",
+            "title: Archives of war\ntype: note",
+        );
+        seed_doc(
+            "archive/daily/2024-01-01.md",
+            "fold-arch-daily",
+            "title: Old daily\ntype: daily",
+        );
+        seed_doc(
+            "notes/Archived/old.md",
+            "fold-archived-nested",
+            "title: Old note\ntype: note",
+        );
+        seed_doc(
+            "sensitive/health.md",
+            "fold-sensitive",
+            "title: Health\ntype: note",
+        );
+        seed_doc(
+            "people/Sensitive/x.md",
+            "fold-sensitive-nested",
+            "title: Person\ntype: note",
+        );
+
+        let ids_for = |extra: serde_json::Value| -> Vec<String> {
+            let mut args = serde_json::json!({
+                "query": "folder gate marmalade beacon",
+                "limit": 20,
+                "format": "json",
+            });
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            let res = server.handle_pkb_search(&args).expect("search");
+            let json: serde_json::Value = serde_json::from_str(&result_text(&res)).unwrap();
+            let mut ids: Vec<String> = json["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|r| r["id"].as_str().map(String::from))
+                .collect();
+            ids.sort();
+            ids
+        };
+
+        assert_eq!(
+            ids_for(serde_json::json!({})),
+            vec!["fold-archive-word", "fold-archives-word", "fold-visible"]
+        );
+        assert_eq!(
+            ids_for(serde_json::json!({ "tiers": ["archive"] })),
+            vec!["fold-arch-daily", "fold-archived-nested"]
+        );
+        assert_eq!(
+            ids_for(serde_json::json!({ "include_private": true })),
+            vec![
+                "fold-archive-word",
+                "fold-archives-word",
+                "fold-sensitive",
+                "fold-sensitive-nested",
+                "fold-visible"
+            ]
+        );
+        assert_eq!(
+            ids_for(serde_json::json!({ "tiers": ["all"], "include_private": true })).len(),
+            7
+        );
     }
 
     #[test]

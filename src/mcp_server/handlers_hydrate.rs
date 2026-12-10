@@ -5,9 +5,10 @@ use serde::Serialize;
 use serde_json::Value as JsonValue;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::graph::{is_private_tags, is_superseded_status, CorpusTier, GraphNode};
+use crate::graph::{effective_tier, is_private_doc, is_superseded_status, CorpusTier, GraphNode};
 use crate::vectordb::{GateCandidate, SearchResult};
 
 use super::handlers_resolve::resolve_candidates;
@@ -91,11 +92,11 @@ pub(crate) fn daily_within_14_days(
     (now.date_naive() - date).num_days() <= 14
 }
 
-fn node_passes_hydrate_policy(node: &GraphNode, now: DateTime<Utc>) -> bool {
-    if node.tier != CorpusTier::Knowledge {
+fn node_passes_hydrate_policy(node: &GraphNode, pkb_root: &Path, now: DateTime<Utc>) -> bool {
+    if effective_tier(node.tier, &node.path, pkb_root) != CorpusTier::Knowledge {
         return false;
     }
-    if is_private_tags(&node.tags) {
+    if is_private_doc(&node.tags, &node.path, pkb_root) {
         return false;
     }
     if is_superseded_status(node.status.as_deref()) || !node.superseded_by.is_empty() {
@@ -486,10 +487,10 @@ impl PkbSearchServer {
         });
 
         let hydrate_gate = |cand: &GateCandidate| -> bool {
-            if cand.tier != CorpusTier::Knowledge {
+            if effective_tier(cand.tier, cand.path, &self.pkb_root) != CorpusTier::Knowledge {
                 return false;
             }
-            if is_private_tags(cand.tags) {
+            if is_private_doc(cand.tags, cand.path, &self.pkb_root) {
                 return false;
             }
             if cand.superseded
@@ -563,7 +564,7 @@ impl PkbSearchServer {
             }
             if let Some(ref id) = entry.id {
                 if let Some(node) = graph.get_node(id) {
-                    if node_passes_hydrate_policy(node, now) && !pinned_ids.contains(&node.id) {
+                    if node_passes_hydrate_policy(node, &self.pkb_root, now) && !pinned_ids.contains(&node.id) {
                         pinned_ids.push(node.id.clone());
                     }
                 }
@@ -783,6 +784,7 @@ mod tests {
 
     fn seed_doc(server: &PkbSearchServer, filename: &str, raw_md: &str, embed_query: &str) {
         let path = server.pkb_root.join(filename);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, raw_md).unwrap();
         let doc = crate::pkb::parse_file(&path).unwrap();
         let emb = server.embedder.encode_query(embed_query).unwrap();
@@ -908,6 +910,19 @@ mod tests {
             query_str,
         );
 
+        seed_doc(
+            &server,
+            "archive/gate-archfolder-007.md",
+            "---\nid: gate-archfolder-007\ntitle: \"Note In Archive Folder\"\ntype: note\n---\n\nhydration beacon protocol",
+            query_str,
+        );
+        seed_doc(
+            &server,
+            "people/sensitive/gate-sensfolder-008.md",
+            "---\nid: gate-sensfolder-008\ntitle: \"Note In Sensitive Folder\"\ntype: note\n---\n\nhydration beacon protocol",
+            query_str,
+        );
+
         // Included items: recent daily, XML-unsafe note, closed task pinned via ID
         seed_doc(
             &server,
@@ -966,6 +981,8 @@ mod tests {
             "gate-priv-003",
             "gate-sup-004",
             "gate-daily-old",
+            "gate-archfolder-007",
+            "gate-sensfolder-008",
         ] {
             assert!(!ids.contains(&blocked), "{blocked} must be gated out: {ids:?}");
         }

@@ -64,15 +64,15 @@ Session prompts are log tier permanently. What Nic typed at a given moment is tr
 
 #### Derived corpus tier
 
-Every document's corpus tier (`knowledge | log | archive`) is strictly derived from existing canonical metadata — there is no `tier:` frontmatter field:
+Every document's corpus tier (`knowledge | log | archive`) is strictly derived from existing canonical metadata and file location — there is no `tier:` frontmatter field:
 
-- `archive`: any document with `status: archived` (case-insensitive); `archive` overrides `log` types.
+- `archive`: any document with `status: archived` (case-insensitive), and, at query time, any document inside a folder named `archive` or `archived` (case-insensitive, at any depth below the PKB root; the file name never counts); `archive` overrides `log` types.
 - `log`: any non-archived document whose `type` is `session-log`, `transcript`, or `verbatim-log` (`template` is never `log`).
 - `knowledge`: all remaining documents, including active and closed tasks and `type: daily` notes.
 
 `pkb lint --fix tier` enforces this invariant idempotently without altering markdown body bytes or `content_hash`: `doc-tier-legacy-marker` migrates retired marker tags (`archived`, `onenote-import`, `transcript`, `verbatim-log`) into canonical `status: archived` / `type: transcript` / `type: verbatim-log` and strips any redundant `tier:` key, and `doc-daily-no-date` populates missing frontmatter `date: YYYY-MM-DD` on `type: daily` notes from the filename stem, `id`, or `title`.
 
-Privacy-sensitive documents tagged `confidential`, `private`, or `sensitive` remain in the corpus but are excluded by default pre-pool retrieval gates unless `include_private: true` is passed to `search` (and are never surfaced by `hydrate`).
+Privacy-sensitive documents tagged `confidential`, `private`, or `sensitive`, or stored inside a folder named `sensitive` (case-insensitive, at any depth below the PKB root), remain in the corpus but are excluded by default pre-pool retrieval gates unless `include_private: true` is passed to `search` (and are never surfaced by `hydrate`).
 
 ### 1.3. The flat-file test
 
@@ -223,7 +223,7 @@ Duplicate detection returns candidates, not verdicts. A `find_duplicates` score 
 
 Invariants:
 
-- The PKB relies on one canonical archive marker: `status: archived`. Archived and log material stays in place within the PKB, hidden from hydration and default search at query time, reachable on explicit request (via `tiers`). Nothing is moved out of the PKB into the sessions repository or deleted by an archive script. No parallel archive fields exist.
+- The PKB has two archive markers: `status: archived` on a document, and a location inside an `archive`/`archived` folder (for bulk material such as old daily notes). Archived and log material stays in place within the PKB, hidden from hydration and default search at query time, reachable on explicit request (via `tiers`). Nothing is moved out of the PKB into the sessions repository or deleted by an archive script. No parallel archive fields exist.
 - Settled tasks are deleted after a retention period once durable knowledge is captured.
 - A consolidation that produces concatenated bodies has failed.
 - Hygiene runs in every consolidation pass and whenever a task is released as done; it does not wait to be asked for.
