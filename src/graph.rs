@@ -442,6 +442,56 @@ pub fn is_private_tags(tags: &[String]) -> bool {
     })
 }
 
+/// Folder names whose contents count as the `archive` tier for search and hydration.
+pub const ARCHIVE_FOLDER_NAMES: &[&str] = &["archive", "archived"];
+
+/// Folder names whose contents count as private for search and hydration.
+pub const SENSITIVE_FOLDER_NAMES: &[&str] = &["sensitive"];
+
+/// Returns true when any directory between `pkb_root` and the file at `path`
+/// is named (case-insensitively) in `names`. The file name itself never
+/// matches, and neither do directories at or above `pkb_root`.
+fn in_folder_named(path: &Path, pkb_root: &Path, names: &[&str]) -> bool {
+    let rel = path.strip_prefix(pkb_root).unwrap_or(path);
+    let Some(parent) = rel.parent() else {
+        return false;
+    };
+    parent.components().any(|c| match c {
+        std::path::Component::Normal(os) => os
+            .to_str()
+            .is_some_and(|s| names.iter().any(|n| s.eq_ignore_ascii_case(n))),
+        _ => false,
+    })
+}
+
+/// Returns true when the document sits inside an `archive`/`archived` folder
+/// anywhere below `pkb_root`.
+pub fn in_archive_folder(path: &Path, pkb_root: &Path) -> bool {
+    in_folder_named(path, pkb_root, ARCHIVE_FOLDER_NAMES)
+}
+
+/// Returns true when the document sits inside a `sensitive` folder anywhere
+/// below `pkb_root`.
+pub fn in_sensitive_folder(path: &Path, pkb_root: &Path) -> bool {
+    in_folder_named(path, pkb_root, SENSITIVE_FOLDER_NAMES)
+}
+
+/// Tier used by search and hydration gates: a document inside an archive
+/// folder is `Archive` whatever its frontmatter says; otherwise the derived tier.
+pub fn effective_tier(tier: CorpusTier, path: &Path, pkb_root: &Path) -> CorpusTier {
+    if in_archive_folder(path, pkb_root) {
+        CorpusTier::Archive
+    } else {
+        tier
+    }
+}
+
+/// Privacy used by search and hydration gates: a private tag or a location
+/// inside a `sensitive` folder.
+pub fn is_private_doc(tags: &[String], path: &Path, pkb_root: &Path) -> bool {
+    is_private_tags(tags) || in_sensitive_folder(path, pkb_root)
+}
+
 /// Returns true when `status` is case-insensitively `"superseded"`.
 pub fn is_superseded_status(status: Option<&str>) -> bool {
     status.is_some_and(|s| s.trim().eq_ignore_ascii_case("superseded"))
@@ -3849,6 +3899,45 @@ Just prose and notes.
 "#;
         assert!(!detect_acceptance_criteria(no_ac));
         assert!(find_unticked_acceptance_items(no_ac).is_empty());
+    }
+
+    #[test]
+    fn test_archive_and_sensitive_folder_detection() {
+        let root = Path::new("/srv/archive/brain");
+        // Directories above the PKB root never count.
+        assert!(!in_archive_folder(&root.join("notes/a.md"), root));
+        assert!(in_archive_folder(&root.join("archive/a.md"), root));
+        assert!(in_archive_folder(&root.join("x/Archived/y/a.md"), root));
+        // File names and partial folder names never count.
+        assert!(!in_archive_folder(&root.join("archive.md"), root));
+        assert!(!in_archive_folder(&root.join("archives/a.md"), root));
+        assert!(in_archive_folder(
+            Path::new("archive/daily/2024-01-01.md"),
+            root
+        ));
+
+        assert!(in_sensitive_folder(&root.join("SENSITIVE/a.md"), root));
+        assert!(!in_sensitive_folder(&root.join("sensitive.md"), root));
+        assert!(is_private_doc(
+            &[],
+            &root.join("people/sensitive/a.md"),
+            root
+        ));
+        assert!(is_private_doc(
+            &["private".to_string()],
+            &root.join("a.md"),
+            root
+        ));
+        assert!(!is_private_doc(&[], &root.join("a.md"), root));
+
+        assert_eq!(
+            effective_tier(CorpusTier::Log, &root.join("archive/t.md"), root),
+            CorpusTier::Archive
+        );
+        assert_eq!(
+            effective_tier(CorpusTier::Knowledge, &root.join("notes/t.md"), root),
+            CorpusTier::Knowledge
+        );
     }
 
     #[test]
