@@ -575,7 +575,7 @@ fn test_stdio_discover() {
     );
     assert_eq!(
         result["result"]["supportedVersions"],
-        json!(["2026-07-28"]),
+        json!(["2026-07-28", "2025-11-25", "2025-06-18"]),
         "unexpected supportedVersions: {result}"
     );
 }
@@ -719,7 +719,7 @@ fn test_stdio_prompts_list_and_get() {
     assert!(text.contains("I want to find a task about 'integration testing'"));
     assert!(text.contains("search"));
     assert!(text.contains("get_task"));
-    assert!(text.contains("<session_id>"));
+    assert!(!text.contains("<session_id>"));
 
     // 3. Verify prompts/get task-status (id=4)
     let get_status = responses
@@ -776,7 +776,7 @@ fn test_http_discover() {
     );
     assert_eq!(
         result["supportedVersions"],
-        json!(["2026-07-28"]),
+        json!(["2026-07-28", "2025-11-25", "2025-06-18"]),
         "unexpected supportedVersions: {result}"
     );
     assert_eq!(result["ttlMs"].as_u64(), Some(300_000));
@@ -794,16 +794,20 @@ fn test_http_discover() {
 fn test_http_legacy_initialize_and_duplicate_routes_rejected() {
     let mut server = HttpServer::start();
 
-    // Legacy initialize without 2026-07-28 handshake support is rejected
-    let (init_status, _, init_body) = http_post_route(
+    // Initialize succeeds statelessly without issuing a sticky Mcp-Session-Id header
+    let (init_status, init_headers, init_body) = http_post_route(
         server.port,
         "/mcp",
         &legacy_initialize_request(1),
         &[("Mcp-Method", "initialize")],
     );
+    assert_eq!(
+        init_status, 200,
+        "stateless initialize must return 200; status={init_status}, body={init_body}"
+    );
     assert!(
-        (400..500).contains(&init_status) || init_body.contains("\"error\""),
-        "legacy initialize must be rejected; status={init_status}, body={init_body}"
+        !init_headers.contains_key("mcp-session-id"),
+        "stateless initialize must not set Mcp-Session-Id: {init_headers:?}"
     );
 
     // Duplicate stateless/sessionless routes must not exist (404)
@@ -1997,4 +2001,198 @@ fn test_http2_post_mcp_traceparent_00_and_01_end_to_end_export() {
         drop(provider);
     });
 }
+
+#[test]
+fn test_http2_stateless_protocol_version_negotiation_and_discover() {
+    let server = HttpServer::start_indexed();
+    let port = server.port;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build runtime");
+
+    rt.block_on(async move {
+        let client = reqwest::Client::builder()
+            .http2_prior_knowledge()
+            .build()
+            .expect("build h2 client");
+        let url = format!("http://127.0.0.1:{port}/mcp");
+
+        async fn post_json(
+            client: &reqwest::Client,
+            url: &str,
+            proto: Option<&str>,
+            extra: &[(&str, &str)],
+            payload: serde_json::Value,
+        ) -> reqwest::Response {
+            let mut req = client
+                .post(url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream");
+            if let Some(p) = proto {
+                req = req.header("MCP-Protocol-Version", p);
+            }
+            for (k, v) in extra {
+                req = req.header(*k, *v);
+            }
+            req.body(serde_json::to_vec(&payload).unwrap())
+                .send()
+                .await
+                .unwrap()
+        }
+
+        // 1. Stateless initialize for 2025-11-25 without sticky session
+        let init_2025_11 = post_json(
+            &client,
+            &url,
+            None,
+            &[],
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": { "name": "test-h2-client", "version": "1.0" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(init_2025_11.status(), 200);
+        assert_eq!(
+            init_2025_11
+                .headers()
+                .get("MCP-Protocol-Version")
+                .and_then(|v| v.to_str().ok()),
+            Some("2025-11-25"),
+            "response must echo MCP-Protocol-Version: 2025-11-25"
+        );
+        let init_11_body: serde_json::Value =
+            serde_json::from_str(&init_2025_11.text().await.unwrap()).unwrap();
+        assert_eq!(init_11_body["result"]["protocolVersion"], "2025-11-25");
+
+        // 2. Stateless notifications/initialized -> 202 Accepted + MCP-Protocol-Version header
+        let notif_resp = post_json(
+            &client,
+            &url,
+            Some("2025-11-25"),
+            &[],
+            json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized"
+            }),
+        )
+        .await;
+        assert_eq!(notif_resp.status(), 202);
+        assert_eq!(
+            notif_resp
+                .headers()
+                .get("MCP-Protocol-Version")
+                .and_then(|v| v.to_str().ok()),
+            Some("2025-11-25")
+        );
+
+        // 3. Stateless initialize for 2025-06-18
+        let init_2025_06 = post_json(
+            &client,
+            &url,
+            None,
+            &[],
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": { "name": "test-h2-client", "version": "1.0" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(init_2025_06.status(), 200);
+        assert_eq!(
+            init_2025_06
+                .headers()
+                .get("MCP-Protocol-Version")
+                .and_then(|v| v.to_str().ok()),
+            Some("2025-06-18")
+        );
+        let init_06_body: serde_json::Value =
+            serde_json::from_str(&init_2025_06.text().await.unwrap()).unwrap();
+        assert_eq!(init_06_body["result"]["protocolVersion"], "2025-06-18");
+
+        // 4. 2026-07-28 server/discover alongside initialize
+        let discover_resp = post_json(
+            &client,
+            &url,
+            Some("2026-07-28"),
+            &[("Mcp-Method", "server/discover")],
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "server/discover",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {}
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(discover_resp.status(), 200);
+        assert_eq!(
+            discover_resp
+                .headers()
+                .get("MCP-Protocol-Version")
+                .and_then(|v| v.to_str().ok()),
+            Some("2026-07-28")
+        );
+        let discover_body: serde_json::Value =
+            serde_json::from_str(&discover_resp.text().await.unwrap()).unwrap();
+        let versions = discover_body["result"]["supportedVersions"]
+            .as_array()
+            .expect("supportedVersions array");
+        assert!(versions.iter().any(|v| v == "2026-07-28"));
+        assert!(versions.iter().any(|v| v == "2025-11-25"));
+        assert!(versions.iter().any(|v| v == "2025-06-18"));
+
+        // 5. 2026-07-28 tools/call echoes MCP-Protocol-Version and returns resultType: "complete"
+        let call_resp = post_json(
+            &client,
+            &url,
+            Some("2026-07-28"),
+            &[("Mcp-Method", "tools/call"), ("Mcp-Name", "status")],
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "status",
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {}
+                    },
+                    "arguments": {}
+                }
+            }),
+        )
+        .await;
+        assert_eq!(call_resp.status(), 200);
+        assert_eq!(
+            call_resp
+                .headers()
+                .get("MCP-Protocol-Version")
+                .and_then(|v| v.to_str().ok()),
+            Some("2026-07-28")
+        );
+        let call_body: serde_json::Value =
+            serde_json::from_str(&call_resp.text().await.unwrap()).unwrap();
+        assert_eq!(call_body["result"]["resultType"], "complete");
+    });
+}
+
 

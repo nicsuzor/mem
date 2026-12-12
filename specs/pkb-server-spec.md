@@ -308,7 +308,7 @@ Track work across sessions. "What needs doing? What's blocked?"
 - `fields` (string or array of strings, optional): Specific fields to retain in output.
 - `include_routes` (boolean, optional, default true): Whether to compute flow routes.
 
-**Task lifecycle and statuses**: Single source of truth is `references/TAXONOMY.md` §Status Values and Transitions. The 12 canonical statuses are `inbox`, `ready`, `queued`, `in_progress`, `done`, `partial`, `failed`, `cancelled`, `review`, `paused`, `someday`, and `archived`. `blocked` is a computed graph condition (`is_blocked: true`) rather than a stored status.
+**Task lifecycle and statuses**: Single source of truth is `references/TAXONOMY.md` (Status Values and Transitions). The 12 canonical statuses are `inbox`, `ready`, `queued`, `in_progress`, `done`, `partial`, `failed`, `cancelled`, `review`, `paused`, `someday`, and `archived`. `blocked` is a computed graph condition (`is_blocked: true`) rather than a stored status.
 
 **Archived notes**: `archived` is accepted as a status on any note (both tasks and non-task documents). An archive script moves every PKB note with status `archived` into the sessions repository (`archived/`) and removes it from the PKB.
 
@@ -508,6 +508,13 @@ cross-process index-lock deferrals.
 Startup, reload, and drain events stay INFO; failures stay WARN/ERROR.
 `RUST_LOG=info,mem=debug,pkb=debug,adhoc_grouping=debug` restores the detail.
 Covered by `tests/server_log_levels.rs`.
+
+### MCP Protocol and Schema Contract
+
+- **Published surface**: `tools/list` publishes 20 canonical tools (retired aliases resolve via internal dispatch only). Every published tool declares `"additionalProperties": false` in `inputSchema` and typed Draft 2020-12 properties in `outputSchema` (`structuredContent`).
+- **Centralized envelope handling**: `execute_tool_call` strips `_session`, `_meta`, `_client`, `_baggage_session_id`, and legacy top-level `session_id` before centralized unknown-parameter validation, emits `mcp.deprecated.session_id` telemetry when legacy `session_id` is used, preserves structured `McpError.data` (e.g. `machine_specific_path`) in error `CallToolResult` responses, and passes extracted `session_id` context cleanly to `claim_task`, `release_task`, and `create_task`.
+- **Tool safety hints and idempotency**: `claim_task` (`title: "Claim Task"`), `release_task`, and `update_task` mark `idempotentHint: false`; `update_task` deduplicates identical appended `## Completion Evidence` blocks; `update_body` marks `destructiveHint: true`.
+- **Stateless HTTP/2 and protocol negotiation**: `/mcp` negotiates `2026-07-28`, `2025-11-25`, and `2025-06-18` without sticky sessions (`NeverSessionManager`), handling stateless `initialize` + `notifications/initialized` (`202 Accepted`) alongside `2026-07-28` `server/discover` (`resultType: "complete"` on tool calls) and echoing `MCP-Protocol-Version` on HTTP responses. `ServerHandler::get_info()` instructions remain 100% byte-static, and `src/remote.rs` emits `Mcp-Param-Project` / `Mcp-Param-Id` routing headers without injecting `session_id`.
 
 ### Project registry (polecat.yaml)
 

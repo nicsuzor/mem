@@ -47,10 +47,18 @@ pub fn client_session_id() -> String {
 }
 
 /// Build the JSON-RPC body for a `tools/call` request.
-pub fn tool_call_body(tool: &str, mut arguments: Value, session_id: &str) -> Value {
-    if let Some(obj) = arguments.as_object_mut() {
-        obj.entry("session_id")
-            .or_insert_with(|| Value::String(session_id.to_string()));
+pub fn tool_call_body(tool: &str, arguments: Value, session_id: &str) -> Value {
+    let mut meta = serde_json::Map::new();
+    meta.insert(
+        "io.modelcontextprotocol/protocolVersion".to_string(),
+        Value::String(PROTOCOL_VERSION.to_string()),
+    );
+    meta.insert(
+        "io.modelcontextprotocol/clientCapabilities".to_string(),
+        json!({}),
+    );
+    if !session_id.trim().is_empty() {
+        meta.insert("session_id".to_string(), Value::String(session_id.to_string()));
     }
     json!({
         "jsonrpc": "2.0",
@@ -58,10 +66,7 @@ pub fn tool_call_body(tool: &str, mut arguments: Value, session_id: &str) -> Val
         "method": "tools/call",
         "params": {
             "name": tool,
-            "_meta": {
-                "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-                "io.modelcontextprotocol/clientCapabilities": {},
-            },
+            "_meta": Value::Object(meta),
             "arguments": arguments,
         }
     })
@@ -113,18 +118,37 @@ pub fn extract_tool_result(response: Value) -> Result<Value> {
     Ok(result)
 }
 
+fn header_param_value(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) => Some(s.clone()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
 /// Call `tool` on the PKB MCP server at `url` and return the tool result
 /// (`content`, `structuredContent`, ...).
 pub fn call_tool(url: &str, tool: &str, arguments: Value) -> Result<Value> {
-    let body = tool_call_body(tool, arguments, &client_session_id());
-    let resp = ureq::post(url)
+    let project_param = arguments.get("project").and_then(header_param_value);
+    let id_param = arguments.get("id").and_then(header_param_value);
+    let session_id = client_session_id();
+    let body = tool_call_body(tool, arguments, &session_id);
+    let mut req = ureq::post(url)
         .timeout(TIMEOUT)
         .set("Content-Type", "application/json")
         .set("Accept", "application/json, text/event-stream")
         .set("MCP-Protocol-Version", PROTOCOL_VERSION)
         .set("Mcp-Method", "tools/call")
         .set("Mcp-Name", tool)
-        .send_json(body);
+        .set("x-session-id", &session_id);
+    if let Some(ref project) = project_param {
+        req = req.set("Mcp-Param-Project", project);
+    }
+    if let Some(ref id) = id_param {
+        req = req.set("Mcp-Param-Id", id);
+    }
+    let resp = req.send_json(body);
     let text = match resp {
         Ok(r) => r
             .into_string()
@@ -158,14 +182,12 @@ mod tests {
     fn body_carries_session_and_protocol_meta() {
         let b = tool_call_body("search", json!({"query": "x"}), "sid");
         assert_eq!(b["params"]["name"], "search");
-        assert_eq!(b["params"]["arguments"]["session_id"], "sid");
+        assert!(b["params"]["arguments"].get("session_id").is_none());
+        assert_eq!(b["params"]["_meta"]["session_id"], "sid");
         assert_eq!(
             b["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
             PROTOCOL_VERSION
         );
-        // An explicit session_id in the arguments is not overwritten.
-        let b = tool_call_body("search", json!({"session_id": "mine"}), "sid");
-        assert_eq!(b["params"]["arguments"]["session_id"], "mine");
     }
 
     #[test]
@@ -188,5 +210,47 @@ mod tests {
         .unwrap_err();
         assert!(e.to_string().contains("boom"));
         assert!(extract_tool_result(json!({"result": {"content": []}})).is_ok());
+    }
+
+    #[test]
+    fn remote_omits_session_id_and_emits_mcp_param_headers() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let body = tool_call_body("get_task", json!({"id": "task-123", "project": "proj-x"}), "sid");
+        assert!(
+            body["params"]["arguments"].get("session_id").is_none(),
+            "tool_call_body must NOT inject deprecated session_id into arguments: {body}"
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let resp_body = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[]}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            req
+        });
+
+        let url = format!("http://{addr}/mcp");
+        let _ = call_tool(&url, "get_task", json!({"id": "task-123", "project": "proj-x"}));
+        let raw_req = handle.join().unwrap();
+        let lower = raw_req.to_ascii_lowercase();
+        assert!(
+            lower.contains("mcp-param-project: proj-x"),
+            "call_tool must emit Mcp-Param-Project header, got:\n{raw_req}"
+        );
+        assert!(
+            lower.contains("mcp-param-id: task-123"),
+            "call_tool must emit Mcp-Param-Id header, got:\n{raw_req}"
+        );
     }
 }

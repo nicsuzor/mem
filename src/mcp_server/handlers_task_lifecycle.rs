@@ -70,13 +70,8 @@ impl PkbSearchServer {
                 JsonValue::String(assignee.to_string()),
             );
         }
-        // session_id: baggage["session.id"], legacy arg, or env $AOPS_SESSION_ID (same convention as release_task).
-        let session_id = args
-            .get("_baggage_session_id")
-            .or_else(|| args.get("session_id"))
-            .or_else(|| args.get("_session").and_then(|s| s.get("session_id")))
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
+        // session_id: extracted caller context, legacy arg, or env $AOPS_SESSION_ID (same convention as release_task).
+        let session_id = crate::mcp_server::effective_session_id(args)
             .or_else(|| std::env::var("AOPS_SESSION_ID").ok());
         if let Some(sid) = session_id {
             updates.insert("session_id".to_string(), JsonValue::String(sid));
@@ -764,11 +759,8 @@ impl PkbSearchServer {
             }
         }
 
-        let session_id_opt = args
-            .get("_baggage_session_id")
-            .or_else(|| args.get("session_id"))
-            .or_else(|| args.get("_session").and_then(|s| s.get("session_id")))
-            .and_then(|v| v.as_str());
+        let session_id_storage = crate::mcp_server::effective_session_id(args);
+        let session_id_opt = session_id_storage.as_deref();
 
         // M3 → M2 → root fallback: try topic match, then per-session epic, then root.
         let parent_id = if let Some((epic_id, score, ref epic_title)) =
@@ -926,15 +918,10 @@ impl PkbSearchServer {
         let branch = optional_str_param("branch")?;
         let blocker = optional_str_param("blocker")?;
         let reason = optional_str_param("reason")?;
-        let session_id_arg = match args.get("_baggage_session_id") {
-            Some(JsonValue::String(s)) => Some(s.as_str()),
-            _ => match optional_str_param("session_id")? {
-                Some(s) => Some(s),
-                None => args
-                    .get("_session")
-                    .and_then(|s| s.get("session_id"))
-                    .and_then(|v| v.as_str()),
-            },
+        let session_id_storage = crate::mcp_server::effective_session_id(args);
+        let session_id_arg = match session_id_storage.as_deref() {
+            Some(s) => Some(s),
+            None => optional_str_param("session_id")?,
         };
         let issue_url = optional_str_param("issue_url")?;
         if args.get("follow_up_tasks").is_some() {
@@ -1754,6 +1741,23 @@ impl PkbSearchServer {
             output.push_str("\nWarning: severity ignored for one or more non-target nodes.\n");
         }
 
-        Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
+        let created_ids: Vec<String> = created.iter().map(|(id, _, _)| id.clone()).collect();
+        let subtasks_payload: Vec<JsonValue> = created
+            .iter()
+            .map(|(id_str, filename, path)| {
+                serde_json::json!({
+                    "id": id_str,
+                    "filename": filename,
+                    "path": path.to_string_lossy(),
+                })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "parent_id": parent_id,
+            "subtasks": subtasks_payload,
+            "created_ids": created_ids,
+            "message": output,
+        });
+        Ok(Self::structured_result(output, payload))
     }
 }

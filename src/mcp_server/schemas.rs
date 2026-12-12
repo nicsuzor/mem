@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use rmcp::model::*;
 
@@ -7,6 +7,51 @@ use super::{PkbSearchServer, GOAL_TYPE_ENUM};
 
 static PUBLISHED_TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
 static ALL_TOOLS_BY_NAME: OnceLock<HashMap<String, Tool>> = OnceLock::new();
+static PUBLISHED_TOOL_PROPS: OnceLock<HashMap<String, HashSet<String>>> = OnceLock::new();
+
+fn link_item_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "to": { "type": "string" },
+            "from": { "type": "string" },
+            "label": { "type": "string" },
+            "quantum": { "type": "number" },
+            "edge_type": { "type": "string" },
+            "set_by": { "type": "string" },
+            "set_at": { "type": "string" }
+        }
+    })
+}
+
+fn remove_link_item_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "to": { "type": "string" },
+            "from": { "type": "string" },
+            "label": { "type": "string" }
+        }
+    })
+}
+
+pub(crate) fn published_tool_property_set(name: &str) -> Option<&'static HashSet<String>> {
+    let map = PUBLISHED_TOOL_PROPS.get_or_init(|| {
+        PkbSearchServer::get_published_tools()
+            .into_iter()
+            .map(|t| {
+                let props = t
+                    .input_schema
+                    .get("properties")
+                    .and_then(|v| v.as_object())
+                    .map(|obj| obj.keys().cloned().collect::<HashSet<String>>())
+                    .unwrap_or_default();
+                (t.name.into_owned(), props)
+            })
+            .collect()
+    });
+    map.get(name)
+}
 
 impl PkbSearchServer {
     fn attach_output_schemas(tools: &mut [Tool]) {
@@ -81,14 +126,14 @@ impl PkbSearchServer {
                         "limit": { "type": "integer" },
                         "type": { "type": "string" },
                         "tiers": {
-                            "description": "Tiers: knowledge (default), log, archive, all. 'archive' covers status: archived and anything inside an archive/ or archived/ folder.",
+                            "description": "Tiers: knowledge (default), log, archive, all.",
                             "anyOf": [
                                 { "type": "string" },
                                 { "type": "array", "items": { "type": "string" } }
                             ]
                         },
                         "include_superseded": { "type": "boolean" },
-                        "include_private": { "type": "boolean", "description": "Include docs tagged confidential/private/sensitive or inside a sensitive/ folder (default false)." },
+                        "include_private": { "type": "boolean", "description": "Include private/sensitive docs (default false)" },
                         "actionable_only": { "type": "boolean" },
                         "include_done": { "type": "boolean", "description": "Include done/cancelled" },
                         "since": { "type": "string" },
@@ -114,7 +159,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "get_document",
-                "Read PKB document by ID, title, or filename stem. Supports batch reads (ids) and projection (fields). Returns full body by default. Detail levels: 'full' (complete body, frontmatter, links_in), 'summary' (excerpt up to 300 chars, omits links_in unless requested), 'metadata' (frontmatter without body or links_in unless requested).",
+                "Read document (returns full body by default). Supports `ids` batch and `fields` projection. Detail: 'full' (default), 'summary' (excerpt), 'metadata' (frontmatter).",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -123,18 +168,17 @@ impl PkbSearchServer {
                         "detail": {
                             "type": "string",
                             "enum": ["metadata", "summary", "full"],
-                            "default": "full",
-                            "description": "Level of detail: full, summary, metadata."
+                            "default": "full"
                         },
                         "fields": {
-                            "description": "Optional: return only specific fields per document (defaults format to 'json' when set, e.g. ['id', 'title', 'body']).",
+                            "description": "Fields to return (defaults format=json).",
                             "anyOf": [
                                 { "type": "string" },
                                 { "type": "array", "items": { "type": "string" } }
                             ]
                         },
                         "budget_ms": { "type": "integer" },
-                        "max_bytes": { "type": "integer", "description": "Maximum body bytes to return. Defaults to returning the full body (no limit)." },
+                        "max_bytes": { "type": "integer", "description": "Max body bytes (default: unlimited)." },
                         "metadata_only": { "type": "boolean" },
                         "format": { "type": "string", "enum": ["markdown", "json"] }
                     }
@@ -145,7 +189,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "get_task",
-                "Read task metadata, body, and graph flow (gain, loss_averted, decision_value). Returns full body by default. Detail: 'full' (complete body, frontmatter, flow, links), 'summary' (excerpt up to 300 chars + core refs, omits frontmatter/flow/links unless requested in fields), 'metadata' (core refs without body/frontmatter/flow/links unless requested in fields).",
+                "Read task metadata, body, and flow (gain, loss_averted, decision_value; returns full body by default). Detail: 'full' (default), 'summary', 'metadata'.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -174,7 +218,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "get_task_status",
-                "Fast lightweight status lookup for a single task (< 150 bytes). Returns id, status, ready, blocked, and assignee without reading body or calculating paths.",
+                "Fast task status lookup (< 150 bytes): id, status, ready, blocked, assignee.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -201,11 +245,11 @@ impl PkbSearchServer {
                         },
                         "type": { "type": "string" },
                         "status": { "type": "string" },
-                        "title_contains": { "type": "string", "description": "Case-insensitive substring filter on document title" },
-                        "since": { "type": "string", "description": "Filter documents modified on or after this ISO date/datetime" },
-                        "before": { "type": "string", "description": "Filter documents modified on or before this ISO date/datetime" },
+                        "title_contains": { "type": "string" },
+                        "since": { "type": "string" },
+                        "before": { "type": "string" },
                         "fields": {
-                            "description": "Optional: return only specific fields per document (defaults format to 'json' when set, e.g. ['id', 'title']).",
+                            "description": "Fields to return (defaults format=json).",
                             "anyOf": [
                                 { "type": "string" },
                                 { "type": "array", "items": { "type": "string" } }
@@ -312,7 +356,7 @@ impl PkbSearchServer {
                         "project": { "type": "string" },
                         "stakeholder": { "type": "string" },
                         "waiting_since": { "type": "string" },
-                        "links": { "type": "array", "items": { "type": "object" } },
+                        "links": { "type": "array", "items": link_item_schema() },
                         "worth": { "anyOf": [{ "type": "number" }, { "type": "string" }] },
                         "deadline_class": { "type": "string", "enum": ["fake", "soft", "hard"] }
                     },
@@ -358,7 +402,7 @@ impl PkbSearchServer {
                         "issue_url": { "type": "string" },
                         "release_summary": { "type": "string" },
                         "contributes_to": { "type": "array", "items": { "type": "object" } },
-                        "links": { "type": "array", "items": { "type": "object" } },
+                        "links": { "type": "array", "items": link_item_schema() },
                         "worth": { "anyOf": [{ "type": "number" }, { "type": "string" }] },
                         "deadline_class": { "type": "string", "enum": ["fake", "soft", "hard"] }
                     },
@@ -370,81 +414,96 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false)),
             Tool::new(
                 "update_task",
-                "Patch task metadata (status, type, intent, severity; flat, under updates, or mixed; conflicting fields reject). Use _add_links/_remove_links to add/remove individual links without mutating surviving links. Requires completion_evidence for done. Prefer release_task.",
-                serde_json::from_str::<JsonObject>(r#"{
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string" },
-                        "updates": { "type": "object" },
-                        "status": {
-                            "type": "string",
-                            "enum": ["inbox", "ready", "queued", "in_progress", "review", "done", "paused", "someday", "cancelled", "partial", "failed"]
+                "Patch task metadata (status, type, intent, severity; flat or under `updates`). Use _add_links/_remove_links for safe link edits. Requires completion_evidence for done. Prefer release_task.",
+                {
+                    let mut schema: JsonObject = serde_json::from_str(r#"{
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "updates": { "type": "object" },
+                            "status": {
+                                "type": "string",
+                                "enum": ["inbox", "ready", "queued", "in_progress", "review", "done", "paused", "someday", "cancelled", "partial", "failed"]
+                            },
+                            "type": {
+                                "type": "string",
+                                "enum": ["task", "learn", "pr", "template", "target", "note", "knowledge", "memory", "insight", "observation", "contact", "document", "reference", "review", "case", "spec", "prototype", "index", "daily", "session-log", "audit-report"]
+                            },
+                            "intent": { "type": "integer", "description": "0-4. Default when unset: P4" },
+                            "priority": { "type": "integer" },
+                            "severity": { "type": "integer" },
+                            "title": { "type": "string" },
+                            "tags": { "type": "array", "items": { "type": "string" } },
+                            "parent": { "type": "string" },
+                            "depends_on": { "type": "array", "items": { "type": "string" } },
+                            "soft_depends_on": { "type": "array", "items": { "type": "string" } },
+                            "blocks": { "type": "array", "items": { "type": "string" } },
+                            "soft_blocks": { "type": "array", "items": { "type": "string" } },
+                            "assignee": { "type": "string" },
+                            "origin_agent": { "type": "string" },
+                            "handled_at": { "type": "string" },
+                            "handled_by": { "type": "string" },
+                            "complexity": { "type": "string", "description": "Size S/M/L (use effort for durations)" },
+                            "effort": { "type": "string", "description": "Duration 1d/2h (use complexity for sizes)" },
+                            "consequence": { "type": "string" },
+                            "goal_type": { "type": "string", "enum": ["committed", "aspirational", "learning"] },
+                            "body": { "type": "string" },
+                            "content": { "type": "string" },
+                            "stakeholder": { "type": "string" },
+                            "waiting_since": { "type": "string" },
+                            "due": { "type": "string" },
+                            "project": { "type": "string" },
+                            "issue_url": { "type": "string" },
+                            "release_summary": { "type": "string" },
+                            "released_at": { "type": "string" },
+                            "contributes_to": { "type": "array", "items": { "type": "object" } },
+                            "supersedes": { "type": "string" },
+                            "blocker": { "type": "string" },
+                            "reason": { "type": "string" },
+                            "completion_evidence": { "type": "string", "description": "Required when setting status=done" },
+                            "evidence": { "type": "string" },
+                            "pr_url": { "type": "string" },
+                            "_add_tags": { "type": "array", "items": { "type": "string" } },
+                            "_remove_tags": { "type": "array", "items": { "type": "string" } },
+                            "_add_depends_on": { "type": "array", "items": { "type": "string" } },
+                            "_remove_depends_on": { "type": "array", "items": { "type": "string" } },
+                            "classification": { "type": "string" },
+                            "worth": { "anyOf": [{ "type": "number" }, { "type": "string" }] },
+                            "deadline_class": { "type": "string", "enum": ["fake", "soft", "hard"] },
+                            "branch": { "type": "string" },
+                            "container": { "type": "string" },
+                            "alias": { "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
+                            "unparent": { "type": "boolean" },
+                            "allow_missing_parent": { "type": "boolean" },
+                            "force": { "type": "boolean" },
+                            "recursive": { "type": "boolean" }
                         },
-                        "type": {
-                            "type": "string",
-                            "enum": ["task", "learn", "pr", "template", "target", "note", "knowledge", "memory", "insight", "observation", "contact", "document", "reference", "review", "case", "spec", "prototype", "index", "daily", "session-log", "audit-report"]
-                        },
-                        "intent": { "type": "integer", "description": "0-4. Default when unset: P4" },
-                        "priority": { "type": "integer" },
-                        "severity": { "type": "integer" },
-                        "title": { "type": "string" },
-                        "tags": { "type": "array", "items": { "type": "string" } },
-                        "parent": { "type": "string" },
-                        "depends_on": { "type": "array", "items": { "type": "string" } },
-                        "soft_depends_on": { "type": "array", "items": { "type": "string" } },
-                        "blocks": { "type": "array", "items": { "type": "string" } },
-                        "soft_blocks": { "type": "array", "items": { "type": "string" } },
-                        "assignee": { "type": "string" },
-                        "origin_agent": { "type": "string" },
-                        "handled_at": { "type": "string" },
-                        "handled_by": { "type": "string" },
-                        "complexity": { "type": "string", "description": "Size S/M/L (use effort for durations)" },
-                        "effort": { "type": "string", "description": "Duration 1d/2h (use complexity for sizes)" },
-                        "consequence": { "type": "string" },
-                        "goal_type": { "type": "string", "enum": ["committed", "aspirational", "learning"] },
-                        "body": { "type": "string" },
-                        "content": { "type": "string" },
-                        "stakeholder": { "type": "string" },
-                        "waiting_since": { "type": "string" },
-                        "due": { "type": "string" },
-                        "project": { "type": "string" },
-                        "issue_url": { "type": "string" },
-                        "release_summary": { "type": "string" },
-                        "released_at": { "type": "string" },
-                        "contributes_to": { "type": "array", "items": { "type": "object" } },
-                        "supersedes": { "type": "string" },
-                        "blocker": { "type": "string" },
-                        "reason": { "type": "string" },
-                        "completion_evidence": { "type": "string", "description": "Required when setting status=done" },
-                        "evidence": { "type": "string" },
-                        "pr_url": { "type": "string" },
-                        "_add_tags": { "type": "array", "items": { "type": "string" } },
-                        "_remove_tags": { "type": "array", "items": { "type": "string" } },
-                        "_add_depends_on": { "type": "array", "items": { "type": "string" } },
-                        "_remove_depends_on": { "type": "array", "items": { "type": "string" } },
-                        "_add_links": { "type": "array", "items": { "type": "object" }, "description": "Add link objects (each with exactly one of `to` or `from`; omitted `label` defaults to `serves`) without overwriting surviving links or their `set_by` attribution" },
-                        "_remove_links": { "type": "array", "items": { "type": "object" }, "description": "Remove matching link objects (each with exactly one of `to` or `from`; omitted `label` acts as a wildcard matching any label on that endpoint) while preserving surviving links and clearing `links` when empty" },
-                        "classification": { "type": "string" },
-                        "links": { "type": "array", "items": { "type": "object" } },
-                        "worth": { "anyOf": [{ "type": "number" }, { "type": "string" }] },
-                        "deadline_class": { "type": "string", "enum": ["fake", "soft", "hard"] },
-                        "branch": { "type": "string" },
-                        "container": { "type": "string" },
-                        "alias": { "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
-                        "unparent": { "type": "boolean" },
-                        "allow_missing_parent": { "type": "boolean" },
-                        "force": { "type": "boolean" },
-                        "recursive": { "type": "boolean" }
-                    },
-                    "required": ["id"]
-                }"#)
-                .unwrap(),
+                        "required": ["id"]
+                    }"#).unwrap();
+                    if let Some(props) = schema.get_mut("properties").and_then(|v| v.as_object_mut()) {
+                        props.insert("_add_links".to_string(), serde_json::json!({
+                            "type": "array",
+                            "items": link_item_schema(),
+                            "description": "Add link objects (defaults label=serves)"
+                        }));
+                        props.insert("_remove_links".to_string(), serde_json::json!({
+                            "type": "array",
+                            "items": remove_link_item_schema(),
+                            "description": "Remove matching link objects"
+                        }));
+                        props.insert("links".to_string(), serde_json::json!({
+                            "type": "array",
+                            "items": link_item_schema()
+                        }));
+                    }
+                    schema
+                },
             )
             .with_title("Update Task")
-            .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(true)),
+            .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(false)),
             Tool::new(
                 "update_body",
-                "Atomically rewrite markdown body of a document. Preserves frontmatter and updates modified date. Supports compare-and-swap via expected_modified.",
+                "Rewrite document markdown body, preserving frontmatter. Supports expected_modified CAS.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -458,10 +517,10 @@ impl PkbSearchServer {
                 .unwrap(),
             )
             .with_title("Rewrite Document Body")
-            .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(true)),
+            .with_annotations(ToolAnnotations::new().read_only(false).destructive(true).idempotent(true)),
             Tool::new(
                 "edit_body",
-                "Apply unified-diff hunks to document body. Preserves frontmatter and updates modified date. Supports compare-and-swap via expected_modified.",
+                "Apply unified-diff hunks to document body. Supports dry_run and expected_modified CAS.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -479,7 +538,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false)),
             Tool::new(
                 "append",
-                "Append timestamped content to an existing document by ID or section. Supports compare-and-swap via expected_modified.",
+                "Append content to a document (optionally under section). Supports expected_modified CAS.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -496,15 +555,14 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false)),
             Tool::new(
                 "delete",
-                "Permanently delete a document by ID (or multiple documents by IDs) and remove from search index.",
+                "Delete document(s) by id or ids and remove from index.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "id": { "type": "string", "description": "Single document ID to delete" },
+                        "id": { "type": "string" },
                         "ids": {
                             "type": "array",
-                            "items": { "type": "string" },
-                            "description": "List of document IDs to delete in batch"
+                            "items": { "type": "string" }
                         },
                         "type": { "type": "string" }
                     }
@@ -515,16 +573,16 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false).destructive(true).idempotent(true)),
             Tool::new(
                 "convert_document",
-                "Retype doc (keeps ID), rename title/slug, move to `<dir>/<id>_<slug>.md` (template: `[<project>/]workflows/<snake_id>.md`), reindex.",
+                "Retype document, rename title/slug, move file, and reindex.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "id": { "type": "string", "description": "Document ID, stem, or title" },
-                        "type": { "type": "string", "description": "Target type (e.g. 'task'). If omitted, preserves existing type." },
-                        "title": { "type": "string", "description": "New title for the document" },
-                        "slug": { "type": "string", "description": "Explicit filename slug (defaults to title)" },
-                        "dir": { "type": "string", "description": "Target subdir (default by type)" },
-                        "status": { "type": "string", "description": "Status to set (default 'inbox' for tasks)" }
+                        "id": { "type": "string" },
+                        "type": { "type": "string" },
+                        "title": { "type": "string" },
+                        "slug": { "type": "string" },
+                        "dir": { "type": "string" },
+                        "status": { "type": "string" }
                     },
                     "required": ["id"]
                 }))
@@ -534,7 +592,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false).destructive(false)),
             Tool::new(
                 "claim_task",
-                "Claim a task or instantiate a template. Tasks are claimed in place (status: in_progress). Templates instantiate a datestamped copy.",
+                "Claim task in place (status: in_progress) or instantiate a template copy.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -545,8 +603,8 @@ impl PkbSearchServer {
                 }))
                 .unwrap(),
             )
-            .with_title("Claim Template")
-            .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(true)),
+            .with_title("Claim Task")
+            .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(false)),
             Tool::new(
                 "release_task",
                 "Release task to terminal/handoff status: `summary` (or `completion_evidence`) required; releasing to done requires all acceptance checklist items in the task body to be ticked (- [x]); blocked/cancelled/review/partial/failed require `reason`/`blocker`.",
@@ -575,7 +633,7 @@ impl PkbSearchServer {
                 .unwrap(),
             )
             .with_title("Release Task")
-            .with_annotations(ToolAnnotations::new().read_only(false).idempotent(true)),
+            .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(false)),
             Tool::new(
                 "decompose_task",
                 "Split a parent task into subtasks in one call. Supports positional dependency references () and sibling title matching.",
@@ -590,12 +648,12 @@ impl PkbSearchServer {
                                 "properties": {
                                     "title": { "type": "string" },
                                     "id": { "type": "string" },
-                                    "intent": { "type": "integer", "description": "Intent band 0-4 (P0 Critical .. P4 Backlog). Default when unset: P4 (Backlog)." },
+                                    "intent": { "type": "integer", "description": "0-4. Default when unset: P4" },
                                     "depends_on": { "type": "array", "items": { "type": "string" } },
                                     "tags": { "type": "array", "items": { "type": "string" } },
                                     "assignee": { "type": "string" },
                                     "complexity": { "type": "string" },
-                                    "body": { "type": "string", "description": "Markdown body (wikilinks supported; host paths rejected)" },
+                                    "body": { "type": "string" },
                                     "stakeholder": { "type": "string" },
                                     "waiting_since": { "type": "string" },
                                     "consequence": { "type": "string" },
@@ -621,8 +679,7 @@ impl PkbSearchServer {
                     "properties": {
                         "include_stale_paths": {
                             "type": "boolean",
-                            "default": false,
-                            "description": "Include lists of stale document paths in freshness.stale_document_paths and index.last_reindex.stale_documents (default: false)."
+                            "default": false
                         }
                     }
                 }))
@@ -632,7 +689,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "resolve",
-                "Resolve IDs and inline prompt IDs with state (exact, alias, prefix, title, ghost, deleted, ambiguous, unknown).",
+                "Resolve IDs and inline prompt IDs with match state.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -651,7 +708,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "hydrate",
-                "Build XML-escaped <pkb-context> brief within 5000ms budget enforcing knowledge-tier, privacy, and 14-day daily gates.",
+                "Build XML-escaped <pkb-context> brief within budget.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -670,6 +727,10 @@ impl PkbSearchServer {
             .with_title("Hydrate Prompt Context")
             .with_annotations(ToolAnnotations::new().read_only(true))
         ];
+        for tool in &mut tools {
+            Arc::make_mut(&mut tool.input_schema)
+                .insert("additionalProperties".to_string(), serde_json::json!(false));
+        }
         Self::attach_output_schemas(&mut tools);
         tools
     }
@@ -1096,6 +1157,10 @@ impl PkbSearchServer {
             .with_title("Repair Orphaned Index Entries")
             .with_annotations(ToolAnnotations::new().read_only(false))
         ];
+        for tool in &mut tools {
+            Arc::make_mut(&mut tool.input_schema)
+                .insert("additionalProperties".to_string(), serde_json::json!(false));
+        }
         Self::attach_output_schemas(&mut tools);
         tools
     }
@@ -1131,11 +1196,41 @@ impl PkbSearchServer {
             "search" => serde_json::json!({
                 "type": "object",
                 "properties": {
+                    "query": { "type": "string" },
                     "total": { "type": "integer" },
                     "showing": { "type": "integer" },
                     "count": { "type": "integer" },
-                    "results": { "type": "array", "items": { "type": "object" } },
-                    "ids": { "type": "array", "items": { "type": "string" } }
+                    "ranking": { "type": "string" },
+                    "reranker_loaded": { "type": "boolean" },
+                    "reranker_reason": { "type": "string" },
+                    "reranker_degraded": { "type": "boolean" },
+                    "ids": { "type": "array", "items": { "type": "string" } },
+                    "results": {
+                        "type": "array",
+                        "items": {
+                            "anyOf": [
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": { "type": "string" },
+                                        "title": { "type": "string" },
+                                        "score": { "type": "number" },
+                                        "type": { "type": "string" },
+                                        "status": { "type": ["string", "null"] },
+                                        "intent": { "type": ["integer", "null"] },
+                                        "project": { "type": "string" },
+                                        "tags": { "type": "array", "items": { "type": "string" } },
+                                        "snippet": { "type": "string" },
+                                        "extract": { "type": "string" },
+                                        "body": { "type": "string" },
+                                        "path": { "type": "string" },
+                                        "salience": { "type": ["number", "null"] }
+                                    }
+                                },
+                                { "type": "string" }
+                            ]
+                        }
+                    }
                 }
             }),
             "get_document" => serde_json::json!({
@@ -1143,8 +1238,14 @@ impl PkbSearchServer {
                 "properties": {
                     "id": { "type": "string" },
                     "title": { "type": "string" },
+                    "type": { "type": "string" },
+                    "status": { "type": ["string", "null"] },
+                    "project": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "salience": { "type": ["number", "null"] },
                     "frontmatter": { "type": "object" },
                     "links_in": { "type": "array", "items": { "type": "object" } },
+                    "links_out": { "type": "array", "items": { "type": "object" } },
                     "body": { "type": "string" },
                     "truncated": { "type": "boolean" },
                     "body_bytes": { "type": "integer" },
@@ -1159,7 +1260,22 @@ impl PkbSearchServer {
                     "total": { "type": "integer" },
                     "showing": { "type": "integer" },
                     "offset": { "type": "integer" },
-                    "documents": { "type": "array", "items": { "type": "object" } },
+                    "documents": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "type": { "type": "string" },
+                                "status": { "type": ["string", "null"] },
+                                "project": { "type": "string" },
+                                "tags": { "type": "array", "items": { "type": "string" } },
+                                "modified": { "type": "string" },
+                                "path": { "type": "string" }
+                            }
+                        }
+                    },
                     "timed_out": { "type": "array", "items": { "type": "string" } }
                 }
             }),
@@ -1182,8 +1298,30 @@ impl PkbSearchServer {
                     "path": { "type": "string" },
                     "title": { "type": "string" },
                     "project": { "type": "string" },
-                    "status": { "type": "string" },
-                    "parent": { "type": "string" },
+                    "status": { "type": ["string", "null"] },
+                    "parent": {
+                        "anyOf": [
+                            { "type": "string" },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "id": { "type": "string" },
+                                    "title": { "type": "string" },
+                                    "status": { "type": ["string", "null"] }
+                                }
+                            }
+                        ]
+                    },
+                    "blocked": { "type": "boolean" },
+                    "body": { "type": "string" },
+                    "body_bytes": { "type": "integer" },
+                    "truncated": { "type": "boolean" },
+                    "salience": { "type": ["number", "null"] },
+                    "display": { "type": "object" },
+                    "flow": { "type": "object" },
+                    "frontmatter": { "type": "object" },
+                    "links_out": { "type": "array", "items": { "type": "object" } },
+                    "links_in": { "type": "array", "items": { "type": "object" } },
                     "message": { "type": "string" },
                     "modified": { "type": "string" }
                 }
@@ -1313,7 +1451,26 @@ impl PkbSearchServer {
                     "total": { "type": "integer" },
                     "showing": { "type": "integer" },
                     "offset": { "type": "integer" },
-                    "tasks": { "type": "array", "items": { "type": "object" } },
+                    "tasks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "status": { "type": ["string", "null"] },
+                                "type": { "type": "string" },
+                                "intent": { "type": ["integer", "null"] },
+                                "project": { "type": "string" },
+                                "parent": { "type": "string" },
+                                "blocked": { "type": "boolean" },
+                                "is_context": { "type": "boolean" },
+                                "tags": { "type": "array", "items": { "type": "string" } },
+                                "children": { "type": "array", "items": { "type": "object" } }
+                            }
+                        }
+                    },
+                    "tree": { "type": "string" },
                     "timed_out": { "type": "array", "items": { "type": "string" } }
                 }
             }),
@@ -1388,7 +1545,18 @@ impl PkbSearchServer {
                 "type": "object",
                 "properties": {
                     "parent_id": { "type": "string" },
-                    "subtasks": { "type": "array", "items": { "type": "object" } },
+                    "subtasks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "filename": { "type": "string" },
+                                "path": { "type": "string" },
+                                "title": { "type": "string" }
+                            }
+                        }
+                    },
                     "created_ids": { "type": "array", "items": { "type": "string" } },
                     "message": { "type": "string" }
                 }
@@ -1538,13 +1706,57 @@ impl PkbSearchServer {
             "status" => serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "document_count": { "type": "integer" },
-                    "last_reindex": { "type": "object" },
-                    "is_fresh": { "type": "boolean" },
-                    "stale_documents": { "type": "integer" },
-                    "queue_depth": { "type": "integer" },
+                    "name": { "type": "string" },
                     "version": { "type": "string" },
-                    "git_commit": { "type": "string" }
+                    "git_hash": { "type": "string" },
+                    "build_profile": { "type": "string" },
+                    "index": {
+                        "type": "object",
+                        "properties": {
+                            "document_count": { "type": "integer" },
+                            "node_count": { "type": "integer" },
+                            "ghost_node_count": { "type": "integer" },
+                            "disk_file_count": { "type": "integer" },
+                            "indexed_file_count": { "type": "integer" },
+                            "unparseable_file_count": { "type": "integer" },
+                            "vector_count": { "type": "integer" },
+                            "last_reindex": { "type": "object" }
+                        }
+                    },
+                    "queue": {
+                        "type": "object",
+                        "properties": {
+                            "depth": { "type": "integer" },
+                            "embed_pending": { "type": "integer" },
+                            "deferred_paths": { "type": "integer" }
+                        }
+                    },
+                    "write_state": {
+                        "type": "object",
+                        "properties": {
+                            "index_locked": { "type": "boolean" },
+                            "external_lock_held": { "type": "boolean" },
+                            "save_in_flight": { "type": "boolean" },
+                            "embed_worker_running": { "type": "boolean" },
+                            "graph_rebuild_pending": { "type": "boolean" }
+                        }
+                    },
+                    "liveness": {
+                        "type": "object",
+                        "properties": {
+                            "active_waiters": { "type": "integer" },
+                            "last_successful_embed_age_ms": { "type": ["integer", "null"] },
+                            "max_mutex_hold_ms": { "type": "integer" }
+                        }
+                    },
+                    "freshness": {
+                        "type": "object",
+                        "properties": {
+                            "is_fresh": { "type": "boolean" },
+                            "stale_documents": { "type": "integer" },
+                            "stale_document_paths": { "type": "array", "items": { "type": "string" } }
+                        }
+                    }
                 }
             }),
             "refresh_graph" => serde_json::json!({
@@ -1597,7 +1809,34 @@ impl PkbSearchServer {
                 "properties": {
                     "count": { "type": "integer" },
                     "resolved_ids": { "type": "array", "items": { "type": "string" } },
-                    "entries": { "type": "array", "items": { "type": "object" } }
+                    "entries": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "query": { "type": "string" },
+                                "state": { "type": "string" },
+                                "id": { "type": ["string", "null"] },
+                                "title": { "type": ["string", "null"] },
+                                "type": { "type": ["string", "null"] },
+                                "status": { "type": ["string", "null"] },
+                                "tier": { "type": ["string", "null"] },
+                                "candidates": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "id": { "type": "string" },
+                                            "title": { "type": "string" },
+                                            "type": { "type": ["string", "null"] },
+                                            "status": { "type": ["string", "null"] },
+                                            "tier": { "type": "string" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }),
             "hydrate" => serde_json::json!({
@@ -1607,7 +1846,20 @@ impl PkbSearchServer {
                     "reason": { "type": "string" },
                     "brief": { "type": "string" },
                     "count": { "type": "integer" },
-                    "items": { "type": "array", "items": { "type": "object" } },
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "type": { "type": "string" },
+                                "score": { "type": "number" },
+                                "snippet": { "type": "string" },
+                                "pinned": { "type": "boolean" }
+                            }
+                        }
+                    },
                     "ranking": { "type": "string" },
                     "reranker_loaded": { "type": "boolean" },
                     "degraded": { "type": "boolean" },

@@ -258,6 +258,12 @@ impl PkbSearchServer {
         } else {
             format!("\n\n## Completion Evidence\n\n{}\n", evidence.trim())
         };
+        if let Ok(existing) = std::fs::read_to_string(path) {
+            let normalized = existing.replace("\r\n", "\n");
+            if normalized.contains(evidence_block.trim()) {
+                return Ok(());
+            }
+        }
         crate::document_crud::append_to_document(path, &evidence_block, None, None)
             .map(|_| ())
             .map_err(|e| McpError {

@@ -405,7 +405,7 @@ impl PkbSearchServer {
             "resolved_ids": resolved_ids,
             "entries": entries,
         });
-        let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
+        let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
         Ok(Self::structured_result(text, payload))
     }
 }

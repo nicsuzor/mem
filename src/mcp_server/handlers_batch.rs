@@ -946,8 +946,8 @@ impl PkbSearchServer {
             },
             "freshness": freshness_json
         });
-        let json = serde_json::to_string_pretty(&info).unwrap_or_default();
-        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
+        let json = serde_json::to_string(&info).unwrap_or_default();
+        Ok(Self::structured_result(json, info))
     }
 
     pub(crate) fn handle_batch_reclassify(

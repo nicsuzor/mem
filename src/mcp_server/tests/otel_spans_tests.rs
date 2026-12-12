@@ -1071,7 +1071,7 @@ async fn test_dual_tag_semantic_conventions_single_counted_bytes_and_truncation(
             &json!({
                 "id": "task1",
                 "session_id": "conv-big",
-                "unused_big_note": big_padding
+                "fields": ["id", "title", "status", "body", big_padding]
             }),
             None,
             Some(&meta),

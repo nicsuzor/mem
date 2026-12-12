@@ -77,7 +77,7 @@ fn test_find_task_prompt_resolution_and_validation() {
     assert!(msg.contains("search"));
     assert!(msg.contains("get_task"));
     assert!(msg.contains("get_task_status"));
-    assert!(msg.contains("<session_id>"));
+    assert!(!msg.contains("<session_id>"));
 
     // 4. Parameterized query with status and limit
     let mut args = serde_json::Map::new();
@@ -153,7 +153,7 @@ fn test_navigate_graph_prompt_resolution_and_validation() {
     assert!(msg.contains("Direction: \"downstream\""));
     assert!(msg.contains("get_task"));
     assert!(msg.contains("get_document"));
-    assert!(msg.contains("<session_id>"));
+    assert!(!msg.contains("<session_id>"));
     assert!(!msg.contains("get_dependency_tree"));
     assert!(!msg.contains("pkb_context"));
 }
@@ -179,7 +179,7 @@ fn test_find_by_tag_prompt_resolution_and_validation() {
     assert!(msg.contains("list_documents"));
     assert!(msg.contains("list_tasks"));
     assert!(msg.contains(r#""tags": ["performance"]"#));
-    assert!(msg.contains("<session_id>"));
+    assert!(!msg.contains("<session_id>"));
     assert!(!msg.contains("search_by_tag"));
 }
 
@@ -203,7 +203,7 @@ fn test_task_status_fastpath_prompt() {
     assert!(msg.contains("Check the status for task 'task-test-01'"));
     assert!(msg.contains("get_task_status"));
     assert!(msg.contains("< 150 bytes"));
-    assert!(msg.contains("<session_id>"));
+    assert!(!msg.contains("<session_id>"));
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn test_ready_tasks_prompt() {
     assert!(msg.contains("Project filter: \"mem\""));
     assert!(msg.contains(r#""status": ["ready", "queued"]"#));
     assert!(msg.contains("blocked: false"));
-    assert!(msg.contains("<session_id>"));
+    assert!(!msg.contains("<session_id>"));
 }
 
 #[test]
@@ -240,7 +240,7 @@ fn test_task_dependencies_prompt() {
     assert!(msg.contains(r#""detail": "metadata""#));
     assert!(msg.contains("depends_on"));
     assert!(msg.contains("blocks"));
-    assert!(msg.contains("<session_id>"));
+    assert!(!msg.contains("<session_id>"));
     assert!(!msg.contains("get_dependency_tree"));
 }
 
@@ -330,10 +330,10 @@ fn test_all_prompts_reference_published_tools_and_no_phantom_tools() {
             .unwrap_or_else(|e| panic!("failed to get prompt {}: {:?}", name, e));
         let text = prompt_text(&prompt_res);
 
-        // Verify session_id is included in JSON examples
+        // Verify deprecated session_id is omitted from JSON examples
         assert!(
-            text.contains("\"session_id\": \"<session_id>\""),
-            "prompt {} does not include session_id in example JSON payload: {}",
+            !text.contains("session_id"),
+            "prompt {} must omit deprecated session_id in example JSON payload: {}",
             name,
             text
         );

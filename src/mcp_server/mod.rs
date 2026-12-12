@@ -2344,6 +2344,24 @@ impl PkbSearchServer {
         name: &str,
         args: &JsonValue,
     ) -> Result<CallToolResult, McpError> {
+        let already_entered = DISPATCH_CALLER_CONTEXT.with(|c| c.borrow().is_some());
+        let (_guard, clean_owned);
+        let dispatch_args = if already_entered {
+            args
+        } else {
+            let fallback_cx = DispatchCallerContext {
+                session_id: extract_fallback_session_from_args(args),
+                is_dashboard: args.get("_client").and_then(|v| v.as_str())
+                    == Some(DASHBOARD_CLIENT),
+            };
+            _guard = Some(CallerContextGuard::enter(fallback_cx));
+            let (stripped, _) = strip_envelope_and_legacy_keys(args);
+            clean_owned = stripped;
+            &clean_owned
+        };
+        validate_known_published_params(name, dispatch_args)?;
+        let args = dispatch_args;
+
         let mut res = match name {
             "search" => self.handle_pkb_search(args),
             "resolve" => self.handle_resolve(args),
@@ -2476,7 +2494,7 @@ impl PkbSearchServer {
     ) -> Result<CallToolResult, McpError> {
         let start = std::time::Instant::now();
         let tool_name = tool_name.to_string();
-        let mut args = args.clone();
+        let args = args.clone();
 
         let client_context =
             crate::otel::client_context::ClientContext::extract(parts, meta, &args);
@@ -2604,6 +2622,26 @@ impl PkbSearchServer {
                 ));
             }
 
+            let used_legacy_session_arg = args
+                .as_object()
+                .is_some_and(|m| m.contains_key("session_id"));
+            if used_legacy_session_arg {
+                attrs.push(opentelemetry::KeyValue::new(
+                    "mcp.deprecated.session_id",
+                    true,
+                ));
+                opentelemetry::global::meter("mem-mcp")
+                    .u64_counter("mcp.deprecated.session_id")
+                    .build()
+                    .add(
+                        1,
+                        &[opentelemetry::KeyValue::new(
+                            "mcp.tool.name",
+                            canonical_name_task.clone(),
+                        )],
+                    );
+            }
+
             let input_str = serde_json::to_string(&args).unwrap_or_default();
             let (truncated_input, input_truncated) =
                 Self::truncate_span_value_with_flag(input_str);
@@ -2623,12 +2661,20 @@ impl PkbSearchServer {
             let cx = parent_cx.with_span(span);
             let _guard = cx.clone().attach();
 
-            apply_client_identity(&mut args, client_context.client_name.as_deref());
-            apply_baggage_session(&mut args, client_context.baggage_session_id.as_deref());
-            let res = match this_task.dispatch_tool_sync(&canonical_name_task, &args) {
+            let (clean_args, _) = strip_envelope_and_legacy_keys(&args);
+            let dispatch_cx = DispatchCallerContext {
+                session_id: client_context.session_id.clone(),
+                is_dashboard: client_context.client_name.as_deref() == Some(DASHBOARD_CLIENT),
+            };
+            let _caller_guard = CallerContextGuard::enter(dispatch_cx);
+            let res = match this_task.dispatch_tool_sync(&canonical_name_task, &clean_args) {
                 Ok(ok) => Ok(ok),
                 Err(e) if e.code == ErrorCode::INVALID_PARAMS => {
-                    Ok(CallToolResult::error(vec![ContentBlock::text(e.message)]))
+                    let mut err_res = CallToolResult::error(vec![ContentBlock::text(e.message)]);
+                    if let Some(data) = e.data {
+                        err_res.structured_content = Some(data);
+                    }
+                    Ok(err_res)
                 }
                 Err(e) => Err(e),
             };
@@ -2869,7 +2915,11 @@ impl PkbSearchServer {
 
 impl ServerHandler for PkbSearchServer {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
-        Cow::Borrowed(&[ProtocolVersion::V_2026_07_28])
+        Cow::Borrowed(&[
+            ProtocolVersion::V_2026_07_28,
+            ProtocolVersion::V_2025_11_25,
+            ProtocolVersion::V_2025_06_18,
+        ])
     }
 
     fn discover(
@@ -2949,18 +2999,11 @@ impl ServerHandler for PkbSearchServer {
     }
 
     fn get_info(&self) -> rmcp::model::ServerConfig {
-        let mut instructions = String::from(
+        let instructions = String::from(
             "Personal Knowledge Base (PKB) MCP server. \
              Use `search` (with compact `detail` levels such as `snippet` or `ids`) and `resolve` to locate notes and tasks, \
              `get_document` / `get_task` / `hydrate` to inspect full records, and `create_task` / `claim_task` / `release_task` to manage tasks.",
         );
-        if self.stale_count > 0 {
-            instructions.push_str(&format!(
-                "\n\nWARNING: Index is stale — {} document(s) need re-indexing. \
-                 Search results may be incomplete or outdated.",
-                self.stale_count
-            ));
-        }
 
         rmcp::model::ServerConfig::new(
             ServerCapabilities::builder()
@@ -2982,6 +3025,7 @@ pub(crate) const DASHBOARD_CLIENT: &str = "overwhelm-dashboard";
 /// Set the server-owned `_client` marker from the request's client identity.
 /// Any caller-supplied `_client` is dropped first, so an agent cannot claim
 /// dashboard identity through tool arguments and attribute links to Nic.
+#[cfg(test)]
 pub(crate) fn apply_client_identity(args: &mut JsonValue, client_name: Option<&str>) {
     if let Some(obj) = args.as_object_mut() {
         obj.remove("_client");
@@ -2991,24 +3035,125 @@ pub(crate) fn apply_client_identity(args: &mut JsonValue, client_name: Option<&s
     }
 }
 
-/// Set the server-owned `_baggage_session_id` marker from `baggage["session.id"]`.
-/// Any caller-supplied `_baggage_session_id` is dropped first.
-pub(crate) fn apply_baggage_session(args: &mut JsonValue, baggage_session_id: Option<&str>) {
-    if let Some(obj) = args.as_object_mut() {
-        obj.remove("_baggage_session_id");
-        if let Some(sid) = baggage_session_id {
-            obj.insert(
-                "_baggage_session_id".to_string(),
-                serde_json::json!(sid),
-            );
-        }
+#[derive(Debug, Default, Clone)]
+pub(crate) struct DispatchCallerContext {
+    pub session_id: Option<String>,
+    pub is_dashboard: bool,
+}
+
+thread_local! {
+    static DISPATCH_CALLER_CONTEXT: std::cell::RefCell<Option<DispatchCallerContext>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) struct CallerContextGuard {
+    previous: Option<DispatchCallerContext>,
+}
+
+impl CallerContextGuard {
+    pub(crate) fn enter(cx: DispatchCallerContext) -> Self {
+        let previous = DISPATCH_CALLER_CONTEXT.with(|cell| cell.borrow_mut().replace(cx));
+        Self { previous }
     }
 }
 
-/// Whether this call came from the dashboard. Reads only the server-owned
-/// `_client` marker set by [`apply_client_identity`].
+impl Drop for CallerContextGuard {
+    fn drop(&mut self) {
+        let prev = self.previous.take();
+        DISPATCH_CALLER_CONTEXT.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
+pub(crate) const ENVELOPE_AND_LEGACY_KEYS: &[&str] = &[
+    "_session",
+    "_meta",
+    "_client",
+    "_baggage_session_id",
+    "session_id",
+];
+
+pub(crate) fn strip_envelope_and_legacy_keys(args: &JsonValue) -> (JsonValue, bool) {
+    let mut cloned = args.clone();
+    let mut had_legacy = false;
+    if let Some(obj) = cloned.as_object_mut() {
+        for key in ENVELOPE_AND_LEGACY_KEYS {
+            if obj.remove(*key).is_some() && *key == "session_id" {
+                had_legacy = true;
+            }
+        }
+    }
+    (cloned, had_legacy)
+}
+
+pub(crate) fn extract_fallback_session_from_args(args: &JsonValue) -> Option<String> {
+    args.get("_baggage_session_id")
+        .or_else(|| args.get("_session").and_then(|s| s.get("session_id")))
+        .or_else(|| args.get("session_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub(crate) fn effective_session_id(args: &JsonValue) -> Option<String> {
+    let from_guard = DISPATCH_CALLER_CONTEXT.with(|cell| {
+        cell.borrow().as_ref().map(|cx| cx.session_id.clone())
+    });
+    match from_guard {
+        Some(sid) => sid,
+        None => extract_fallback_session_from_args(args),
+    }
+}
+
+pub(crate) fn validate_known_published_params(
+    tool_name: &str,
+    args: &JsonValue,
+) -> Result<(), McpError> {
+    let Some(allowed_props) = schemas::published_tool_property_set(tool_name) else {
+        return Ok(());
+    };
+    if args.is_null() {
+        return Ok(());
+    }
+    let Some(obj) = args.as_object() else {
+        return Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from("Tool arguments must be a JSON object."),
+            data: None,
+        });
+    };
+    let mut unknown: Vec<&str> = obj
+        .keys()
+        .map(|k| k.as_str())
+        .filter(|k| !allowed_props.contains(*k))
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(format!(
+                "Unknown parameter(s) for tool '{}': {}.",
+                tool_name,
+                unknown.join(", ")
+            )),
+            data: None,
+        });
+    }
+    Ok(())
+}
+
+/// Whether this call came from the dashboard. Reads the dispatch caller
+/// context when inside `execute_tool_call`, or `_client` on direct handler calls.
 pub(crate) fn is_dashboard_client(args: &JsonValue) -> bool {
-    args.get("_client").and_then(|v| v.as_str()) == Some(DASHBOARD_CLIENT)
+    let from_guard = DISPATCH_CALLER_CONTEXT.with(|cell| {
+        cell.borrow().as_ref().map(|cx| cx.is_dashboard)
+    });
+    match from_guard {
+        Some(v) => v,
+        None => args.get("_client").and_then(|v| v.as_str()) == Some(DASHBOARD_CLIENT),
+    }
 }
 
 

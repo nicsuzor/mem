@@ -372,12 +372,7 @@ impl PkbSearchServer {
                 .get("status")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            session_id: args
-                .get("_baggage_session_id")
-                .or_else(|| args.get("session_id"))
-                .or_else(|| args.get("_session").and_then(|s| s.get("session_id")))
-                .and_then(|v| v.as_str())
-                .map(String::from),
+            session_id: crate::mcp_server::effective_session_id(args),
             issue_url: args
                 .get("issue_url")
                 .and_then(|v| v.as_str())
@@ -1915,15 +1910,18 @@ impl PkbSearchServer {
                     }
                 }
             }
+            let tree_lines =
+                crate::graph_display::render_nested_task_ascii_tree(&graph, &tasks, 100, true);
+            let tree_str = tree_lines.join("\n");
             let result = serde_json::json!({
                 "total": total,
                 "showing": tasks.len(),
                 "offset": offset,
                 "tasks": tasks_val,
+                "tree": tree_str,
             });
-            return Ok(CallToolResult::success(vec![ContentBlock::text(
-                serde_json::to_string(&result).unwrap_or_default(),
-            )]));
+            let text = serde_json::to_string(&result).unwrap_or_default();
+            return Ok(Self::structured_result(text, result));
         }
 
         if is_ascii_tree {
@@ -1936,7 +1934,24 @@ impl PkbSearchServer {
                 format!("\n\n  {} tasks", total)
             };
             out.push_str(&count_label);
-            return Ok(CallToolResult::success(vec![ContentBlock::text(out)]));
+            let task_rows: Vec<serde_json::Value> = tasks
+                .iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "id": t.task_id.as_deref().unwrap_or(&t.id),
+                        "title": t.label,
+                        "status": t.status,
+                    })
+                })
+                .collect();
+            let payload = serde_json::json!({
+                "total": total,
+                "showing": tasks.len(),
+                "offset": offset,
+                "tasks": task_rows,
+                "tree": out,
+            });
+            return Ok(Self::structured_result(out, payload));
         }
 
         // JSON output mode
