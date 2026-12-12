@@ -666,6 +666,7 @@ impl PkbSearchServer {
         } else {
             axum::http::StatusCode::SERVICE_UNAVAILABLE
         };
+        let stale_count = self.stale_count;
         let payload = serde_json::json!({
             "status": if ready { "ok" } else { "unhealthy" },
             "ready": ready,
@@ -674,6 +675,7 @@ impl PkbSearchServer {
             "vector_count": vector_count,
             "empty_embeddings": empty_embeddings,
             "embed_pending": embed_pending,
+            "stale_count": stale_count,
             "embedder_loaded": embedder_loaded,
             "reranker_loaded": reranker_loaded,
             "active_waiters": active_waiters,
@@ -3182,6 +3184,84 @@ pub(crate) fn process_tool_links(links_val: &mut JsonValue, is_dashboard: bool) 
         }
     }
     Ok(())
+}
+
+/// Validate optional `format` parameter against an explicit allowlist of formats.
+pub(crate) fn validate_format_param<'a>(
+    args: &'a JsonValue,
+    allowed: &[&str],
+    default: &'a str,
+) -> Result<&'a str, McpError> {
+    match args.get("format").filter(|v| !v.is_null()) {
+        None => Ok(default),
+        Some(val) => {
+            let Some(fmt) = val.as_str() else {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Invalid format. Valid values: {}",
+                        allowed.join(", ")
+                    )),
+                    data: None,
+                });
+            };
+            if allowed.iter().any(|a| fmt.eq_ignore_ascii_case(a)) {
+                Ok(fmt)
+            } else {
+                Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Invalid format '{fmt}'. Valid values: {}",
+                        allowed.join(", ")
+                    )),
+                    data: None,
+                })
+            }
+        }
+    }
+}
+
+/// Validate and normalize `links` or `_add_links` on document/task creation.
+pub(crate) fn prepare_tool_links_create(
+    args: &JsonValue,
+    is_dashboard: bool,
+) -> Result<Option<JsonValue>, McpError> {
+    let has_links = args.get("links").is_some_and(|v| !v.is_null());
+    let has_add_links = args.get("_add_links").is_some_and(|v| !v.is_null());
+    if has_links && has_add_links {
+        return Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from("Cannot specify 'links' alongside '_add_links'."),
+            data: None,
+        });
+    }
+    let (field_name, raw_val) = if has_links {
+        ("links", args.get("links").cloned())
+    } else if has_add_links {
+        ("_add_links", args.get("_add_links").cloned())
+    } else {
+        return Ok(None);
+    };
+    if let Some(mut links_val) = raw_val {
+        if !links_val.is_array() {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "{field_name} must be an array of objects; got {links_val}"
+                )),
+                data: None,
+            });
+        }
+        process_tool_links(&mut links_val, is_dashboard)?;
+        crate::graph::validate_links_value_for(field_name, &links_val).map_err(|e| McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(e),
+            data: None,
+        })?;
+        Ok(Some(links_val))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Validate and normalize `links`, `_add_links`, and `_remove_links` inside an update map.

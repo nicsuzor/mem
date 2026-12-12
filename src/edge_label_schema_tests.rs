@@ -190,3 +190,58 @@ fn computed_link_label_still_serialises_for_links_in() {
     assert_eq!(serde_json::to_value(LinkLabel::Link).unwrap(), "link");
     assert_eq!(serde_json::to_value(LinkLabel::PartOf).unwrap(), "part_of");
 }
+
+#[test]
+fn all_consumers_and_update_paths_reject_and_accept_identically() {
+    use crate::graph::validate_links_value_for;
+    // Divergence guard across parser, validate_links_value, validate_links_value_for(_add_links),
+    // LinkLabel::rejection error strings, and pkb lint for every stored, computed, and invalid label.
+    for stored in LinkLabel::STORED {
+        let add_val = serde_json::json!([{ "to": "t2", "label": stored.as_str() }]);
+        assert!(validate_links_value_for("_add_links", &add_val).is_ok());
+        assert!(validate_links_value(&add_val).is_ok());
+        let parsed = parse_node(stored.as_str());
+        assert_eq!(parsed.links.len(), 1);
+        assert!(lint_label_diag(stored.as_str()).is_none());
+    }
+
+    for bad in refused() {
+        let expected_reason = LinkLabel::rejection(bad);
+        let add_val = serde_json::json!([{ "to": "t2", "label": bad }]);
+        let err_add = validate_links_value_for("_add_links", &add_val).unwrap_err();
+        let err_links = validate_links_value(&add_val).unwrap_err();
+        let parsed = parse_node(bad);
+        let lint_diag = lint_label_diag(bad).expect("lint must flag refused label");
+
+        assert!(err_add.contains(&expected_reason), "_add_links error={err_add}");
+        assert!(err_links.contains(&expected_reason), "links error={err_links}");
+        assert!(
+            parsed
+                .parse_warnings
+                .iter()
+                .any(|w| w.message.contains(&expected_reason)),
+            "parser warnings={:?}",
+            parsed.parse_warnings
+        );
+        assert!(
+            lint_diag.message.contains(&expected_reason),
+            "lint msg={}",
+            lint_diag.message
+        );
+    }
+
+    // Also verify MCP schemas.rs link_item_schema enum (if declared) matches LinkLabel::STORED exactly
+    let tools = crate::mcp_server::PkbSearchServer::get_published_tools();
+    let update_task = tools.iter().find(|t| t.name == "update_task").unwrap();
+    let update_task_schema = serde_json::to_value(update_task.input_schema.as_ref()).unwrap();
+    if let Some(label_enum) = update_task_schema
+        .pointer("/properties/links/items/properties/label/enum")
+        .and_then(|v| v.as_array())
+    {
+        let schema_labels: std::collections::BTreeSet<&str> =
+            label_enum.iter().filter_map(|v| v.as_str()).collect();
+        let canonical: std::collections::BTreeSet<&str> =
+            LinkLabel::STORED.iter().map(|l| l.as_str()).collect();
+        assert_eq!(schema_labels, canonical, "schemas.rs link enum drifted from LinkLabel::STORED");
+    }
+}

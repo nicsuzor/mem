@@ -173,71 +173,13 @@ impl PkbSearchServer {
             .filter(|s| !s.is_empty())
             .map(String::from);
         if let Some(obj) = args.as_object() {
-            const KNOWN_KEYS: &[&str] = &[
-                "title",
-                "task_title",
-                "id",
-                "parent",
-                "intent",
-                "priority",
-                "tags",
-                "depends_on",
-                "soft_depends_on",
-                "assignee",
-                "origin_agent",
-                "complexity",
-                "effort",
-                "consequence",
-                "severity",
-                "goal_type",
-                "body",
-                "stakeholder",
-                "waiting_since",
-                "due",
-                "project",
-                "dir",
-                "filename",
-                "slug",
-                "type",
-                "status",
-                "session_id",
-                "issue_url",
-                "release_summary",
-                "contributes_to",
-                "classification",
-                "links",
-                "worth",
-                "deadline_class",
-                "allow_missing_parent",
-                "force",
-                "_client",
-                "_baggage_session_id",
-                "_meta",
-                "_session",
-            ];
             let received: Vec<&str> = obj.keys().map(|s| s.as_str()).collect();
-            let unknown: Vec<&str> = received
-                .iter()
-                .copied()
-                .filter(|k| !KNOWN_KEYS.contains(k))
-                .collect();
             tracing::debug!(
                 target: "pkb::create_task",
                 title = %title,
                 received_keys = ?received,
-                unknown_keys = ?unknown,
                 "create_task invocation"
             );
-            if !unknown.is_empty() {
-                return Err(McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: std::borrow::Cow::from(format!(
-                        "Unknown keys in create_task: {:?}. Pass them via update_task or extend the create_task schema.",
-                        unknown
-                    )),
-                    data: None,
-                });
-            }
         }
 
         let mut severity_warning = false;
@@ -256,15 +198,7 @@ impl PkbSearchServer {
         }
 
         let is_dashboard = super::is_dashboard_client(args);
-        let mut links_opt = args.get("links").cloned();
-        if let Some(ref mut links_val) = links_opt {
-            super::process_tool_links(links_val, is_dashboard)?;
-            crate::graph::validate_links_value(links_val).map_err(|e| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(e),
-                data: None,
-            })?;
-        }
+        let links_opt = super::prepare_tool_links_create(args, is_dashboard)?;
         if let Some(worth_val) = args.get("worth") {
             crate::graph::validate_worth_value(worth_val).map_err(|e| McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -1552,6 +1486,189 @@ impl PkbSearchServer {
         self.handle_list_tasks(&JsonValue::Object(obj))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn build_list_task_json_row(
+        &self,
+        graph: &crate::graph_store::GraphStore,
+        t: &crate::graph::GraphNode,
+        today: chrono::NaiveDate,
+        buffer_days: i64,
+        wants_rel_summary: bool,
+        wants_body_excerpt: bool,
+        include_superseded_by: bool,
+        fields_filter: Option<&HashSet<String>>,
+    ) -> serde_json::Value {
+        let flow = t.flow.as_ref();
+        let eff = crate::display_rank::resolve_effort_days(t.effort.as_deref());
+        let mapped_deadline_class = t.deadline_class.map(|dc| match dc {
+            crate::graph::DeadlineClass::Fake => crate::display_rank::DeadlineClass::Fake,
+            crate::graph::DeadlineClass::Soft => crate::display_rank::DeadlineClass::Soft,
+            crate::graph::DeadlineClass::Hard => crate::display_rank::DeadlineClass::Hard,
+        });
+        let due_date = t
+            .due
+            .as_deref()
+            .and_then(crate::display_rank::parse_due_date);
+        let on_cliff = crate::display_rank::is_on_cliff(
+            due_date,
+            mapped_deadline_class,
+            eff,
+            today,
+            buffer_days,
+        );
+        let mut obj = serde_json::json!({
+            "id": t.task_id.as_deref().unwrap_or(&t.id),
+            "title": t.label,
+            "status": t.status.as_deref().unwrap_or("unknown"),
+            "gain": flow.and_then(|f| f.gain),
+            "loss_averted": flow.and_then(|f| f.loss_averted),
+            "decision_value": flow.and_then(|f| f.decision_value),
+            "flow_status": flow.map(|f| f.flow_status).unwrap_or(crate::flow::FlowStatus::Ok),
+            "ready": graph.is_ready(&t.id),
+            "blocked": graph.is_blocked(&t.id),
+            "on_cliff": on_cliff,
+            "due": t.due,
+            "deadline_class": t.deadline_class,
+            "effort": t.effort,
+            "classification": t.classification,
+            "intent": t.intent.unwrap_or(4),
+            "project": t.project,
+            "assignee": t.assignee,
+            "origin_agent": t.origin_agent,
+            "created": t.created,
+            "modified": t.modified,
+            "released_at": t.released_at,
+            "handled_at": t.handled_at,
+            "handled_by": t.handled_by,
+            "pr_url": t.pr_url,
+            "branch": t.branch,
+            "release_summary": t.release_summary,
+            "reason": t.reason,
+            "tags": t.tags,
+            "parent": t.parent,
+            "depends_on": t.depends_on,
+            "type": t.node_type,
+            "node_type": t.node_type,
+            "consequence": t.consequence,
+            "severity": t.severity,
+            "goal_type": t.goal_type,
+            "edge_template": t.edge_template,
+        });
+
+        if wants_rel_summary {
+            let resolve_ref = |rid: &str| -> serde_json::Value {
+                if let Some(n) = graph.resolve(rid) {
+                    serde_json::json!({
+                        "id": n.id,
+                        "title": n.label,
+                        "status": n.status,
+                    })
+                } else {
+                    serde_json::json!({ "id": rid })
+                }
+            };
+            let rel_summary = serde_json::json!({
+                "parent": t.parent.as_ref().map(|p| resolve_ref(p)),
+                "depends_on": t.depends_on.iter().map(|d| resolve_ref(d)).collect::<Vec<_>>(),
+                "blocks": t.blocks.iter().map(|b| resolve_ref(b)).collect::<Vec<_>>(),
+                "children": t.children.iter().map(|c| resolve_ref(c)).collect::<Vec<_>>(),
+                "subtasks": t.subtasks.iter().map(|s| resolve_ref(s)).collect::<Vec<_>>(),
+                "blocked": graph.is_blocked(&t.id),
+            });
+            if let Some(map) = obj.as_object_mut() {
+                map.insert("relationship_summary".to_string(), rel_summary);
+            }
+        }
+
+        if wants_body_excerpt {
+            let excerpt = if let Ok(abs_path) = self.abs_path_for_node(t, Some(graph)) {
+                if abs_path.is_file() {
+                    if let Ok(content) = std::fs::read_to_string(&abs_path) {
+                        let matter = gray_matter::Matter::<gray_matter::engine::YAML>::new();
+                        let parsed = matter.parse(&content);
+                        let body_text = parsed.content.trim();
+                        let mut chars = body_text.chars();
+                        let exc: String = chars.by_ref().take(300).collect();
+                        if chars.next().is_some() {
+                            format!("{exc}...")
+                        } else {
+                            exc
+                        }
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            if let Some(map) = obj.as_object_mut() {
+                map.insert("body_excerpt".to_string(), serde_json::json!(excerpt));
+            }
+        }
+
+        if include_superseded_by || fields_filter.is_some_and(|f| f.contains("superseded_by")) {
+            if let Some(map) = obj.as_object_mut() {
+                map.insert(
+                    "superseded_by".to_string(),
+                    serde_json::Value::Array(
+                        t.superseded_by
+                            .iter()
+                            .cloned()
+                            .map(serde_json::Value::String)
+                            .collect(),
+                    ),
+                );
+            }
+        }
+        if let Some(filter) = fields_filter {
+            if let Some(map) = obj.as_object_mut() {
+                if filter.contains("flow") {
+                    map.insert("flow".to_string(), serde_json::json!(flow));
+                }
+                if filter.contains("links") {
+                    map.insert("links".to_string(), serde_json::json!(t.links));
+                }
+                if filter.contains("links_in") {
+                    map.insert(
+                        "links_in".to_string(),
+                        serde_json::json!(graph.links_in(&t.id)),
+                    );
+                }
+                if filter.contains("links_out") {
+                    map.insert(
+                        "links_out".to_string(),
+                        serde_json::json!(graph.links_out(&t.id)),
+                    );
+                }
+                if filter.contains("alias") || filter.contains("aliases") {
+                    let mut exact: HashSet<String> = HashSet::new();
+                    exact.insert(t.id.to_lowercase());
+                    if let Some(ref tid) = t.task_id {
+                        exact.insert(tid.to_lowercase());
+                    }
+                    if let Some(ref pl) = t.permalink {
+                        exact.insert(pl.to_lowercase());
+                    }
+                    let aliases: Vec<&String> = t
+                        .permalinks
+                        .iter()
+                        .filter(|p| !exact.contains(*p))
+                        .collect();
+                    if filter.contains("alias") {
+                        map.insert("alias".to_string(), serde_json::json!(aliases));
+                    }
+                    if filter.contains("aliases") {
+                        map.insert("aliases".to_string(), serde_json::json!(aliases));
+                    }
+                }
+                map.retain(|k, _| filter.contains(k));
+            }
+        }
+        obj
+    }
+
     pub(crate) fn handle_list_tasks(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         let status_filter = parse_status_filter(args.get("status"))?;
         let intent = args
@@ -1849,6 +1966,8 @@ impl PkbSearchServer {
                 "total": 0,
                 "showing": 0,
                 "offset": offset,
+                "has_more": false,
+                "next_offset": serde_json::Value::Null,
                 "tasks": [],
             });
             return Ok(Self::structured_result(label.to_string(), zero));
@@ -1866,6 +1985,12 @@ impl PkbSearchServer {
 
         let total = tasks.len();
         let tasks: Vec<_> = tasks.into_iter().skip(offset).take(limit).collect();
+        let has_more = offset + tasks.len() < total;
+        let next_offset = if has_more {
+            serde_json::json!(offset + tasks.len())
+        } else {
+            serde_json::Value::Null
+        };
 
         let nested = args
             .get("nested")
@@ -1901,6 +2026,11 @@ impl PkbSearchServer {
                                 }
                             }
                         }
+                        if filter.contains("type") && !map.contains_key("type") {
+                            if let Some(nt) = map.get("node_type").cloned() {
+                                map.insert("type".to_string(), nt);
+                            }
+                        }
                         map.retain(|k, _| k == "children" || filter.contains(k));
                     }
                 }
@@ -1917,6 +2047,8 @@ impl PkbSearchServer {
                 "total": total,
                 "showing": tasks.len(),
                 "offset": offset,
+                "has_more": has_more,
+                "next_offset": next_offset,
                 "tasks": tasks_val,
                 "tree": tree_str,
             });
@@ -1934,20 +2066,40 @@ impl PkbSearchServer {
                 format!("\n\n  {} tasks", total)
             };
             out.push_str(&count_label);
-            let task_rows: Vec<serde_json::Value> = tasks
-                .iter()
-                .map(|t| {
-                    serde_json::json!({
-                        "id": t.task_id.as_deref().unwrap_or(&t.id),
-                        "title": t.label,
-                        "status": t.status,
+            let task_rows: Vec<serde_json::Value> = if let Some(ref filter) = fields_filter {
+                tasks
+                    .iter()
+                    .map(|t| {
+                        self.build_list_task_json_row(
+                            &graph,
+                            t,
+                            today,
+                            buffer_days,
+                            filter.contains("relationship_summary"),
+                            filter.contains("body_excerpt") || filter.contains("excerpt"),
+                            has_superseded_by.is_some(),
+                            Some(filter),
+                        )
                     })
-                })
-                .collect();
+                    .collect()
+            } else {
+                tasks
+                    .iter()
+                    .map(|t| {
+                        serde_json::json!({
+                            "id": t.task_id.as_deref().unwrap_or(&t.id),
+                            "title": t.label,
+                            "status": t.status,
+                        })
+                    })
+                    .collect()
+            };
             let payload = serde_json::json!({
                 "total": total,
                 "showing": tasks.len(),
                 "offset": offset,
+                "has_more": has_more,
+                "next_offset": next_offset,
                 "tasks": task_rows,
                 "tree": out,
             });
@@ -1981,175 +2133,16 @@ impl PkbSearchServer {
                     }
                 }
 
-                let flow = t.flow.as_ref();
-                let eff = crate::display_rank::resolve_effort_days(t.effort.as_deref());
-                let mapped_deadline_class = t.deadline_class.map(|dc| match dc {
-                    crate::graph::DeadlineClass::Fake => crate::display_rank::DeadlineClass::Fake,
-                    crate::graph::DeadlineClass::Soft => crate::display_rank::DeadlineClass::Soft,
-                    crate::graph::DeadlineClass::Hard => crate::display_rank::DeadlineClass::Hard,
-                });
-                let due_date = t
-                    .due
-                    .as_deref()
-                    .and_then(crate::display_rank::parse_due_date);
-                let on_cliff = crate::display_rank::is_on_cliff(
-                    due_date,
-                    mapped_deadline_class,
-                    eff,
+                let obj = self.build_list_task_json_row(
+                    &graph,
+                    t,
                     today,
                     buffer_days,
+                    wants_rel_summary,
+                    wants_body_excerpt,
+                    has_superseded_by.is_some(),
+                    fields_filter.as_ref(),
                 );
-                let mut obj = serde_json::json!({
-                    "id": t.task_id.as_deref().unwrap_or(&t.id),
-                    "title": t.label,
-                    "status": t.status.as_deref().unwrap_or("unknown"),
-                    "gain": flow.and_then(|f| f.gain),
-                    "loss_averted": flow.and_then(|f| f.loss_averted),
-                    "decision_value": flow.and_then(|f| f.decision_value),
-                    "flow_status": flow.map(|f| f.flow_status).unwrap_or(crate::flow::FlowStatus::Ok),
-                    "ready": graph.is_ready(&t.id),
-                    "blocked": graph.is_blocked(&t.id),
-                    "on_cliff": on_cliff,
-                    "due": t.due,
-                    "deadline_class": t.deadline_class,
-                    "effort": t.effort,
-                    "classification": t.classification,
-                    "intent": t.intent.unwrap_or(4),
-                    "project": t.project,
-                    "assignee": t.assignee,
-                    "origin_agent": t.origin_agent,
-                    "created": t.created,
-                    "modified": t.modified,
-                    "released_at": t.released_at,
-                    "handled_at": t.handled_at,
-                    "handled_by": t.handled_by,
-                    "pr_url": t.pr_url,
-                    "branch": t.branch,
-                    "release_summary": t.release_summary,
-                    "reason": t.reason,
-                    "tags": t.tags,
-                    "parent": t.parent,
-                    "depends_on": t.depends_on,
-                    "type": t.node_type,
-                    "node_type": t.node_type,
-                    "consequence": t.consequence,
-                    "severity": t.severity,
-                    "goal_type": t.goal_type,
-                    "edge_template": t.edge_template,
-                });
-
-                if wants_rel_summary {
-                    let resolve_ref = |rid: &str| -> serde_json::Value {
-                        if let Some(n) = graph.resolve(rid) {
-                            serde_json::json!({
-                                "id": n.id,
-                                "title": n.label,
-                                "status": n.status,
-                            })
-                        } else {
-                            serde_json::json!({ "id": rid })
-                        }
-                    };
-                    let rel_summary = serde_json::json!({
-                        "parent": t.parent.as_ref().map(|p| resolve_ref(p)),
-                        "depends_on": t.depends_on.iter().map(|d| resolve_ref(d)).collect::<Vec<_>>(),
-                        "blocks": t.blocks.iter().map(|b| resolve_ref(b)).collect::<Vec<_>>(),
-                        "children": t.children.iter().map(|c| resolve_ref(c)).collect::<Vec<_>>(),
-                        "subtasks": t.subtasks.iter().map(|s| resolve_ref(s)).collect::<Vec<_>>(),
-                        "blocked": graph.is_blocked(&t.id),
-                    });
-                    if let Some(map) = obj.as_object_mut() {
-                        map.insert("relationship_summary".to_string(), rel_summary);
-                    }
-                }
-
-                if wants_body_excerpt {
-                    let excerpt = if let Ok(abs_path) = self.abs_path_for_node(t, Some(&graph)) {
-                        if abs_path.is_file() {
-                            if let Ok(content) = std::fs::read_to_string(&abs_path) {
-                                let matter =
-                                    gray_matter::Matter::<gray_matter::engine::YAML>::new();
-                                let parsed = matter.parse(&content);
-                                let body_text = parsed.content.trim();
-                                let mut chars = body_text.chars();
-                                let exc: String = chars.by_ref().take(300).collect();
-                                if chars.next().is_some() {
-                                    format!("{exc}...")
-                                } else {
-                                    exc
-                                }
-                            } else {
-                                String::new()
-                            }
-                        } else {
-                            String::new()
-                        }
-                    } else {
-                        String::new()
-                    };
-                    if let Some(map) = obj.as_object_mut() {
-                        map.insert("body_excerpt".to_string(), serde_json::json!(excerpt));
-                    }
-                }
-
-                if has_superseded_by.is_some() {
-                    if let Some(map) = obj.as_object_mut() {
-                        map.insert(
-                            "superseded_by".to_string(),
-                            serde_json::Value::Array(
-                                t.superseded_by
-                                    .iter()
-                                    .cloned()
-                                    .map(serde_json::Value::String)
-                                    .collect(),
-                            ),
-                        );
-                    }
-                }
-                if let Some(ref filter) = fields_filter {
-                    if let Some(map) = obj.as_object_mut() {
-                        if filter.contains("flow") {
-                            map.insert("flow".to_string(), serde_json::json!(flow));
-                        }
-                        if filter.contains("links") {
-                            map.insert("links".to_string(), serde_json::json!(t.links));
-                        }
-                        if filter.contains("links_in") {
-                            map.insert(
-                                "links_in".to_string(),
-                                serde_json::json!(graph.links_in(&t.id)),
-                            );
-                        }
-                        if filter.contains("links_out") {
-                            map.insert(
-                                "links_out".to_string(),
-                                serde_json::json!(graph.links_out(&t.id)),
-                            );
-                        }
-                        if filter.contains("alias") || filter.contains("aliases") {
-                            let mut exact: HashSet<String> = HashSet::new();
-                            exact.insert(t.id.to_lowercase());
-                            if let Some(ref tid) = t.task_id {
-                                exact.insert(tid.to_lowercase());
-                            }
-                            if let Some(ref pl) = t.permalink {
-                                exact.insert(pl.to_lowercase());
-                            }
-                            let aliases: Vec<&String> = t
-                                .permalinks
-                                .iter()
-                                .filter(|p| !exact.contains(*p))
-                                .collect();
-                            if filter.contains("alias") {
-                                map.insert("alias".to_string(), serde_json::json!(aliases));
-                            }
-                            if filter.contains("aliases") {
-                                map.insert("aliases".to_string(), serde_json::json!(aliases));
-                            }
-                        }
-                        map.retain(|k, _| filter.contains(k));
-                    }
-                }
                 json_tasks.push(obj);
             }
 
@@ -2157,6 +2150,8 @@ impl PkbSearchServer {
                 "total": total,
                 "showing": json_tasks.len(),
                 "offset": offset,
+                "has_more": has_more,
+                "next_offset": next_offset,
                 "tasks": json_tasks,
             });
             if budget_ms.is_some() || !timed_out.is_empty() {
@@ -2424,6 +2419,8 @@ impl PkbSearchServer {
             "total": total,
             "showing": tasks.len(),
             "offset": offset,
+            "has_more": has_more,
+            "next_offset": next_offset,
             "tasks": tasks.iter().map(|t| {
                 let mut row = serde_json::json!({
                     "id": t.task_id.as_deref().unwrap_or(&t.id),
@@ -2464,6 +2461,15 @@ impl PkbSearchServer {
                         }
                         if filter.contains("node_type") {
                             map.insert("node_type".to_string(), serde_json::json!(t.node_type));
+                        }
+                        if filter.contains("pr_url") && !map.contains_key("pr_url") {
+                            map.insert("pr_url".to_string(), serde_json::json!(t.pr_url));
+                        }
+                        if filter.contains("branch") && !map.contains_key("branch") {
+                            map.insert("branch".to_string(), serde_json::json!(t.branch));
+                        }
+                        if filter.contains("created") && !map.contains_key("created") {
+                            map.insert("created".to_string(), serde_json::json!(t.created));
                         }
                         if filter.contains("project") {
                             map.insert("project".to_string(), serde_json::json!(t.project));

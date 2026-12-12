@@ -662,3 +662,298 @@ fn test_item9_static_get_info_and_prompts_omit_deprecated_session_id() {
         );
     }
 }
+
+#[test]
+fn test_item9_health_status_surfaces_stale_count_only_in_health_and_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fresh = make_part_c_server(tmp.path());
+    let stale = make_part_c_server(tmp.path()).with_stale_count(17);
+
+    let (fresh_code, fresh_body) = fresh.health_status();
+    let (stale_code, stale_body) = stale.health_status();
+
+    assert_eq!(fresh_code, axum::http::StatusCode::OK);
+    assert_eq!(stale_code, axum::http::StatusCode::OK);
+    assert_eq!(stale_body["ready"], json!(true));
+    assert_eq!(
+        fresh_body.get("stale_count"),
+        Some(&json!(0)),
+        "/health must surface stale_count=0 when fresh: {fresh_body}"
+    );
+    assert_eq!(
+        stale_body.get("stale_count"),
+        Some(&json!(17)),
+        "/health must surface configured stale_count=17: {stale_body}"
+    );
+}
+
+#[test]
+fn test_item7_search_and_list_documents_omit_unsupported_body_format() {
+    let tools = PkbSearchServer::get_published_tools();
+    let tool_map: std::collections::HashMap<&str, &rmcp::model::Tool> =
+        tools.iter().map(|t| (t.name.as_ref(), t)).collect();
+
+    for name in ["search", "list_documents"] {
+        let schema = serde_json::to_value(tool_map[name].input_schema.as_ref()).unwrap();
+        let format_enum = schema["properties"]["format"]["enum"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name} format must declare enum"));
+        assert_eq!(
+            format_enum,
+            &vec![json!("markdown"), json!("json")],
+            "{name} inputSchema format.enum must not advertise unsupported 'body': {format_enum:?}"
+        );
+    }
+
+    let get_doc_schema =
+        serde_json::to_value(tool_map["get_document"].input_schema.as_ref()).unwrap();
+    let get_doc_enum = get_doc_schema["properties"]["format"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(
+        get_doc_enum.contains(&json!("body")),
+        "get_document inputSchema must retain 'body' format: {get_doc_enum:?}"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+    for (tool, args) in [
+        ("search", json!({"query": "Alpha", "format": "body"})),
+        ("list_documents", json!({"format": "body"})),
+    ] {
+        let err = server
+            .dispatch_tool_sync(tool, &args)
+            .expect_err(&format!("{tool} with format='body' must reject"));
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    }
+}
+
+#[test]
+fn test_item7_link_item_schema_label_enum_and_add_links_aligned() {
+    let tools = PkbSearchServer::get_published_tools();
+    let tool_map: std::collections::HashMap<&str, &rmcp::model::Tool> =
+        tools.iter().map(|t| (t.name.as_ref(), t)).collect();
+
+    let expected_labels: BTreeSet<String> = crate::graph::LinkLabel::STORED
+        .iter()
+        .map(|l| l.as_str().to_string())
+        .collect();
+
+    for tool_name in ["create", "create_task", "update_task"] {
+        let schema = serde_json::to_value(tool_map[tool_name].input_schema.as_ref()).unwrap();
+        for prop_name in ["links", "_add_links"] {
+            let prop = schema["properties"]
+                .get(prop_name)
+                .unwrap_or_else(|| panic!("{tool_name} inputSchema must declare '{prop_name}'"));
+            let label_enum: BTreeSet<String> = prop["items"]["properties"]["label"]["enum"]
+                .as_array()
+                .unwrap_or_else(|| {
+                    panic!("{tool_name}.{prop_name}.items.properties.label must declare enum: {prop}")
+                })
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect();
+            assert_eq!(
+                label_enum, expected_labels,
+                "{tool_name}.{prop_name} label enum must equal LinkLabel::STORED"
+            );
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+
+    // create_task accepts _add_links and persists it
+    let ct_res = server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "AddLinks Task",
+                "slug": "add-links-task",
+                "parent": "proj-test",
+                "project": "proj-test",
+                "_add_links": [{ "to": "task-alpha", "label": "serves", "quantum": 0.5 }]
+            }),
+        )
+        .expect("create_task with _add_links must succeed");
+    let ct_json = ct_res.structured_content.expect("structured_content");
+    let ct_id = ct_json["id"].as_str().unwrap();
+    let ct_doc = server
+        .dispatch_tool_sync("get_document", &json!({ "id": ct_id }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(ct_doc["frontmatter"]["links"][0]["to"], json!("task-alpha"));
+    assert_eq!(ct_doc["frontmatter"]["links"][0]["label"], json!("serves"));
+
+    // create accepts _add_links and persists it
+    let cd_res = server
+        .dispatch_tool_sync(
+            "create",
+            &json!({
+                "title": "AddLinks Note",
+                "type": "note",
+                "slug": "add-links-note",
+                "_add_links": [{ "to": "task-alpha", "label": "serves", "quantum": 0.4 }]
+            }),
+        )
+        .expect("create with _add_links must succeed");
+    let cd_json = cd_res.structured_content.expect("structured_content");
+    let cd_id = cd_json["id"].as_str().unwrap();
+    let cd_doc = server
+        .dispatch_tool_sync("get_document", &json!({ "id": cd_id }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(cd_doc["frontmatter"]["links"][0]["to"], json!("task-alpha"));
+    assert_eq!(cd_doc["frontmatter"]["links"][0]["label"], json!("serves"));
+
+    // Mixing links + _add_links must reject on create_task and create
+    let conflict_err = server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Conflicting Links",
+                "slug": "conflict-links",
+                "parent": "proj-test",
+                "links": [{ "to": "task-alpha", "label": "serves" }],
+                "_add_links": [{ "to": "task-beta", "label": "serves" }]
+            }),
+        )
+        .expect_err("combining links and _add_links in create_task must fail");
+    assert_eq!(conflict_err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+
+    // Unknown param on create_task is rejected by centralized schema validator (single-source)
+    let unk_err = server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Bad Extra Key",
+                "slug": "bad-extra-key",
+                "parent": "proj-test",
+                "bogus_param_xyz": 42
+            }),
+        )
+        .expect_err("unknown parameter on create_task must fail");
+    assert_eq!(unk_err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert!(
+        unk_err.message.contains("Unknown parameter(s) for tool 'create_task'"),
+        "expected centralized unknown-param error, got: {}",
+        unk_err.message
+    );
+
+    // Direct handle_create_task must NOT carry duplicate handler-local KNOWN_KEYS rejection
+    let direct = server.handle_create_task(&json!({
+        "title": "Direct No Local KnownKeys",
+        "slug": "direct-no-known-keys",
+        "parent": "proj-test",
+        "project": "proj-test",
+        "bogus_ignored_by_handler": 1
+    }));
+    if let Err(ref e) = direct {
+        assert!(
+            !e.message.contains("Unknown keys in create_task"),
+            "redundant handler-local KNOWN_KEYS check must be removed: {}",
+            e.message
+        );
+    }
+}
+
+#[test]
+fn test_item8_edit_body_title_is_edit_document_body() {
+    let tools = PkbSearchServer::get_published_tools();
+    let edit_body = tools
+        .iter()
+        .find(|t| t.name.as_ref() == "edit_body")
+        .expect("edit_body must be published");
+    assert_eq!(
+        edit_body.title.as_deref(),
+        Some("Edit Document Body"),
+        "edit_body title must not retain legacy '(Unified Diff)' suffix"
+    );
+}
+
+#[test]
+fn test_item7_export_graph_strict_input_and_typed_output_schema() {
+    let tools = PkbSearchServer::get_all_tools();
+    let export_graph = tools
+        .iter()
+        .find(|t| t.name.as_ref() == "export_graph")
+        .expect("export_graph tool must exist");
+
+    let in_schema = serde_json::to_value(export_graph.input_schema.as_ref()).unwrap();
+    assert_eq!(
+        in_schema.get("additionalProperties"),
+        Some(&json!(false)),
+        "export_graph inputSchema must declare additionalProperties: false"
+    );
+
+    let out_schema = serde_json::to_value(
+        export_graph
+            .output_schema
+            .as_ref()
+            .expect("export_graph must declare outputSchema")
+            .as_ref(),
+    )
+    .unwrap();
+    jsonschema::meta::validate(&out_schema).unwrap_or_else(|e| {
+        panic!("export_graph outputSchema must be valid JSON Schema: {e}")
+    });
+    let validator = jsonschema::draft202012::new(&out_schema)
+        .expect("export_graph outputSchema must compile as Draft 2020-12");
+
+    let node_props = out_schema["properties"]["nodes"]["items"]["properties"]
+        .as_object()
+        .expect("export_graph outputSchema nodes.items must declare typed properties");
+    for key in ["id", "path", "label", "display", "display_rank", "salience"] {
+        assert!(
+            node_props.contains_key(key),
+            "export_graph nodes.items.properties missing '{key}'"
+        );
+    }
+    let edge_props = out_schema["properties"]["edges"]["items"]["properties"]
+        .as_object()
+        .expect("export_graph outputSchema edges.items must declare typed properties");
+    for key in [
+        "source",
+        "target",
+        "type",
+        "label",
+        "effect",
+        "quantum",
+        "probability",
+        "weight",
+    ] {
+        assert!(
+            edge_props.contains_key(key),
+            "export_graph edges.items.properties missing '{key}'"
+        );
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+
+    let err = server
+        .dispatch_tool_sync(
+            "export_graph",
+            &json!({ "format": "json", "bogus_param": 123 }),
+        )
+        .expect_err("export_graph with unknown parameter must reject");
+    assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert!(
+        err.message.contains("Unknown parameter(s) for tool 'export_graph'"),
+        "expected centralized unknown-param error, got: {}",
+        err.message
+    );
+
+    let res = server
+        .dispatch_tool_sync(
+            "export_graph",
+            &json!({ "format": "json", "focus": "task-alpha", "max_depth": 2 }),
+        )
+        .expect("bounded export_graph json must succeed");
+    let sc = res.structured_content.expect("structured_content");
+    if let Err(e) = validator.validate(&sc) {
+        panic!("export_graph bounded JSON failed Draft 2020-12 outputSchema: {e}\n{sc}");
+    }
+}

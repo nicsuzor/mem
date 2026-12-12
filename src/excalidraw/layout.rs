@@ -51,11 +51,12 @@ pub fn extract_ego_subgraph(
 ) -> (Vec<crate::graph::GraphNode>, Vec<crate::graph::Edge>) {
     let hops = hops.clamp(1, 5);
 
-    // Collect reachable node IDs via BFS over structural edges only
-    let mut node_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Collect reachable node IDs via BFS over structural and flow edges
+    let mut node_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut queue = std::collections::VecDeque::new();
     let max_nodes = 100;
-    
+    let flow_edges = gs.resolve_flow_edges();
+
     if gs.get_node(focus_id).is_some() {
         node_ids.insert(focus_id.to_string());
         queue.push_back((focus_id.to_string(), 0));
@@ -77,7 +78,7 @@ pub fn extract_ego_subgraph(
             ) {
                 continue;
             }
-            
+
             let neighbor = if edge.source == current {
                 &edge.target
             } else if edge.target == current {
@@ -86,6 +87,19 @@ pub fn extract_ego_subgraph(
                 continue;
             };
 
+            if node_ids.len() < max_nodes && !node_ids.contains(neighbor) {
+                node_ids.insert(neighbor.clone());
+                queue.push_back((neighbor.clone(), depth + 1));
+            }
+        }
+        for fe in &flow_edges {
+            let neighbor = if fe.src == current {
+                &fe.dst
+            } else if fe.dst == current {
+                &fe.src
+            } else {
+                continue;
+            };
             if node_ids.len() < max_nodes && !node_ids.contains(neighbor) {
                 node_ids.insert(neighbor.clone());
                 queue.push_back((neighbor.clone(), depth + 1));
