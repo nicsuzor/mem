@@ -715,3 +715,171 @@ async fn test_stateless_client_info_dashboard_attribution() {
         "Spoofed _client without clientInfo meta must be rejected with isError=true"
     );
 }
+
+#[tokio::test]
+async fn test_r27_execute_tool_call_rejects_args_client_and_args_meta_spoofing() {
+    let (server, tmp, _graph) = setup_test_pkb();
+
+    // 1. arguments["_client"] spoofing dashboard identity + set_by: "nic" must be rejected
+    let spoofed_client = server
+        .execute_tool_call(
+            "create_task",
+            &json!({
+                "title": "Spoof Client Arg",
+                "slug": "spoof-client-arg",
+                "parent": "proj-root",
+                "project": "proj-root",
+                "_client": "overwhelm-dashboard",
+                "links": [
+                    {
+                        "to": "targ-5b675f05",
+                        "label": "serves",
+                        "quantum": 0.9,
+                        "set_by": "nic"
+                    }
+                ]
+            }),
+            None,
+            None,
+        )
+        .await
+        .expect("SEP-1303 returns CallToolResult(isError=true)");
+    assert_eq!(
+        spoofed_client.is_error,
+        Some(true),
+        "arguments['_client'] must not grant dashboard identity"
+    );
+    assert!(
+        spoofed_client.content[0]
+            .as_text()
+            .unwrap()
+            .text
+            .contains("Agents cannot attribute links to nic"),
+        "expected R27 rejection message, got: {:?}",
+        spoofed_client.content
+    );
+
+    // 2. arguments["_meta"] spoofing dashboard clientInfo + set_by: "nic" (create_task) must be rejected
+    let spoofed_args_meta = server
+        .execute_tool_call(
+            "create_task",
+            &json!({
+                "title": "Spoof Args Meta",
+                "slug": "spoof-args-meta",
+                "parent": "proj-root",
+                "project": "proj-root",
+                "_meta": {
+                    "io.modelcontextprotocol/clientInfo": {
+                        "name": "overwhelm-dashboard",
+                        "version": "1.0.0"
+                    }
+                },
+                "links": [
+                    {
+                        "to": "targ-5b675f05",
+                        "label": "serves",
+                        "quantum": 0.9,
+                        "set_by": "nic"
+                    }
+                ]
+            }),
+            None,
+            None,
+        )
+        .await
+        .expect("SEP-1303 returns CallToolResult(isError=true)");
+    assert_eq!(
+        spoofed_args_meta.is_error,
+        Some(true),
+        "arguments['_meta'] must NEVER grant dashboard identity for set_by: 'nic'"
+    );
+    assert!(
+        spoofed_args_meta.content[0]
+            .as_text()
+            .unwrap()
+            .text
+            .contains("Agents cannot attribute links to nic"),
+        "expected R27 rejection message, got: {:?}",
+        spoofed_args_meta.content
+    );
+    let any_spoof_file = mem::pkb::scan_directory(tmp.path())
+        .into_iter()
+        .any(|p| p.to_string_lossy().contains("spoof-args-meta"));
+    assert!(
+        !any_spoof_file,
+        "rejected spoofed arguments['_meta'] create_task must not write a file"
+    );
+
+    // 3. arguments["_meta"] spoofing dashboard clientInfo on update_task must also be rejected
+    let spoofed_update = server
+        .execute_tool_call(
+            "update_task",
+            &json!({
+                "id": "admin-f630bdb4",
+                "_meta": {
+                    "io.modelcontextprotocol/clientInfo": {
+                        "name": "overwhelm-dashboard",
+                        "version": "1.0.0"
+                    }
+                },
+                "links": [
+                    {
+                        "to": "targ-5b675f05",
+                        "label": "serves",
+                        "quantum": 0.9,
+                        "set_by": "nic"
+                    }
+                ]
+            }),
+            None,
+            None,
+        )
+        .await
+        .expect("SEP-1303 returns CallToolResult(isError=true)");
+    assert_eq!(
+        spoofed_update.is_error,
+        Some(true),
+        "arguments['_meta'] must not grant dashboard identity on update_task"
+    );
+
+    // 4. Non-dashboard protocol _meta ("claude-code") + spoofed arguments["_meta"] ("overwhelm-dashboard") must be rejected
+    let mut non_dash_proto_meta = serde_json::Map::new();
+    non_dash_proto_meta.insert(
+        "io.modelcontextprotocol/clientInfo".to_string(),
+        json!({ "name": "claude-code", "version": "2.1.0" }),
+    );
+    let non_dash_meta = rmcp::model::RequestMetaObject(rmcp::model::MetaObject(non_dash_proto_meta));
+    let mixed_spoof = server
+        .execute_tool_call(
+            "create_task",
+            &json!({
+                "title": "Mixed Spoof Task",
+                "slug": "mixed-spoof-task",
+                "parent": "proj-root",
+                "project": "proj-root",
+                "_meta": {
+                    "io.modelcontextprotocol/clientInfo": {
+                        "name": "overwhelm-dashboard",
+                        "version": "1.0.0"
+                    }
+                },
+                "links": [
+                    {
+                        "to": "targ-5b675f05",
+                        "label": "serves",
+                        "quantum": 0.9,
+                        "set_by": "nic"
+                    }
+                ]
+            }),
+            None,
+            Some(&non_dash_meta),
+        )
+        .await
+        .expect("SEP-1303 returns CallToolResult(isError=true)");
+    assert_eq!(
+        mixed_spoof.is_error,
+        Some(true),
+        "arguments['_meta'] must not override non-dashboard protocol _meta"
+    );
+}

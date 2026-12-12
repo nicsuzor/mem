@@ -57,6 +57,11 @@ async fn test_named_spans_emitted() {
         Arc::new(RwLock::new(graph)),
     );
 
+    use opentelemetry::trace::{Span as _, Tracer as _, TracerProvider as _};
+    let root_span = provider.tracer("mem").start("test_named_spans_emitted");
+    let trace_id = root_span.span_context().trace_id();
+    let _cx_guard = opentelemetry::trace::mark_span_as_active(root_span);
+
     // 1. Run a search tool call (exercises ensure_graph_fresh, encode_query, session_mutex_wait, store_lock_acquisition, search_hybrid)
     let _ = server.handle_pkb_search(&json!({"query": "search query"})).unwrap();
 
@@ -68,9 +73,14 @@ async fn test_named_spans_emitted() {
     .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(25));
     server.ensure_graph_fresh();
+    drop(_cx_guard);
 
     let finished_spans = exporter.spans.lock().unwrap();
-    let span_names: Vec<String> = finished_spans.iter().map(|s| s.name.to_string()).collect();
+    let span_names: Vec<String> = finished_spans
+        .iter()
+        .filter(|s| s.span_context.trace_id() == trace_id)
+        .map(|s| s.name.to_string())
+        .collect();
 
     for expected in [
         "encode_query",
@@ -145,7 +155,7 @@ async fn test_traceparent_parents_mcp_and_internal_spans() {
     let spans = exporter.spans.lock().unwrap();
     let mcp_span = spans
         .iter()
-        .find(|s| s.name == "mcp.search")
+        .find(|s| s.name == "mcp.search" && s.span_context.trace_id().to_string() == trace_id_str)
         .expect("mcp.search span must be emitted");
 
     assert_eq!(
@@ -232,8 +242,22 @@ async fn test_mcp_span_per_call_attributes() {
     .unwrap();
     tokio::time::sleep(tokio::time::Duration::from_millis(25)).await;
 
+    let trace_id_str = "f1000000000000000000000000000241";
+    let parent_span_id_str = "f100000000000241";
+    let mut meta_map = serde_json::Map::new();
+    meta_map.insert(
+        "traceparent".to_string(),
+        json!(format!("00-{trace_id_str}-{parent_span_id_str}-01")),
+    );
+    let meta = rmcp::model::RequestMetaObject(rmcp::model::MetaObject(meta_map));
+
     let res = server
-        .execute_tool_call("search", &json!({"query": "search query", "session_id": "test-session"}), None, None)
+        .execute_tool_call(
+            "search",
+            &json!({"query": "search query", "session_id": "test-session"}),
+            None,
+            Some(&meta),
+        )
         .await
         .unwrap();
     assert!(!res.content.is_empty());
@@ -241,7 +265,7 @@ async fn test_mcp_span_per_call_attributes() {
     let spans = exporter.spans.lock().unwrap();
     let mcp_span = spans
         .iter()
-        .find(|s| s.name == "mcp.search")
+        .find(|s| s.name == "mcp.search" && s.span_context.trace_id().to_string() == trace_id_str)
         .expect("mcp.search span must be emitted");
 
     let attrs: std::collections::HashMap<String, String> = mcp_span
@@ -345,7 +369,7 @@ async fn test_meta_traceparent_parents_mcp_and_internal_spans() {
     let spans = exporter.spans.lock().unwrap();
     let mcp_span = spans
         .iter()
-        .find(|s| s.name == "mcp.search")
+        .find(|s| s.name == "mcp.search" && s.span_context.trace_id().to_string() == trace_id_str)
         .expect("mcp.search span must be emitted");
 
     assert_eq!(
@@ -398,8 +422,22 @@ async fn test_get_task_mcp_span_attributes() {
         Arc::new(RwLock::new(graph)),
     );
 
+    let trace_id_str = "f2000000000000000000000000000407";
+    let parent_span_id_str = "f200000000000407";
+    let mut meta_map = serde_json::Map::new();
+    meta_map.insert(
+        "traceparent".to_string(),
+        json!(format!("00-{trace_id_str}-{parent_span_id_str}-01")),
+    );
+    let meta = rmcp::model::RequestMetaObject(rmcp::model::MetaObject(meta_map));
+
     let res = server
-        .execute_tool_call("get_task", &json!({"id": "task1", "session_id": "test-session"}), None, None)
+        .execute_tool_call(
+            "get_task",
+            &json!({"id": "task1", "session_id": "test-session"}),
+            None,
+            Some(&meta),
+        )
         .await
         .unwrap();
     assert!(!res.content.is_empty());
@@ -407,7 +445,7 @@ async fn test_get_task_mcp_span_attributes() {
     let spans = exporter.spans.lock().unwrap();
     let mcp_span = spans
         .iter()
-        .find(|s| s.name == "mcp.get_task")
+        .find(|s| s.name == "mcp.get_task" && s.span_context.trace_id().to_string() == trace_id_str)
         .expect("mcp.get_task span must be emitted");
 
     let attrs: std::collections::HashMap<String, String> = mcp_span
@@ -473,6 +511,15 @@ async fn test_search_and_hydrate_otel_span_untruncated_ids_and_timings() {
         Arc::new(RwLock::new(graph)),
     );
 
+    let trace_id_str = "f3000000000000000000000000000530";
+    let parent_span_id_str = "f300000000000530";
+    let mut meta_map = serde_json::Map::new();
+    meta_map.insert(
+        "traceparent".to_string(),
+        json!(format!("00-{trace_id_str}-{parent_span_id_str}-01")),
+    );
+    let meta = rmcp::model::RequestMetaObject(rmcp::model::MetaObject(meta_map));
+
     // 1. Search returning all 200 docs (>10KB of result IDs) with caller/surface/prompt_kind
     let search_res = server
         .execute_tool_call(
@@ -488,7 +535,7 @@ async fn test_search_and_hydrate_otel_span_untruncated_ids_and_timings() {
                 "session_id": "test-session",
             }),
             None,
-            None,
+            Some(&meta),
         )
         .await
         .unwrap();
@@ -506,7 +553,7 @@ async fn test_search_and_hydrate_otel_span_untruncated_ids_and_timings() {
                 "session_id": "test-session",
             }),
             None,
-            None,
+            Some(&meta),
         )
         .await
         .unwrap();
@@ -522,7 +569,7 @@ async fn test_search_and_hydrate_otel_span_untruncated_ids_and_timings() {
                 "session_id": "test-session",
             }),
             None,
-            None,
+            Some(&meta),
         )
         .await
         .unwrap();
@@ -530,7 +577,7 @@ async fn test_search_and_hydrate_otel_span_untruncated_ids_and_timings() {
     let spans = exporter.spans.lock().unwrap();
     let search_span = spans
         .iter()
-        .find(|s| s.name == "mcp.search")
+        .find(|s| s.name == "mcp.search" && s.span_context.trace_id().to_string() == trace_id_str)
         .expect("mcp.search span emitted");
     let s_attrs: std::collections::HashMap<String, String> = search_span
         .attributes
@@ -561,7 +608,9 @@ async fn test_search_and_hydrate_otel_span_untruncated_ids_and_timings() {
 
     let hydrate_spans: Vec<_> = spans
         .iter()
-        .filter(|s| s.name == "mcp.hydrate")
+        .filter(|s| {
+            s.name == "mcp.hydrate" && s.span_context.trace_id().to_string() == trace_id_str
+        })
         .collect();
     assert_eq!(hydrate_spans.len(), 2);
 
@@ -758,7 +807,7 @@ async fn test_call_tool_merges_request_meta_overlaid_with_context_meta() {
     let spans = exporter.spans.lock().unwrap().clone();
     let span = spans
         .iter()
-        .find(|s| s.name == "mcp.get_task_status")
+        .find(|s| s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_id)
         .expect("mcp.get_task_status span must be emitted");
 
     assert_eq!(
@@ -848,7 +897,10 @@ async fn test_spawn_blocking_and_thread_span_parenting_no_orphan_children() {
             .lock()
             .unwrap()
             .iter()
-            .any(|s| s.name == "tier2_graph_rebuild");
+            .any(|s| {
+                s.name == "tier2_graph_rebuild"
+                    && s.span_context.trace_id().to_string() == trace_id
+            });
         if has_rebuild || std::time::Instant::now() >= deadline {
             break;
         }
@@ -856,15 +908,21 @@ async fn test_spawn_blocking_and_thread_span_parenting_no_orphan_children() {
     }
 
     let spans = exporter.spans.lock().unwrap().clone();
-    let root_tool = spans
+    let test_spans: Vec<_> = spans
         .iter()
+        .filter(|s| s.span_context.trace_id().to_string() == trace_id)
+        .collect();
+    let root_tool = test_spans
+        .iter()
+        .copied()
         .find(|s| s.name == "mcp.create_task")
         .expect("mcp.create_task span must be exported");
     assert_eq!(root_tool.span_context.trace_id().to_string(), trace_id);
     assert_eq!(root_tool.parent_span_id.to_string(), parent_span_id);
 
-    let rebuild_span = spans
+    let rebuild_span = test_spans
         .iter()
+        .copied()
         .find(|s| s.name == "tier2_graph_rebuild")
         .expect("background tier2_graph_rebuild span must be exported");
     assert_eq!(
@@ -878,8 +936,9 @@ async fn test_spawn_blocking_and_thread_span_parenting_no_orphan_children() {
         "spawn_blocking tier2_graph_rebuild must not have null parent_span_id"
     );
 
-    let mutex_span = spans
+    let mutex_span = test_spans
         .iter()
+        .copied()
         .find(|s| s.name == "session_mutex_wait")
         .expect("std::thread::spawn session_mutex_wait span must be exported");
     assert_eq!(
@@ -893,7 +952,7 @@ async fn test_spawn_blocking_and_thread_span_parenting_no_orphan_children() {
         "std::thread::spawn session_mutex_wait must not have null parent_span_id"
     );
 
-    for s in &spans {
+    for s in &test_spans {
         if s.name != "mcp.create_task" {
             assert_ne!(
                 s.parent_span_id,
@@ -931,10 +990,11 @@ async fn test_spawn_blocking_and_thread_span_parenting_no_orphan_children() {
         .iter()
         .find(|s| s.name == "outer_tracing_caller")
         .expect("outer_tracing_caller tracing span must be exported");
+    let outer_trace_id = outer_span.span_context.trace_id();
     let tool_span = spans2
         .iter()
-        .find(|s| s.name == "mcp.get_task_status")
-        .expect("mcp.get_task_status span must be exported");
+        .find(|s| s.name == "mcp.get_task_status" && s.span_context.trace_id() == outer_trace_id)
+        .expect("mcp.get_task_status span must be exported under outer_tracing_caller trace_id");
     assert_eq!(
         tool_span.span_context.trace_id(),
         outer_span.span_context.trace_id(),
@@ -962,9 +1022,10 @@ async fn test_spawn_blocking_and_thread_span_parenting_no_orphan_children() {
         .iter()
         .find(|s| s.name == "outer_for_blocking")
         .expect("outer_for_blocking span");
+    let outer3_trace_id = outer3.span_context.trace_id();
     let child3 = spans3
         .iter()
-        .find(|s| s.name == "child_inside_spawn_blocking")
+        .find(|s| s.name == "child_inside_spawn_blocking" && s.span_context.trace_id() == outer3_trace_id)
         .expect("child_inside_spawn_blocking span");
     assert_eq!(child3.span_context.trace_id(), outer3.span_context.trace_id());
     assert_eq!(child3.parent_span_id, outer3.span_context.span_id());
@@ -1005,10 +1066,16 @@ async fn test_dual_tag_semantic_conventions_single_counted_bytes_and_truncation(
         Arc::new(RwLock::new(graph)),
     );
 
+    let trace_id_str = "f4000000000000000000000000000975";
+    let parent_span_id_str = "f400000000000975";
     let mut meta_map = serde_json::Map::new();
     meta_map.insert(
         "io.modelcontextprotocol/protocolVersion".to_string(),
         json!("2026-07-28"),
+    );
+    meta_map.insert(
+        "traceparent".to_string(),
+        json!(format!("00-{trace_id_str}-{parent_span_id_str}-01")),
     );
     let meta = rmcp::model::RequestMetaObject(rmcp::model::MetaObject(meta_map));
 
@@ -1037,7 +1104,7 @@ async fn test_dual_tag_semantic_conventions_single_counted_bytes_and_truncation(
     let spans = exporter.spans.lock().unwrap().clone();
     let span = spans
         .iter()
-        .find(|s| s.name == "mcp.get_task_status")
+        .find(|s| s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_id_str)
         .expect("mcp.get_task_status span");
     let attr_map: std::collections::HashMap<&str, &opentelemetry::Value> = span
         .attributes
@@ -1086,7 +1153,7 @@ async fn test_dual_tag_semantic_conventions_single_counted_bytes_and_truncation(
     let spans_big = exporter.spans.lock().unwrap().clone();
     let span_big = spans_big
         .iter()
-        .find(|s| s.name == "mcp.get_task")
+        .find(|s| s.name == "mcp.get_task" && s.span_context.trace_id().to_string() == trace_id_str)
         .expect("mcp.get_task span");
     let big_map: std::collections::HashMap<&str, &opentelemetry::Value> = span_big
         .attributes

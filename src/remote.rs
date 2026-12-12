@@ -6,8 +6,8 @@
 //!
 //! The server speaks stateless MCP 2026-07-28 Streamable HTTP: every request
 //! carries `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers plus the
-//! protocol metadata in `params._meta`, and every PKB tool call needs a
-//! top-level `session_id` argument.
+//! protocol metadata in `params._meta`, and caller session attribution travels
+//! via `params._meta` (`session_id`) and the `x-session-id` HTTP header.
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};

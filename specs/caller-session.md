@@ -12,7 +12,7 @@ tags: [spec, mcp, otel, observability, sessions]
 
 ## Giving Effect
 
-- PKB MCP server (Rust, `nicsuzor/mem`): `src/otel/client_context.rs` resolves the caller session per request and `src/mcp_server/mod.rs` enforces it on every tool call.
+- PKB MCP server (Rust, `nicsuzor/mem`): `src/otel/client_context.rs` resolves caller session and client identity per request, and `src/mcp_server/mod.rs` records attribution on server spans, strips envelope keys centrally, and forwards extracted context to handlers while allowing unattributed calls.
 
 ## Purpose
 

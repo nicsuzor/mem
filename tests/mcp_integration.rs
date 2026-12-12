@@ -868,8 +868,8 @@ fn test_http_direct_stateless_tool_call_and_headers() {
         "expected result in response: {parsed}"
     );
 
-    // Sending Mcp-Session-Id from a stale client never establishes or persists a session,
-    // and without explicit session_id a subsequent call is still rejected with -32602.
+    // Sending Mcp-Session-Id from a stale client never establishes or persists a session;
+    // under stateless MCP 2026-07-28, a subsequent call without session_id still succeeds.
     let (hdr_status, hdr_headers, _) = http_post_mcp(
         server.port,
         &tool_call_request(2, "graph_stats", json!({})),

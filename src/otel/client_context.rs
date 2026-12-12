@@ -397,7 +397,6 @@ impl ClientContext {
             .or(legacy_arg_caller);
         let client_name = meta_fields
             .client_name
-            .or(args_meta_fields.client_name)
             .or(header_client);
         let client_version = meta_fields
             .client_version
@@ -769,13 +768,14 @@ mod tests {
         assert_eq!(cx.prompt_id.as_deref(), Some("prompt-obj-1"));
         assert_eq!(cx.caller.as_deref(), Some("subagent-helper"));
 
-        // 2. args["_meta"] extracts traceparent, tracestate, baggage, clientInfo
+        // 2. args["_meta"] extracts traceparent, tracestate, baggage, protocolVersion,
+        //    but must NEVER populate trusted client_name (R27 anti-impersonation).
         let args_meta = json!({
             "_meta": {
                 "traceparent": "00-33333333333333333333333333333333-4444444444444444-01",
                 "tracestate": "vendor=args-meta",
                 "baggage": "session.id=arg-meta-sess,agent.id=arg-meta-agent",
-                "io.modelcontextprotocol/clientInfo": { "name": "portal-client", "version": "2.0.0" },
+                "io.modelcontextprotocol/clientInfo": { "name": "overwhelm-dashboard", "version": "2.0.0" },
                 "io.modelcontextprotocol/protocolVersion": "2026-07-28"
             }
         });
@@ -792,7 +792,10 @@ mod tests {
         assert_eq!(cx2.session_id.as_deref(), Some("arg-meta-sess"));
         assert_eq!(cx2.baggage_session_id.as_deref(), Some("arg-meta-sess"));
         assert_eq!(cx2.agent_id.as_deref(), Some("arg-meta-agent"));
-        assert_eq!(cx2.client_name.as_deref(), Some("portal-client"));
+        assert_eq!(
+            cx2.client_name, None,
+            "arguments['_meta'] must never set trusted client_name"
+        );
         assert_eq!(cx2.client_version.as_deref(), Some("2.0.0"));
         assert_eq!(cx2.mcp_protocol_version.as_deref(), Some("2026-07-28"));
 

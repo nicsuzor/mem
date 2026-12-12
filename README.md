@@ -33,7 +33,7 @@ Supports Linux x86_64 and macOS Apple Silicon. Installs the `pkb` binary (MCP se
 cargo install --git https://github.com/nicsuzor/mem.git
 ```
 
-Requires Rust >= 1.88.
+Requires Rust >= 1.91.
 
 ### cargo-binstall
 
@@ -353,16 +353,16 @@ It also provides **MCP prompts** to guide AI assistants through common search an
 
 ### Tools
 
+The 20 canonical tools published by `tools/list` (`PkbSearchServer::published_tools()`):
+
 | Category | Tools |
 |----------|-------|
-| **Search** | `search`, `get_document`, `list_documents`, `find_duplicates` |
-| **Tasks** | `task_search`, `list_tasks`, `get_task`, `create_task`, `create_subtask`, `update_task`, `complete_task`, `release_task`, `decompose_task`, `get_dependency_tree`, `get_task_children`, `task_summary`, `get_network_metrics`, `top_n_by_metric` |
-| **Memory** | `retrieve_memory`, `search_by_tag`, `list_memories`, `delete` (pass `type: "memory"` to restrict to memory-type documents) |
-| **CRUD** | `create`, `create_memory`, `append`, `delete` |
-| **Graph** | `pkb_trace`, `pkb_orphans`, `graph_stats`, `graph_excalidraw`, `diff_excalidraw`, `sync_excalidraw`, `export_graph` |
-| **Canvas files** | `list_excalidraw`, `get_excalidraw`, `write_excalidraw` |
-| **Batch** | `batch_update`, `batch_reparent`, `batch_archive`, `batch_merge`, `batch_create_epics`, `batch_reclassify`, `merge_node` |
-| **System** | `get_stats` |
+| **Search & Resolution** | `search`, `resolve`, `hydrate`, `get_document`, `list_documents` |
+| **Tasks** | `get_task`, `get_task_status`, `list_tasks`, `create_task`, `update_task`, `claim_task`, `release_task`, `decompose_task` |
+| **Document CRUD** | `create`, `update_body`, `edit_body`, `append`, `convert_document`, `delete` (pass `type: "memory"` to restrict to memory-type documents) |
+| **System** | `status` |
+
+Retired tools (including `batch_*`, `find_duplicates`, `task_summary`, `get_stats`, `refresh_graph`, `export_graph`, `*_excalidraw`, and `pkb_*`) remain callable via `tools/call` backwards-compatibility shims without appearing in `tools/list`.
 
 ### `export_graph`: Graph export (DOT or JSON)
 
