@@ -6,8 +6,11 @@
 use crate::vectordb::SearchResult;
 use ort::value::TensorRef;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_RERANK_TOP_N: usize = 40;
 pub const DEFAULT_QUERY_TOKEN_CAP: usize = 160;
@@ -15,12 +18,15 @@ pub const DEFAULT_CHUNK_TOKEN_CAP: usize = 352;
 pub const DEFAULT_TAU_H: f32 = 0.50;
 pub const DEFAULT_TAU_COS: f32 = 0.65;
 pub const DEFAULT_TAU_S: f32 = 0.40;
+pub const DEFAULT_RERANK_WAIT_TIMEOUT: Duration = Duration::from_millis(225);
 
 /// Errors produced during reranking.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RerankerError {
     #[error("reranker_unavailable")]
     Unavailable(String),
+    #[error("reranker_contended: {0}")]
+    Contended(String),
     #[error("inference error: {0}")]
     Inference(String),
 }
@@ -230,6 +236,62 @@ pub enum RerankerLoadStatus {
     Failed(String),
 }
 
+struct WaiterGuard<'a>(&'a AtomicUsize);
+
+impl<'a> WaiterGuard<'a> {
+    fn new(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(counter)
+    }
+}
+
+impl Drop for WaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct HoldGuard<'a> {
+    id: u64,
+    started: Instant,
+    active_holds: &'a Mutex<HashMap<u64, Instant>>,
+    max_hold_ms: &'a AtomicU64,
+}
+
+impl<'a> HoldGuard<'a> {
+    fn new(
+        active_holds: &'a Mutex<HashMap<u64, Instant>>,
+        max_hold_ms: &'a AtomicU64,
+        next_id: &'a AtomicU64,
+    ) -> Self {
+        let id = next_id.fetch_add(1, Ordering::Relaxed);
+        let started = Instant::now();
+        active_holds.lock().insert(id, started);
+        Self {
+            id,
+            started,
+            active_holds,
+            max_hold_ms,
+        }
+    }
+}
+
+impl Drop for HoldGuard<'_> {
+    fn drop(&mut self) {
+        self.active_holds.lock().remove(&self.id);
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        self.max_hold_ms.fetch_max(elapsed_ms, Ordering::Relaxed);
+    }
+}
+
+fn default_wait_timeout() -> Duration {
+    std::env::var("AOPS_RERANKER_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_RERANK_WAIT_TIMEOUT)
+}
+
 /// Cross-encoder reranker instance.
 pub struct CrossEncoderReranker {
     config: RerankerConfig,
@@ -237,58 +299,63 @@ pub struct CrossEncoderReranker {
     tokenizer: Option<tokenizers::Tokenizer>,
     uses_token_type_ids: bool,
     status: RerankerLoadStatus,
+    dummy_session: Option<Arc<Mutex<()>>>,
+    wait_timeout: Duration,
+    active_waiters: AtomicUsize,
+    active_holds: Mutex<HashMap<u64, Instant>>,
+    max_hold_ms: AtomicU64,
+    next_hold_id: AtomicU64,
 }
 
 impl CrossEncoderReranker {
+    fn empty_with_status(config: RerankerConfig, status: RerankerLoadStatus) -> Self {
+        Self {
+            config,
+            session: None,
+            tokenizer: None,
+            uses_token_type_ids: false,
+            status,
+            dummy_session: None,
+            wait_timeout: default_wait_timeout(),
+            active_waiters: AtomicUsize::new(0),
+            active_holds: Mutex::new(HashMap::new()),
+            max_hold_ms: AtomicU64::new(0),
+            next_hold_id: AtomicU64::new(1),
+        }
+    }
+
     pub fn new(config: RerankerConfig) -> Self {
         if let Ok(mode) = std::env::var("AOPS_RERANKER") {
             if !matches!(
                 mode.as_str(),
                 "off" | "false" | "0" | "on" | "true" | "1"
             ) {
-                return Self {
+                return Self::empty_with_status(
                     config,
-                    session: None,
-                    tokenizer: None,
-                    uses_token_type_ids: false,
-                    status: RerankerLoadStatus::Failed(format!(
-                        "Invalid AOPS_RERANKER mode: {mode}"
-                    )),
-                };
+                    RerankerLoadStatus::Failed(format!("Invalid AOPS_RERANKER mode: {mode}")),
+                );
             }
         }
 
         if !config.enabled {
-            return Self {
-                config,
-                session: None,
-                tokenizer: None,
-                uses_token_type_ids: false,
-                status: RerankerLoadStatus::Off,
-            };
+            return Self::empty_with_status(config, RerankerLoadStatus::Off);
         }
 
         let (m_path, t_path) = match (&config.model_path, &config.tokenizer_path) {
             (Some(m), Some(t)) => (m, t),
             _ => {
-                return Self {
+                return Self::empty_with_status(
                     config,
-                    session: None,
-                    tokenizer: None,
-                    uses_token_type_ids: false,
-                    status: RerankerLoadStatus::Failed("Missing model or tokenizer path".to_string()),
-                };
+                    RerankerLoadStatus::Failed("Missing model or tokenizer path".to_string()),
+                );
             }
         };
 
         if !m_path.exists() || !t_path.exists() {
-            return Self {
+            return Self::empty_with_status(
                 config,
-                session: None,
-                tokenizer: None,
-                uses_token_type_ids: false,
-                status: RerankerLoadStatus::Failed("Model or tokenizer path does not exist".to_string()),
-            };
+                RerankerLoadStatus::Failed("Model or tokenizer path does not exist".to_string()),
+            );
         }
 
         if let (Some(m_dir), Some(t_dir)) = (m_path.parent(), t_path.parent()) {
@@ -297,61 +364,42 @@ impl CrossEncoderReranker {
                 && t_path.file_name().and_then(|n| n.to_str()) == Some("tokenizer.json")
             {
                 if let Err(e) = verify_manifest(m_dir, &DEFAULT_RERANKER_MANIFEST) {
-                    return Self {
-                        config,
-                        session: None,
-                        tokenizer: None,
-                        uses_token_type_ids: false,
-                        status: RerankerLoadStatus::Failed(e.to_string()),
-                    };
+                    return Self::empty_with_status(config, RerankerLoadStatus::Failed(e.to_string()));
                 }
             }
         }
         if let Err(e) = crate::model_manifest::verify_asset(m_path, "reranker.onnx") {
-            return Self {
-                config,
-                session: None,
-                tokenizer: None,
-                uses_token_type_ids: false,
-                status: RerankerLoadStatus::Failed(e.to_string()),
-            };
+            return Self::empty_with_status(config, RerankerLoadStatus::Failed(e.to_string()));
         }
 
         if let Ok(metadata) = std::fs::metadata(m_path) {
             if metadata.len() == 0 {
-                return Self {
+                return Self::empty_with_status(
                     config,
-                    session: None,
-                    tokenizer: None,
-                    uses_token_type_ids: false,
-                    status: RerankerLoadStatus::Failed("Model file is empty".to_string()),
-                };
+                    RerankerLoadStatus::Failed("Model file is empty".to_string()),
+                );
             }
         }
 
         let tokenizer = match tokenizers::Tokenizer::from_file(t_path) {
             Ok(tok) => tok,
             Err(e) => {
-                return Self {
+                return Self::empty_with_status(
                     config,
-                    session: None,
-                    tokenizer: None,
-                    uses_token_type_ids: false,
-                    status: RerankerLoadStatus::Failed(format!("Failed to load tokenizer: {e}")),
-                };
+                    RerankerLoadStatus::Failed(format!("Failed to load tokenizer: {e}")),
+                );
             }
         };
 
         let session = match ort::session::Session::builder().and_then(|b| b.commit_from_file(m_path)) {
             Ok(sess) => sess,
             Err(e) => {
-                return Self {
+                let mut r = Self::empty_with_status(
                     config,
-                    session: None,
-                    tokenizer: Some(tokenizer),
-                    uses_token_type_ids: false,
-                    status: RerankerLoadStatus::Failed(format!("Failed to load session: {e}")),
-                };
+                    RerankerLoadStatus::Failed(format!("Failed to load session: {e}")),
+                );
+                r.tokenizer = Some(tokenizer);
+                return r;
             }
         };
 
@@ -363,7 +411,61 @@ impl CrossEncoderReranker {
             tokenizer: Some(tokenizer),
             uses_token_type_ids,
             status: RerankerLoadStatus::Loaded,
+            dummy_session: None,
+            wait_timeout: default_wait_timeout(),
+            active_waiters: AtomicUsize::new(0),
+            active_holds: Mutex::new(HashMap::new()),
+            max_hold_ms: AtomicU64::new(0),
+            next_hold_id: AtomicU64::new(1),
         }
+    }
+
+    /// Create an enabled, loaded dummy reranker for hermetic concurrency/degradation tests.
+    #[doc(hidden)]
+    pub fn new_dummy_loaded() -> Self {
+        let config = RerankerConfig {
+            model_path: None,
+            tokenizer_path: None,
+            enabled: true,
+            ..Default::default()
+        };
+        Self {
+            config,
+            session: None,
+            tokenizer: None,
+            uses_token_type_ids: false,
+            status: RerankerLoadStatus::Loaded,
+            dummy_session: Some(Arc::new(Mutex::new(()))),
+            wait_timeout: default_wait_timeout(),
+            active_waiters: AtomicUsize::new(0),
+            active_holds: Mutex::new(HashMap::new()),
+            max_hold_ms: AtomicU64::new(0),
+            next_hold_id: AtomicU64::new(1),
+        }
+    }
+
+    pub fn with_wait_timeout(mut self, timeout: Duration) -> Self {
+        self.wait_timeout = timeout;
+        self
+    }
+
+    pub fn active_waiters(&self) -> usize {
+        self.active_waiters.load(Ordering::Relaxed)
+    }
+
+    pub fn max_mutex_hold_ms(&self) -> u64 {
+        let mut max_ms = self.max_hold_ms.load(Ordering::Relaxed);
+        let holds = self.active_holds.lock();
+        for started in holds.values() {
+            max_ms = max_ms.max(started.elapsed().as_millis() as u64);
+        }
+        max_ms
+    }
+
+    /// Return the dummy session mutex for hermetic contention tests.
+    #[doc(hidden)]
+    pub fn dummy_session_lock(&self) -> Option<Arc<Mutex<()>>> {
+        self.dummy_session.as_ref().map(Arc::clone)
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -406,6 +508,16 @@ impl CrossEncoderReranker {
 
         if !self.is_model_loaded() {
             return Err(RerankerError::Unavailable("reranker_unavailable".to_string()));
+        }
+
+        if let Some(ref dummy_lock) = self.dummy_session {
+            let _waiter = WaiterGuard::new(&self.active_waiters);
+            let _guard = dummy_lock
+                .try_lock_for(self.wait_timeout)
+                .ok_or_else(|| RerankerError::Contended("reranker session contended".to_string()))?;
+            drop(_waiter);
+            let _hold = HoldGuard::new(&self.active_holds, &self.max_hold_ms, &self.next_hold_id);
+            return Ok(());
         }
 
         let (Some(sess_mutex), Some(ref tokenizer)) = (&self.session, &self.tokenizer) else {
@@ -475,7 +587,15 @@ impl CrossEncoderReranker {
 
         let mut logits = Vec::with_capacity(batch_size);
         {
-            let mut sess = sess_mutex.lock();
+            let mut sess = {
+                let _waiter = WaiterGuard::new(&self.active_waiters);
+                sess_mutex
+                    .try_lock_for(self.wait_timeout)
+                    .ok_or_else(|| {
+                        RerankerError::Contended("reranker session contended".to_string())
+                    })?
+            };
+            let _hold = HoldGuard::new(&self.active_holds, &self.max_hold_ms, &self.next_hold_id);
             let outputs = if self.uses_token_type_ids {
                 let token_types_tensor = TensorRef::from_array_view((shape, token_type_ids.as_slice()))
                     .map_err(|e| RerankerError::Inference(format!("tensor token_type_ids failed: {e}")))?;
@@ -908,5 +1028,56 @@ mod tests {
         };
         let reranker_absent = CrossEncoderReranker::new(config_absent);
         assert_eq!(reranker_absent.absent_reason(), Some("model absent"));
+    }
+
+    #[test]
+    fn test_reranker_contended_times_out_within_bounded_window() {
+        let reranker = Arc::new(CrossEncoderReranker::new_dummy_loaded());
+        let lock = reranker.dummy_session_lock().expect("dummy lock");
+        let (tx_locked, rx_locked) = std::sync::mpsc::channel();
+        let hold_guard = std::thread::spawn(move || {
+            let _g = lock.lock();
+            let _ = tx_locked.send(());
+            std::thread::sleep(std::time::Duration::from_millis(450));
+        });
+        rx_locked.recv().unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let rr = Arc::clone(&reranker);
+        let handle = std::thread::spawn(move || {
+            let mut results = vec![SearchResult {
+                path: PathBuf::from("tasks/t1.md"),
+                title: "Test".to_string(),
+                score: 0.75,
+                snippet: "body".to_string(),
+                chunk_text: "body".to_string(),
+                id: "t1".to_string(),
+                date: None,
+                doc_type: Some("task".to_string()),
+                status: Some("ready".to_string()),
+                tags: vec![],
+                confidence: None,
+                chunk_id: None,
+                matched_terms: 1,
+                modified: None,
+            }];
+            let t0 = std::time::Instant::now();
+            let res = rr.rerank("query", &mut results, 10);
+            let _ = tx.send((res, t0.elapsed(), results[0].score));
+        });
+
+        hold_guard.join().unwrap();
+        handle.join().unwrap();
+
+        let (res, elapsed, score) = rx.recv().unwrap();
+        assert!(
+            res.is_err(),
+            "contended reranker must return Contended error instead of blocking indefinitely, got Ok in {elapsed:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(380),
+            "contended reranker wait must be bounded (~225ms), took {elapsed:?}"
+        );
+        assert_eq!(score, 0.75, "fused score must remain untouched on contention");
     }
 }

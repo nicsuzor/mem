@@ -523,8 +523,8 @@ impl PkbSearchServer {
         let fetch_limit =
             (crate::ranking::POOL_SIZE_DENSE + crate::ranking::POOL_SIZE_LEX).max(max_items * 10);
         let retrieve_start = Instant::now();
-        let results = store
-            .try_search_hybrid_with_config(
+        let outcome = store
+            .try_search_hybrid_with_config_outcome(
                 trimmed,
                 &query_embedding,
                 fetch_limit,
@@ -543,6 +543,14 @@ impl PkbSearchServer {
                 message: Cow::from(e.to_string()),
                 data: None,
             })?;
+        let reranker_degraded = outcome.reranker_degraded;
+        let degraded = degraded || reranker_degraded;
+        let ranking_label = if reranker_degraded {
+            "fused"
+        } else {
+            ranking_label
+        };
+        let results = outcome.results;
         let retrieve_ms = retrieve_start.elapsed().as_secs_f64() * 1000.0;
 
         if hydrate_start.elapsed() > Duration::from_millis(budget_ms) {
@@ -667,7 +675,7 @@ impl PkbSearchServer {
         // Silence floor: `try_fuse_tm2c2_with_exact` enforces the Stage 2 cosine floor (0.55)
         // and multi-term lexical gate on fused retrieval; when cross-encoder reranking ran,
         // apply its calibrated `tau_s` floor cleanly.
-        let silence_floor = if rerank_ref.is_some() {
+        let silence_floor = if rerank_ref.is_some() && !reranker_degraded {
             self.reranker.config().tau_s
         } else {
             f32::MIN_POSITIVE

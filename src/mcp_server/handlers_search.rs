@@ -531,11 +531,7 @@ impl PkbSearchServer {
             });
         }
 
-        let ranking_label = if self.reranker.is_enabled() && self.reranker.is_model_loaded() {
-            "reranked"
-        } else {
-            "fused"
-        };
+        let ranking_requested = self.reranker.is_enabled() && self.reranker.is_model_loaded();
         let reranker_loaded = self.reranker.is_model_loaded();
 
         let doc_type = args.get("type").and_then(|v| v.as_str());
@@ -681,8 +677,8 @@ impl PkbSearchServer {
         };
 
         let retrieve_start = std::time::Instant::now();
-        let results = store
-            .try_search_hybrid_with_config(
+        let outcome = store
+            .try_search_hybrid_with_config_outcome(
                 query,
                 &query_embedding,
                 fetch_limit,
@@ -701,6 +697,13 @@ impl PkbSearchServer {
                 message: Cow::from(e.to_string()),
                 data: None,
             })?;
+        let reranker_degraded = outcome.reranker_degraded;
+        let ranking_label = if ranking_requested && !reranker_degraded {
+            "reranked"
+        } else {
+            "fused"
+        };
+        let results = outcome.results;
         let retrieve_ms = retrieve_start.elapsed().as_secs_f64() * 1000.0;
 
         let mut scored: Vec<_> = results
@@ -793,7 +796,7 @@ impl PkbSearchServer {
                     result_ids: ids,
                     abstained,
                     reranker_loaded,
-                    degraded: false,
+                    degraded: reranker_degraded,
                     stage_embed_ms: Some(embed_ms),
                     stage_retrieve_ms: Some(retrieve_ms),
                     stage_total_ms: Some(search_start.elapsed().as_secs_f64() * 1000.0),
@@ -813,6 +816,7 @@ impl PkbSearchServer {
                 "results": [],
                 "ranking": ranking_label,
                 "reranker_loaded": reranker_loaded,
+                "reranker_degraded": reranker_degraded,
             });
             self.attach_reranker_reason(&mut zero, reranker_loaded);
             return Ok(Self::structured_result(
@@ -842,6 +846,7 @@ impl PkbSearchServer {
                 "results": id_list,
                 "ranking": ranking_label,
                 "reranker_loaded": reranker_loaded,
+                "reranker_degraded": reranker_degraded,
             });
             self.attach_reranker_reason(&mut payload, reranker_loaded);
 
@@ -948,6 +953,7 @@ impl PkbSearchServer {
                 "results": json_results,
                 "ranking": ranking_label,
                 "reranker_loaded": reranker_loaded,
+                "reranker_degraded": reranker_degraded,
             });
             self.attach_reranker_reason(&mut payload, reranker_loaded);
             let json_str = serde_json::to_string(&payload).unwrap_or_default();
@@ -1017,6 +1023,7 @@ impl PkbSearchServer {
             "count": scored.len(),
             "ranking": ranking_label,
             "reranker_loaded": reranker_loaded,
+            "reranker_degraded": reranker_degraded,
             "results": scored.iter().map(|(r, score, recency_decay, read_boost, salience)| {
                 let node = graph.get_node(&r.id);
                 let display_id = node
@@ -2282,6 +2289,7 @@ mod search_status_projection_tests {
                 .graph
                 .write()
                 .replace_node(crate::graph::GraphNode::from_pkb_document(&doc));
+            server.rebuild_graph();
 
             let res = server
                 .handle_pkb_search(&serde_json::json!({

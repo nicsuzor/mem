@@ -66,6 +66,7 @@ async fn test_named_spans_emitted() {
         "---\nid: task2\ntype: task\ntitle: Second task\nstatus: active\n---\nSecond body.\n",
     )
     .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(25));
     server.ensure_graph_fresh();
 
     let finished_spans = exporter.spans.lock().unwrap();
@@ -229,6 +230,7 @@ async fn test_mcp_span_per_call_attributes() {
         "---\nid: task2\ntype: task\ntitle: Second task\nstatus: active\n---\nSecond body.\n",
     )
     .unwrap();
+    tokio::time::sleep(tokio::time::Duration::from_millis(25)).await;
 
     let res = server
         .execute_tool_call("search", &json!({"query": "search query", "session_id": "test-session"}), None, None)

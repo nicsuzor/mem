@@ -640,6 +640,8 @@ impl PkbSearchServer {
         // Update vector store and schedule background graph rebuild
         for (_id, path) in &report.created_nodes {
             if let Some(doc) = crate::pkb::parse_file_relative(path, &self.pkb_root) {
+                self.freshness
+                    .record_internal_upsert(&doc.path, &doc.file_hash);
                 self.try_upsert_document(&doc);
             }
         }
@@ -647,6 +649,8 @@ impl PkbSearchServer {
             if let Some(node) = self.graph.read().get_node(id) {
                 let path = self.pkb_root.join(&node.path);
                 if let Some(doc) = crate::pkb::parse_file_relative(&path, &self.pkb_root) {
+                    self.freshness
+                        .record_internal_upsert(&doc.path, &doc.file_hash);
                     self.try_upsert_document(&doc);
                 }
             }
@@ -905,6 +909,9 @@ impl PkbSearchServer {
             freshness_json["stale_document_paths"] = serde_json::json!(paths);
         }
 
+        let (active_waiters, last_successful_embed_age_ms, max_mutex_hold_ms) =
+            self.onnx_liveness_telemetry();
+
         let info = serde_json::json!({
             "name": env!("CARGO_PKG_NAME"),
             "version": env!("CARGO_PKG_VERSION"),
@@ -931,6 +938,11 @@ impl PkbSearchServer {
                 "save_in_flight": save_in_flight,
                 "embed_worker_running": embed_worker_running,
                 "graph_rebuild_pending": graph_rebuild_pending,
+            },
+            "liveness": {
+                "active_waiters": active_waiters,
+                "last_successful_embed_age_ms": last_successful_embed_age_ms,
+                "max_mutex_hold_ms": max_mutex_hold_ms,
             },
             "freshness": freshness_json
         });

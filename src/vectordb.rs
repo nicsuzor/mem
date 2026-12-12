@@ -1360,6 +1360,31 @@ impl VectorStore {
         embedder: &embeddings::Embedder,
         existing: Option<&DocumentEntry>,
     ) -> Result<PreparedUpsert> {
+        Self::prepare_upsert_with_fn(doc, existing, |refs| embedder.encode_batch(refs).map(Some))?
+            .ok_or_else(|| anyhow::anyhow!("encode_batch unexpectedly returned None"))
+    }
+
+    /// Non-detaching inline variant of [`Self::prepare_upsert`]: returns `Ok(None)` if
+    /// all embedder background sessions remain contended after `acquire_timeout`.
+    pub fn try_prepare_upsert_inline(
+        doc: &PkbDocument,
+        embedder: &embeddings::Embedder,
+        existing: Option<&DocumentEntry>,
+        acquire_timeout: std::time::Duration,
+    ) -> Result<Option<PreparedUpsert>> {
+        Self::prepare_upsert_with_fn(doc, existing, |refs| {
+            embedder.try_encode_batch_inline(refs, acquire_timeout)
+        })
+    }
+
+    fn prepare_upsert_with_fn<F>(
+        doc: &PkbDocument,
+        existing: Option<&DocumentEntry>,
+        encode_fn: F,
+    ) -> Result<Option<PreparedUpsert>>
+    where
+        F: FnOnce(&[&str]) -> Result<Option<Vec<Vec<f32>>>>,
+    {
         let incoming_body_hash = doc.body_hash();
 
         // Fast path: body unchanged → no chunking, no embedding, no rewrite of
@@ -1377,7 +1402,7 @@ impl VectorStore {
             if body_match {
                 let (id, confidence, date) = Self::extract_frontmatter_fields(doc);
                 let canonical_id = id.unwrap_or_else(|| doc.id());
-                return Ok(PreparedUpsert::MetadataOnly(MetadataPatch {
+                return Ok(Some(PreparedUpsert::MetadataOnly(MetadataPatch {
                     id: canonical_id,
                     title: doc.title.clone(),
                     doc_type: doc.doc_type.clone(),
@@ -1389,7 +1414,7 @@ impl VectorStore {
                     modified: doc.modified.clone(),
                     confidence,
                     file_hash: doc.file_hash.clone(),
-                }));
+                })));
             }
         }
 
@@ -1402,7 +1427,9 @@ impl VectorStore {
         let chunks: Vec<String> = doc_chunks.iter().map(|c| c.text.clone()).collect();
         let body_chunks: Vec<String> = doc_chunks.into_iter().map(|c| c.body).collect();
         let chunk_refs: Vec<&str> = chunks.iter().map(|s| s.as_str()).collect();
-        let raw_chunk_embeddings = embedder.encode_batch(&chunk_refs)?;
+        let Some(raw_chunk_embeddings) = encode_fn(&chunk_refs)? else {
+            return Ok(None);
+        };
         let chunk_embeddings: Vec<crate::distance::Sq8Vector> = raw_chunk_embeddings
             .iter()
             .map(|v| crate::distance::Sq8Vector::quantize(v))
@@ -1445,7 +1472,7 @@ impl VectorStore {
             body_chunks,
         };
 
-        Ok(PreparedUpsert::Full(Box::new(entry)))
+        Ok(Some(PreparedUpsert::Full(Box::new(entry))))
     }
 
     /// Parse an optional contextual header (`"{title} | {doc_type} | {heading_path}\n\n{body}"`)
@@ -2075,6 +2102,41 @@ impl VectorStore {
         temporal_hook: Option<&crate::ranking::TemporalAccessHook>,
         config: &crate::ranking::RankingConfig,
     ) -> std::result::Result<Vec<SearchResult>, crate::rerank::RerankerError> {
+        self.try_search_hybrid_with_config_outcome(
+            query,
+            query_embedding,
+            limit,
+            pkb_root,
+            since,
+            before,
+            type_filter,
+            reranker,
+            predicate,
+            graph_lookup,
+            temporal_hook,
+            config,
+        )
+        .map(|o| o.results)
+    }
+
+    /// Same as [`Self::try_search_hybrid_with_config`], returning [`crate::ranking::FusionOutcome`]
+    /// so callers can observe `reranker_degraded` on bounded contention fallback.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_search_hybrid_with_config_outcome<G: crate::ranking::GraphStructuralLookup>(
+        &self,
+        query: &str,
+        query_embedding: &[f32],
+        limit: usize,
+        pkb_root: &Path,
+        since: Option<&str>,
+        before: Option<&str>,
+        type_filter: Option<&str>,
+        reranker: Option<&crate::rerank::CrossEncoderReranker>,
+        predicate: Option<&dyn Fn(&GateCandidate) -> bool>,
+        graph_lookup: &G,
+        temporal_hook: Option<&crate::ranking::TemporalAccessHook>,
+        config: &crate::ranking::RankingConfig,
+    ) -> std::result::Result<crate::ranking::FusionOutcome, crate::rerank::RerankerError> {
         let tracer = opentelemetry::global::tracer("mem");
         use opentelemetry::trace::Tracer;
         let span = tracer.start("search_hybrid");
@@ -2184,7 +2246,7 @@ impl VectorStore {
             }
         }
 
-        let fused = crate::ranking::try_fuse_tm2c2_with_exact(
+        let fused = crate::ranking::try_fuse_tm2c2_with_exact_outcome(
             vector_results,
             bm25_results,
             exact_matches,
