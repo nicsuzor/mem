@@ -268,17 +268,43 @@ impl PkbSearchServer {
     }
 
     /// Cap a JSON string recorded as an OTel span attribute (`input.value` /
-    /// `output.value`) at `SPAN_VALUE_MAX_BYTES`, cutting on a UTF-8 char
-    /// boundary and appending `...`. A raw byte slice here panics when a
-    /// multi-byte char straddles the cut, and the release build aborts on
-    /// panic, taking the whole server down (#686).
-    pub(crate) fn truncate_span_value(value: String) -> String {
-        if value.len() > SPAN_VALUE_MAX_BYTES {
-            let boundary = value.floor_char_boundary(SPAN_VALUE_MAX_BYTES - 3);
-            format!("{}...", &value[..boundary])
-        } else {
-            value
+    /// `output.value`) at `SPAN_VALUE_MAX_BYTES`, wrapping over-cap payloads in
+    /// valid JSON `{"_truncated": true, "total_bytes": N, "preview": "..."}` cut
+    /// on a UTF-8 char boundary via `floor_char_boundary` (#686).
+    pub(crate) fn truncate_span_value_with_flag(value: String) -> (String, bool) {
+        let total_bytes = value.len();
+        if total_bytes <= SPAN_VALUE_MAX_BYTES {
+            return (value, false);
         }
+        let wrapper_overhead = serde_json::to_string(&serde_json::json!({
+            "_truncated": true,
+            "total_bytes": total_bytes,
+            "preview": ""
+        }))
+        .map(|s| s.len())
+        .unwrap_or(64);
+        let mut cut = SPAN_VALUE_MAX_BYTES.saturating_sub(wrapper_overhead);
+        loop {
+            let boundary = value.floor_char_boundary(cut.min(total_bytes));
+            let wrapped = serde_json::to_string(&serde_json::json!({
+                "_truncated": true,
+                "total_bytes": total_bytes,
+                "preview": &value[..boundary]
+            }))
+            .unwrap_or_else(|_| {
+                format!(r#"{{"_truncated":true,"total_bytes":{total_bytes},"preview":""}}"#)
+            });
+            if wrapped.len() <= SPAN_VALUE_MAX_BYTES || boundary == 0 {
+                return (wrapped, true);
+            }
+            let excess = wrapped.len() - SPAN_VALUE_MAX_BYTES;
+            cut = boundary.saturating_sub(excess.max(1));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn truncate_span_value(value: String) -> String {
+        Self::truncate_span_value_with_flag(value).0
     }
 
     pub(crate) fn args_to_value(args: Option<JsonObject>) -> JsonValue {

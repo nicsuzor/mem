@@ -1,6 +1,6 @@
 use super::*;
 use crate::mcp_server::tests::otel_spans_tests::InMemorySpanExporter;
-use opentelemetry_sdk::trace::TracerProvider;
+use opentelemetry_sdk::trace::SdkTracerProvider;
 
 fn make_meta(map: serde_json::Map<String, serde_json::Value>) -> rmcp::model::RequestMetaObject {
     rmcp::model::RequestMetaObject(rmcp::model::MetaObject(map))
@@ -33,10 +33,10 @@ fn build_session_test_server() -> PkbSearchServer {
 async fn test_session_source_header() {
     let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
     let exporter = InMemorySpanExporter::default();
-    let provider = TracerProvider::builder()
+    let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let _prev = opentelemetry::global::set_tracer_provider(provider.clone());
+    opentelemetry::global::set_tracer_provider(provider.clone());
 
     let server = build_session_test_server();
     let req = http::Request::builder()
@@ -76,10 +76,10 @@ async fn test_session_source_header() {
 async fn test_session_source_meta() {
     let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
     let exporter = InMemorySpanExporter::default();
-    let provider = TracerProvider::builder()
+    let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let _prev = opentelemetry::global::set_tracer_provider(provider.clone());
+    opentelemetry::global::set_tracer_provider(provider.clone());
 
     let server = build_session_test_server();
     let mut meta_map = serde_json::Map::new();
@@ -117,10 +117,10 @@ async fn test_session_source_meta() {
 async fn test_session_source_argument_preserved() {
     let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
     let exporter = InMemorySpanExporter::default();
-    let provider = TracerProvider::builder()
+    let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let _prev = opentelemetry::global::set_tracer_provider(provider.clone());
+    opentelemetry::global::set_tracer_provider(provider.clone());
 
     let server = build_session_test_server();
     let args = json!({
@@ -164,10 +164,10 @@ async fn test_session_source_argument_preserved() {
 async fn test_session_precedence_meta_over_header_over_arg() {
     let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
     let exporter = InMemorySpanExporter::default();
-    let provider = TracerProvider::builder()
+    let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let _prev = opentelemetry::global::set_tracer_provider(provider.clone());
+    opentelemetry::global::set_tracer_provider(provider.clone());
 
     let server = build_session_test_server();
     let req = http::Request::builder()
@@ -235,10 +235,10 @@ async fn test_session_precedence_meta_over_header_over_arg() {
 async fn test_calls_without_session_id_succeed_and_baggage_populates_task_frontmatter() {
     let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
     let exporter = InMemorySpanExporter::default();
-    let provider = TracerProvider::builder()
+    let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let _prev = opentelemetry::global::set_tracer_provider(provider.clone());
+    opentelemetry::global::set_tracer_provider(provider.clone());
 
     let server = build_session_test_server();
 
@@ -401,10 +401,10 @@ async fn test_calls_without_session_id_succeed_and_baggage_populates_task_frontm
 async fn test_stateless_client_info_trace_and_no_leakage() {
     let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
     let exporter = InMemorySpanExporter::default();
-    let provider = TracerProvider::builder()
+    let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let _prev = opentelemetry::global::set_tracer_provider(provider.clone());
+    opentelemetry::global::set_tracer_provider(provider.clone());
 
     let server = build_session_test_server();
 

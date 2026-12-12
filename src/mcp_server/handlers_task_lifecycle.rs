@@ -74,6 +74,7 @@ impl PkbSearchServer {
         let session_id = args
             .get("_baggage_session_id")
             .or_else(|| args.get("session_id"))
+            .or_else(|| args.get("_session").and_then(|s| s.get("session_id")))
             .and_then(|v| v.as_str())
             .map(str::to_string)
             .or_else(|| std::env::var("AOPS_SESSION_ID").ok());
@@ -766,6 +767,7 @@ impl PkbSearchServer {
         let session_id_opt = args
             .get("_baggage_session_id")
             .or_else(|| args.get("session_id"))
+            .or_else(|| args.get("_session").and_then(|s| s.get("session_id")))
             .and_then(|v| v.as_str());
 
         // M3 → M2 → root fallback: try topic match, then per-session epic, then root.
@@ -926,7 +928,13 @@ impl PkbSearchServer {
         let reason = optional_str_param("reason")?;
         let session_id_arg = match args.get("_baggage_session_id") {
             Some(JsonValue::String(s)) => Some(s.as_str()),
-            _ => optional_str_param("session_id")?,
+            _ => match optional_str_param("session_id")? {
+                Some(s) => Some(s),
+                None => args
+                    .get("_session")
+                    .and_then(|s| s.get("session_id"))
+                    .and_then(|v| v.as_str()),
+            },
         };
         let issue_url = optional_str_param("issue_url")?;
         if args.get("follow_up_tasks").is_some() {

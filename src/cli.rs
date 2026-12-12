@@ -3876,9 +3876,9 @@ async fn main() -> Result<()> {
             }
         }
     }
-    if otel_provider.is_some() {
+    if let Some(provider) = otel_provider {
         eprintln!("   Flushing OpenTelemetry spans...");
-        opentelemetry::global::shutdown_tracer_provider();
+        let _ = provider.shutdown();
     }
 
     Ok(())

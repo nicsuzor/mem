@@ -213,6 +213,7 @@ impl PkbSearchServer {
                 "_client",
                 "_baggage_session_id",
                 "_meta",
+                "_session",
             ];
             let received: Vec<&str> = obj.keys().map(|s| s.as_str()).collect();
             let unknown: Vec<&str> = received
@@ -374,6 +375,7 @@ impl PkbSearchServer {
             session_id: args
                 .get("_baggage_session_id")
                 .or_else(|| args.get("session_id"))
+                .or_else(|| args.get("_session").and_then(|s| s.get("session_id")))
                 .and_then(|v| v.as_str())
                 .map(String::from),
             issue_url: args
@@ -2522,6 +2524,7 @@ impl PkbSearchServer {
             "_baggage_session_id",
             "_client",
             "_meta",
+            "_session",
         ];
         let top_level_fields: serde_json::Map<String, serde_json::Value> = args
             .as_object()
@@ -3111,7 +3114,12 @@ impl PkbSearchServer {
                 .filter(|k| {
                     !matches!(
                         k.as_str(),
-                        "project" | "session_id" | "_baggage_session_id" | "_client" | "_meta"
+                        "project"
+                            | "session_id"
+                            | "_baggage_session_id"
+                            | "_client"
+                            | "_meta"
+                            | "_session"
                     )
                 })
                 .map(|k| k.as_str())

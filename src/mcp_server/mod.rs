@@ -877,6 +877,10 @@ impl PkbSearchServer {
         let pre_bump_delay_ms = self.pre_epoch_bump_delay_ms.clone();
 
         let do_rebuild_once = move || {
+            let tracer = opentelemetry::global::tracer("mem");
+            use opentelemetry::trace::Tracer;
+            let span = tracer.start("tier2_graph_rebuild");
+            let _span_guard = opentelemetry::trace::mark_span_as_active(span);
             let _t_total = std::time::Instant::now();
 
             // Drain the patch tracker. Patches arriving after this point
@@ -1066,7 +1070,7 @@ impl PkbSearchServer {
 
         match tokio::runtime::Handle::try_current() {
             Ok(_) => {
-                tokio::task::spawn_blocking(worker);
+                Self::spawn_blocking_with_trace(worker);
             }
             Err(_) => {
                 // No tokio runtime (CLI / test path) — run inline.
@@ -1214,7 +1218,7 @@ impl PkbSearchServer {
         // handler returns without waiting for disk.
         match tokio::runtime::Handle::try_current() {
             Ok(_) => {
-                tokio::task::spawn_blocking(do_save);
+                Self::spawn_blocking_with_trace(do_save);
             }
             Err(_) => {
                 // No runtime (e.g. CLI test path) — save inline.
@@ -1648,13 +1652,25 @@ impl PkbSearchServer {
         let doc_clone = doc.clone();
         let embedder_clone = self.embedder.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let otel_cx = opentelemetry::Context::current();
+        let tracing_span = tracing::Span::current();
+        let dispatch = tracing::dispatcher::get_default(|d| d.clone());
         let handle = std::thread::spawn(move || {
-            let res = crate::vectordb::VectorStore::prepare_upsert(
-                &doc_clone,
-                &embedder_clone,
-                existing_entry.as_ref(),
-            );
-            let _ = tx.send(res);
+            tracing::dispatcher::with_default(&dispatch, || {
+                use opentelemetry::trace::TraceContextExt;
+                let _tracing_guard = tracing_span.entered();
+                let _otel_guard = if otel_cx.span().span_context().is_valid() {
+                    Some(otel_cx.attach())
+                } else {
+                    None
+                };
+                let res = crate::vectordb::VectorStore::prepare_upsert(
+                    &doc_clone,
+                    &embedder_clone,
+                    existing_entry.as_ref(),
+                );
+                let _ = tx.send(res);
+            });
         });
 
         match rx.recv_timeout(std::time::Duration::from_millis(Self::INLINE_EMBED_TIMEOUT_MS)) {
@@ -1824,7 +1840,7 @@ impl PkbSearchServer {
                 };
                 match tokio::runtime::Handle::try_current() {
                     Ok(_) => {
-                        tokio::task::spawn_blocking(do_save);
+                        Self::spawn_blocking_with_trace(do_save);
                     }
                     Err(_) => do_save(),
                 }
@@ -1833,7 +1849,7 @@ impl PkbSearchServer {
 
         match tokio::runtime::Handle::try_current() {
             Ok(_) => {
-                tokio::task::spawn_blocking(worker);
+                Self::spawn_blocking_with_trace(worker);
             }
             Err(_) => {
                 // No runtime (e.g. CLI test path) — run inline.
@@ -2107,6 +2123,41 @@ impl PkbSearchServer {
         res
     }
 
+    pub(crate) fn spawn_blocking_with_trace<F, R>(f: F) -> tokio::task::JoinHandle<R>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let otel_cx = opentelemetry::Context::current();
+        let tracing_span = tracing::Span::current();
+        let dispatch = tracing::dispatcher::get_default(|d| d.clone());
+        tokio::task::spawn_blocking(move || {
+            tracing::dispatcher::with_default(&dispatch, || {
+                use opentelemetry::trace::TraceContextExt;
+                let _tracing_guard = tracing_span.entered();
+                let _otel_guard = if otel_cx.span().span_context().is_valid() {
+                    Some(otel_cx.attach())
+                } else {
+                    None
+                };
+                f()
+            })
+        })
+    }
+
+    pub(crate) fn merge_request_meta(
+        request_meta: Option<rmcp::model::RequestMetaObject>,
+        context_meta: rmcp::model::RequestMetaObject,
+    ) -> Option<rmcp::model::RequestMetaObject> {
+        let mut merged = request_meta.unwrap_or_default();
+        merged.extend(context_meta);
+        if merged.0.is_empty() {
+            None
+        } else {
+            Some(merged)
+        }
+    }
+
     pub async fn execute_tool_call(
         &self,
         tool_name: &str,
@@ -2132,16 +2183,27 @@ impl PkbSearchServer {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let this_task = self.clone();
         let canonical_name_task = canonical_name.clone();
+        let caller_otel_cx = opentelemetry::Context::current();
+        let caller_tracing_span = tracing::Span::current();
+        let caller_dispatch = tracing::dispatcher::get_default(|d| d.clone());
 
         tokio::task::spawn_blocking(move || {
+            tracing::dispatcher::with_default(&caller_dispatch, || {
+            use opentelemetry::trace::{TraceContextExt, Tracer};
             crate::otel::call_metrics::CallMetrics::start_recording();
+
+            let _caller_tracing_guard = caller_tracing_span.entered();
+            let _caller_otel_guard = if caller_otel_cx.span().span_context().is_valid() {
+                Some(caller_otel_cx.attach())
+            } else {
+                None
+            };
 
             let parent_cx = client_context
                 .parent_context
                 .unwrap_or_else(opentelemetry::Context::current);
 
             let tracer = opentelemetry::global::tracer("mem");
-            use opentelemetry::trace::Tracer;
 
             let mut builder = tracer
                 .span_builder(format!("mcp.{}", canonical_name_task))
@@ -2153,20 +2215,43 @@ impl PkbSearchServer {
                 opentelemetry::KeyValue::new("openinference.project.name", project_name.clone()),
                 opentelemetry::KeyValue::new("project.name", project_name),
                 opentelemetry::KeyValue::new("tool.name", canonical_name_task.clone()),
+                opentelemetry::KeyValue::new("gen_ai.operation.name", "execute_tool"),
+                opentelemetry::KeyValue::new("gen_ai.tool.name", canonical_name_task.clone()),
+                opentelemetry::KeyValue::new("mcp.method.name", "tools/call"),
+                opentelemetry::KeyValue::new("mcp.tool.name", canonical_name_task.clone()),
                 opentelemetry::KeyValue::new(
                     "aops.session.source",
                     client_context.session_source.as_str(),
                 ),
             ];
 
+            if parent_cx.span().span_context().is_valid() {
+                attrs.push(opentelemetry::KeyValue::new(
+                    "trace.parent_sampled",
+                    parent_cx.span().span_context().is_sampled(),
+                ));
+            }
             if let Some(ref sid) = client_context.session_id {
                 attrs.push(opentelemetry::KeyValue::new("session.id", sid.clone()));
+                attrs.push(opentelemetry::KeyValue::new(
+                    "gen_ai.conversation.id",
+                    sid.clone(),
+                ));
             }
             if let Some(ref aid) = client_context.agent_id {
                 attrs.push(opentelemetry::KeyValue::new("agent.id", aid.clone()));
             }
             if let Some(ref pid) = client_context.prompt_id {
                 attrs.push(opentelemetry::KeyValue::new("prompt.id", pid.clone()));
+            }
+            if let Some(ref caller) = client_context.caller {
+                attrs.push(opentelemetry::KeyValue::new("caller", caller.clone()));
+            }
+            if let Some(ref proto_ver) = client_context.mcp_protocol_version {
+                attrs.push(opentelemetry::KeyValue::new(
+                    "mcp.protocol.version",
+                    proto_ver.clone(),
+                ));
             }
             if let Some(ref cname) = client_context.client_name {
                 attrs.push(opentelemetry::KeyValue::new("client.name", cname.clone()));
@@ -2211,11 +2296,16 @@ impl PkbSearchServer {
             }
 
             let input_str = serde_json::to_string(&args).unwrap_or_default();
-            let truncated_input = Self::truncate_span_value(input_str);
+            let (truncated_input, input_truncated) =
+                Self::truncate_span_value_with_flag(input_str);
             attrs.push(opentelemetry::KeyValue::new("input.value", truncated_input));
             attrs.push(opentelemetry::KeyValue::new(
                 "input.mime_type",
                 "application/json",
+            ));
+            attrs.push(opentelemetry::KeyValue::new(
+                "mcp.input.truncated",
+                input_truncated,
             ));
 
             builder = builder.with_attributes(attrs);
@@ -2237,18 +2327,21 @@ impl PkbSearchServer {
             let metrics =
                 crate::otel::call_metrics::CallMetrics::finish_recording().unwrap_or_default();
 
-            // Add output attributes
+            // Add output attributes (single-counted structured_content when present)
             let is_error = res
                 .as_ref()
                 .map_or(true, |r| r.is_error == Some(true));
             let output_str = match &res {
-                Ok(r) => serde_json::to_string(r).unwrap_or_default(),
+                Ok(r) => match &r.structured_content {
+                    Some(sc) => serde_json::to_string(sc).unwrap_or_default(),
+                    None => serde_json::to_string(r).unwrap_or_default(),
+                },
                 Err(e) => serde_json::to_string(e).unwrap_or_default(),
             };
             let response_bytes = output_str.len();
-            let truncated_output = Self::truncate_span_value(output_str);
+            let (truncated_output, output_truncated) =
+                Self::truncate_span_value_with_flag(output_str);
 
-            use opentelemetry::trace::TraceContextExt;
             let current_span = cx.span();
 
             current_span.set_attribute(opentelemetry::KeyValue::new(
@@ -2258,6 +2351,10 @@ impl PkbSearchServer {
             current_span.set_attribute(opentelemetry::KeyValue::new(
                 "output.mime_type",
                 "application/json",
+            ));
+            current_span.set_attribute(opentelemetry::KeyValue::new(
+                "mcp.output.truncated",
+                output_truncated,
             ));
 
             // Required per-call attributes
@@ -2418,6 +2515,7 @@ impl PkbSearchServer {
             drop(_guard);
 
             let _ = tx.send((res, response_bytes, is_error));
+            });
         });
 
         let (result, response_bytes, is_error) = rx.await.map_err(|_| McpError {
@@ -2491,11 +2589,7 @@ impl ServerHandler for PkbSearchServer {
         let args = Self::args_to_value(request.arguments);
         let name = request.name.clone();
         let parts = context.extensions.get::<http::request::Parts>().cloned();
-        let meta = if !context.meta.0.is_empty() {
-            Some(context.meta.clone())
-        } else {
-            request.meta.clone()
-        };
+        let meta = Self::merge_request_meta(request.meta.clone(), context.meta.clone());
         let ct = context.ct.clone();
         let this = self.clone();
 
