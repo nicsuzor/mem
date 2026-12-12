@@ -263,7 +263,7 @@ impl SalienceStore {
         );
     }
 
-    /// Return top N documents ordered by decayed salience descending.
+    /// Return top N documents ordered by decayed salience descending (tie-broken by ID).
     pub fn top_salient(&self, n: usize) -> Vec<(String, f64)> {
         let now = self.clock.now();
         let mut list: Vec<(String, f64)> = self
@@ -271,19 +271,26 @@ impl SalienceStore {
             .iter()
             .map(|(id, e)| (id.clone(), e.score_at(now, &self.config)))
             .collect();
-        list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        list.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
         list.truncate(n);
         list
     }
 
-    /// Return all active (non-floor) document IDs and scores.
+    /// Return all active (non-floor) document IDs and scores in canonical ID order.
     pub fn iter_scores(&self) -> Vec<(String, f64)> {
         let now = self.clock.now();
-        self.entries
+        let mut list: Vec<(String, f64)> = self
+            .entries
             .iter()
             .map(|(id, e)| (id.clone(), e.score_at(now, &self.config)))
             .filter(|(_, s)| *s > self.config.floor)
-            .collect()
+            .collect();
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+        list
     }
 }
 

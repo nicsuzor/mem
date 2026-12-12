@@ -134,16 +134,6 @@ impl PkbSearchServer {
         Ok(self.abs_path(rel))
     }
 
-    /// Optionally truncate a document/task body to at most `max_bytes` bytes,
-    /// on a UTF-8-safe boundary, appending a marker noting the true size and
-    /// how to read the rest.
-    /// `max_bytes: None` (the default in every caller) is a no-op — full-body
-    /// reads are unchanged unless a caller opts in.
-    pub(crate) fn truncate_body(body: String, max_bytes: Option<usize>) -> String {
-        let (truncated, _, _) = Self::truncate_body_with_info(body, max_bytes);
-        truncated
-    }
-
     pub(crate) fn truncate_body_with_info(
         body: String,
         max_bytes: Option<usize>,
@@ -198,6 +188,23 @@ impl PkbSearchServer {
             }
             JsonValue::Object(map) => {
                 map.retain(|_, v| !Self::prune_null_and_empty(v));
+                map.is_empty()
+            }
+            _ => false,
+        }
+    }
+
+    /// Prune null, empty strings, and empty objects while preserving explicit `[]` arrays.
+    pub(crate) fn prune_null_and_empty_preserving_arrays(val: &mut JsonValue) -> bool {
+        match val {
+            JsonValue::Null => true,
+            JsonValue::String(s) => s.is_empty(),
+            JsonValue::Array(arr) => {
+                arr.retain_mut(|elem| !Self::prune_null_and_empty_preserving_arrays(elem));
+                false
+            }
+            JsonValue::Object(map) => {
+                map.retain(|_, v| !Self::prune_null_and_empty_preserving_arrays(v));
                 map.is_empty()
             }
             _ => false,
@@ -325,6 +332,52 @@ impl PkbSearchServer {
         match chars.next() {
             None => String::new(),
             Some(f) => f.to_uppercase().collect::<String>() + chars.as_str(),
+        }
+    }
+
+    pub(crate) fn collect_conflict_warnings(
+        graph: &crate::graph_store::GraphStore,
+        node_id: &str,
+    ) -> Vec<String> {
+        let mut warnings: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for link in graph.links_in(node_id) {
+            let src = link.from.as_deref().or(link.id.as_deref()).unwrap_or("unknown");
+            if link.effect == crate::graph::LinkEffect::Harms {
+                warnings.insert(format!("incoming harms ({}) from {}", link.label.as_str(), src));
+            }
+            if link.label == crate::graph::LinkLabel::Alternative {
+                warnings.insert(format!("incoming alternative from {}", src));
+            }
+        }
+        warnings.into_iter().collect()
+    }
+
+    pub(crate) fn attach_epistemic_cues(
+        obj: &mut JsonValue,
+        graph: &crate::graph_store::GraphStore,
+        node: Option<&crate::graph::GraphNode>,
+    ) {
+        let Some(n) = node else {
+            return;
+        };
+        let Some(map) = obj.as_object_mut() else {
+            return;
+        };
+        if let Some(ref as_at) = n.as_at {
+            map.insert("as_at".to_string(), serde_json::json!(as_at));
+        }
+        if let Some(ref maturity) = n.maturity {
+            map.insert("maturity".to_string(), serde_json::json!(maturity));
+        }
+        if let Some(conf) = n.confidence {
+            map.insert("confidence".to_string(), serde_json::json!(conf));
+        }
+        if !n.superseded_by.is_empty() {
+            map.insert("superseded_by".to_string(), serde_json::json!(n.superseded_by));
+        }
+        let warnings = Self::collect_conflict_warnings(graph, &n.id);
+        if !warnings.is_empty() {
+            map.insert("conflict_warnings".to_string(), serde_json::json!(warnings));
         }
     }
 }

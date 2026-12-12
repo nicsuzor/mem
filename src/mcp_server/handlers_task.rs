@@ -1849,6 +1849,8 @@ impl PkbSearchServer {
                 "total": 0,
                 "showing": 0,
                 "offset": offset,
+                "has_more": false,
+                "next_offset": serde_json::Value::Null,
                 "tasks": [],
             });
             return Ok(Self::structured_result(label.to_string(), zero));
@@ -1866,6 +1868,12 @@ impl PkbSearchServer {
 
         let total = tasks.len();
         let tasks: Vec<_> = tasks.into_iter().skip(offset).take(limit).collect();
+        let has_more = offset + tasks.len() < total;
+        let next_offset = if has_more {
+            serde_json::json!(offset + tasks.len())
+        } else {
+            serde_json::Value::Null
+        };
 
         let nested = args
             .get("nested")
@@ -1901,6 +1909,11 @@ impl PkbSearchServer {
                                 }
                             }
                         }
+                        if filter.contains("type") && !map.contains_key("type") {
+                            if let Some(nt) = map.get("node_type").cloned() {
+                                map.insert("type".to_string(), nt);
+                            }
+                        }
                         map.retain(|k, _| k == "children" || filter.contains(k));
                     }
                 }
@@ -1917,6 +1930,8 @@ impl PkbSearchServer {
                 "total": total,
                 "showing": tasks.len(),
                 "offset": offset,
+                "has_more": has_more,
+                "next_offset": next_offset,
                 "tasks": tasks_val,
                 "tree": tree_str,
             });
@@ -1948,6 +1963,8 @@ impl PkbSearchServer {
                 "total": total,
                 "showing": tasks.len(),
                 "offset": offset,
+                "has_more": has_more,
+                "next_offset": next_offset,
                 "tasks": task_rows,
                 "tree": out,
             });
@@ -2157,6 +2174,8 @@ impl PkbSearchServer {
                 "total": total,
                 "showing": json_tasks.len(),
                 "offset": offset,
+                "has_more": has_more,
+                "next_offset": next_offset,
                 "tasks": json_tasks,
             });
             if budget_ms.is_some() || !timed_out.is_empty() {
@@ -2424,6 +2443,8 @@ impl PkbSearchServer {
             "total": total,
             "showing": tasks.len(),
             "offset": offset,
+            "has_more": has_more,
+            "next_offset": next_offset,
             "tasks": tasks.iter().map(|t| {
                 let mut row = serde_json::json!({
                     "id": t.task_id.as_deref().unwrap_or(&t.id),
@@ -2464,6 +2485,15 @@ impl PkbSearchServer {
                         }
                         if filter.contains("node_type") {
                             map.insert("node_type".to_string(), serde_json::json!(t.node_type));
+                        }
+                        if filter.contains("pr_url") && !map.contains_key("pr_url") {
+                            map.insert("pr_url".to_string(), serde_json::json!(t.pr_url));
+                        }
+                        if filter.contains("branch") && !map.contains_key("branch") {
+                            map.insert("branch".to_string(), serde_json::json!(t.branch));
+                        }
+                        if filter.contains("created") && !map.contains_key("created") {
+                            map.insert("created".to_string(), serde_json::json!(t.created));
                         }
                         if filter.contains("project") {
                             map.insert("project".to_string(), serde_json::json!(t.project));

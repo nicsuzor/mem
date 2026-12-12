@@ -64,6 +64,12 @@ impl PkbSearchServer {
             "status".to_string(),
             JsonValue::String("in_progress".to_string()),
         );
+        if !updates.contains_key("reason") {
+            updates.insert("reason".to_string(), JsonValue::Null);
+        }
+        if !updates.contains_key("blocker") {
+            updates.insert("blocker".to_string(), JsonValue::Null);
+        }
         if let Some(assignee) = args.get("assignee").and_then(|v| v.as_str()) {
             updates.insert(
                 "assignee".to_string(),
@@ -1225,6 +1231,10 @@ impl PkbSearchServer {
         // while preserving `origin_agent` untouched.
         updates.insert("handled_at".to_string(), serde_json::Value::Null);
         updates.insert("handled_by".to_string(), serde_json::Value::Null);
+        if status == "done" {
+            updates.insert("reason".to_string(), serde_json::Value::Null);
+            updates.insert("blocker".to_string(), serde_json::Value::Null);
+        }
 
         let t = std::time::Instant::now();
         crate::document_crud::update_document(&abs_path, updates)

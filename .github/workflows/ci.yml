@@ -52,7 +52,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --no-fail-fast
+      - run: cargo test --workspace --no-fail-fast
       - name: Inventory Lint
         run: ./scripts/inventory.py --lint
       - run: cargo build --release

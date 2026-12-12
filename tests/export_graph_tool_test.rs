@@ -254,3 +254,114 @@ fn test_export_graph_json_emits_display_rank_and_no_retired_ranking_fields() {
         );
     }
 }
+
+#[test]
+fn test_export_graph_bounded_subgraph_weights_serves_polarity_salience_and_file_guard() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let w = |name: &str, body: &str| std::fs::write(root.join(name), body).unwrap();
+
+    w(
+        "goal_main.md",
+        "---\nid: goal_main\ntitle: Main Goal\ntype: target\nstatus: active\nproject: proj-a\nworth: 10.0\n---\nGoal\n",
+    );
+    w(
+        "t_helps.md",
+        "---\nid: t_helps\ntitle: Helpful Task\ntype: task\nstatus: ready\nproject: proj-a\nlinks:\n  - to: goal_main\n    label: serves\n    effect: helps\n    quantum: 0.6\n    probability: 0.75\n---\nHelps\n",
+    );
+    w(
+        "t_harms.md",
+        "---\nid: t_harms\ntitle: Harmful Task\ntype: task\nstatus: ready\nproject: proj-a\nlinks:\n  - to: goal_main\n    label: serves\n    effect: harms\n    quantum: 0.4\n    probability: 0.5\n---\nHarms\n",
+    );
+
+    let graph = GraphStore::build_from_directory(&root);
+    let shared = Arc::new(RwLock::new(graph));
+    let server = PkbSearchServer::new(
+        Arc::new(RwLock::new(mem::vectordb::VectorStore::new(3))),
+        Arc::new(mem::embeddings::Embedder::new_dummy()),
+        root.clone(),
+        root.join("db.bin"),
+        shared.clone(),
+    );
+    // Record salience on t_helps via public get_document MCP retrieval
+    server
+        .dispatch_tool_sync("get_document", &serde_json::json!({"id": "t_helps"}))
+        .unwrap();
+
+    // Bounded subgraph via focus + max_depth: 2 preserves serves edges, effect polarity, quantum, probability, weight, and salience
+    let sub_res = server
+        .dispatch_tool_sync(
+            "export_graph",
+            &serde_json::json!({"format": "json", "focus": "t_helps", "max_depth": 2}),
+        )
+        .unwrap();
+    let sub_text: String = sub_res
+        .content
+        .iter()
+        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
+        .collect();
+    let parsed: Value = serde_json::from_str(&sub_text).unwrap();
+    let nodes = parsed["nodes"].as_array().unwrap();
+    let helps_node = nodes.iter().find(|n| n["id"] == "t_helps").expect("t_helps in subgraph");
+    assert!(
+        helps_node["salience"].as_f64().unwrap_or(0.0) > 0.0,
+        "export_graph node must carry salience: {helps_node}"
+    );
+
+    let edges = parsed["edges"].as_array().unwrap();
+    let serves_helps = edges
+        .iter()
+        .find(|e| e["source"] == "t_helps" && e["target"] == "goal_main" && e["label"] == "serves")
+        .expect("serves helps edge must be exported in bounded subgraph");
+    assert_eq!(serves_helps["effect"].as_str(), Some("helps"));
+    assert_eq!(serves_helps["quantum"].as_f64(), Some(0.6));
+    assert_eq!(serves_helps["probability"].as_f64(), Some(0.75));
+    assert!((serves_helps["weight"].as_f64().unwrap() - 0.45).abs() < 1e-6);
+
+    let serves_harms = edges
+        .iter()
+        .find(|e| e["source"] == "t_harms" && e["target"] == "goal_main" && e["label"] == "serves")
+        .expect("serves harms edge within 2 hops must be exported");
+    assert_eq!(serves_harms["effect"].as_str(), Some("harms"));
+    assert_eq!(serves_harms["quantum"].as_f64(), Some(0.4));
+    assert_eq!(serves_harms["probability"].as_f64(), Some(0.5));
+    assert!((serves_harms["weight"].as_f64().unwrap() - 0.2).abs() < 1e-6);
+
+    // Large unbounded full-graph dump requires format="file" (or focus/project)
+    let large_tmp = tempfile::tempdir().unwrap();
+    let lroot = large_tmp.path().to_path_buf();
+    for i in 0..110 {
+        std::fs::write(
+            lroot.join(format!("task_{i:03}.md")),
+            format!("---\nid: task_{i:03}\ntitle: Large Task {i}\ntype: task\nstatus: ready\n---\nBody {i}\n"),
+        )
+        .unwrap();
+    }
+    let lgraph = GraphStore::build_from_directory(&lroot);
+    let lserver = PkbSearchServer::new(
+        Arc::new(RwLock::new(mem::vectordb::VectorStore::new(3))),
+        Arc::new(mem::embeddings::Embedder::new_dummy()),
+        lroot.clone(),
+        lroot.join("db.bin"),
+        Arc::new(RwLock::new(lgraph)),
+    );
+    let unbounded_err = lserver
+        .dispatch_tool_sync("export_graph", &serde_json::json!({"format": "json"}))
+        .expect_err("large unbounded full-graph JSON dump must require format='file' or focus/project");
+    assert!(
+        unbounded_err.message.contains("file"),
+        "error should direct caller to format='file': {}",
+        unbounded_err.message
+    );
+
+    let file_res = lserver
+        .dispatch_tool_sync("export_graph", &serde_json::json!({"format": "file"}))
+        .expect("format='file' must succeed for large graph");
+    let ptr = file_res.structured_content.unwrap();
+    assert_eq!(ptr["format"].as_str(), Some("file"));
+    let exported_path = std::path::PathBuf::from(ptr["path"].as_str().unwrap());
+    assert!(exported_path.is_file(), "exported pointer path must exist on disk");
+    let file_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(&exported_path).unwrap()).unwrap();
+    assert_eq!(file_json["nodes"].as_array().unwrap().len(), 110);
+}

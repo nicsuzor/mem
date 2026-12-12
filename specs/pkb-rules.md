@@ -322,7 +322,7 @@ A success response from a PKB write means the write landed. Do not read the node
 
 ### 4.4. Closing a parent
 
-Closing a parent with open descendants is refused, and the check is type-blind: an open `review`, `note` or `knowledge` node parented under a task blocks it. On that refusal, re-parent or re-type the blocking child. Use `recursive=true` only when every descendant is genuinely finished work you mean to close: the cascade writes `status: done` with no evidence, and the evidence requirement guards only the parent. A refusal that names a child already deleted is index lag, not a live child: confirm the child is gone by id (§4.3) before closing with `recursive=true`, and do not re-create it.
+Closing a parent with open child tasks is refused, and the check is scoped strictly to `type == "task"` descendants: `note`, `review`, `knowledge`, or `template` children neither block closing a parent nor get cascade-stamped `done`. Use `recursive=true` only when every open task descendant is genuinely finished work you mean to close: the cascade writes `status: done` with no evidence on open child tasks, and the evidence requirement guards only the parent. A refusal that names a child already deleted is index lag, not a live child: confirm the child is gone by id before closing with `recursive=true`, and do not re-create it.
 
 ### 4.5. A PKB note versus the primary source
 

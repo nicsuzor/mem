@@ -145,7 +145,7 @@ fn extract_heading_and_snippet(chunk_text: &str, fallback: &str) -> (Option<Stri
     (heading, snippet[..trunc].to_string())
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 struct HydrateItem {
     id: String,
     title: String,
@@ -155,6 +155,16 @@ struct HydrateItem {
     status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     modified: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    as_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    maturity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confidence: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    superseded_by: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    conflict_warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     heading: Option<String>,
     extract: String,
@@ -178,12 +188,38 @@ fn format_hydrate_line(item: &HydrateItem, raw_extract: &str) -> String {
         .filter(|m| !m.trim().is_empty())
         .map(|m| format!(" · modified {}", xml_escape(m)))
         .unwrap_or_default();
+    let as_at_part = item
+        .as_at
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!(" · as_at {}", xml_escape(s)))
+        .unwrap_or_default();
+    let maturity_part = item
+        .maturity
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!(" · maturity {}", xml_escape(s)))
+        .unwrap_or_default();
+    let conf_part = item
+        .confidence
+        .map(|c| format!(" · conf {c:.2}"))
+        .unwrap_or_default();
+    let conflict_part = if !item.superseded_by.is_empty() || !item.conflict_warnings.is_empty() {
+        let mut cues: Vec<String> = Vec::new();
+        if !item.superseded_by.is_empty() {
+            cues.push(format!("superseded_by {}", item.superseded_by.join(",")));
+        }
+        cues.extend(item.conflict_warnings.iter().cloned());
+        format!(" · WARN [{}]", xml_escape(&cues.join("; ")))
+    } else {
+        String::new()
+    };
     let escaped_body = match item.heading.as_deref().filter(|h| !h.trim().is_empty()) {
         Some(h) if !raw_extract.is_empty() => format!("[{}] {}", xml_escape(h), xml_escape(raw_extract)),
         Some(h) => format!("[{}]", xml_escape(h)),
         None => xml_escape(raw_extract),
     };
-    format!("- {id} · {doc_type}{status_part}{modified_part} — \"{title}\": {escaped_body}")
+    format!("- {id} · {doc_type}{status_part}{modified_part}{as_at_part}{maturity_part}{conf_part}{conflict_part} — \"{title}\": {escaped_body}")
 }
 
 fn render_pkb_context(items: &[HydrateItem], max_chars: usize) -> (String, usize) {
@@ -610,12 +646,26 @@ impl PkbSearchServer {
                 .or_else(|| r.date.clone())
                 .or_else(|| node.and_then(|n| n.date.clone()));
             let (heading, extract) = extract_heading_and_snippet(&r.chunk_text, &r.snippet);
+            let as_at = node.and_then(|n| n.as_at.clone());
+            let maturity = node.and_then(|n| n.maturity.clone());
+            let confidence = node.and_then(|n| n.confidence);
+            let superseded_by = node
+                .map(|n| n.superseded_by.clone())
+                .unwrap_or_default();
+            let conflict_warnings = node
+                .map(|n| Self::collect_conflict_warnings(&graph, &n.id))
+                .unwrap_or_default();
             HydrateItem {
                 id: display_id,
                 title: r.title.clone(),
                 doc_type,
                 status,
                 modified,
+                as_at,
+                maturity,
+                confidence,
+                superseded_by,
+                conflict_warnings,
                 heading,
                 extract,
                 score: r.score,
@@ -654,6 +704,7 @@ impl PkbSearchServer {
                     .unwrap_or_default();
                 let (heading, extract) = extract_heading_and_snippet(&raw_body, "");
                 let display_id = node.task_id.as_deref().unwrap_or(&node.id).to_string();
+                let conflict_warnings = Self::collect_conflict_warnings(&graph, &node.id);
                 selected.push(HydrateItem {
                     id: display_id,
                     title: node.label.clone(),
@@ -663,6 +714,11 @@ impl PkbSearchServer {
                         .unwrap_or_else(|| "untyped".to_string()),
                     status: node.status.clone(),
                     modified: node.modified.clone().or_else(|| node.date.clone()),
+                    as_at: node.as_at.clone(),
+                    maturity: node.maturity.clone(),
+                    confidence: node.confidence,
+                    superseded_by: node.superseded_by.clone(),
+                    conflict_warnings,
                     heading,
                     extract,
                     score: 1.0,
@@ -1130,6 +1186,7 @@ mod tests {
             extract: "Long extract text that cannot fit when max_chars is tiny.".to_string(),
             score: 0.9,
             pinned: false,
+            ..Default::default()
         };
 
         for cap in [1usize, 50, 180, 220, 260, 400] {

@@ -242,6 +242,8 @@ const KNOWN_KEYS: &[&str] = &[
     "modified",
     "last_modified",
     "source",
+    "as_at",
+    "maturity",
     "confidence",
     "supersedes",
     "superseded_by",

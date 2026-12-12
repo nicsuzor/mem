@@ -196,9 +196,10 @@ End-to-end retrieval specification lives in [`specs/search.md`](search.md).
 - `since` / `before` (string, optional): ISO date range filters.
 - `boost_id` (string, optional): Target node ID for graph-proximity boosting.
 - `floor` / `min_score` (number, optional, default 0.0): Strict relevance floor in `[0.0, 1.0]`. Items below floor are never promoted above floor by recency or read priors.
-- `detail` (string, optional, enum: `["chunk", "snippet", "full", "metadata", "ids"]`, default `"chunk"`): Level of text detail in results. 'chunk' returns matching chunk text; 'snippet' returns short ~300-char extract; 'full' returns complete document body (subject to max_bytes); 'metadata' returns lean metadata only (id, title, type, status, score; omitting ranking internals and tag lists); 'ids' returns matching IDs only. Unknown values return `INVALID_PARAMS`.
+- `detail` (string, optional, enum: `["chunk", "snippet", "summary", "full", "metadata", "ids"]`, default `"snippet"`): Level of text detail in results. 'chunk' returns matching chunk text; 'snippet' returns short ~300-char extract; 'summary' returns hit summary; 'full' returns complete document body (uncapped when `max_bytes` is omitted, or truncated with a single notice plus `truncated` and `total_bytes` when explicit `max_bytes` is provided); 'metadata' returns lean metadata only (id, title, type, status, score; omitting ranking internals and tag lists); 'ids' returns matching IDs only. Unknown values return `INVALID_PARAMS`.
+- `offset` (integer, optional, default 0): Pagination offset into the pre-limit scored hit list (`total` reflects pre-limit match count, alongside `has_more`).
 - `ids_only` (boolean, optional): Return only matching document IDs.
-- `max_bytes` (integer, optional): Maximum byte cap for returned extracts.
+- `max_bytes` (integer, optional): Explicit byte cap for returned extracts (`truncated` and `total_bytes` are emitted on hits when provided).
 - `format` (string, optional, enum: `["markdown", "json"]`): Output formatting mode.
 
 **Structured Output (`results`)**:
@@ -215,6 +216,7 @@ Each returned result item contains:
 - `recency_decay` (number, omitted when `detail: "metadata"`): Document recency factor in `[0.85, 1.0]`. Daily notes decay via `0.85 + 0.15 * exp(-age / 14)`; tasks, epics, projects, and targets are immune (`1.0`).
 - `recent_read_boost` (number, omitted when `detail: "metadata"`): Multiplicative access boost factor in `[1.0, 1.20]` derived from salience.
 - `salience` (number, omitted when `detail: "metadata"`): Decayed salience score (`[0.0, 100.0]`) tracking historical document access frequency and recency.
+- `as_at` / `maturity` / `confidence` / `superseded_by` / `conflict_warnings` (optional): Compact epistemic provenance and incoming `harms` / `alternative` conflict cues surfaced on `search` and `hydrate` results when present.
 
 #### Document Retrieval Schema (`get_document`)
 
@@ -223,12 +225,12 @@ Each returned result item contains:
 - `ids` (array of strings, optional): Batch read of document IDs.
 - `detail` (string, optional, enum: `["metadata", "summary", "full"]`, default `"full"`): Content detail level. 'full' returns complete document body and metadata; 'summary' returns excerpted body up to 300 chars; 'metadata' returns frontmatter and document metadata without body. Unknown values return `INVALID_PARAMS`.
 - `fields` (string or array of strings, optional): Field projection in JSON mode. When specified, only named keys are retained in output.
-- `metadata_only` (boolean, optional): Return only parsed frontmatter.
+- `metadata_only` (boolean, optional): Return only parsed frontmatter (preserving explicit `[]` list fields such as `tags: []` and `depends_on: []` in `frontmatter`).
 - `max_bytes` (integer, optional, default none / full body): Maximum body length before truncation. When omitted, single reads return the full body. When truncated, the returned body carries an in-text notice at the cut naming the cut and explaining how to read the rest.
-- `format` (string, optional, enum: `["markdown", "json"]`): Return format.
+- `format` (string, optional, enum: `["markdown", "json", "body"]`): Return format (`"body"` returns pure prose body without heading or frontmatter wrapper, round-tripping cleanly into `update_body` via `new_body` or `body`).
 
 **Structured Output**:
-Single and batch reads return each document payload once using `body` (the redundant `content` key is removed; batch reads carry them under `items`). Null and empty frontmatter keys are stripped.
+Single and batch reads return each document payload once using `body` (the redundant `content` key is removed; batch reads carry them under `items`). Empty-list `[]` frontmatter fields are preserved on `update_body` / `update_document` and `get_document(metadata_only=true)`; `null`, empty strings, and empty objects are stripped (and empty arrays are stripped when `metadata_only` is false).
 - `id` (string): Resolved canonical ID (always the canonical node ID, even when requested by alias).
 - `title` (string): Document title.
 - `frontmatter` (object): Parsed YAML frontmatter (with null and empty values stripped).
@@ -513,6 +515,7 @@ Covered by `tests/server_log_levels.rs`.
 
 - **Published surface**: `tools/list` publishes 20 canonical tools (retired aliases resolve via internal dispatch only). Every published tool declares `"additionalProperties": false` in `inputSchema` and typed Draft 2020-12 properties in `outputSchema` (`structuredContent`).
 - **Centralized envelope handling**: `execute_tool_call` strips `_session`, `_meta`, `_client`, `_baggage_session_id`, and legacy top-level `session_id` before centralized unknown-parameter validation, emits `mcp.deprecated.session_id` telemetry when legacy `session_id` is used, preserves structured `McpError.data` (e.g. `machine_specific_path`) in error `CallToolResult` responses, and passes extracted `session_id` context cleanly to `claim_task`, `release_task`, and `create_task`.
+- `edit_body` / `update_body` / task closure: `edit_body` accepts exact `old_str`/`new_str` and optional `section` heading replacement alongside unified `diff`; `update_body` accepts `body` as an alias for `new_body`, hardens frontmatter extraction against unquoted YAML colons, and validates single-frontmatter output before writing; `open_descendants` and `recursive=true` close cascades scope strictly to `type == "task"` descendants (so `note`, `review`, and `knowledge` children neither block closure nor get cascade-stamped `done`); `claim_task` and `release_task(status="done")` clear stale `reason` and `blocker` fields; `list_tasks` and `list_documents` emit `has_more` and `next_offset`, and `list_tasks` `fields` projection preserves `pr_url`, `branch`, `type`, and `created`; `export_graph` preserves `serves` edges, `helps`/`harms` polarity, `quantum`, `probability`, typed weights, and `salience` in bounded subgraphs (`focus`/`project` with `max_depth: 2`) and requires `format: "file"` pointer output for large unbounded full-graph dumps.
 - **Tool safety hints and idempotency**: `claim_task` (`title: "Claim Task"`), `release_task`, and `update_task` mark `idempotentHint: false`; `update_task` deduplicates identical appended `## Completion Evidence` blocks; `update_body` marks `destructiveHint: true`.
 - **Stateless HTTP/2 and protocol negotiation**: `/mcp` negotiates `2026-07-28`, `2025-11-25`, and `2025-06-18` without sticky sessions (`NeverSessionManager`), handling stateless `initialize` + `notifications/initialized` (`202 Accepted`) alongside `2026-07-28` `server/discover` (`resultType: "complete"` on tool calls) and echoing `MCP-Protocol-Version` on HTTP responses. `ServerHandler::get_info()` instructions remain 100% byte-static, and `src/remote.rs` emits `Mcp-Param-Project` / `Mcp-Param-Id` routing headers without injecting `session_id`.
 

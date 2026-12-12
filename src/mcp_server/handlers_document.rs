@@ -209,6 +209,13 @@ impl PkbSearchServer {
                 "markdown"
             },
         );
+        if metadata_only && format.eq_ignore_ascii_case("body") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from("Cannot combine metadata_only=true with format='body'"),
+                data: None,
+            });
+        }
 
         let matter = gray_matter::Matter::<gray_matter::engine::YAML>::new();
         let parsed = matter.parse(&content);
@@ -217,7 +224,11 @@ impl PkbSearchServer {
             .as_ref()
             .and_then(|d| d.deserialize::<JsonValue>().ok())
             .unwrap_or(JsonValue::Object(serde_json::Map::new()));
-        Self::prune_null_and_empty(&mut frontmatter);
+        if metadata_only {
+            Self::prune_null_and_empty_preserving_arrays(&mut frontmatter);
+        } else {
+            Self::prune_null_and_empty(&mut frontmatter);
+        }
 
         let body = parsed.content.trim().to_string();
         let (truncated_body, truncated, total_bytes) = if detail == Some("summary") {
@@ -262,10 +273,22 @@ impl PkbSearchServer {
         }
 
         Self::prune_null_and_empty(&mut structured);
+        if metadata_only
+            && fields_filter
+                .as_ref()
+                .is_none_or(|f| f.contains("frontmatter"))
+            && !frontmatter.as_object().is_some_and(|m| m.is_empty())
+        {
+            structured["frontmatter"] = frontmatter.clone();
+        }
 
         if format.eq_ignore_ascii_case("json") {
             let json_str = serde_json::to_string(&structured).unwrap_or_default();
             return Ok(Self::structured_result(json_str, structured));
+        }
+
+        if format.eq_ignore_ascii_case("body") {
+            return Ok(Self::structured_result(truncated_body, structured));
         }
 
         if metadata_only {
@@ -409,6 +432,9 @@ impl PkbSearchServer {
             let zero = serde_json::json!({
                 "total": 0,
                 "showing": 0,
+                "offset": offset,
+                "has_more": false,
+                "next_offset": serde_json::Value::Null,
                 "documents": [],
             });
             return Ok(Self::structured_result(
@@ -426,6 +452,12 @@ impl PkbSearchServer {
             .take(limit.unwrap_or(total).min(MAX_RESULTS))
             .collect();
         let showing = page.len();
+        let has_more = offset + showing < total;
+        let next_offset = if has_more {
+            serde_json::json!(offset + showing)
+        } else {
+            serde_json::Value::Null
+        };
 
         let budget_ms = args.get("budget_ms").and_then(|v| v.as_u64());
         let start_time = std::time::Instant::now();
@@ -478,6 +510,8 @@ impl PkbSearchServer {
                 "total": total,
                 "showing": docs.len(),
                 "offset": offset,
+                "has_more": has_more,
+                "next_offset": next_offset,
                 "documents": docs,
             });
             if budget_ms.is_some() || !timed_out.is_empty() {
@@ -550,6 +584,8 @@ impl PkbSearchServer {
             "total": total,
             "showing": rendered_items.len(),
             "offset": offset,
+            "has_more": has_more,
+            "next_offset": next_offset,
             "documents": rendered_items,
         });
         if budget_ms.is_some() || !timed_out.is_empty() {
@@ -1196,14 +1232,28 @@ impl PkbSearchServer {
                 data: None,
             })?;
 
-        let new_body = args
-            .get("new_body")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("Missing required parameter: new_body"),
-                data: None,
-            })?;
+        let new_body_param = args.get("new_body").and_then(|v| v.as_str());
+        let body_alias = args.get("body").and_then(|v| v.as_str());
+        let new_body = match (new_body_param, body_alias) {
+            (Some(a), Some(b)) if a != b => {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(
+                        "Conflicting parameters: both 'new_body' and 'body' provided with different values",
+                    ),
+                    data: None,
+                });
+            }
+            (Some(a), _) => a,
+            (None, Some(b)) => b,
+            (None, None) => {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from("Missing required parameter: new_body (or body)"),
+                    data: None,
+                });
+            }
+        };
 
         if new_body.trim().is_empty() {
             return Err(McpError {
@@ -1296,12 +1346,51 @@ impl PkbSearchServer {
         let diff = args
             .get("diff")
             .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| McpError {
+            .filter(|s| !s.trim().is_empty());
+        let old_str = args.get("old_str").and_then(|v| v.as_str());
+        let new_str = args.get("new_str").and_then(|v| v.as_str());
+        let section = args
+            .get("section")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty());
+
+        if diff.is_some() && (old_str.is_some() || new_str.is_some() || section.is_some()) {
+            return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("Missing required parameter: diff"),
+                message: Cow::from(
+                    "Cannot combine 'diff' with 'old_str', 'new_str', or 'section'",
+                ),
                 data: None,
-            })?;
+            });
+        }
+
+        if diff.is_none() {
+            if new_str.is_none() {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(
+                        "Missing edit parameters: provide 'diff', or 'old_str'+'new_str', or 'section'+'new_str'",
+                    ),
+                    data: None,
+                });
+            }
+            if old_str.is_some_and(str::is_empty) {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from("Parameter 'old_str' cannot be empty"),
+                    data: None,
+                });
+            }
+            if old_str.is_none() && section.is_none() {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(
+                        "When 'diff' is omitted, provide 'old_str' with 'new_str' or 'section' with 'new_str'",
+                    ),
+                    data: None,
+                });
+            }
+        }
 
         let preserve_frontmatter = args
             .get("preserve_frontmatter")
@@ -1329,15 +1418,31 @@ impl PkbSearchServer {
             )
         };
 
-        self.reject_machine_paths(&crate::path_lint::added_lines_of_diff(diff), None)?;
-
-        let result = crate::document_crud::edit_body(
-            &abs_path,
-            diff,
-            preserve_frontmatter,
-            expected_modified,
-            dry_run,
-        )
+        let result = if let Some(d) = diff {
+            self.reject_machine_paths(&crate::path_lint::added_lines_of_diff(d), None)?;
+            crate::document_crud::edit_body(
+                &abs_path,
+                d,
+                preserve_frontmatter,
+                expected_modified,
+                dry_run,
+            )
+        } else {
+            let replacement = new_str.expect("checked new_str.is_some()");
+            let existing_body = std::fs::read_to_string(&abs_path)
+                .map(|s| crate::document_crud::extract_body_content(&s).to_string())
+                .unwrap_or_default();
+            self.reject_machine_paths(replacement, Some(&existing_body))?;
+            crate::document_crud::edit_body_exact(
+                &abs_path,
+                old_str,
+                replacement,
+                section,
+                preserve_frontmatter,
+                expected_modified,
+                dry_run,
+            )
+        }
         .map_err(|e| Self::write_error_to_mcp("edit body", e))?;
 
         if !dry_run {
