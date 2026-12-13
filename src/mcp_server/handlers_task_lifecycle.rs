@@ -1191,7 +1191,15 @@ impl PkbSearchServer {
             }
 
             if !parsed_descs.is_empty() {
-                // Phase 2: single graph write lock — patch all nodes, then one
+                // Record internal upserts before patching the graph so notify
+                // watcher drains recognize our cascade writes and avoid bumping
+                // dirty disk generation (matching batch_upsert_and_rebuild).
+                for doc in &parsed_descs {
+                    self.freshness
+                        .record_internal_upsert(&doc.path, &doc.file_hash);
+                }
+
+                // Phase 2: single graph write lock -- patch all nodes, then one
                 // reclassify pass for the whole batch. Insert into
                 // patched_during_rebuild inside the same lock to prevent a
                 // concurrent Tier-2 swap from dropping these nodes.

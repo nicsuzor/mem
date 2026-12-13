@@ -1694,7 +1694,6 @@ impl PkbSearchServer {
 
     /// Constants for inline embedding of small writes.
     pub const INLINE_EMBED_MAX_BYTES: usize = 4096;
-    pub const INLINE_EMBED_TIMEOUT_MS: u64 = 1500;
     pub const INLINE_EMBED_ACQUIRE_TIMEOUT_MS: u64 = 50;
 
     /// Check whether creating a document with an explicit `id` at `rel_path` conflicts
@@ -2501,10 +2500,7 @@ impl PkbSearchServer {
         let client_context =
             crate::otel::client_context::ClientContext::extract(parts, meta, &args);
 
-        let canonical_name = match tool_name.as_str() {
-            "pkb_trace" | "pkb_orphans" => tool_name.clone(),
-            other => other.strip_prefix("pkb_").unwrap_or(other).to_string(),
-        };
+        let canonical_name = Self::canonical_tool_name(&tool_name).to_string();
 
         let is_unattributed = client_context.session_id.is_none();
         let log_session_id = client_context.session_id.clone();
@@ -3113,7 +3109,8 @@ pub(crate) fn validate_known_published_params(
     tool_name: &str,
     args: &JsonValue,
 ) -> Result<(), McpError> {
-    let Some(allowed_props) = schemas::published_tool_property_set(tool_name) else {
+    let canonical = PkbSearchServer::canonical_tool_name(tool_name);
+    let Some(allowed_props) = schemas::published_tool_property_set(canonical) else {
         return Ok(());
     };
     if args.is_null() {
@@ -3137,7 +3134,7 @@ pub(crate) fn validate_known_published_params(
             code: ErrorCode::INVALID_PARAMS,
             message: Cow::from(format!(
                 "Unknown parameter(s) for tool '{}': {}.",
-                tool_name,
+                canonical,
                 unknown.join(", ")
             )),
             data: None,
@@ -4009,5 +4006,68 @@ mod part_b_concurrency_and_freshness_tests {
             scans_before,
             "notify-driven rebuild must not require fallback scan_generation"
         );
+    }
+
+    #[test]
+    fn release_task_recursive_cascade_records_internal_upserts_without_bumping_dirty_gen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("tasks")).unwrap();
+        std::fs::write(
+            root.join("polecat.yaml"),
+            "projects:\n  proj-test: {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tasks/parent.md"),
+            "---\nid: parent-task\ntitle: Parent Task\ntype: task\nstatus: in_progress\nproject: proj-test\n---\nParent body\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tasks/child.md"),
+            "---\nid: child-task\ntitle: Child Task\ntype: task\nstatus: ready\nparent: parent-task\nproject: proj-test\n---\nChild body\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tasks/grandchild.md"),
+            "---\nid: grandchild-task\ntitle: Grandchild Task\ntype: task\nstatus: in_progress\nparent: child-task\nproject: proj-test\n---\nGrandchild body\n",
+        )
+        .unwrap();
+
+        let graph = GraphStore::build_from_directory(root);
+        let server = PkbSearchServer::new(
+            Arc::new(RwLock::new(VectorStore::new(3))),
+            Arc::new(Embedder::new_dummy()),
+            root.to_path_buf(),
+            root.join("db.bin"),
+            Arc::new(RwLock::new(graph)),
+        );
+
+        let gen_before = server.freshness.disk_generation();
+        let scans_before = server.fallback_scan_count();
+
+        server
+            .handle_release_task(&serde_json::json!({
+                "id": "parent-task",
+                "status": "done",
+                "summary": "Cascade close test",
+                "recursive": true,
+            }))
+            .expect("recursive release_task must succeed");
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        server.freshness.drain_watcher_events();
+        server.ensure_graph_fresh();
+
+        assert_eq!(
+            server.freshness.disk_generation(),
+            gen_before,
+            "recursive release_task must register internal upserts on cascaded descendants so watcher drain does not bump dirty generation"
+        );
+        assert_eq!(server.fallback_scan_count(), scans_before);
+        let g = server.graph.read();
+        assert_eq!(g.get_node("parent-task").and_then(|n| n.status.as_deref()), Some("done"));
+        assert_eq!(g.get_node("child-task").and_then(|n| n.status.as_deref()), Some("done"));
+        assert_eq!(g.get_node("grandchild-task").and_then(|n| n.status.as_deref()), Some("done"));
     }
 }

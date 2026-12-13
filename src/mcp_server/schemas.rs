@@ -228,12 +228,16 @@ impl PkbSearchServer {
         PUBLISHED_TOOLS.get_or_init(Self::build_published_tools)
     }
 
-    pub fn lookup_tool(name: &str) -> Option<Tool> {
-        let canonical = match name {
+    pub fn canonical_tool_name(name: &str) -> &str {
+        match name {
             "pkb_trace" | "pkb_orphans" => name,
             "edit" => "edit_body",
             other => other.strip_prefix("pkb_").unwrap_or(other),
-        };
+        }
+    }
+
+    pub fn lookup_tool(name: &str) -> Option<Tool> {
+        let canonical = Self::canonical_tool_name(name);
         let map = ALL_TOOLS_BY_NAME.get_or_init(|| {
             let mut m = HashMap::new();
             for tool in Self::published_tools().iter().cloned() {

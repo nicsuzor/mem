@@ -3764,7 +3764,7 @@ async fn main() -> Result<()> {
             });
 
             if http {
-                // Stateless MCP 2026-07-28 Streamable HTTP mode
+                // Stateless MCP Streamable HTTP mode (2026-07-28, 2025-11-25, 2025-06-18)
                 use rmcp::transport::streamable_http_server::{
                     session::never::NeverSessionManager, StreamableHttpServerConfig,
                     StreamableHttpService,
@@ -3773,7 +3773,7 @@ async fn main() -> Result<()> {
                 let ct = tokio_util::sync::CancellationToken::new();
                 let mut config = StreamableHttpServerConfig::default()
                     .with_legacy_session_mode(false)
-                    .with_stateless_protocol_metadata_required(true)
+                    .with_stateless_protocol_metadata_required(false)
                     .with_json_response(true)
                     .with_sse_keep_alive(None)
                     .with_cancellation_token(ct.clone());
@@ -3843,6 +3843,82 @@ async fn main() -> Result<()> {
                                 .headers()
                                 .get("mcp-protocol-version")
                                 .cloned();
+                            let req = if req_proto.is_none()
+                                && req.method() == http::Method::POST
+                                && req.uri().path() == "/mcp"
+                            {
+                                let (parts, body) = req.into_parts();
+                                match axum::body::to_bytes(body, 4 * 1024 * 1024).await {
+                                    Ok(bytes) => {
+                                        if let Ok(json_val) =
+                                            serde_json::from_slice::<serde_json::Value>(&bytes)
+                                        {
+                                            let method =
+                                                json_val.get("method").and_then(|v| v.as_str());
+                                            let has_id = json_val
+                                                .get("id")
+                                                .is_some_and(|v| !v.is_null());
+                                            let has_meta_proto = json_val
+                                                .get("params")
+                                                .and_then(|p| p.get("_meta"))
+                                                .and_then(|m| {
+                                                    m.get("io.modelcontextprotocol/protocolVersion")
+                                                })
+                                                .and_then(|v| v.as_str())
+                                                .is_some();
+                                            if has_id
+                                                && !has_meta_proto
+                                                && method.is_some_and(|m| {
+                                                    m != "initialize" && m != "server/discover"
+                                                })
+                                            {
+                                                let err_body = serde_json::json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": json_val
+                                                        .get("id")
+                                                        .cloned()
+                                                        .unwrap_or(serde_json::Value::Null),
+                                                    "error": {
+                                                        "code": -32602,
+                                                        "message": "Invalid params: request without MCP-Protocol-Version header requires io.modelcontextprotocol/protocolVersion in params._meta"
+                                                    }
+                                                });
+                                                return axum::response::Response::builder()
+                                                    .status(http::StatusCode::BAD_REQUEST)
+                                                    .header(
+                                                        http::header::CONTENT_TYPE,
+                                                        "application/json",
+                                                    )
+                                                    .body(axum::body::Body::from(
+                                                        serde_json::to_vec(&err_body)
+                                                            .unwrap_or_default(),
+                                                    ))
+                                                    .unwrap_or_else(|_| {
+                                                        axum::response::Response::new(
+                                                            axum::body::Body::empty(),
+                                                        )
+                                                    });
+                                            }
+                                        }
+                                        axum::extract::Request::from_parts(
+                                            parts,
+                                            axum::body::Body::from(bytes),
+                                        )
+                                    }
+                                    Err(_) => {
+                                        return axum::response::Response::builder()
+                                            .status(http::StatusCode::PAYLOAD_TOO_LARGE)
+                                            .body(axum::body::Body::from("Payload Too Large"))
+                                            .unwrap_or_else(|_| {
+                                                axum::response::Response::new(
+                                                    axum::body::Body::empty(),
+                                                )
+                                            });
+                                    }
+                                }
+                            } else {
+                                req
+                            };
                             let mut resp = next.run(req).await;
                             let proto_header = http::HeaderName::from_static("mcp-protocol-version");
                             if let Some(proto) = req_proto {
