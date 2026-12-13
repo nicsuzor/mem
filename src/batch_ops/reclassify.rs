@@ -6,16 +6,16 @@ use crate::graph_store::GraphStore;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Map document type to target subdirectory.
+/// Map canonical (and legacy alias) document type to target subdirectory.
 fn type_to_dir(doc_type: &str) -> &str {
-    match doc_type {
-        "task" | "epic" | "learn" => "tasks",
-        "project" => "projects",
-        "goal" => "goals",
+    match crate::graph::normalize_node_type(doc_type) {
+        "task" => "tasks",
         "target" => "targets",
-        "memory" | "note" | "insight" | "observation" => "memories",
-        "knowledge" => "notes",
-        _ => "tasks",
+        "contact" => "contacts",
+        "log" => "logs",
+        "index" | "knowledge" => "notes",
+        "work" => "works",
+        _ => "notes",
     }
 }
 

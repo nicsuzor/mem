@@ -271,7 +271,7 @@ impl PkbSearchServer {
                 return Ok(());
             }
         }
-        crate::document_crud::append_to_document(path, &evidence_block, None, None)
+        crate::document_crud::append_raw_block_unchecked(path, &evidence_block, "completion_evidence")
             .map(|_| ())
             .map_err(|e| McpError {
                 code: ErrorCode::INTERNAL_ERROR,

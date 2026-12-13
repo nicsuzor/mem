@@ -95,11 +95,11 @@ fn create_document_passes_relative_path_and_wikilink() {
         .handle_create_document(&json!({
             "title": "Note",
             "slug": "note",
-            "type": "note",
+            "type": "knowledge",
             "body": format!("See `{RELATIVE}` or {WIKILINK} for the principle."),
         }))
         .unwrap();
-    assert!(text_of(&res).contains("Note created"));
+    assert!(text_of(&res).contains("Knowledge created"));
 }
 
 #[test]
@@ -149,7 +149,21 @@ fn prose_naming_the_mount_points_is_not_a_path() {
 fn append_rejects_machine_path_and_leaves_document_unchanged() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_server(tmp.path());
-    let id = create_task(&server, "Clean body.").unwrap();
+    let created = server
+        .handle_create_document(&json!({
+            "title": "Append Probe Log",
+            "slug": "append-probe-log",
+            "type": "log",
+            "body": "Clean body.",
+        }))
+        .unwrap();
+    let id = created
+        .structured_content
+        .as_ref()
+        .and_then(|v| v.get("id"))
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
     let err = server
         .handle_append_to_document(&json!({
             "id": id,
@@ -168,7 +182,21 @@ fn append_rejects_machine_path_and_leaves_document_unchanged() {
 fn append_passes_relative_path_and_wikilink() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_server(tmp.path());
-    let id = create_task(&server, "Clean body.").unwrap();
+    let created = server
+        .handle_create_document(&json!({
+            "title": "Append Probe Log",
+            "slug": "append-probe-log",
+            "type": "log",
+            "body": "Clean body.",
+        }))
+        .unwrap();
+    let id = created
+        .structured_content
+        .as_ref()
+        .and_then(|v| v.get("id"))
+        .and_then(|v| v.as_str())
+        .unwrap()
+        .to_string();
     server
         .handle_append_to_document(&json!({
             "id": id,

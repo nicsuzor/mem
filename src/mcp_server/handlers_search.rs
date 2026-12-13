@@ -115,7 +115,17 @@ fn parse_search_tier_mask(args: &JsonValue, doc_type: Option<&str>) -> Result<Ti
             let exact = tok.strip_prefix('=').unwrap_or(tok).trim();
             if matches!(
                 exact.to_ascii_lowercase().as_str(),
-                "session-log" | "transcript" | "verbatim-log"
+                "log"
+                    | "daily"
+                    | "meeting"
+                    | "meeting-note"
+                    | "meeting-notes"
+                    | "session"
+                    | "session-log"
+                    | "session_log"
+                    | "transcript"
+                    | "verbatim-log"
+                    | "verbatim_log"
             ) {
                 mask.log = true;
             }
@@ -263,6 +273,11 @@ impl PkbSearchServer {
             let is_subtask = effective_type
                 .map(|t| t.eq_ignore_ascii_case("subtask"))
                 .unwrap_or(false)
+                || node
+                    .raw_node_type
+                    .as_deref()
+                    .map(|t| t.eq_ignore_ascii_case("subtask"))
+                    .unwrap_or(false)
                 || r.doc_type
                     .as_deref()
                     .map(|t| t.eq_ignore_ascii_case("subtask"))
@@ -1982,7 +1997,7 @@ mod search_status_projection_tests {
             !text.contains("**Type:** task"),
             "!task search must exclude tasks"
         );
-        assert!(text.contains("**Type:** note") || text.contains("**Type:** template"));
+        assert!(text.contains("**Type:** knowledge") || text.contains("**Type:** work"));
     }
 
     #[test]
@@ -1998,9 +2013,9 @@ mod search_status_projection_tests {
         let text = result_text(&result);
 
         assert!(!text.contains("No results found"));
-        assert!(text.contains("**Type:** template"));
+        assert!(text.contains("**Type:** work"));
         assert!(!text.contains("**Type:** task"));
-        assert!(!text.contains("**Type:** note"));
+        assert!(!text.contains("**Type:** knowledge"));
     }
 
     #[test]
@@ -2036,8 +2051,8 @@ mod search_status_projection_tests {
 
         assert!(!text.contains("No results found"));
         assert!(text.contains("**Type:** task"));
-        assert!(text.contains("**Type:** note"));
-        assert!(text.contains("**Type:** template"));
+        assert!(text.contains("**Type:** knowledge"));
+        assert!(text.contains("**Type:** work"));
     }
 
     #[test]
@@ -2051,8 +2066,8 @@ mod search_status_projection_tests {
         let text = result_text(&result);
 
         assert!(
-            text.contains("**Type:** note"),
-            "hit must be unambiguously labelled as note"
+            text.contains("**Type:** knowledge"),
+            "hit must be unambiguously labelled as knowledge"
         );
         // note-widget-1 had status: ready in frontmatter, but must NOT present **Status:** in search results (AC3 / aops_9d3be3b3)
         assert!(
@@ -2110,16 +2125,17 @@ mod search_status_projection_tests {
         let text = result_text(&result);
 
         assert!(!text.contains("No results found"));
-        assert!(text.contains("**Type:** note"), "should return note: {text}");
-        assert!(text.contains("**Type:** knowledge"), "should return knowledge: {text}");
-        assert!(text.contains("**Type:** memory"), "should return memory: {text}");
+        assert!(text.contains("**Type:** knowledge"), "should return normalized knowledge docs: {text}");
+        assert!(text.contains("note-widget-1"), "should return seeded note doc: {text}");
+        assert!(text.contains("knowledge-widget-1"), "should return knowledge doc: {text}");
+        assert!(text.contains("mem-widget-1"), "should return memory doc: {text}");
         assert!(!text.contains("**Type:** task"), "should not return task: {text}");
-        assert!(!text.contains("**Type:** template"), "should not return template: {text}");
+        assert!(!text.contains("**Type:** work"), "should not return template/work: {text}");
     }
 
     #[test]
     fn test_search_type_filter_actionable_family_expansion() {
-        // C6: type: "task" or "actionable" expands to tasks and epics
+        // C6: type: "task" or "actionable" expands to normalized task docs (including legacy epic)
         let dir = tempfile::tempdir().expect("tempdir");
         let server = build_seeded_server(dir.path());
         seed_extra_doc(
@@ -2138,9 +2154,9 @@ mod search_status_projection_tests {
 
         assert!(!text_task.contains("No results found"));
         assert!(text_task.contains("**Type:** task"), "should return task: {text_task}");
-        assert!(text_task.contains("**Type:** epic"), "should return epic: {text_task}");
-        assert!(!text_task.contains("**Type:** note"), "should not return note: {text_task}");
-        assert!(!text_task.contains("**Type:** template"), "should not return template: {text_task}");
+        assert!(text_task.contains("epic-widget-1"), "should return legacy epic normalized to task: {text_task}");
+        assert!(!text_task.contains("**Type:** knowledge"), "should not return knowledge: {text_task}");
+        assert!(!text_task.contains("**Type:** work"), "should not return template/work: {text_task}");
 
         // Test type: "actionable"
         let result_act = server
@@ -2150,9 +2166,9 @@ mod search_status_projection_tests {
 
         assert!(!text_act.contains("No results found"));
         assert!(text_act.contains("**Type:** task"), "should return task: {text_act}");
-        assert!(text_act.contains("**Type:** epic"), "should return epic: {text_act}");
-        assert!(!text_act.contains("**Type:** note"), "should not return note: {text_act}");
-        assert!(!text_act.contains("**Type:** template"), "should not return template: {text_act}");
+        assert!(text_act.contains("epic-widget-1"), "should return legacy epic normalized to task: {text_act}");
+        assert!(!text_act.contains("**Type:** knowledge"), "should not return knowledge: {text_act}");
+        assert!(!text_act.contains("**Type:** work"), "should not return template/work: {text_act}");
     }
 
     #[test]
@@ -2694,22 +2710,17 @@ mod search_status_projection_tests {
         let parsed: serde_json::Value = serde_json::from_str(&result_text(&res)).unwrap();
         let hits = parsed["results"].as_array().unwrap();
         assert_eq!(hits.len(), 6);
-        let daily_count = hits.iter().filter(|h| h["type"] == "daily").count();
-        let transcript_count = hits.iter().filter(|h| h["type"] == "transcript").count();
+        let log_count = hits.iter().filter(|h| h["type"] == "log").count();
         assert!(
-            daily_count <= crate::ranking::MAX_REPETITIVE_SERIES_SLOTS,
-            "daily count {daily_count} exceeded MAX_REPETITIVE_SERIES_SLOTS"
-        );
-        assert!(
-            transcript_count <= crate::ranking::MAX_REPETITIVE_SERIES_SLOTS,
-            "transcript count {transcript_count} exceeded MAX_REPETITIVE_SERIES_SLOTS"
+            log_count <= crate::ranking::MAX_REPETITIVE_SERIES_SLOTS,
+            "log series count {log_count} exceeded MAX_REPETITIVE_SERIES_SLOTS"
         );
         assert!(
             hits.iter().any(|h| h["id"] == "know_budget_1"),
-            "canonical knowledge doc must not be crowded out by daily/transcript series: {hits:?}"
+            "canonical knowledge doc must not be crowded out by repetitive log series: {hits:?}"
         );
 
-        // 2. Explicit type="daily": does NOT collapse daily series (all 4 returned)
+        // 2. Explicit type="daily": normalizes to log and returns uncollapsed log hits (all 8)
         let daily_res = server
             .handle_pkb_search(&serde_json::json!({
                 "query": "quarterly budget review",
@@ -2720,9 +2731,9 @@ mod search_status_projection_tests {
             .expect("daily filtered search");
         let daily_parsed: serde_json::Value = serde_json::from_str(&result_text(&daily_res)).unwrap();
         let daily_hits = daily_parsed["results"].as_array().unwrap();
-        assert_eq!(daily_hits.len(), 4, "type=daily must not collapse daily hits");
+        assert_eq!(daily_hits.len(), 8, "type=daily must not collapse log series");
 
-        // 3. Explicit type="transcript": does NOT collapse transcript series (all 4 returned)
+        // 3. Explicit type="transcript": normalizes to log and returns uncollapsed log hits (all 8)
         let tr_res = server
             .handle_pkb_search(&serde_json::json!({
                 "query": "quarterly budget review",
@@ -2733,12 +2744,13 @@ mod search_status_projection_tests {
             .expect("transcript filtered search");
         let tr_parsed: serde_json::Value = serde_json::from_str(&result_text(&tr_res)).unwrap();
         let tr_hits = tr_parsed["results"].as_array().unwrap();
-        assert_eq!(tr_hits.len(), 4, "type=transcript must not collapse transcript hits");
+        assert_eq!(tr_hits.len(), 8, "type=transcript must not collapse log series");
 
-        // 4. Exact-ID lookup on a daily note still returns score 1.000
+        // 4. Exact-ID lookup on a daily note (with log tier enabled) still returns score 1.000
         let exact_daily = server
             .handle_pkb_search(&serde_json::json!({
                 "query": "daily_3",
+                "tiers": ["knowledge", "log"],
                 "limit": 5,
                 "format": "json",
             }))

@@ -11,7 +11,7 @@ mod tests {
 
         let fields = DocumentFields {
             title: "Test Doc".to_string(),
-            doc_type: "note".to_string(),
+            doc_type: "knowledge".to_string(),
             ..Default::default()
         };
 

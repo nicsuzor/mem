@@ -30,6 +30,27 @@ fn link_item_schema() -> serde_json::Value {
     })
 }
 
+fn insert_work_and_contact_props(props: &mut serde_json::Map<String, serde_json::Value>) {
+    let extra = serde_json::json!({
+        "genre": { "type": "string", "description": "Optional work/log subtype (manuscript, review, spec, template, daily, etc.)" },
+        "immutable": { "type": "boolean" },
+        "name": { "type": "string" },
+        "kind": { "type": "string" },
+        "email": { "type": "string" },
+        "org": { "type": "string" },
+        "role": { "type": "string" },
+        "phone": { "type": "string" },
+        "url": { "type": "string" },
+        "handle": { "type": "string" },
+        "orcid": { "type": "string" }
+    });
+    if let Some(obj) = extra.as_object() {
+        for (k, v) in obj {
+            props.insert(k.clone(), v.clone());
+        }
+    }
+}
+
 fn export_graph_node_item_schema() -> serde_json::Value {
     let mut props = serde_json::Map::new();
     let core = serde_json::json!({
@@ -108,6 +129,9 @@ fn export_graph_node_item_schema() -> serde_json::Value {
         "uncertainty": { "type": "number" },
         "edge_template": { "type": ["object", "null"] },
         "links": { "type": "array", "items": link_item_schema() },
+        "genre": { "type": ["string", "null"] },
+        "immutable": { "type": "boolean" },
+        "contact": { "type": ["object", "null"] },
         "worth": { "type": ["number", "null"] },
         "deadline_class": { "type": ["string", "null"] },
         "flow": { "type": ["object", "null"] },
@@ -448,48 +472,54 @@ impl PkbSearchServer {
             Tool::new(
                 "create",
                 "Create doc (slug required, <= 30 chars).",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "title": { "type": "string" },
-                        "type": {
-                            "type": "string",
-                            "enum": ["task", "learn", "pr", "template", "target", "note", "knowledge", "memory", "insight", "observation", "contact", "document", "reference", "review", "case", "spec", "prototype", "index", "daily"]
+                {
+                    let mut schema = serde_json::from_value::<JsonObject>(serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "title": { "type": "string" },
+                            "type": {
+                                "type": "string",
+                                "enum": ["index", "knowledge", "work", "contact", "task", "target", "log"]
+                            },
+                            "slug": { "type": "string", "maxLength": 30, "description": "Slug (<= 30 chars)" },
+                            "id": { "type": "string" },
+                            "tags": { "type": "array", "items": { "type": "string" } },
+                            "body": { "type": "string" },
+                            "status": { "type": "string", "enum": ["inbox", "ready", "failed"] },
+                            "intent": { "type": "integer", "description": "0-4. Default when unset: P4" },
+                            "parent": { "type": "string" },
+                            "depends_on": { "type": "array", "items": { "type": "string" } },
+                            "soft_depends_on": { "type": "array", "items": { "type": "string" } },
+                            "assignee": { "type": "string" },
+                            "origin_agent": { "type": "string" },
+                            "complexity": { "type": "string", "description": "Size S/M/L (use effort for durations)" },
+                            "effort": { "type": "string", "description": "Duration 1d/2h (use complexity for sizes)" },
+                            "consequence": { "type": "string" },
+                            "contributes_to": { "type": "array", "items": { "type": "object" } },
+                            "source": { "type": "string" },
+                            "due": { "type": "string" },
+                            "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                            "supersedes": { "type": "string" },
+                            "severity": { "type": "integer" },
+                            "goal_type": { "type": "string", "enum": GOAL_TYPE_ENUM },
+                            "dir": { "type": "string" },
+                            "filename": { "type": "string" },
+                            "project": { "type": "string" },
+                            "stakeholder": { "type": "string" },
+                            "waiting_since": { "type": "string" },
+                            "links": { "type": "array", "items": link_item_schema() },
+                            "_add_links": { "type": "array", "items": link_item_schema() },
+                            "worth": { "type": ["number", "string"] },
+                            "deadline_class": { "type": "string", "enum": ["fake", "soft", "hard"] }
                         },
-                        "slug": { "type": "string", "maxLength": 30, "description": "Slug (<= 30 chars)" },
-                        "id": { "type": "string" },
-                        "tags": { "type": "array", "items": { "type": "string" } },
-                        "body": { "type": "string" },
-                        "status": { "type": "string", "enum": ["inbox", "ready", "failed"] },
-                        "intent": { "type": "integer", "description": "0-4. Default when unset: P4" },
-                        "parent": { "type": "string" },
-                        "depends_on": { "type": "array", "items": { "type": "string" } },
-                        "soft_depends_on": { "type": "array", "items": { "type": "string" } },
-                        "assignee": { "type": "string" },
-                        "origin_agent": { "type": "string" },
-                        "complexity": { "type": "string", "description": "Size S/M/L (use effort for durations)" },
-                        "effort": { "type": "string", "description": "Duration 1d/2h (use complexity for sizes)" },
-                        "consequence": { "type": "string" },
-                        "contributes_to": { "type": "array", "items": { "type": "object" } },
-                        "source": { "type": "string" },
-                        "due": { "type": "string" },
-                        "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-                        "supersedes": { "type": "string" },
-                        "severity": { "type": "integer" },
-                        "goal_type": { "type": "string", "enum": GOAL_TYPE_ENUM },
-                        "dir": { "type": "string" },
-                        "filename": { "type": "string" },
-                        "project": { "type": "string" },
-                        "stakeholder": { "type": "string" },
-                        "waiting_since": { "type": "string" },
-                        "links": { "type": "array", "items": link_item_schema() },
-                        "_add_links": { "type": "array", "items": link_item_schema() },
-                        "worth": { "type": ["number", "string"] },
-                        "deadline_class": { "type": "string", "enum": ["fake", "soft", "hard"] }
-                    },
-                    "required": ["title", "type", "slug"]
-                }))
-                .unwrap(),
+                        "required": ["title", "type", "slug"]
+                    }))
+                    .unwrap();
+                    if let Some(props) = schema.get_mut("properties").and_then(|v| v.as_object_mut()) {
+                        insert_work_and_contact_props(props);
+                    }
+                    schema
+                },
             )
             .with_title("Create Document")
             .with_annotations(ToolAnnotations::new().read_only(false)),
@@ -522,7 +552,7 @@ impl PkbSearchServer {
                         "due": { "type": "string" },
                         "project": { "type": "string" },
                         "filename": { "type": "string" },
-                        "type": { "type": "string", "enum": ["task", "learn", "pr", "target"] },
+                        "type": { "type": "string", "enum": ["task", "target"] },
                         "status": { "type": "string", "enum": ["inbox", "ready", "failed"] },
                         "allow_missing_parent": { "type": "boolean" },
                         "force": { "type": "boolean" },
@@ -555,7 +585,7 @@ impl PkbSearchServer {
                             },
                             "type": {
                                 "type": "string",
-                                "enum": ["task", "learn", "pr", "template", "target", "note", "knowledge", "memory", "insight", "observation", "contact", "document", "reference", "review", "case", "spec", "prototype", "index", "daily", "session-log", "audit-report"]
+                                "enum": ["index", "knowledge", "work", "contact", "task", "target", "log"]
                             },
                             "intent": { "type": "integer", "description": "0-4. Default when unset: P4" },
                             "priority": { "type": "integer" },
@@ -596,6 +626,17 @@ impl PkbSearchServer {
                             "_add_depends_on": { "type": "array", "items": { "type": "string" } },
                             "_remove_depends_on": { "type": "array", "items": { "type": "string" } },
                             "classification": { "type": "string" },
+                            "genre": { "type": "string" },
+                            "immutable": { "type": "boolean" },
+                            "name": { "type": "string" },
+                            "kind": { "type": "string" },
+                            "email": { "type": "string" },
+                            "org": { "type": "string" },
+                            "role": { "type": "string" },
+                            "phone": { "type": "string" },
+                            "url": { "type": "string" },
+                            "handle": { "type": "string" },
+                            "orcid": { "type": "string" },
                             "worth": { "type": ["number", "string"] },
                             "deadline_class": { "type": "string", "enum": ["fake", "soft", "hard"] },
                             "branch": { "type": "string" },
@@ -668,12 +709,12 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false)),
             Tool::new(
                 "append",
-                "Append to doc (optional section, expected_modified CAS).",
+                "Append timestamped entry to a 'log' doc (optional section, expected_modified CAS).",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
                         "id": { "type": "string" },
-                        "content": { "type": "string" },
+                        "content": { "type": "string", "minLength": 1 },
                         "section": { "type": "string" },
                         "expected_modified": { "type": "string" }
                     },
@@ -683,6 +724,38 @@ impl PkbSearchServer {
             )
             .with_title("Append to Document")
             .with_annotations(ToolAnnotations::new().read_only(false)),
+            Tool::new(
+                "locate",
+                "Locate canonical doc + headings via index routers first (optional domain filter).",
+                serde_json::from_value::<JsonObject>(serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "minLength": 1 },
+                        "domain": { "type": "string" }
+                    },
+                    "required": ["query"]
+                }))
+                .unwrap(),
+            )
+            .with_title("Locate Document via Index")
+            .with_annotations(ToolAnnotations::new().read_only(true)),
+            Tool::new(
+                "upsert_section",
+                "Insert or replace markdown section by heading (expected_modified CAS; <= 6,000 B knowledge / <= 4,000 B index).",
+                serde_json::from_value::<JsonObject>(serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "minLength": 1 },
+                        "heading": { "type": "string", "minLength": 1 },
+                        "content": { "type": "string", "minLength": 1 },
+                        "expected_modified": { "type": "string" }
+                    },
+                    "required": ["id", "heading", "content"]
+                }))
+                .unwrap(),
+            )
+            .with_title("Upsert Document Section")
+            .with_annotations(ToolAnnotations::new().read_only(false).idempotent(true)),
             Tool::new(
                 "delete",
                 "Delete doc(s) by id or ids.",
@@ -1378,6 +1451,9 @@ impl PkbSearchServer {
                     "links_in": { "type": "array", "items": { "type": "object" } },
                     "links_out": { "type": "array", "items": { "type": "object" } },
                     "body": { "type": "string" },
+                    "genre": { "type": ["string", "null"] },
+                    "immutable": { "type": "boolean" },
+                    "contact": { "type": ["object", "null"] },
                     "truncated": { "type": "boolean" },
                     "body_bytes": { "type": "integer" },
                     "items": { "type": "array", "items": { "type": "object" } },
@@ -1477,9 +1553,57 @@ impl PkbSearchServer {
                 "type": "object",
                 "properties": {
                     "id": { "type": "string" },
+                    "type": { "type": "string" },
+                    "title": { "type": "string" },
                     "modified": { "type": "string" },
                     "message": { "type": "string" },
                     "appended_bytes": { "type": "integer" }
+                }
+            }),
+            "locate" => serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "domain": { "type": ["string", "null"] },
+                    "canonical_id": { "type": ["string", "null"] },
+                    "id": { "type": ["string", "null"] },
+                    "title": { "type": ["string", "null"] },
+                    "type": { "type": ["string", "null"] },
+                    "modified": { "type": ["string", "null"] },
+                    "headings": { "type": "array", "items": { "type": "string" } },
+                    "routed_through": { "type": "array", "items": { "type": "string" } },
+                    "candidates": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "canonical_id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "type": { "type": ["string", "null"] },
+                                "domain": { "type": ["string", "null"] },
+                                "modified": { "type": ["string", "null"] },
+                                "headings": { "type": "array", "items": { "type": "string" } },
+                                "via_index": { "type": "boolean" },
+                                "routed_through": { "type": "array", "items": { "type": "string" } },
+                                "score": { "type": "number" }
+                            }
+                        }
+                    }
+                },
+                "required": ["query", "headings", "routed_through", "candidates"]
+            }),
+            "upsert_section" => serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "ok": { "type": "boolean" },
+                    "id": { "type": "string" },
+                    "type": { "type": "string" },
+                    "heading": { "type": "string" },
+                    "created": { "type": "boolean" },
+                    "body_bytes": { "type": "integer" },
+                    "modified": { "type": "string" },
+                    "message": { "type": "string" }
                 }
             }),
             "update_body" => serde_json::json!({

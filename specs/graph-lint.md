@@ -354,7 +354,7 @@ Double counting occurs when an ancestor task and one or more of its descendants 
 | `graph_stats.soft_cycle_count` | `src/batch_ops/stats.rs:103` | **Replaced** by the count of `flow-loop` |
 | `graph_stats.affordable_loss_filtered_count` | `src/batch_ops/stats.rs:105` | **Retired.** Affordable loss moves to agent logic (§9) |
 | `graph_stats.projects_without_goals`, `disconnected_epics` | `src/batch_ops/stats.rs:90`, `:92` | **Replaced** by the `flow-no-route` count |
-| `KNOWN_KEYS` | `src/lint.rs:115-198` | **Changed.** It gains `worth` and `deadline_class`. Edge sub-fields are checked by section 5.2–5.3. Retired keys leave as the migration spec removes them |
+| `KNOWN_KEYS` | `src/lint.rs` | **Changed.** Includes `worth`, `deadline_class`, `work` metadata (`genre`, `immutable`), and structured `contact` fields (`name`, `kind`, `email`, `org`, `role`, `phone`, `url`, `handle`, `orcid`). Size-bound lint rules enforce `<= 4,000` B on `index` (`doc-index-too-large`) and `<= 6,000` B on `knowledge` (`doc-knowledge-too-large`). Non-canonical `type:` values normalize deterministically to the 7 primitives (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`) on `lint --fix`. |
 | `detect_weight_divergence` | MCP tool | **Not a lint check.** It stays an agent diagnostic, reading `quantum × probability` (§9) |
 | `fm-*` file hygiene, `md-*`, `task-no-id`, `task-legacy-id`, `fm-missing-project`, `fm-project-alias`, `fm-unregistered-project`, `superseded-by-hand-written`, `task-missing-ac` | `src/lint.rs` | **Unchanged.** They do not touch the flow's inputs |
 | `flow-double-counting` (warning) | `src/lint.rs` | **New check.** Reports double-counted value edges across hierarchical descendants (points 19, 32; L4) |

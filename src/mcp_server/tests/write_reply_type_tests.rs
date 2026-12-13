@@ -55,7 +55,7 @@ fn test_ac1_create_non_task_replies_with_node_type() {
         .handle_create_document(&json!({
             "title": "Architecture Overview",
             "slug": "arch-overview",
-            "type": "note",
+            "type": "knowledge",
             "body": "Overview of system architecture."
         }))
         .unwrap();
@@ -64,13 +64,13 @@ fn test_ac1_create_non_task_replies_with_node_type() {
     let j = json_of(&res);
 
     assert!(
-        text.contains("Note created:"),
-        "create reply text must name node type 'Note', got: {text}"
+        text.contains("Knowledge created:"),
+        "create reply text must name node type 'Knowledge', got: {text}"
     );
     assert_eq!(
         j.get("type").and_then(|v| v.as_str()),
-        Some("note"),
-        "create structured reply must carry type: note, got: {j:?}"
+        Some("knowledge"),
+        "create structured reply must carry type: knowledge, got: {j:?}"
     );
 }
 
@@ -100,21 +100,21 @@ fn test_ac1_update_non_task_replies_with_node_type() {
     let j = json_of(&res);
 
     assert!(
-        text.contains("Note updated:"),
-        "update reply text must name node type 'Note', got: {text}"
+        text.contains("Knowledge updated:"),
+        "update reply text must name node type 'Knowledge', got: {text}"
     );
     assert!(
         !text.contains("Task updated:"),
-        "update reply must not say 'Task updated:' on a note"
+        "update reply must not say 'Task updated:' on a knowledge node"
     );
     assert!(
         !text.contains("HINT: Use release_task"),
-        "update reply must not offer release_task hint on a note"
+        "update reply must not offer release_task hint on a knowledge node"
     );
     assert_eq!(
         j.get("type").and_then(|v| v.as_str()),
-        Some("note"),
-        "update structured reply must carry type: note, got: {j:?}"
+        Some("knowledge"),
+        "update structured reply must carry type: knowledge, got: {j:?}"
     );
 }
 
@@ -122,11 +122,11 @@ fn test_ac1_update_non_task_replies_with_node_type() {
 fn test_ac1_append_non_task_replies_with_node_type() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let notes_dir = root.join("notes");
-    std::fs::create_dir_all(&notes_dir).unwrap();
+    let logs_dir = root.join("logs");
+    std::fs::create_dir_all(&logs_dir).unwrap();
     std::fs::write(
-        notes_dir.join("note1.md"),
-        "---\nid: note-append\ntitle: Append Note\ntype: note\n---\nInitial content.\n",
+        logs_dir.join("log1.md"),
+        "---\nid: log-append\ntitle: Append Log\ntype: log\n---\nInitial content.\n",
     )
     .unwrap();
 
@@ -134,7 +134,7 @@ fn test_ac1_append_non_task_replies_with_node_type() {
 
     let res = server
         .handle_append_to_document(&json!({
-            "id": "note-append",
+            "id": "log-append",
             "content": "Appended insight."
         }))
         .unwrap();
@@ -143,13 +143,13 @@ fn test_ac1_append_non_task_replies_with_node_type() {
     let j = json_of(&res);
 
     assert!(
-        text.contains("Appended to note:"),
-        "append reply text must name 'Appended to note:', got: {text}"
+        text.contains("Appended to log:"),
+        "append reply text must name 'Appended to log:', got: {text}"
     );
     assert_eq!(
         j.get("type").and_then(|v| v.as_str()),
-        Some("note"),
-        "append structured reply must carry type: note, got: {j:?}"
+        Some("log"),
+        "append structured reply must carry type: log, got: {j:?}"
     );
 }
 
@@ -179,13 +179,13 @@ fn test_ac1_edit_non_task_replies_with_node_type() {
     let j = json_of(&res);
 
     assert!(
-        text.contains("Note edited:") || text.contains("\"type\":\"note\""),
-        "edit reply text must name node type 'Note' or carry type note in JSON, got: {text}"
+        text.contains("Knowledge edited:") || text.contains("\"type\":\"knowledge\""),
+        "edit reply text must name node type 'Knowledge' or carry type knowledge in JSON, got: {text}"
     );
     assert_eq!(
         j.get("type").and_then(|v| v.as_str()),
-        Some("note"),
-        "edit structured reply must carry type: note, got: {j:?}"
+        Some("knowledge"),
+        "edit structured reply must carry type: knowledge, got: {j:?}"
     );
 }
 
@@ -213,13 +213,13 @@ fn test_ac1_delete_non_task_replies_with_node_type() {
     let j = json_of(&res);
 
     assert!(
-        text.contains("Deleted note:"),
-        "delete reply text must name 'Deleted note:', got: {text}"
+        text.contains("Deleted knowledge:"),
+        "delete reply text must name 'Deleted knowledge:', got: {text}"
     );
     assert_eq!(
         j.get("type").and_then(|v| v.as_str()),
-        Some("note"),
-        "delete structured reply must carry type: note, got: {j:?}"
+        Some("knowledge"),
+        "delete structured reply must carry type: knowledge, got: {j:?}"
     );
 }
 
@@ -249,13 +249,13 @@ fn test_ac1_release_non_task_replies_with_node_type() {
     let j = json_of(&res);
 
     assert!(
-        text.contains("Released note:"),
-        "release reply text must name 'Released note:', got: {text}"
+        text.contains("Released knowledge:"),
+        "release reply text must name 'Released knowledge:', got: {text}"
     );
     assert_eq!(
         j.get("type").and_then(|v| v.as_str()),
-        Some("note"),
-        "release structured reply must carry type: note, got: {j:?}"
+        Some("knowledge"),
+        "release structured reply must carry type: knowledge, got: {j:?}"
     );
 }
 
@@ -345,24 +345,18 @@ fn test_ac2_append_task_replies_as_task() {
 
     let server = make_server(root);
 
-    let res = server
+    let err = server
         .handle_append_to_document(&json!({
             "id": "task-append",
             "content": "Appended progress."
         }))
-        .unwrap();
+        .unwrap_err();
 
-    let text = text_of(&res);
-    let j = json_of(&res);
-
+    assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
     assert!(
-        text.contains("Appended to task:"),
-        "append reply text must name 'Appended to task:', got: {text}"
-    );
-    assert_eq!(
-        j.get("type").and_then(|v| v.as_str()),
-        Some("task"),
-        "append structured reply must carry type: task, got: {j:?}"
+        err.message.contains("log"),
+        "append rejection on task must direct caller to log-only contract, got: {}",
+        err.message
     );
 }
 

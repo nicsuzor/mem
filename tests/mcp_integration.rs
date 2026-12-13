@@ -936,8 +936,8 @@ fn test_http_tools_list_count() {
 
     assert_eq!(
         tools.len(),
-        20,
-        "expected 20 published tools from tools/list, got {}",
+        22,
+        "expected 22 published tools from tools/list, got {}",
         tools.len()
     );
     assert_eq!(msg["result"]["ttlMs"].as_u64(), Some(86_400_000));
@@ -1543,7 +1543,7 @@ fn test_phases_1_to_3_concurrency_and_contracts() {
         let list_json: Value = serde_json::from_str(&list_text).expect("parse list json");
 
         let tools = list_json["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 20, "Contract: exactly 20 published tools");
+        assert_eq!(tools.len(), 22, "Contract: exactly 22 published tools");
         assert_eq!(
             list_json["result"]["ttlMs"].as_u64(),
             Some(86_400_000),
@@ -2155,8 +2155,8 @@ fn test_http2_stateless_protocol_version_negotiation_and_discover() {
                 serde_json::from_str(&list_resp.text().await.unwrap()).unwrap();
             assert_eq!(
                 list_body["result"]["tools"].as_array().map(|a| a.len()),
-                Some(20),
-                "tools/list for {proto_ver} must return 20 canonical tools: {list_body}"
+                Some(22),
+                "tools/list for {proto_ver} must return 22 canonical tools: {list_body}"
             );
 
             let call_legacy_resp = post_json(

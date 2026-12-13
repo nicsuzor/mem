@@ -531,7 +531,7 @@ mod tests {
             .find(|e| e["query"].as_str() == Some("doc-alpha-112233"))
             .unwrap();
         assert_eq!(exact_entry["tier"], "knowledge");
-        assert_eq!(exact_entry["type"], "note");
+        assert_eq!(exact_entry["type"], "knowledge");
         assert_eq!(exact_entry["status"], "in_progress");
     }
 }

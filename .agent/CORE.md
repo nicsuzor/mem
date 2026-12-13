@@ -34,7 +34,7 @@ src/
   embeddings.rs     — Embedder: BGE-M3 via ONNX Runtime (1024-dim)
   pkb.rs            — PkbDocument parsing, directory scanning
   polecat_config.rs — polecat.yaml project-slug registry (validation + alias resolution)
-  document_crud.rs  — Create/update/delete/append for markdown docs
+  document_crud.rs  — Create/update/delete/upsert_section/log-append for markdown docs
   metrics.rs        — Network centrality (PageRank, betweenness, degree)
   task_index.rs     — MCP index export (used by CLI graph command)
   distance.rs       — Distance/similarity calculations
@@ -51,18 +51,21 @@ editors/
 
 ## MCP Tools (44)
 
-### Search
+### Search & Navigation
 - `search` — hybrid semantic + graph-proximity
+- `resolve` — deterministic ID/alias/prefix/title resolution
+- `locate` — router-first `index` traversal returning canonical ID, `modified`, and ATX headings
+- `hydrate` — budget-bounded `<pkb-context>` brief assembly
 - `get_document` — read full file contents
 - `list_documents` — browse/filter with pagination
-- `find_duplicates` — detect duplicate documents
+- `find_duplicates` — detect duplicate documents (retired shim)
 
 ### Tasks
 - `task_search` — semantic search filtered to tasks
 - `list_tasks` — list with filters; `status="ready"` and `status="blocked"` are special
 - `get_task` — frontmatter + body + relationship context
 - `create_task` — new task with frontmatter
-- `claim_task` — instantiate a `type: template` node; creates a datestamped instance and returns it via get_task
+- `claim_task` — start a task (`in_progress`) or instantiate a workflow template (`type: work, genre: template`); creates a datestamped task instance and returns it via `get_task`
 - `update_task` — patch frontmatter fields
 - `complete_task` — set status=done; returns `{ok, id, status, message, neighborhood}` JSON envelope with compact graph context (see `specs/mutation-neighborhood.md`)
 - `release_task` — terminal status release and session handover (populates session_id, pr_url, issue_url, release_summary); handles ad-hoc creation if ID omitted; returns `{ok, id, status, message, neighborhood}` JSON envelope with compact graph context (see `specs/mutation-neighborhood.md`)
@@ -80,11 +83,13 @@ editors/
 - `list_memories` — list memory-type documents
 
 ### Document CRUD
-- `create` — generic document creation (any doc type: notes, specs, goals, targets, contacts, etc. — not just tasks/memories); templates (workflows) are filed as `<snake_case id>.md` in `workflows/` or `<project>/workflows/`
-- `append` — timestamped append to existing doc
-- `update_body` — atomically rewrite a document's prose body, preserving frontmatter
-- `convert_document` — convert an existing doc in place, keeping its ID: replace frontmatter `type`, move + rename the same file to `<dir>/<id>_<slug>.md` (default dir by type; templates go to `[<project>/]workflows/<snake_case id>.md`), reindex. Retype and rename are separate git commits so history shows a rename. Built for capture intake (note → task)
-- `delete` — remove doc from disk + index; optional `type` param guards deletion to a matching node type (e.g. `type: "memory"` restricts to memory/note/insight/observation, replacing the old dedicated `delete_memory` tool)
+- `create` — canonical document creation across the 7 primitives (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`), enforcing `index` (`<= 4,000` B) and `knowledge` (`<= 6,000` B) caps; workflow templates (`type: work, genre: template`) are filed as `<snake_case id>.md` in `[<project>/]workflows/`
+- `upsert_section` — insert or replace a markdown section by heading with `expected_modified` CAS, enforcing `knowledge` (`<= 6,000` B) and `index` (`<= 4,000` B) byte limits
+- `append` — timestamped append restricted exclusively to `type: log` documents (with optional `section` and `expected_modified` CAS)
+- `update_body` — atomically rewrite a document's prose body, preserving frontmatter and enforcing size caps
+- `edit_body` — surgical diff / string replacement / section edit with optional CAS and size checks
+- `convert_document` — convert an existing doc in place to a canonical primitive, move + rename to `<dir>/<id>_<slug>.md` (workflows go to `[<project>/]workflows/<snake_case id>.md`), reindex
+- `delete` — remove doc(s) from disk + index; optional `type` param guards deletion to a normalized matching primitive
 
 ### Knowledge Graph
 - `pkb_trace` — shortest paths between two nodes

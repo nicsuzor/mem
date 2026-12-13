@@ -339,7 +339,17 @@ impl PkbSearchServer {
         // Hierarchy validation: tasks can be root-level (epic collapsed into task)
         // or parented. Goals/targets are strategic and out-of-tree (never parented).
         let task_type_str = fields.task_type.as_deref().unwrap_or("task");
-        let root_able = matches!(task_type_str, "goal" | "target" | "epic" | "learn" | "task");
+        if !matches!(task_type_str, "task" | "target") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Invalid task type: {}. Must be one of: task, target.",
+                    task_type_str
+                )),
+                data: None,
+            });
+        }
+        let root_able = matches!(task_type_str, "target" | "task");
         if fields.parent.is_none() && !root_able {
             // Semantic search for candidate parents so agents can immediately see options.
             let suggested_parents: Option<serde_json::Value> = if !fields.title.is_empty() {
@@ -1951,7 +1961,10 @@ impl PkbSearchServer {
         }
 
         if !include_subtasks {
-            tasks.retain(|t| t.node_type.as_deref() != Some("subtask"));
+            tasks.retain(|t| {
+                t.node_type.as_deref() != Some("subtask")
+                    && t.raw_node_type.as_deref() != Some("subtask")
+            });
         }
 
         if tasks.is_empty() {

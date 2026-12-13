@@ -389,23 +389,24 @@ fn test_create_task_missing_parent_error_message() {
                 "type": "pr"
             }),
         )
-        .expect_err("create_task with type=pr without parent must fail");
+        .expect_err("create_task with legacy non-canonical type=pr must fail");
 
     assert!(
-        !err.message.contains("type=\"epic\""),
-        "Error message must NOT recommend retired type=epic: {}",
+        err.message.contains("Invalid task type"),
+        "Error message must reject non-canonical type=pr: {}",
         err.message
     );
-    assert!(
-        err.message.contains("task types can be root-level"),
-        "Error message must mention task can be root-level: {}",
-        err.message
+
+    // Canonical task and target can be root-level without parent
+    let ok_task = server.dispatch_tool_sync(
+        "create_task",
+        &json!({
+            "title": "Root Task Item",
+            "slug": "root-task-item",
+            "type": "task"
+        }),
     );
-    assert!(
-        err.message.contains("parent=\"task-"),
-        "Error message must provide parent=\"task-...\" example: {}",
-        err.message
-    );
+    assert!(ok_task.is_ok(), "create_task with canonical type=task without parent must succeed: {ok_task:?}");
 }
 
 #[test]

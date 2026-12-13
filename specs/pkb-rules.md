@@ -209,7 +209,7 @@ Only a proposition passing all four is extracted. A task that yields nothing is 
 
 ### 3.2. Destination and the pre-deletion gate
 
-Extracted knowledge goes into the existing canonical topic note, synthesised into its prose rather than appended as a dated entry; otherwise into a new note parented to the relevant index or project. The destination id resolves before any write.
+Extracted knowledge goes into the existing canonical `knowledge` node (`locate` finds the canonical node and section headings first), synthesised into its prose via `upsert_section` or `edit_body` rather than appended as a dated entry; otherwise into a new `knowledge` note linked under the relevant `index` or domain. `knowledge` bodies are bounded at `<= 6,000` B and `index` routers at `<= 4,000` B. Authored `work` documents (`immutable: true`) are uncapped and excluded from automated consolidation/gardening. The destination id resolves before any write.
 
 Before deleting the source, the destination write has succeeded and every link other nodes hold to the source is rerouted. If either step fails, halt and leave the source intact.
 
@@ -301,7 +301,7 @@ A workflow (`type: template`) is filed as `<snake_case id>.md`: the id only, nev
 
 Fan out as many PKB writers as the work needs, on any nodes, whether or not their node sets overlap. There is no store-wide write lane and no same-node carve-out to plan around.
 
-Compare-and-swap is opt-in and is the writer's job: pass `expected_modified` (the `modified` value from your own last read) on `append`, `update_body` and `edit_body` whenever another writer may hold the node. On `stale_write`, re-read and merge before retrying; a blind retry re-derives the conflict or clobbers a third writer.
+Compare-and-swap is opt-in and is the writer's job: pass `expected_modified` (the `modified` value from your own last read or `locate`) on `upsert_section`, `append` (restricted exclusively to `type: log` nodes), `update_body`, and `edit_body` whenever another writer may hold the node. On `stale_write`, re-read and merge before retrying; a blind retry re-derives the conflict or clobbers a third writer.
 
 ### 4.2. Trust the write response
 
@@ -322,7 +322,7 @@ A success response from a PKB write means the write landed. Do not read the node
 
 ### 4.4. Closing a parent
 
-Closing a parent with open child tasks is refused, and the check is scoped strictly to `type == "task"` descendants: `note`, `review`, `knowledge`, or `template` children neither block closing a parent nor get cascade-stamped `done`. Use `recursive=true` only when every open task descendant is genuinely finished work you mean to close: the cascade writes `status: done` with no evidence on open child tasks, and the evidence requirement guards only the parent. A refusal that names a child already deleted is index lag, not a live child: confirm the child is gone by id before closing with `recursive=true`, and do not re-create it.
+Closing a parent with open child tasks is refused, and the check is scoped strictly to `type == "task"` descendants: `knowledge`, `work`, `index`, `contact`, and `log` children neither block closing a parent nor get cascade-stamped `done`. Use `recursive=true` only when every open task descendant is genuinely finished work you mean to close: the cascade writes `status: done` with no evidence on open child tasks, and the evidence requirement guards only the parent. A refusal that names a child already deleted is index lag, not a live child: confirm the child is gone by id before closing with `recursive=true`, and do not re-create it.
 
 ### 4.5. A PKB note versus the primary source
 

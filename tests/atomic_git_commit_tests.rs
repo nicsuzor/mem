@@ -119,17 +119,44 @@ Task body content.".to_string()),
         messages[0]
     );
 
-    // 5. Append to document
-    mem::document_crud::append_to_document(
+    // 5. Upsert section on task + Append to log document (each records atomic git commit)
+    mem::document_crud::upsert_section(
         &task_path,
-        "Appended notes block",
-        Some("Notes"),
+        "Notes",
+        "Upserted section notes block.",
         None,
     )
-    .expect("append to document");
+    .expect("upsert section on task");
 
     let messages = git_log_messages(&pkb_root);
     assert_eq!(messages.len(), 5);
+    assert!(
+        messages[0].starts_with("upsert("),
+        "Expected upsert commit, got: {}",
+        messages[0]
+    );
+
+    let log_path = mem::document_crud::create_document(
+        &pkb_root,
+        mem::document_crud::DocumentFields {
+            title: "Atomic Log".to_string(),
+            doc_type: "log".to_string(),
+            body: Some("## Log\n".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("create log document");
+
+    mem::document_crud::append_to_document(
+        &log_path,
+        "Appended notes block",
+        Some("Log"),
+        None,
+    )
+    .expect("append to log document");
+
+    let messages = git_log_messages(&pkb_root);
+    assert_eq!(messages.len(), 7);
     assert!(
         messages[0].starts_with("append("),
         "Expected append commit, got: {}",
@@ -140,7 +167,7 @@ Task body content.".to_string()),
     mem::document_crud::delete_document(&task_path).expect("delete document");
 
     let messages = git_log_messages(&pkb_root);
-    assert_eq!(messages.len(), 6);
+    assert_eq!(messages.len(), 8);
     assert!(
         messages[0].starts_with("delete("),
         "Expected delete commit, got: {}",

@@ -391,7 +391,7 @@ fn convert_document_rename_adds_old_stem_alias_and_resolves_via_old_name() {
     let created = server
         .handle_create_document(&json!({
             "title": "Original Note Name",
-            "type": "note",
+            "type": "knowledge",
             "slug": "original_note_name"
         }))
         .unwrap();

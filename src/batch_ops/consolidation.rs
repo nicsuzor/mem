@@ -22,10 +22,11 @@ pub fn get_consolidation_cluster(
         graph
             .nodes()
             .filter(|n| !n.consolidated.unwrap_or(false))
+            .filter(|n| !n.immutable && !crate::graph::is_immutable_node_type(n.node_type.as_deref()))
             .filter(|n| {
                 matches!(
                     n.node_type.as_deref().unwrap_or(""),
-                    "epic" | "task" | "note" | "memory" | "insight" | "observation"
+                    "epic" | "task" | "note" | "memory" | "insight" | "observation" | "knowledge"
                 )
             })
             .min_by_key(|n| n.created.clone().unwrap_or_else(|| "9999-99-99".to_string()))
@@ -176,6 +177,12 @@ pub fn apply_consolidation_batch(
 
         if node.path.as_os_str().is_empty() {
             anyhow::bail!("Cannot consolidate ghost node {node_id}: no backing file on disk");
+        }
+        if node.immutable || crate::graph::is_immutable_node_type(node.node_type.as_deref()) {
+            anyhow::bail!(
+                "Cannot modify immutable '{}' node {node_id} during automated consolidation",
+                node.node_type.as_deref().unwrap_or("work")
+            );
         }
 
         let abs_path = if node.path.is_absolute() {

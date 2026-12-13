@@ -10,7 +10,7 @@ A fast, local semantic search engine and knowledge graph for your personal knowl
 - **Knowledge graph** — Seven edge types extracted from frontmatter (`parent`, `depends_on`, `soft_depends_on`, `supersedes`, `contributes_to`) and body (`link` from wikilinks), plus auto-discovered `similar_to` edges from semantic similarity. PageRank, betweenness centrality, and path tracing
 - **Task management** — Create, prioritize, and track tasks with dependency graphs; `ready` and `blocked` filters use graph analysis
 - **Memory system** — Store and retrieve observations, notes, and insights with semantic search
-- **MCP server** -- 20 published tools (plus retired backwards-compatibility shims) for AI assistants over stdio and stateless HTTP/2 transport
+- **MCP server** -- 22 published tools (plus retired backwards-compatibility shims) for AI assistants over stdio and stateless HTTP/2 transport
 - **CLI** — Full-featured command-line interface for search, tasks, memory, and graph operations
 - **Telemetry** — Built-in usage tracking for MCP tools (call counts, response sizes, latency)
 - **Fast** — Lazy ONNX session pooling, SIMD-accelerated vector ops, parallel batch embedding
@@ -121,13 +121,17 @@ All frontmatter fields are optional. Files without frontmatter are indexed by fi
 
 ### Node types
 
-| Category | Types | Role |
-|----------|-------|------|
-| **Actionable** | `goal`, `project`, `subproject`, `epic`, `task`, `action`, `bug`, `feature`, `milestone`, `learn` | Executed; appear in ready/blocked queues |
-| **Obligation** | `target`, `prototype` | Priced outcomes or class templates; not executed. A target's `worth` flows to the work that serves it (see Ranking) |
-| **Reference** | `note`, `knowledge`, `memory`, `contact` | Knowledge content; searchable but excluded from task workflows |
+`mem` enforces **7 canonical primitive node types** (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`), with deterministic load-time normalization collapsing legacy aliases (`epic`/`pr`/`learn` → `task`, `goal` → `target`, `note`/`memory`/`reference` → `knowledge`, `document`/`review`/`spec`/`template` → `work` with optional `genre`, `daily`/`meeting`/`session-log` → `log`).
 
-`target` represents a one-shot terminal obligation (a deadline you must not miss). `prototype` is a class template for recurring obligations (e.g. peer review load) whose instances inherit `severity`, `goal_type`, and edge defaults at creation.
+| Primitive | Role & Mechanics |
+|-----------|------------------|
+| `index` | Map-of-content router (`<= 4,000` B) traversed first by `locate` |
+| `knowledge` | Bounded (`<= 6,000` B) canonical evergreen facts, updated via `upsert_section` / `edit_body` |
+| `work` | Uncapped authored long-form documents (`manuscript`, `grant`, `review`, `case`, `spec`, `template` via optional `genre`), `immutable: true` to automated curation |
+| `contact` | Structured person/organization metadata (`name`, `kind`, `email`, `org`, `role`, `phone`, `url`, `handle`, `orcid`) |
+| `task` | Actionable work items and containers (`ACTIONABLE_TYPES = ["task"]`), root-level or parented |
+| `target` | Priced out-of-tree strategic outcomes (`STRATEGIC_TARGET_TYPES = ["target"]`); carries open-ended finite `worth` |
+| `log` | Append-only chronological records (`append` is restricted exclusively to `log` documents) |
 
 ### Priority levels
 
@@ -336,7 +340,7 @@ Create / Read / Update / Delete / List mark whether the tool adds, reports on, m
 
 ## MCP Tools
 
-The `pkb` binary publishes 20 canonical MCP tools over stdio and stateless HTTP/2 (`2026-07-28`, `2025-11-25`, and `2025-06-18`, with `Mcp-Param-*` routing headers and W3C `baggage` / `_session` attribution). All 20 published `inputSchema` definitions enforce `"additionalProperties": false` with Draft 2020-12 typed `outputSchema` responses (`structuredContent`).
+The `pkb` binary publishes 22 canonical MCP tools over stdio and stateless HTTP/2 (`2026-07-28`, `2025-11-25`, and `2025-06-18`, with `Mcp-Param-*` routing headers and W3C `baggage` / `_session` attribution). All 22 published `inputSchema` definitions enforce `"additionalProperties": false` with Draft 2020-12 typed `outputSchema` responses (`structuredContent`).
 It also provides **MCP prompts** to guide AI assistants through common search and navigation patterns.
 
 ### Prompts
@@ -353,13 +357,13 @@ It also provides **MCP prompts** to guide AI assistants through common search an
 
 ### Tools
 
-The 20 canonical tools published by `tools/list` (`PkbSearchServer::published_tools()`):
+The 22 canonical tools published by `tools/list` (`PkbSearchServer::get_published_tools()`):
 
 | Category | Tools |
 |----------|-------|
-| **Search & Resolution** | `search`, `resolve`, `hydrate`, `get_document`, `list_documents` |
+| **Search & Resolution** | `search`, `resolve`, `locate`, `hydrate`, `get_document`, `list_documents` |
 | **Tasks** | `get_task`, `get_task_status`, `list_tasks`, `create_task`, `update_task`, `claim_task`, `release_task`, `decompose_task` |
-| **Document CRUD** | `create`, `update_body`, `edit_body`, `append`, `convert_document`, `delete` (pass `type: "memory"` to restrict to memory-type documents) |
+| **Document CRUD** | `create`, `update_body`, `edit_body`, `upsert_section`, `append`, `convert_document`, `delete` |
 | **System** | `status` |
 
 Retired tools (including `batch_*`, `find_duplicates`, `task_summary`, `get_stats`, `refresh_graph`, `export_graph`, `*_excalidraw`, and `pkb_*`) remain callable via `tools/call` backwards-compatibility shims without appearing in `tools/list`. See `specs/pkb-server-spec.md` for compatibility shim contracts including bounded `export_graph` and `format: "file"`.
@@ -370,7 +374,7 @@ Retired tools (including `batch_*`, `find_duplicates`, `task_summary`, `get_stat
 MCP Client <--stdio / HTTP/2 (/mcp)--> pkb (MCP server)
                          |
                    +-----+------+
-                   |  Dispatch  |  (20 published tools, ServerHandler trait)
+                   |  Dispatch  |  (22 published tools, ServerHandler trait)
                    +-----+------+
                     +----|----+
              +------+ +--+-+ +----------+
@@ -399,7 +403,7 @@ MCP Client <--stdio / HTTP/2 (/mcp)--> pkb (MCP server)
 | `AOPS_MODEL_VARIANT` | `auto` | Embedding weights: `auto`, `quantized` (int8), `fp16`, or `fp32` (same as `--model`) |
 | `ORT_DYLIB_PATH` | (auto) | Override ONNX Runtime library path |
 
-- **Model variants (`--model` / `AOPS_MODEL_VARIANT`)**: `auto` prefers `quantized (int8)` if present and falls back to `fp32`, never selecting `fp16`. Use `fp16` (`model_fp16.onnx` auto-downloaded from `Xenova/bge-m3`, half the weight footprint of `fp32`) or `fp32` for GPU reindexing (`quantized (int8)` runs ~10x slower under CUDA). All three variants emit compatible 1024-dim vectors in one shared index, and `--model` applies to local embedding commands (`search --local`, `reindex`, `bench-reindex`, `status`, `mcp`) because `pkb search` queries the PKB server by default.
+- **Model variants (`--model` / `AOPS_MODEL_VARIANT`)**: On CPU (when CUDA is unavailable) with no ONNX file already cached on disk, `auto` downloads `model_quantized.onnx` (569 MB `int8` + `tokenizer.json`) rather than the 2.27 GB `fp32` bundle (`model.onnx` + `model.onnx_data`); existing cached models are reused, preferring `quantized (int8)` when present. Use `fp16` (`model_fp16.onnx` auto-downloaded from `Xenova/bge-m3`, half the weight footprint of `fp32`) or `fp32` for GPU reindexing (`quantized (int8)` runs ~10x slower under CUDA). All three variants emit compatible 1024-dim vectors in one shared index, and `--model` applies to local embedding commands (`search --local`, `reindex`, `bench-reindex`, `status`, `mcp`) because `pkb search` queries the PKB server by default.
 
 ## Acknowledgments
 

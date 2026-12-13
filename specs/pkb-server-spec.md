@@ -128,32 +128,34 @@ The server computes deterministic metrics (counts, depths, degrees). It does NOT
 - **Zero-Friction Entry**: Creating a task or memory requires only a title. The server handles routing, ID generation, and timestamping automatically.
 - **Flexible Resolution**: The system resolves ambiguous identifiers (title fragments, stems) to unique IDs whenever possible, failing gracefully with a list of candidates if truly ambiguous.
 
-## MCP Tool Inventory (20 canonical published tools)
+## MCP Tool Inventory (22 canonical published tools)
 
-Target and shipped surface: 20 canonical tools published via `tools/list` across 4 groups (`PkbSearchServer::published_tools()`). Retired aliases and tools (including `task_search`, `get_network_metrics`, `create_memory`, `pkb_context`, `pkb_trace`, `pkb_orphans`, `reindex`, `export_graph`, `*_excalidraw`, `batch_*`, `find_duplicates`, `task_summary`, `get_stats`, and `refresh_graph`) resolve via internal `tools/call` backwards-compatibility shims without appearing in `tools/list`.
+Target and shipped surface: 22 canonical tools published via `tools/list` across 4 groups (`PkbSearchServer::get_published_tools()`). Retired aliases and tools (including `task_search`, `get_network_metrics`, `create_memory`, `pkb_context`, `pkb_trace`, `pkb_orphans`, `reindex`, `export_graph`, `*_excalidraw`, `batch_*`, `find_duplicates`, `task_summary`, `get_stats`, and `refresh_graph`) resolve via internal `tools/call` backwards-compatibility shims without appearing in `tools/list`.
 
 | #  | Tool               | Group               | Purpose                                                                                                                                                                                                    |
 | -- | ------------------ | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1  | `search`           | Search & Resolution | Hybrid dense + BM25 + graph-proximity search (with optional reranking and pagination; primary search tool)                                                                                                 |
 | 2  | `resolve`          | Search & Resolution | Deterministic identifier and inline mention resolution across IDs, aliases, prefixes, and exact titles                                                                                                     |
-| 3  | `hydrate`          | Search & Resolution | Budget-bounded `<pkb-context>` prompt hydration with pre-pool tier/privacy filtering and deadline degradation                                                                                              |
-| 4  | `get_document`     | Search & Resolution | Read document contents and/or frontmatter by ID or alias (single or batch)                                                                                                                                 |
-| 5  | `list_documents`   | Search & Resolution | Browse and filter documents by tag, type, status, project, and date range with pagination (`has_more`, `next_offset`)                                                                                      |
-| 6  | `get_task`         | Tasks               | Single or batch task detail + relationships (parent, children, depends_on, blocks) and flow context                                                                                                        |
-| 7  | `get_task_status`  | Tasks               | Lean task status, readiness/blocker flags, and active blockers without full body overhead                                                                                                                  |
-| 8  | `list_tasks`       | Tasks               | List and paginate tasks with filters (project, status, priority, assignee, release feed) and flow display ordering; `status` supports `ready` and `blocked` (computed, see `references/TAXONOMY.md`)        |
-| 9  | `create_task`      | Tasks               | Create a new task with frontmatter routing, parent/dependency linking, and Markdown body content                                                                                                           |
-| 10 | `update_task`      | Tasks               | Update frontmatter fields and/or append deduplicated completion evidence on existing tasks or documents                                                                                                    |
-| 11 | `claim_task`       | Tasks               | Transition a task to `in_progress`, clearing stale blockers and recording extracted caller session metadata                                                                                                |
-| 12 | `release_task`     | Tasks               | Hand back or close a task (`done`, `blocked`, `review`, `partial`, `cancelled`, `failed`), with task-scoped `recursive` cascades                                                                            |
-| 13 | `decompose_task`   | Tasks               | Batch-create subtask children under an existing parent task                                                                                                                                                |
-| 14 | `create`           | Document CRUD       | Create any document type with enforced frontmatter routing (supports `type: "memory"` and all note types)                                                                                                  |
-| 15 | `update_body`      | Document CRUD       | Replace a document body cleanly while validating single-frontmatter preservation                                                                                                                           |
-| 16 | `edit_body`        | Document CRUD       | Edit document body via exact `old_str`/`new_str`, optional `section` replacement, or unified diff                                                                                                          |
-| 17 | `append`           | Document CRUD       | Append content to an existing document, optionally under a target heading                                                                                                                                  |
-| 18 | `convert_document` | Document CRUD       | Retype, move, and rename a document in place while recording historical aliases                                                                                                                            |
-| 19 | `delete`           | Document CRUD       | Delete one or more documents by ID (`id` or `ids`) with index and graph cleanup                                                                                                                            |
-| 20 | `status`           | System              | Index operational counts, queue depth, write lock state, and freshness (`stale_documents`; path lists opt-in via `include_stale_paths`)                                                                    |
+| 3  | `locate`           | Search & Resolution | Traverse `index` routers first (with optional `domain` filter) to locate canonical target ID, `modified` timestamp, and section headings before writing                                                     |
+| 4  | `hydrate`          | Search & Resolution | Budget-bounded `<pkb-context>` prompt hydration with pre-pool tier/privacy filtering and deadline degradation                                                                                              |
+| 5  | `get_document`     | Search & Resolution | Read document contents and/or frontmatter by ID or alias (single or batch)                                                                                                                                 |
+| 6  | `list_documents`   | Search & Resolution | Browse and filter documents by tag, type, status, project, and date range with pagination (`has_more`, `next_offset`)                                                                                      |
+| 7  | `get_task`         | Tasks               | Single or batch task detail + relationships (parent, children, depends_on, blocks) and flow context                                                                                                        |
+| 8  | `get_task_status`  | Tasks               | Lean task status, readiness/blocker flags, and active blockers without full body overhead                                                                                                                  |
+| 9  | `list_tasks`       | Tasks               | List and paginate tasks with filters (project, status, priority, assignee, release feed) and flow display ordering; `status` supports `ready` and `blocked` (computed, see `references/TAXONOMY.md`)        |
+| 10 | `create_task`      | Tasks               | Create a new task or target (`type: "task"` or `"target"`) with frontmatter routing, parent/dependency linking, and Markdown body content                                                                   |
+| 11 | `update_task`      | Tasks               | Update frontmatter fields and/or internal completion evidence on existing tasks or documents                                                                                                               |
+| 12 | `claim_task`       | Tasks               | Transition a task to `in_progress`, clearing stale blockers and recording extracted caller session metadata                                                                                                |
+| 13 | `release_task`     | Tasks               | Hand back or close a task (`done`, `review`, `partial`, `cancelled`, `failed`), with task-scoped `recursive` cascades                                                                                      |
+| 14 | `decompose_task`   | Tasks               | Batch-create child tasks under an existing parent task                                                                                                                                                     |
+| 15 | `create`           | Document CRUD       | Create a canonical document (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`) with size/schema validation                                                                                 |
+| 16 | `update_body`      | Document CRUD       | Replace a document body cleanly while validating single-frontmatter preservation and primitive byte caps                                                                                                   |
+| 17 | `edit_body`        | Document CRUD       | Edit document body via exact `old_str`/`new_str`, optional `section` replacement, or unified diff                                                                                                          |
+| 18 | `upsert_section`   | Document CRUD       | Insert or replace a markdown section by heading with `expected_modified` CAS, enforcing `<= 6,000` B on `knowledge` and `<= 4,000` B on `index`                                                            |
+| 19 | `append`           | Document CRUD       | Append timestamped content exclusively to `type: log` documents (rejecting non-`log` types), optionally under a target heading and guarded by `expected_modified` CAS                                         |
+| 20 | `convert_document` | Document CRUD       | Retype (to a canonical primitive), move, and rename a document in place while recording historical aliases                                                                                                 |
+| 21 | `delete`           | Document CRUD       | Delete one or more documents by ID (`id` or `ids`) with index and graph cleanup                                                                                                                            |
+| 22 | `status`           | System              | Index operational counts, queue depth, write lock state, and freshness (`stale_documents`; path lists opt-in via `include_stale_paths`)                                                                    |
 
 ### Changes from current (v0.1.4)
 
@@ -329,36 +331,38 @@ Track work across sessions. "What needs doing? What's blocked?"
 
 Create and maintain knowledge artifacts. Notes, memories, insights.
 
-| Function | CLI                     | MCP                       | Purpose                                      |
-| -------- | ----------------------- | ------------------------- | -------------------------------------------- |
-| Create   | `remember <title>`      | `create`, `create_memory` | New document of any type                     |
-| Append   | `append <id> <content>` | `append`                  | Add timestamped content to existing document |
-| Delete   | `delete <id>`           | `delete`                  | Remove document                              |
-| Convert  | —                       | `convert_document`        | Retype, move and rename a document in place  |
+| Function       | CLI                     | MCP                       | Purpose                                                      |
+| -------------- | ----------------------- | ------------------------- | ------------------------------------------------------------ |
+| Create         | `remember <title>`      | `create`, `create_memory` | New document using canonical primitives                      |
+| Locate         | —                       | `locate`                  | Router-first `index` discovery returning target ID + headings |
+| Upsert Section | —                       | `upsert_section`          | Heading-addressed insert/replace with CAS & size cap check   |
+| Append         | `append <id> <content>` | `append`                  | Append timestamped entry to a `type: log` document           |
+| Delete         | `delete <id>`           | `delete`                  | Remove document                                              |
+| Convert        | —                       | `convert_document`        | Retype, move and rename a document in place                  |
 
-**Document types**: `task`, `bug`, `epic`, `feature`, `goal`, `note`, `knowledge`, `memory`, `insight`, `observation`. (`project` is retired as a type — legacy `type: project` files read as epics; "project" is the routing-slug frontmatter field.)
+**Document types**: 7 canonical primitives (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`); legacy frontmatter types normalize deterministically at load time. (`project` is an operational routing slug, never a node type.)
 
-**Routing**: Documents auto-route to subdirectories by type (tasks/ projects/ goals/ notes/).
+**Routing**: Documents auto-route to subdirectories by type (`tasks/`, `targets/`, `works/`, `contacts/`, `logs/`, `daily/` when `genre: daily`, `[<project>/]workflows/` when `work` + `genre: template`, else `notes/`).
+
+**Size Bounds & Immutability**: `index` documents enforce `<= 4,000` B bodies and `knowledge` documents enforce `<= 6,000` B bodies across `create`, `create_memory`, `update_document`, `update_body`, `edit_body`, and `upsert_section`. `work` documents are uncapped and flagged `immutable: true` against automated consolidation/gardening.
 
 **Batch Deletion** (`delete`): Accepts either a single `id` or a list of `ids`. When passed a list of `ids`, one call attempts to delete all specified documents, updating the graph and vector index for each. Missing or invalid IDs are reported with individual failure outcomes without aborting the deletion of valid IDs in the list.
 
-**Convert and Rename in place** (`convert_document`): given an existing document ID, optionally a new `type`, new `title`, and/or filename `slug`, the server updates frontmatter `title` and/or `type`, moves and renames the *same* file to `<dir>/<id>_<title_or_slug>.md` (`<dir>/<snake_case id>.md` for workflows), and reindexes it (graph patch, vector entry re-keyed to the new path). The canonical `id` is retained in frontmatter; any differing previous filename stem or previous `id` (never the canonical `id` itself) is recorded under `alias` so the note remains continuously reachable by its historical identifiers. When `type` is omitted, the document preserves its existing type. `dir` defaults to the routing directory for the document type (task/learn → `tasks/`, target → `targets/`, memory → `memories/`, otherwise `notes/`). Converting to a task type always leaves a valid task status: the `status` argument, else the existing status, else `inbox`. An existing status that is not a valid task status is rejected unless `status` replaces it. Every check runs before any write. The retype and the move are separate git commits, so git records the move as a rename. Re-running with the same arguments is a no-op, and finishes a conversion whose move step failed. Parent, project and other fields are set afterwards with `update_task`.
+**Convert and Rename in place** (`convert_document`): given an existing document ID, optionally a new `type`, new `title`, and/or filename `slug`, the server updates frontmatter `title` and/or `type`, moves and renames the *same* file to `<dir>/<id>_<title_or_slug>.md` (`<dir>/<snake_case id>.md` for `work` with `genre: template`), and reindexes it (graph patch, vector entry re-keyed to the new path). The canonical `id` is retained in frontmatter; any differing previous filename stem or previous `id` (never the canonical `id` itself) is recorded under `alias` so the note remains continuously reachable by its historical identifiers. When `type` is omitted, the document preserves its existing type. `dir` defaults to the routing directory for the document type (`task` → `tasks/`, `target` → `targets/`, `work` → `works/`, `contact` → `contacts/`, `log` → `logs/`, `index`/`knowledge` → `notes/`). Converting to a task type always leaves a valid task status: the `status` argument, else the existing status, else `inbox`. An existing status that is not a valid task status is rejected unless `status` replaces it. Every check runs before any write. The retype and the move are separate git commits, so git records the move as a rename. Re-running with the same arguments is a no-op, and finishes a conversion whose move step failed. Parent, project and other fields are set afterwards with `update_task`.
 
 **Success criteria**:
 
 - Frontmatter always valid YAML with required fields (id, title, type, created, modified)
 - Files human-readable without tools (US1)
 - Flexible ID resolution (by ID, filename stem, or title)
-- **AC1: Non-Task Write Replies**: Write tools (`create`, `update_task`, `append`, `update_body`, `edit_body`, `delete`, `release_task`, `complete_task`) label their reply with the written node's own type (e.g. `Note`, `Template`, `Memory`, `Target`) rather than generic "Document" or "Task", include `"type": "<node_type>"` in structured payloads, and suppress task-specific hints on non-task nodes.
+- **AC1: Non-Task Write Replies**: Write tools (`create`, `update_task`, `upsert_section`, `append`, `update_body`, `edit_body`, `delete`, `release_task`, `complete_task`) label their reply with the written node's own canonical primitive (e.g. `Knowledge`, `Work`, `Log`, `Target`) rather than generic "Document" or "Task", include `"type": "<node_type>"` in structured payloads, and suppress task-specific hints on non-task nodes.
   - Mapped tests:
-    - `write_reply_type_tests::test_create_document_names_non_task_type`
-    - `write_reply_type_tests::test_update_task_on_non_task_names_node_type_and_suppresses_release_hint`
-    - `write_reply_type_tests::test_append_names_non_task_type`
-    - `write_reply_type_tests::test_update_body_names_non_task_type`
-    - `write_reply_type_tests::test_edit_body_names_non_task_type`
-    - `write_reply_type_tests::test_delete_names_non_task_type`
-    - `write_reply_type_tests::test_release_task_on_non_task_names_node_type`
-    - `write_reply_type_tests::test_complete_task_on_non_task_names_node_type`
+    - `write_reply_type_tests::test_ac1_create_non_task_replies_with_node_type`
+    - `write_reply_type_tests::test_ac1_update_non_task_replies_with_node_type`
+    - `write_reply_type_tests::test_ac1_append_non_task_replies_with_node_type`
+    - `write_reply_type_tests::test_ac1_edit_non_task_replies_with_node_type`
+    - `write_reply_type_tests::test_ac1_delete_non_task_replies_with_node_type`
+    - `write_reply_type_tests::test_ac1_release_non_task_replies_with_node_type`
 - **AC2: Task Write Replies**: Task writes continue to reply naming tasks (e.g. `Task updated`, `Task created`, `Deleted task`, `Released task`).
   - Mapped tests:
     - `write_reply_type_tests::test_create_task_names_task_type`
@@ -515,10 +519,10 @@ Covered by `tests/server_log_levels.rs`.
 
 ### MCP Protocol and Schema Contract
 
-- **Published surface**: `tools/list` publishes 20 canonical tools (retired aliases resolve via internal dispatch only). Every published tool declares `"additionalProperties": false` in `inputSchema` and typed Draft 2020-12 properties in `outputSchema` (`structuredContent`).
+- **Published surface**: `tools/list` publishes 22 canonical tools (retired aliases resolve via internal dispatch only). Every published tool declares `"additionalProperties": false` in `inputSchema` and typed Draft 2020-12 properties in `outputSchema` (`structuredContent`).
 - **Centralized envelope handling**: `execute_tool_call` strips `_session`, `_meta`, `_client`, `_baggage_session_id`, and legacy top-level `session_id` before centralized unknown-parameter validation, emits `mcp.deprecated.session_id` telemetry when legacy `session_id` is used, preserves structured `McpError.data` (e.g. `machine_specific_path`) in error `CallToolResult` responses, and passes extracted `session_id` context cleanly to `claim_task`, `release_task`, and `create_task`.
-- **Body editing (`edit_body`, `update_body`)**: `edit_body` accepts exact `old_str`/`new_str` and optional `section` heading replacement alongside unified `diff`, while `update_body` accepts `body` as an alias for `new_body`, extracts frontmatter safely around unquoted YAML colons, and validates single-frontmatter output before writing.
-- **Task-scoped closure cascades**: `open_descendants` and `recursive=true` close cascades scope strictly to `type == "task"` descendants so `note`, `review`, and `knowledge` children neither block closure nor receive cascade-stamped `done`.
+- **Body editing & section upsert (`edit_body`, `update_body`, `upsert_section`)**: `edit_body` accepts exact `old_str`/`new_str` and optional `section` heading replacement alongside unified `diff`, `update_body` accepts `body` as an alias for `new_body`, and `upsert_section` inserts or replaces a heading-addressed section with `expected_modified` CAS while enforcing `index` (`<= 4,000` B) and `knowledge` (`<= 6,000` B) byte bounds. `append` is restricted exclusively to `type: log` documents.
+- **Task-scoped closure cascades**: `open_descendants` and `recursive=true` close cascades scope strictly to `type == "task"` descendants so `knowledge`, `work`, `index`, `contact`, and `log` children neither block closure nor receive cascade-stamped `done`.
 - **Stale blocker cleanup**: `claim_task` and `release_task(status="done")` clear stale `reason` and `blocker` fields.
 - **List pagination and field projection**: `list_tasks` and `list_documents` emit `has_more` and `next_offset`, and `list_tasks` `fields` projection preserves `pr_url`, `branch`, `type`, and `created`.
 - **Bounded graph exports (`export_graph`)**: `export_graph` preserves `serves` edges, `helps`/`harms` polarity, `quantum`, `probability`, typed weights, and `salience` in bounded subgraphs (`focus`/`project` with `max_depth: 2`), and requires `format: "file"` pointer output for large unbounded full-graph dumps.

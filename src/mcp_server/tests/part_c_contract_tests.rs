@@ -35,6 +35,12 @@ fn make_part_c_server(root: &Path) -> PkbSearchServer {
         "---\nid: note-delete\ntitle: Disposable Note\ntype: note\n---\n\nDisposable note body.\n",
     )
     .unwrap();
+    std::fs::create_dir_all(root.join("logs")).unwrap();
+    std::fs::write(
+        root.join("logs/log-alpha.md"),
+        "---\nid: log-alpha\ntitle: Alpha Log\ntype: log\n---\n\nInitial log entry.\n",
+    )
+    .unwrap();
 
     let docs: Vec<PkbDocument> = crate::pkb::scan_directory(root)
         .into_iter()
@@ -57,9 +63,9 @@ fn make_part_c_server(root: &Path) -> PkbSearchServer {
 }
 
 #[test]
-fn test_item6_all_20_published_input_schemas_have_additional_properties_false() {
+fn test_item6_all_22_published_input_schemas_have_additional_properties_false() {
     let tools = PkbSearchServer::get_published_tools();
-    assert_eq!(tools.len(), 20, "expected 20 published tools");
+    assert_eq!(tools.len(), 22, "expected 22 published tools");
 
     for tool in &tools {
         let schema = serde_json::to_value(tool.input_schema.as_ref()).unwrap();
@@ -415,9 +421,9 @@ fn test_item7_compact_json_and_structured_outputs_for_status_resolve_decompose_a
 }
 
 #[test]
-fn test_item7_typed_schemas_and_draft_2020_12_contract_all_20_tools() {
+fn test_item7_typed_schemas_and_draft_2020_12_contract_all_22_tools() {
     let tools = PkbSearchServer::get_published_tools();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 22);
 
     // Check typed inner input/output schemas
     let tool_map: std::collections::HashMap<String, Tool> = tools
@@ -486,7 +492,7 @@ fn test_item7_typed_schemas_and_draft_2020_12_contract_all_20_tools() {
         "get_document.salience must declare schema type"
     );
 
-    // Execute ALL 20 published tools (including search ids_only + list_tasks tree) and validate structuredContent against Draft 2020-12
+    // Execute ALL 22 published tools (including search ids_only + list_tasks tree) and validate structuredContent against Draft 2020-12
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
 
@@ -494,6 +500,7 @@ fn test_item7_typed_schemas_and_draft_2020_12_contract_all_20_tools() {
         ("search", json!({"query": "Alpha", "limit": 5})),
         ("search", json!({"query": "Alpha", "ids_only": true, "format": "json"})),
         ("resolve", json!({"ids": ["task-alpha"]})),
+        ("locate", json!({"query": "Alpha"})),
         ("get_task", json!({"id": "task-alpha"})),
         ("get_task_status", json!({"id": "task-alpha"})),
         ("get_document", json!({"id": "note-alpha"})),
@@ -501,12 +508,13 @@ fn test_item7_typed_schemas_and_draft_2020_12_contract_all_20_tools() {
         ("list_tasks", json!({"format": "tree"})),
         ("list_documents", json!({"limit": 10})),
         ("create_task", json!({"title": "Contract Task", "slug": "contract-task", "parent": "proj-test", "project": "proj-test"})),
-        ("create", json!({"title": "Contract Note", "slug": "contract-note", "type": "note", "body": "Contract body"})),
+        ("create", json!({"title": "Contract Knowledge", "slug": "contract-know", "type": "knowledge", "body": "Contract body"})),
         ("update_task", json!({"id": "task-alpha", "tags": ["alpha", "updated"]})),
         ("update_body", json!({"id": "note-alpha", "new_body": "Updated note body."})),
         ("edit_body", json!({"id": "note-alpha", "diff": "--- a\n+++ b\n@@ -1 +1 @@\n-Updated note body.\n+Edited note body.\n"})),
-        ("append", json!({"id": "note-alpha", "content": "Appended line."})),
-        ("convert_document", json!({"id": "note-alpha", "type": "reference"})),
+        ("upsert_section", json!({"id": "note-alpha", "heading": "Details", "content": "Section content."})),
+        ("append", json!({"id": "log-alpha", "content": "Appended log line."})),
+        ("convert_document", json!({"id": "note-alpha", "type": "work"})),
         ("claim_task", json!({"id": "task-alpha", "_session": {"session_id": "contract-sess"}})),
         ("release_task", json!({"id": "task-alpha", "status": "review", "summary": "Contract review release", "reason": "Review requested", "_session": {"session_id": "contract-sess"}})),
         ("decompose_task", json!({"parent_id": "task-alpha", "subtasks": [{"title": "Contract Sub"}]})),
@@ -539,7 +547,7 @@ fn test_item7_typed_schemas_and_draft_2020_12_contract_all_20_tools() {
             );
         }
     }
-    assert_eq!(covered.len(), 20, "all 20 published tools must be exercised");
+    assert_eq!(covered.len(), 22, "all 22 published tools must be exercised");
 }
 
 #[test]
@@ -791,8 +799,8 @@ fn test_item7_link_item_schema_label_enum_and_add_links_aligned() {
         .dispatch_tool_sync(
             "create",
             &json!({
-                "title": "AddLinks Note",
-                "type": "note",
+                "title": "AddLinks Knowledge",
+                "type": "knowledge",
                 "slug": "add-links-note",
                 "_add_links": [{ "to": "task-alpha", "label": "serves", "quantum": 0.4 }]
             }),

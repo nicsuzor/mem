@@ -1044,6 +1044,8 @@ fn repetitive_series_key(doc_type: Option<&str>) -> Option<&'static str> {
         Some("daily")
     } else if dt.eq_ignore_ascii_case("transcript") {
         Some("transcript")
+    } else if dt.eq_ignore_ascii_case("log") {
+        Some("log")
     } else {
         None
     }
@@ -1062,6 +1064,11 @@ pub fn type_filter_explicitly_requests(type_filter: Option<&str>, target_type: &
         }
         let bare = trimmed.strip_prefix('=').unwrap_or(trimmed).trim();
         bare.eq_ignore_ascii_case(target_type)
+            || (target_type.eq_ignore_ascii_case("log")
+                && matches!(
+                    bare.to_ascii_lowercase().as_str(),
+                    "daily" | "transcript" | "session-log" | "session_log" | "verbatim-log" | "verbatim_log" | "meeting"
+                ))
     })
 }
 

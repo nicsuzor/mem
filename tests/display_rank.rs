@@ -690,7 +690,7 @@ fn test_display_cmp_tiers_and_ties() {
 fn test_display_constants() {
     assert_eq!(DISPLAY_CLIFF_BUFFER_DAYS, 7);
     assert_eq!(DISPLAY_DEFAULT_EFFORT_DAYS, 3.0);
-    assert_eq!(ACTIONABLE_TYPES, &["task", "learn", "pr"]);
+    assert_eq!(ACTIONABLE_TYPES, &["task"]);
     assert_eq!(CLAIMABLE_TYPES, &["task"]);
 }
 

@@ -93,23 +93,25 @@ A node with high scope and child tasks acts as a container; a leaf task is ready
 
 ## Primary Node Types
 
-The primary node types in the PKB:
+The primary canonical node types in the PKB (`VALID_NODE_TYPES` in `src/graph.rs`), into which legacy frontmatter aliases normalize deterministically at load time:
 
-| Type         | Description                                                                                                                          |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **target**   | Strategic destination or milestone (what / why). Out of the work tree — never a parent, never parented. Subsumes `goal` and `capability`. Accepts optional `severity` (SEV0–SEV4), `consequence`, `due`, and `standing_weight` (0.0..=1.0). |
-| **task**     | Actionable work item or container (how). Subsumes `epic`. Accepts optional `parent` (root-level tasks permitted without parent). Containers have children; leaves are claimable. |
-| **learn**    | Observational tracking — a spike, discovery, or noted finding. Not directly actionable; resolves by decomposing into follow-up tasks (excluded from `ready`). |
-| **pr**       | Pull request tracking node — represents an external pull request deliverable                                                         |
-| **template** | A reusable workflow template — not a work item itself. Calling `claim_task` on a template creates a datestamped task instance. Templates are never entered into the ready queue and are excluded from all actionable-work counts. |
+| Type         | Description |
+| ------------ | ----------- |
+| **index**    | Bounded (`<= 4,000` B) map-of-content router traversed first by `locate()` |
+| **knowledge**| Bounded (`<= 6,000` B) evergreen factual knowledge (absorbs legacy `note`, `memory`, `insight`, `observation`, `exploration`, `reference`, `article`, `reading-guide`, `talk`, `prototype`) |
+| **work**     | Uncapped authored long-form documents (`manuscript`, `grant`, `review`, `case`, `spec`, `audit-report`, `paper`, `template` via optional `genre`), flagged `immutable: true` to automated curation |
+| **contact**  | Structured person/organisation records (`name`, `kind`, `email`, `org`, `role`, `phone`, `url`, `handle`, `orcid`) |
+| **task**     | Actionable work item or container (`ACTIONABLE_TYPES = ["task"]`, `CLAIMABLE_TYPES = ["task"]`). Absorbs legacy `epic`, `pr`, `learn`, `bug`, `feature`, `action`, `subproject`, `milestone`, `project`. Accepts optional `parent` (root-level tasks permitted without parent) |
+| **target**   | Strategic destination or milestone (`STRATEGIC_TARGET_TYPES = ["target"]`). Out of the work tree — never a parent, never parented. Subsumes `goal` and `capability`. Carries open-ended finite `worth` (`n.is_finite()`) |
+| **log**      | Chronological append-only records (`daily`, `meeting`, `session-log`, `transcript`, `verbatim-log`, `archive` via optional `genre`). Only `log` supports public `append` |
 
-> **Note on `project` and `epic`**: "Project" is an operational routing field (`project: <slug>`), not a node type. `epic` is collapsed into `task`. Actionable work items belong to `ACTIONABLE_TYPES` (`["task", "learn", "pr"]`).
+> **Note on `project` and `epic`**: "Project" is an operational routing field (`project: <slug>`), not a node type. `epic` is collapsed into `task`. Actionable work items belong to `ACTIONABLE_TYPES` (`["task"]`).
 
 The `classification` field carries additional semantic subtypes (bug, feature, spike, chore, etc.) without multiplying top-level types.
 
 ### `classification` (semantic subtype)
 
-`classification` is an **optional secondary label** that records *what kind of work* a node is, orthogonally to its `type` (which records *where it sits in the compression hierarchy*). Where `type` answers "goal / project / epic / task?", `classification` answers "bug / feature / spike / chore / …?". A node may carry both — e.g. a `type: task` with `classification: bug`.
+`classification` is an **optional secondary label** that records *what kind of work* a node is, orthogonally to its `type` (which records *where it sits in the compression hierarchy*). A node may carry both — e.g. a `type: task` with `classification: bug`.
 
 | Value      | Meaning                                                                 |
 | ---------- | ----------------------------------------------------------------------- |
@@ -122,34 +124,31 @@ The `classification` field carries additional semantic subtypes (bug, feature, s
 
 The list is **open** — projects may add domain-specific values. `classification` never changes a node's computed properties or its place in the hierarchy; it exists for filtering and reporting only. Ranking does not consume it. Keeping subtypes in a single field avoids multiplying top-level `type` values.
 
-### `template` nodes and the recurring-workflow pattern
+### Workflow `template` pattern (`type: work, genre: template`)
 
-A `template` node holds the canonical body and metadata for a recurring workflow (daily standup, retrospective, issue sweep, etc.). Templates are **never** directly worked or completed — they are instantiated.
+A workflow template (`type: work, genre: template`, or legacy `type: template`) holds the canonical body and metadata for a recurring workflow (daily standup, retrospective, issue sweep, etc.). Templates are **never** directly worked or completed — they are instantiated.
 
 **To create an instance**: call `claim_task(id="<template-id>")`. The server creates a datestamped copy named `<slug>-<YYYYMMDD>-<HHMMSS>-<host>.md` and returns it as a normal `type: task`. The instance inherits the template body, tags, priority, project, and parent; it gets its own `id`, `status: inbox`, and a `template_id` back-reference.
 
-**Key fields on template nodes:**
+**Key fields on workflow template nodes:**
 
 | Field         | Description                                                                             |
 | ------------- | --------------------------------------------------------------------------------------- |
 | `id`          | Short human-readable slug (e.g. `daily`, `reflect`, `handover`)                        |
-| `type`        | Must be `template`                                                                      |
-| `parent`      | The project or epic all instances will be parented under                                |
+| `type`        | `work`                                                                                  |
+| `genre`       | `template`                                                                              |
+| `parent`      | The parent container all instances will be parented under                               |
 | `project`     | Project identifier — inherited by each instance                                         |
 | `template_id` | (On instances only) Back-reference to the template that spawned this instance           |
 
-**Placement**: a template is filed as `<snake_case id>.md` (id only, no title) in `workflows/`, or in `<project>/workflows/` when it has a `project`. `create` and `convert_document` route templates there by default (see `specs/pkb-rules.md` §3.11).
+**Placement**: a template is filed as `<snake_case id>.md` (id only, no title) in `workflows/`, or in `<project>/workflows/` when it has a `project`. `create` and `convert_document` route `type: work, genre: template` there by default.
 
-**Pattern for recurring workflows** (`/daily`, `/retro`, `/sleep`, `/supervisor` session logs, `/issue-sweep` cycles):
+**Pattern for recurring workflows**:
 
-1. Create a template node with `type: template` and a short, stable ID.
+1. Create a workflow template node with `type: work, genre: template` and a short, stable ID.
 2. On each invocation, call `claim_task(id="<template-id>")` to get a fresh instance.
 3. Work and release the instance normally; the template is untouched.
 4. The parent node becomes a registry of all instances via its `children` edges.
-
-This replaces the anti-pattern of re-using a single task body (which accumulates unbounded log content and prevents independent QA of each cycle).
-
-**Example**: `examples/templates/daily.md` in the `mem` repo.
 
 ## Goals, Targets, and Work — the three tiers
 

@@ -313,36 +313,57 @@ const KNOWN_KEYS: &[&str] = &[
     "manuscript",
     "publication",
     "journal",
+    // v1.0 work & contact primitive keys
+    "genre",
+    "immutable",
+    "gardening_immune",
+    "name",
+    "kind",
+    "email",
+    "org",
+    "organization",
+    "organisation",
+    "affiliation",
+    "role",
+    "phone",
+    "url",
+    "handle",
+    "orcid",
+    "contact",
 ];
 
 // ── Type alias resolution ────────────────────────────────────────────────
 
-/// Map unknown type values to the nearest canonical type.
+/// Map any canonical, legacy, or unknown type value to one of the 7 canonical primitives.
 fn resolve_type_alias(t: &str) -> &'static str {
-    match t {
-        // Collapsed actionable types → task
-        "bug" | "feature" | "action" | "milestone" | "subproject" | "epic" => "task",
-        // Retired container type — "project" is now a polecat.yaml routing slug,
-        // not a node type. Legacy containers reclassify to task.
-        "project" => "task",
-        // Strategic nodes collapsed → target
-        "goal" | "capability" | "target" => "target",
-        // Reference aliases
-        "article" | "reading-guide" | "talk" => "reference",
-        "observation" | "insight" | "exploration" => "note",
-        "session-log" | "session_log" => "session-log",
-        "transcript" => "transcript",
-        "verbatim-log" | "verbatim_log" => "verbatim-log",
-        "review" | "review-notes" | "peer-review" => "review",
-        "daily" => "daily",
-        "case" => "case",
-        "index" => "index",
-        "spec" | "design" => "spec",
-        "audit" | "audit-report" => "audit-report",
-        "reference" => "reference",
-        "instructions" | "role" | "agent" | "bundle" => "document",
-        _ => "document",
+    crate::graph::normalize_node_type(t)
+}
+
+fn is_daily_lint_note(
+    path: &Path,
+    fm: &serde_json::Map<String, serde_json::Value>,
+    raw_type: &str,
+) -> bool {
+    if raw_type.trim().eq_ignore_ascii_case("daily") {
+        return true;
     }
+    if resolve_type_alias(raw_type) != "log" {
+        return false;
+    }
+    if fm
+        .get("genre")
+        .and_then(|v| v.as_str())
+        .is_some_and(|g| g.trim().eq_ignore_ascii_case("daily"))
+    {
+        return true;
+    }
+    let path_str = path.to_string_lossy();
+    path_str.contains("/daily/")
+        || path_str.contains("\\daily\\")
+        || path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.to_ascii_lowercase().contains("daily"))
 }
 
 // ── Core lint + fix engine ───────────────────────────────────────────────
@@ -407,7 +428,7 @@ fn generate_missing_id(path: &Path, fm: &serde_json::Map<String, serde_json::Val
     // "daily_<hex>" id, diverging from the corpus convention (135/150
     // existing daily notes use `<date>-<hex>`).
     let node_type = fm.get("type").and_then(|v| v.as_str()).unwrap_or("");
-    if resolve_type_alias(node_type) == "daily" {
+    if is_daily_lint_note(path, fm, node_type) {
         if let Some(date) = extract_daily_date(path, fm) {
             return crate::graph::create_id_verbatim(&date);
         }
@@ -553,7 +574,10 @@ pub fn lint_file_scoped(
         .and_then(|d| d.deserialize::<serde_json::Value>().ok())
         .filter(|v| v.is_object());
     let used_fallback = yaml_ok.is_none() && content.starts_with("---");
-    let fm_data = yaml_ok.or_else(|| fallback_parse_frontmatter(&content));
+    let mut fm_data = yaml_ok.or_else(|| fallback_parse_frontmatter(&content));
+    if let Some(serde_json::Value::Object(ref mut fm_map)) = fm_data {
+        crate::pkb::sanitize_nonfinite_yaml_worth(&content, fm_map);
+    }
 
     // If fallback was needed and succeeded, the YAML has quoting issues
     if used_fallback && fm_data.is_some() {
@@ -821,7 +845,7 @@ fn check_frontmatter(
     }
 
     let node_type = fm.get("type").and_then(|v| v.as_str()).unwrap_or("");
-    let is_task_type = graph::TASK_TYPES.contains(&node_type);
+    let is_task_type = !node_type.is_empty() && graph::TASK_TYPES.contains(&resolve_type_alias(node_type));
 
     // Required: type
     if let Some(t) = fm.get("type").and_then(|v| v.as_str()) {
@@ -1262,7 +1286,7 @@ fn check_frontmatter(
     }
 
     // Daily notes should carry frontmatter `date: YYYY-MM-DD` for 14-day hydration window
-    if resolve_type_alias(node_type) == "daily" {
+    if is_daily_lint_note(path, fm, node_type) {
         let has_date = fm
             .get("date")
             .and_then(|v| v.as_str())
@@ -1278,6 +1302,39 @@ fn check_frontmatter(
                 fixable,
             ));
         }
+    }
+
+    // Canonical size ceiling checks for index (<= 4,000 B) and knowledge (<= 6,000 B)
+    let canonical_type = if node_type.trim().is_empty() {
+        ""
+    } else {
+        resolve_type_alias(node_type)
+    };
+    let body_bytes = crate::document_crud::extract_body_content(content).trim().len();
+    if canonical_type == "index" && body_bytes > graph::INDEX_MAX_BYTES {
+        diags.push(Diagnostic::simple(
+            Severity::Warning,
+            "doc-index-too-large",
+            format!(
+                "Index router body is {} bytes, exceeding {} byte ceiling",
+                body_bytes,
+                graph::INDEX_MAX_BYTES
+            ),
+            None,
+            false,
+        ));
+    } else if canonical_type == "knowledge" && body_bytes > graph::KNOWLEDGE_MAX_BYTES {
+        diags.push(Diagnostic::simple(
+            Severity::Warning,
+            "doc-knowledge-too-large",
+            format!(
+                "Knowledge note body is {} bytes, exceeding {} byte ceiling",
+                body_bytes,
+                graph::KNOWLEDGE_MAX_BYTES
+            ),
+            None,
+            false,
+        ));
     }
 
     // Task-type-specific checks
@@ -1358,7 +1415,8 @@ fn check_frontmatter(
     }
 
     // 5.1: Targets and worth
-    let is_target_type = graph::STRATEGIC_TARGET_TYPES.contains(&node_type);
+    let is_target_type = !node_type.trim().is_empty()
+        && graph::STRATEGIC_TARGET_TYPES.contains(&resolve_type_alias(node_type));
     if let Some(worth_val) = fm.get("worth") {
         if !is_target_type {
             diags.push(Diagnostic::node(
@@ -1372,30 +1430,23 @@ fn check_frontmatter(
                 AgentFix::No,
             ));
         }
-        let worth_num = worth_val.as_f64().or_else(|| {
-            worth_val.as_str().and_then(|s| s.trim().parse::<f64>().ok())
-        });
-        match worth_num {
-            Some(w) => {
-                if !w.is_finite() || !(-1.0..=1.0).contains(&w) {
-                    diags.push(Diagnostic::node(
-                        Severity::Error,
-                        "flow-worth-invalid",
-                        format!("worth {} out of range -1.0..=1.0", w),
-                        node_id,
-                        AgentFix::No,
-                    ));
-                }
-            }
-            None => {
-                diags.push(Diagnostic::node(
-                    Severity::Error,
-                    "flow-worth-invalid",
-                    format!("Invalid worth '{}': must be a number in -1.0..=1.0", worth_val),
-                    node_id,
-                    AgentFix::No,
-                ));
-            }
+        if worth_val.is_null() {
+            diags.push(Diagnostic::node(
+                Severity::Error,
+                "flow-worth-invalid",
+                "Invalid worth: null or non-finite value (expected finite float or anchor word)"
+                    .to_string(),
+                node_id,
+                AgentFix::No,
+            ));
+        } else if let Err(err_msg) = graph::parse_worth(worth_val) {
+            diags.push(Diagnostic::node(
+                Severity::Error,
+                "flow-worth-invalid",
+                format!("Invalid worth '{}': {}", worth_val, err_msg),
+                node_id,
+                AgentFix::No,
+            ));
         }
     } else if is_target_type && is_open_node {
         diags.push(Diagnostic::node(
@@ -2283,7 +2334,7 @@ fn apply_tier_fixes(content: &str, path: &Path) -> String {
         None
     };
 
-    let missing_daily_date = resolve_type_alias(cur_type) == "daily"
+    let missing_daily_date = is_daily_lint_note(path, &fm, cur_type)
         && fm
             .get("date")
             .and_then(|v| v.as_str())
@@ -4242,8 +4293,8 @@ mod tests {
     fn fixes_unknown_type() {
         let fixed = fix_str("---\ntitle: Test\ntype: article\nstatus: active\n---\n\nBody.\n");
         assert!(
-            fixed.contains("type: reference"),
-            "article should become reference, got: {}",
+            fixed.contains("type: knowledge"),
+            "article should normalize to knowledge, got: {}",
             fixed
         );
     }
@@ -4252,8 +4303,8 @@ mod tests {
     fn fixes_unknown_type_to_document() {
         let fixed = fix_str("---\ntitle: Test\ntype: bundle\nstatus: active\n---\n\nBody.\n");
         assert!(
-            fixed.contains("type: document"),
-            "bundle should become document, got: {}",
+            fixed.contains("type: work"),
+            "bundle should normalize to work, got: {}",
             fixed
         );
     }
@@ -4976,8 +5027,8 @@ Body.\n",
 
     #[test]
     fn lint_flow_worth_invalid() {
-        // G2: worth of high, 6 or -1.5 yields flow-worth-invalid (error, exit 1); -1.0 and 1.0 pass
-        for invalid in &["high", "6", "-1.5"] {
+        // G2: non-finite / unrecognized worth yields flow-worth-invalid; finite floats & anchor words pass
+        for invalid in &["not_an_anchor", ".nan", ".inf", "-.inf"] {
             let content = format!("---\nid: targ_test\ntitle: Target\ntype: target\nworth: {}\n---\n\nBody\n", invalid);
             let diags = lint_str(&content);
             let d = diags.iter().find(|d| d.rule == "flow-worth-invalid");
@@ -4985,7 +5036,7 @@ Body.\n",
             assert_eq!(d.unwrap().severity, Severity::Error);
             assert_eq!(d.unwrap().agent_fix, AgentFix::No);
         }
-        for valid in &["-1.0", "1.0", "0.0", "0.5"] {
+        for valid in &["-10.0", "-1.5", "-1.0", "0.0", "0.5", "1.0", "6", "50.0", "high"] {
             let content = format!("---\nid: targ_test\ntitle: Target\ntype: target\nworth: {}\n---\n\nBody\n", valid);
             let diags = lint_str(&content);
             assert!(!diags.iter().any(|d| d.rule == "flow-worth-invalid"), "Expected valid for {}, got: {:?}", valid, diags);

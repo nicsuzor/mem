@@ -21,18 +21,29 @@ impl PkbSearchServer {
                 data: None,
             })?;
 
-        let resolved_type = {
+        let (resolved_type, is_template) = {
             let graph = self.graph.read();
             let node = graph.resolve(id).ok_or_else(|| McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(format!("Task not found: {id}")),
                 data: None,
             })?;
-            node.node_type.clone()
+            let is_tmpl = node.node_type.as_deref() == Some("template")
+                || node
+                    .raw_node_type
+                    .as_deref()
+                    .is_some_and(|r| r.eq_ignore_ascii_case("template"))
+                || node
+                    .genre
+                    .as_deref()
+                    .is_some_and(|g| g.eq_ignore_ascii_case("template"));
+            (node.node_type.clone(), is_tmpl)
         };
 
+        if is_template {
+            return self.claim_template_instance(id);
+        }
         match resolved_type.as_deref() {
-            Some("template") => self.claim_template_instance(id),
             None | Some("task") => self.claim_task_in_place(id, args),
             Some(other) => Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -119,7 +130,16 @@ impl PkbSearchServer {
                 data: None,
             })?;
 
-            if node.node_type.as_deref() != Some("template") {
+            let is_tmpl = node.node_type.as_deref() == Some("template")
+                || node
+                    .raw_node_type
+                    .as_deref()
+                    .is_some_and(|r| r.eq_ignore_ascii_case("template"))
+                || node
+                    .genre
+                    .as_deref()
+                    .is_some_and(|g| g.eq_ignore_ascii_case("template"));
+            if !is_tmpl {
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
                     message: Cow::from(format!(
@@ -1271,7 +1291,7 @@ impl PkbSearchServer {
         }
         evidence_block.push('\n');
 
-        crate::document_crud::append_to_document(&abs_path, &evidence_block, None, None)
+        crate::document_crud::append_raw_block_unchecked(&abs_path, &evidence_block, "release_task")
             .map_err(|e| Self::write_error_to_mcp("append release evidence", e))?;
         let elapsed_write = t.elapsed();
         tracing::debug!(target: "perf::release_task", phase = "write_file", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);

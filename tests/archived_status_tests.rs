@@ -146,11 +146,11 @@ fn test_setting_archived_on_task_and_non_task_notes_succeeds() {
         "task must have status: archived on disk: {task_content}"
     );
 
-    // 2. Non-task note (e.g. note): create and update status to archived via update_document
+    // 2. Non-task note (e.g. knowledge): create and update status to archived via update_document
     let note_fields = DocumentFields {
         id: Some("note-stale".to_string()),
         title: "Stale Note".to_string(),
-        doc_type: "note".to_string(),
+        doc_type: "knowledge".to_string(),
         body: Some("A note that is no longer active.".to_string()),
         status: None,
         ..Default::default()

@@ -95,10 +95,10 @@ fn test_create_document_note_overlong_title_succeeds_keeps_full_title_and_bounds
     let _res = server
         .handle_create_document(&json!({
             "title": long_title,
-            "type": "note",
+            "type": "knowledge",
             "slug": "long_note_title",
         }))
-        .expect("creating a note with a title well over filename maximum must succeed");
+        .expect("creating a knowledge doc with a title well over filename maximum must succeed");
 
     let notes_dir = root.join("notes");
     let mut files = fs::read_dir(&notes_dir)
@@ -123,7 +123,7 @@ fn test_create_document_note_overlong_title_succeeds_keeps_full_title_and_bounds
         long_title,
         "full un-truncated title must be preserved in frontmatter"
     );
-    assert_eq!(fm["type"].as_str().unwrap(), "note");
+    assert_eq!(fm["type"].as_str().unwrap(), "knowledge");
 }
 
 #[test]
@@ -367,19 +367,19 @@ fn test_omitted_id_with_explicit_filename_generates_canonical_id() {
         "canonical id length must match 'mem_' + 8 hex chars"
     );
 
-    // 3. Document: explicit filename, omitted id
+    // 3. Work document: explicit filename, omitted id
     let _res = server
         .handle_create_document(&json!({
             "title": "Document with explicit filename",
-            "type": "document",
+            "type": "work",
             "filename": "custom_doc_file.md",
             "slug": "doc_slug",
         }))
-        .expect("creating document with explicit filename must succeed");
-    let doc_file_path = root.join("notes/custom_doc_file.md");
+        .expect("creating work doc with explicit filename must succeed");
+    let doc_file_path = root.join("works/custom_doc_file.md");
     assert!(
         doc_file_path.exists(),
-        "document file must exist at explicit filename"
+        "work file must exist at explicit filename"
     );
     let fm_doc = frontmatter(&doc_file_path);
     let doc_id = fm_doc["id"].as_str().unwrap();
@@ -389,8 +389,8 @@ fn test_omitted_id_with_explicit_filename_generates_canonical_id() {
         "id must NOT be derived from filename stem"
     );
     assert!(
-        doc_id.starts_with("docu_"),
-        "id '{doc_id}' must start with canonical prefix 'docu_'"
+        doc_id.starts_with("work_"),
+        "id '{doc_id}' must start with canonical prefix 'work_'"
     );
     assert_eq!(
         doc_id.len(),
@@ -639,7 +639,7 @@ fn test_create_document_valid_slug_builds_filename_from_slug_and_keeps_full_titl
     let _res = server
         .handle_create_document(&json!({
             "title": long_title,
-            "type": "note",
+            "type": "knowledge",
             "slug": slug,
         }))
         .expect("create_document with valid slug must succeed");

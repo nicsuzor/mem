@@ -16,25 +16,40 @@ tags:
 
 # PKB Type Taxonomy: Unified Node Classification
 
-> **2026-10-01 — Simplification of Node Types & Edge Weights (mem_5c476567).**
-> 1. **Capability wound back**: PR #637 is closed unmerged and the proposed `capability` node type is completely removed from spec and code.
-> 2. **`goal`, `target`, and `capability` collapsed into `target`**: Strategic out-of-tree destinations are unified under `target`. Legacy `type: goal` and `type: capability` read-coerce in-memory to `target`.
-> 3. **`epic` collapsed into `task`**: Actionable work containers are unified under `task`. Legacy `type: epic` and `type: project` read-coerce in-memory to `task`.
-> 4. **Differing fields accepted empty**:
->    - `target` accepts empty `severity`, `consequence`, and `due` (subsuming qualitative/aspirational goals alongside quantifiable targets).
->    - `task` accepts empty `parent` (allowing top-level/root containers without requiring an artificial epic wrapper).
-> 5. **`contributes_to` edge parameters (quantum and probability)**: In accordance with `specs/pkb-flow-engine.md` §3.1 R4, `specs/flow-rule.md` §5, and Nic's ruling (tg 196), every link carries both a contribution quantum and an epistemic probability. Edge strength evaluates as $\text{strength} = \text{quantum} \times \text{probability}$. Legacy float multiplier $x$ is retired.
->
-> **`project` is no longer a node type.** "Project" is the narrow operational name for a polecat-registered repo, carried as the `project: <slug>` metadata field on tasks. See [[TAXONOMY]] §"Project (operational routing field)" and [[areas-not-projects]].
+The PKB uses a **7-primitive mechanical type system** (`VALID_NODE_TYPES`): every document participates in indexing, size gating, curation immutability, routing, and task/flow computation through one of seven canonical node types, with deterministic load-time normalization collapsing legacy frontmatter aliases.
 
-## Targets and Work — the Simplified Two-Tier Taxonomy
+## Seven Mechanical Primitives
 
-The PKB simplifies the node taxonomy into two structural categories:
+| Primitive | Structural Role & Mechanics | Size / Lifecycle Constraints |
+| --- | --- | --- |
+| `index` | Map-of-content router traversed first by `locate()` | Knowledge tier; `<= 4,000` B body limit (`INDEX_MAX_BYTES`) |
+| `knowledge` | Synthesised evergreen factual notes (canonical truth) | Knowledge tier; `<= 6,000` B body limit (`KNOWLEDGE_MAX_BYTES`); updated via `upsert_section` / `edit_body` |
+| `work` | Authored long-form artifacts (`manuscript`, `grant`, `review`, `case`, `spec`, `audit-report`, `template`, `paper`) with optional `genre` | Uncapped size; flagged `immutable: true` against automated consolidation/gardening |
+| `contact` | Structured person/organization records (`name`, `kind`, `email`, `org`, `role`, `phone`, `url`, `handle`, `orcid`) | Knowledge tier |
+| `task` | Actionable work containers and deliverables (`ACTIONABLE_TYPES = ["task"]`) | Optional `parent` (root-level containers or parented leaves); actionable task statuses |
+| `target` | Out-of-tree strategic destination / outcome (`STRATEGIC_TARGET_TYPES = ["target"]`) | Never a structural parent, never parented; carries open-ended finite `worth` |
+| `log` | Chronological records (`daily`, `meeting`, `session-log`, `transcript`, `verbatim-log`, `archive`) with optional `genre` | Append-only via `append`; `CorpusTier::Log` (`daily` genre entries within 14 days surface in `hydrate`) |
 
-- **`target` — strategic destination (why / what).** An out-of-tree destination (never a parent, never parented, never in "to-do" queues) subsuming former goals, targets, and capabilities. A target may be qualitative/identity-level (empty `severity`, `consequence`, and `due`) or measurable/time-bound (with `severity` SEV0–SEV4, `consequence`, and `due`). Standing value is priced via `worth` (`specs/pkb-flow-engine.md` R9; `standing_weight`, float 0.0..=1.0, is read as `worth` until the migration retires it). Work connects to targets via `contributes_to`.
-- **`task` / `learn` / `pr` — actionable work (how).** Actionable work items. `task` subsumes all discrete deliverables and container epics: a task with no `parent` acts as a top-level root; a task with children acts as a container; a task without children acts as an executable leaf. `learn` tracks hypotheses/observations (excluded from `ready`), and `pr` tracks code changes.
+### Deterministic Load-Time Normalization
 
-Linkage (out-of-tree, via `contributes_to` or consolidated `links`): `task → target`. Linkage is metadata, not tree structure. Target worth propagates through edges parameterized by both contribution quantum and probability ($\text{strength} = \text{quantum} \times \text{probability}$; `specs/pkb-flow-engine.md` §3.1 R4).
+`try_normalize_node_type` / `normalize_node_type` deterministically maps legacy frontmatter `type` strings at parse time while retaining the original value in `raw_node_type` (and inferring `work` `genre` via `infer_work_genre`):
+
+- **`index`**: `index`
+- **`knowledge`**: `knowledge`, `note`, `notes`, `memory`, `insight`, `observation`, `exploration`, `reference`, `article`, `reading-guide`, `talk`, `prototype`
+- **`work`** (`immutable: true`): `work`, `document`, `review`, `review-notes`, `peer-review`, `case`, `spec`, `design`, `audit-report`, `audit`, `template`, `instructions`, `role`, `agent`, `bundle`, `manuscript`, `grant`, `paper` (unrecognized legacy strings also default safely to `work`)
+- **`contact`**: `contact`, `person`, `org`, `organization`, `organisation`
+- **`task`**: `task`, `pr`, `learn`, `epic`, `bug`, `feature`, `action`, `subproject`, `milestone`, `project`, `subtask`
+- **`target`**: `target`, `goal`, `capability`
+- **`log`**: `log`, `daily`, `meeting`, `meeting-note`, `meeting-notes`, `session`, `session-log`, `session_log`, `transcript`, `verbatim-log`, `verbatim_log`, `archive`
+
+`project` is an operational routing slug (`project: <slug>` validated against `polecat.yaml`), not a structural node type.
+
+## Targets and Work — Out-of-Tree Linking
+
+- **`target` (`STRATEGIC_TARGET_TYPES = ["target"]`)**: Out-of-tree strategic destination. Accepts optional `severity` (SEV0–SEV4), `consequence`, and `due`. Standing value is priced via open-ended finite `worth` (`n.is_finite()` or verbal anchor words per `specs/pkb-flow-engine.md` R9). Work connects to targets via `contributes_to` / `links`.
+- **`task` (`ACTIONABLE_TYPES = ["task"]`)**: Actionable work items. A task with no `parent` acts as a root-level container; a task with children acts as a container; a task without children acts as an executable leaf (`CLAIMABLE_TYPES = ["task"]`). Use `classification` for work subtypes (`bug`, `feature`, `action`, `milestone`, `spike`).
+
+Linkage (out-of-tree, via `contributes_to` or consolidated `links`): `task -> target`. Edge strength evaluates as $\text{strength} = \text{quantum} \times \text{probability}$ (`specs/pkb-flow-engine.md` §3.1 R4).
 
 ## Problem
 
@@ -274,25 +289,18 @@ The decision is grounded in four concrete reasons:
 Epics/tasks link to targets via contributes_to: [id1, id2] frontmatter field
 ```
 
-### Single source of truth: `ACTIONABLE_TYPES`
+### Canonical Constant: `ACTIONABLE_TYPES`
 
-All layers must use the same constant for determining what is a work item:
+All layers use the shared constants from `src/graph.rs`:
 
 ```rust
-pub const ACTIONABLE_TYPES: &[&str] = &[
-    "epic", "task", "learn", "pr",
+pub const VALID_NODE_TYPES: &[&str] = &[
+    "index", "knowledge", "work", "contact", "task", "target", "log",
 ];
+pub const ACTIONABLE_TYPES: &[&str] = &["task"];
+pub const CLAIMABLE_TYPES: &[&str] = &["task"];
+pub const STRATEGIC_TARGET_TYPES: &[&str] = &["target"];
 ```
-
-Every place that currently has its own hardcoded type filter must reference this constant:
-
-| Location                                         | Current filter        | Change                                             |
-| ------------------------------------------------ | --------------------- | -------------------------------------------------- |
-| `mcp_server.rs:215` (`task_search`)              | `task\|project\|goal` | Use `ACTIONABLE_TYPES`                             |
-| `mcp_server.rs` (`all_tasks()` via `list_tasks`) | `task_id.is_some()`   | Add `ACTIONABLE_TYPES` check                       |
-| `layout.rs:608` (`is_treemap_type`)              | 10 hardcoded types    | Use `ACTIONABLE_TYPES`                             |
-| `task_index.rs:234`                              | Inline `!= "learn"`   | Keep (behavioural exception within actionable set) |
-| `task_model.py:55` (`TaskType`)                  | 8 values              | Reduce to 3: epic, task, learn                     |
 
 ### `all_tasks()` must filter by type
 

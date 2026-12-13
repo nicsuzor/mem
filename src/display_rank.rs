@@ -29,7 +29,7 @@ pub const DISPLAY_CLIFF_BUFFER_DAYS: i64 = CLIFF_BUFFER_DAYS;
 pub const DISPLAY_DEFAULT_EFFORT_DAYS: f64 = DEFAULT_EFFORT_DAYS;
 
 /// Actionable node types for classification and views (display.py:21).
-pub const ACTIONABLE_TYPES: &[&str] = &["task", "learn", "pr"];
+pub const ACTIONABLE_TYPES: &[&str] = &["task"];
 
 /// Claimable node types eligible for the ready list.
 pub const CLAIMABLE_TYPES: &[&str] = &["task"];

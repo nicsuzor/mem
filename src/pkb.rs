@@ -162,6 +162,58 @@ fn extract_tags(frontmatter: &Option<serde_json::Value>) -> Vec<String> {
     tags.into_iter().collect()
 }
 
+/// Preserve non-finite YAML `worth` scalars (`.nan`, `.inf`, `-.inf`) that `gray_matter`
+/// silently coerces to `0.0` via `str::parse::<f64>().unwrap_or(0.0)`.
+pub fn sanitize_nonfinite_yaml_worth(
+    content: &str,
+    fm_map: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    let needs_check = fm_map
+        .get("worth")
+        .is_some_and(|v| v.as_f64() == Some(0.0) || v.is_null());
+    if !needs_check {
+        return;
+    }
+    let Some(rest) = content.strip_prefix("---\n").or_else(|| content.strip_prefix("---\r\n"))
+    else {
+        return;
+    };
+    let Some(end) = rest.find("\n---").or_else(|| rest.find("\r\n---")) else {
+        return;
+    };
+    let yaml_block = &rest[..end];
+    if let Ok(mapping) = serde_yaml::from_str::<serde_yaml::Mapping>(yaml_block) {
+        let key = serde_yaml::Value::String("worth".to_string());
+        if let Some(serde_yaml::Value::Number(num)) = mapping.get(&key) {
+            if let Some(f) = num.as_f64() {
+                if !f.is_finite() {
+                    fm_map.insert(
+                        "worth".to_string(),
+                        serde_json::Value::String(f.to_string()),
+                    );
+                }
+            }
+        }
+        return;
+    }
+    for line in yaml_block.lines() {
+        let trimmed = line.trim();
+        if let Some(after_key) = trimmed.strip_prefix("worth:") {
+            let val = after_key.trim();
+            if matches!(
+                val.to_ascii_lowercase().as_str(),
+                ".nan" | "+.nan" | "-.nan" | ".inf" | "+.inf" | "-.inf" | "nan" | "inf" | "-inf"
+            ) {
+                fm_map.insert(
+                    "worth".to_string(),
+                    serde_json::Value::String(val.to_string()),
+                );
+            }
+            break;
+        }
+    }
+}
+
 /// Parse a single markdown file into a PkbDocument
 pub fn parse_file(path: &Path) -> Option<PkbDocument> {
     // Read file as bytes for hash computation, then convert to string
@@ -180,6 +232,7 @@ pub fn parse_file(path: &Path) -> Option<PkbDocument> {
     // 'blocked' is a computed keyword. Strip it from parsed frontmatter.
     if let Some(serde_json::Value::Object(ref mut fm_map)) = fm_data {
         fm_map.remove("blocked");
+        sanitize_nonfinite_yaml_worth(&content, fm_map);
     }
 
     // Title: frontmatter > filename
@@ -192,9 +245,11 @@ pub fn parse_file(path: &Path) -> Option<PkbDocument> {
 
     let tags = extract_tags(&fm_data);
 
-    let doc_type = fm_data
-        .as_ref()
-        .and_then(|fm| fm.get("type").and_then(|v| v.as_str()).map(String::from));
+    let doc_type = fm_data.as_ref().and_then(|fm| {
+        fm.get("type")
+            .and_then(|v| v.as_str())
+            .map(|t| crate::graph::normalize_node_type(t).to_string())
+    });
 
     let status = fm_data
         .as_ref()

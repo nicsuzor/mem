@@ -1626,7 +1626,7 @@ mod batch_finalize_tests {
             (
                 "batch_reclassify",
                 PkbSearchServer::handle_batch_reclassify,
-                json!({ "ids": ["t2"], "new_type": "note" }),
+                json!({ "ids": ["t2"], "new_type": "knowledge" }),
                 "\"dry_run\": true",
             ),
             (

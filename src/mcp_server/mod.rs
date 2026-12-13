@@ -2377,6 +2377,8 @@ impl PkbSearchServer {
             "create_memory" => self.handle_create_memory(args),
             "create" => self.handle_create_document(args),
             "append" => self.handle_append_to_document(args),
+            "locate" => self.handle_locate(args),
+            "upsert_section" => self.handle_upsert_section(args),
             "add_observations" => self.handle_add_observations(args),
             "delete_observations" => self.handle_delete_observations(args),
             "update_body" => self.handle_update_body(args),
@@ -3522,7 +3524,7 @@ mod index_integrity_and_health_tests {
         server
             .handle_create_document(&serde_json::json!({
                 "title": "First Note",
-                "type": "note",
+                "type": "knowledge",
                 "slug": "first-note",
                 "id": "dup-explicit-1",
                 "body": "First body."
@@ -3532,7 +3534,7 @@ mod index_integrity_and_health_tests {
         let err = server
             .handle_create_document(&serde_json::json!({
                 "title": "Second Note",
-                "type": "note",
+                "type": "knowledge",
                 "slug": "second-note",
                 "id": "dup-explicit-1",
                 "body": "Second body."

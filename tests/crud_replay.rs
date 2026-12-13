@@ -345,38 +345,22 @@ fn test_create_task_missing_parent_returns_suggested_parents() {
         .expect("create_task without parent must succeed as a root task");
     assert!(!root_task.content.is_empty());
 
-    // Non-root types like `pr` without parent must fail and return suggested parents.
+    // Legacy/non-canonical `pr` type must fail cleanly with INVALID_PARAMS under v1.0 7-primitive schema.
     let err = server
         .bench_create_task(
             &json!({ "title": "Root Project related work", "slug": "root-work", "type": "pr" }),
         )
-        .expect_err("create_task without parent on pr type must return an error");
+        .expect_err("create_task with non-canonical pr type must return an error");
 
-    let data = err
-        .data
-        .expect("error must carry a data payload with suggested_parents");
-    let suggestions = data
-        .get("suggested_parents")
-        .and_then(|v| v.as_array())
-        .expect("data must have a suggested_parents array");
-
+    assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
     assert!(
-        !suggestions.is_empty(),
-        "suggested_parents must contain at least one candidate; got empty list"
-    );
-
-    let has_container = suggestions.iter().any(|s| {
-        s.get("type").and_then(|v| v.as_str()) == Some("epic")
-            || s.get("type").and_then(|v| v.as_str()) == Some("task")
-    });
-    assert!(
-        has_container,
-        "suggested_parents must include the seeded epic/task container; got: {:?}",
-        suggestions
+        err.message.contains("Invalid task type"),
+        "expected invalid task type message, got: {}",
+        err.message
     );
 }
 
-/// When the vector store has no matching project/task nodes, the error data is None.
+/// Non-canonical `pr` type returns an INVALID_PARAMS error even when VectorStore is empty.
 #[test]
 fn test_create_task_missing_parent_empty_store_data_is_none() {
     let (tmp, db_path) = seed_pkb();
@@ -387,11 +371,12 @@ fn test_create_task_missing_parent_empty_store_data_is_none() {
         .bench_create_task(
             &json!({ "title": "Something unrelated", "slug": "something-unrelated", "type": "pr" }),
         )
-        .expect_err("create_task without parent on pr type must return an error");
+        .expect_err("create_task with non-canonical pr type must return an error");
 
+    assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
     assert!(
         err.data.is_none(),
-        "When the vector store has no candidates, error data must be None; got: {:?}",
+        "When create_task rejects non-canonical type, error data must be None; got: {:?}",
         err.data
     );
 }
