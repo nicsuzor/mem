@@ -327,6 +327,37 @@ fn test_export_graph_bounded_subgraph_weights_serves_polarity_salience_and_file_
     assert_eq!(serves_harms["probability"].as_f64(), Some(0.5));
     assert!((serves_harms["weight"].as_f64().unwrap() - 0.2).abs() < 1e-6);
 
+    // Bounded DOT export emits pkb_weight=... rather than Graphviz layout weight=... (GV-D3)
+    let dot_res = server
+        .dispatch_tool_sync(
+            "export_graph",
+            &serde_json::json!({"format": "dot", "focus": "t_helps", "max_depth": 2}),
+        )
+        .unwrap();
+    let dot_text: String = dot_res
+        .content
+        .iter()
+        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
+        .collect();
+    let serves_dot_line = dot_text
+        .lines()
+        .find(|line| line.contains("\"t_helps\" -> \"goal_main\"") && line.contains("label=\"serves\""))
+        .expect("DOT export must contain t_helps -> goal_main serves edge");
+    let pkb_weight_val: f64 = serves_dot_line
+        .split("pkb_weight=")
+        .nth(1)
+        .and_then(|s| s.split([',', ']']).next())
+        .and_then(|s| s.trim().parse().ok())
+        .expect("DOT serves edge must emit numeric pkb_weight=...");
+    assert!(
+        (pkb_weight_val - 0.45).abs() < 1e-6,
+        "DOT serves edge pkb_weight must equal 0.45 (got {pkb_weight_val}): {serves_dot_line}"
+    );
+    assert!(
+        !serves_dot_line.contains(", weight=") && !serves_dot_line.contains("[weight="),
+        "DOT serves edge must not collide with Graphviz layout attribute 'weight': {serves_dot_line}"
+    );
+
     // Large unbounded full-graph dump requires format="file" (or focus/project)
     let large_tmp = tempfile::tempdir().unwrap();
     let lroot = large_tmp.path().to_path_buf();

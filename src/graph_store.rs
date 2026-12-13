@@ -816,9 +816,10 @@ impl GraphStore {
     }
 
     /// Collect IDs of all descendants (recursive via children) whose status is open
-    /// (not done, cancelled, or archived), excluding `node_type: template` (which are
-    /// perpetual meta-definitions that are never 'done'). Used to enforce open-children constraint
-    /// before closing a parent.
+    /// (not done, cancelled, or archived), scoped strictly to `type == "task"`
+    /// descendants (non-task types such as `note`, `review`, `knowledge`, and `template`
+    /// never block parent closure). Used to enforce the open-children constraint before
+    /// closing a parent.
     pub fn open_descendants(&self, id: &str) -> Vec<String> {
         let mut result = Vec::new();
         let mut stack = Vec::new();
@@ -2798,7 +2799,7 @@ impl GraphStore {
                 attrs.push(format!("probability={p}"));
             }
             if let Some(w) = edge.weight {
-                attrs.push(format!("weight={w}"));
+                attrs.push(format!("pkb_weight={w}"));
             }
             dot.push_str(&format!(
                 "  \"{}\" -> \"{}\" [{}];\n",

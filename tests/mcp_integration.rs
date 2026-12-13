@@ -1017,16 +1017,18 @@ fn test_http_error_missing_protocol_metadata_and_missing_session_id() {
     let mut server = HttpServer::start();
 
     // Missing MCP-Protocol-Version / _meta protocol metadata rejected at transport layer
-    let (meta_status, _, _) = http_post_route(
+    let (meta_status, _, meta_body) = http_post_route(
         server.port,
         "/mcp",
         &jsonrpc_request(98, "tools/list", json!({})),
         &[],
     );
-    assert!(
-        (400..500).contains(&meta_status),
-        "expected 4xx for missing protocol metadata, got {meta_status}"
+    assert_eq!(
+        meta_status, 400,
+        "expected HTTP 400 for missing protocol metadata, got {meta_status}: {meta_body}"
     );
+    let meta_json: Value = serde_json::from_str(&meta_body).expect("valid JSON-RPC error");
+    assert_eq!(meta_json["error"]["code"], -32602);
 
     // Missing tool session_id succeeds on reads under MCP 2026-07-28 (no -32602 gate),
     // while validation errors on missing required fields return SEP-1303 CallToolResult(isError=true).
@@ -2123,6 +2125,126 @@ fn test_http2_stateless_protocol_version_negotiation_and_discover() {
         let init_06_body: serde_json::Value =
             serde_json::from_str(&init_2025_06.text().await.unwrap()).unwrap();
         assert_eq!(init_06_body["result"]["protocolVersion"], "2025-06-18");
+
+        // 3b. Dual-era stateless POST /mcp tools/list, tools/call, and prompts/list
+        // on 2025-11-25 and 2025-06-18 WITHOUT params._meta["io.modelcontextprotocol/protocolVersion"].
+        for (idx, proto_ver) in ["2025-11-25", "2025-06-18"].iter().enumerate() {
+            let base_id = 10 + (idx as u64) * 10;
+            let list_resp = post_json(
+                &client,
+                &url,
+                Some(proto_ver),
+                &[],
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": base_id + 1,
+                    "method": "tools/list",
+                    "params": {}
+                }),
+            )
+            .await;
+            assert_eq!(list_resp.status(), 200, "tools/list failed for {proto_ver}");
+            assert_eq!(
+                list_resp
+                    .headers()
+                    .get("MCP-Protocol-Version")
+                    .and_then(|v| v.to_str().ok()),
+                Some(*proto_ver)
+            );
+            let list_body: serde_json::Value =
+                serde_json::from_str(&list_resp.text().await.unwrap()).unwrap();
+            assert_eq!(
+                list_body["result"]["tools"].as_array().map(|a| a.len()),
+                Some(20),
+                "tools/list for {proto_ver} must return 20 canonical tools: {list_body}"
+            );
+
+            let call_legacy_resp = post_json(
+                &client,
+                &url,
+                Some(proto_ver),
+                &[],
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": base_id + 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "status",
+                        "arguments": {}
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(
+                call_legacy_resp.status(),
+                200,
+                "tools/call failed for {proto_ver}"
+            );
+            assert_eq!(
+                call_legacy_resp
+                    .headers()
+                    .get("MCP-Protocol-Version")
+                    .and_then(|v| v.to_str().ok()),
+                Some(*proto_ver)
+            );
+            let call_legacy_body: serde_json::Value =
+                serde_json::from_str(&call_legacy_resp.text().await.unwrap()).unwrap();
+            assert!(
+                call_legacy_body.get("result").is_some(),
+                "expected tools/call result for {proto_ver}: {call_legacy_body}"
+            );
+            assert_ne!(
+                call_legacy_body["result"]["isError"],
+                serde_json::Value::Bool(true),
+                "tools/call status failed for {proto_ver}: {call_legacy_body}"
+            );
+
+            let prompts_resp = post_json(
+                &client,
+                &url,
+                Some(proto_ver),
+                &[],
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": base_id + 3,
+                    "method": "prompts/list",
+                    "params": {}
+                }),
+            )
+            .await;
+            assert_eq!(
+                prompts_resp.status(),
+                200,
+                "prompts/list failed for {proto_ver}"
+            );
+            let prompts_body: serde_json::Value =
+                serde_json::from_str(&prompts_resp.text().await.unwrap()).unwrap();
+            assert!(
+                prompts_body["result"]["prompts"]
+                    .as_array()
+                    .is_some_and(|p| !p.is_empty()),
+                "prompts/list for {proto_ver} must return registered prompts: {prompts_body}"
+            );
+        }
+
+        // 3c. 2026-07-28 without _meta["io.modelcontextprotocol/protocolVersion"] is still rejected
+        let missing_meta_2026 = post_json(
+            &client,
+            &url,
+            Some("2026-07-28"),
+            &[("Mcp-Method", "tools/list")],
+            json!({
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "tools/list",
+                "params": {}
+            }),
+        )
+        .await;
+        assert_eq!(missing_meta_2026.status(), 400);
+        let missing_meta_body: serde_json::Value =
+            serde_json::from_str(&missing_meta_2026.text().await.unwrap()).unwrap();
+        assert_eq!(missing_meta_body["error"]["code"], -32602);
 
         // 4. 2026-07-28 server/discover alongside initialize
         let discover_resp = post_json(
