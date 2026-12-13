@@ -362,33 +362,12 @@ The 20 canonical tools published by `tools/list` (`PkbSearchServer::published_to
 | **Document CRUD** | `create`, `update_body`, `edit_body`, `append`, `convert_document`, `delete` (pass `type: "memory"` to restrict to memory-type documents) |
 | **System** | `status` |
 
-Retired tools (including `batch_*`, `find_duplicates`, `task_summary`, `get_stats`, `refresh_graph`, `export_graph`, `*_excalidraw`, and `pkb_*`) remain callable via `tools/call` backwards-compatibility shims without appearing in `tools/list`.
-
-### `export_graph`: Graph export (DOT or JSON)
-
-Read-only export of the knowledge/task graph as GraphViz DOT syntax (`digraph PKB { ... }`) or structured JSON, for external rendering (`dot`, `neato`, `sfdp`), deep structural analysis, or dashboards — a static, one-way counterpart to `graph_excalidraw`'s interactive round-trip canvas.
-
-| Parameter | Type | Description |
-|-----------|------|--------------|
-| `format` | string, optional | Output format: `"dot"` (GraphViz DOT digraph syntax, default) or `"json"` (structured graph JSON with nodes, edges, ready, blocked, roots, and cliff; each node carries `flow`, `display` and `display_rank`). |
-| `focus` | string, optional | Focus node ID, filename, or title (flexible resolution). Omit for the full active graph. |
-| `max_depth` | integer, optional | Traversal depth in hops from `focus` (1–5, default 2). Ignored if `focus` is omitted. |
-| `project` | string, optional | Filter to nodes whose `project` field matches exactly. |
-| `include_done` | boolean, optional | Include `done`/`cancelled` nodes (default `false`). |
-
-Nodes carry `label`, `type`, and `status` attributes. Edges cover `depends_on`, `soft_depends_on`, `contributes_to`, `supersedes`, `closes`, and parent-child hierarchy — `blocks:` frontmatter is compiled into `depends_on` edges at graph-build time, so it needs no separate edge type. Labels and attribute values are escaped for safe DOT syntax (backslashes, quotes, embedded newlines).
-
-Render the result with GraphViz:
-
-```bash
-# via an MCP client that writes the tool's text output to graph.dot
-dot -Tsvg graph.dot -o graph.svg
-```
+Retired tools (including `batch_*`, `find_duplicates`, `task_summary`, `get_stats`, `refresh_graph`, `export_graph`, `*_excalidraw`, and `pkb_*`) remain callable via `tools/call` backwards-compatibility shims without appearing in `tools/list`. See `specs/pkb-server-spec.md` for compatibility shim contracts including bounded `export_graph` and `format: "file"`.
 
 ## Architecture
 
 ```text
-MCP Client <--stdio--> pkb (MCP server)
+MCP Client <--stdio / HTTP/2 (/mcp)--> pkb (MCP server)
                          |
                    +-----+------+
                    |  Dispatch  |  (20 published tools, ServerHandler trait)

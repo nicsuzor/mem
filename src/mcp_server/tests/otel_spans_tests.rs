@@ -1175,5 +1175,99 @@ async fn test_dual_tag_semantic_conventions_single_counted_bytes_and_truncation(
     assert_eq!(output_json["total_bytes"], json!(big_sc_len));
 }
 
+#[tokio::test]
+async fn test_edit_alias_validates_unknown_params_and_tags_edit_body_span() {
+    let _lock = OTEL_TEST_MUTEX.lock().await;
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_sampler(opentelemetry_sdk::trace::Sampler::AlwaysOn)
+        .with_simple_exporter(exporter.clone())
+        .build();
+    opentelemetry::global::set_tracer_provider(provider.clone());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    write_test_polecat_yaml(root);
+    std::fs::write(
+        root.join("notes/note1.md"),
+        "---\nid: note1\ntype: note\ntitle: Note One\n---\nHello world\n",
+    )
+    .unwrap();
+    let docs = crate::pkb::scan_directory(root)
+        .iter()
+        .filter_map(|p| crate::pkb::parse_file_relative(p, root))
+        .collect::<Vec<_>>();
+    let graph = GraphStore::build(&docs, root);
+    let server = PkbSearchServer::new(
+        Arc::new(RwLock::new(VectorStore::new(3))),
+        Arc::new(Embedder::new_dummy()),
+        root.to_path_buf(),
+        root.join("db"),
+        Arc::new(RwLock::new(graph)),
+    );
+
+    let trace_id_str = "f5000000000000000000000000000976";
+    let parent_span_id_str = "f500000000000976";
+    let mut meta_map = serde_json::Map::new();
+    meta_map.insert(
+        "io.modelcontextprotocol/protocolVersion".to_string(),
+        json!("2026-07-28"),
+    );
+    meta_map.insert(
+        "traceparent".to_string(),
+        json!(format!("00-{trace_id_str}-{parent_span_id_str}-01")),
+    );
+    let meta = rmcp::model::RequestMetaObject(rmcp::model::MetaObject(meta_map));
+
+    let err_res = server
+        .execute_tool_call(
+            "edit",
+            &json!({
+                "id": "note1",
+                "old_str": "Hello",
+                "new_str": "Hi",
+                "bogus_param": true
+            }),
+            None,
+            Some(&meta),
+        )
+        .await
+        .expect("INVALID_PARAMS returns SEP-1303 CallToolResult(isError=true)");
+    assert_eq!(err_res.is_error, Some(true));
+    let err_text: String = err_res
+        .content
+        .iter()
+        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
+        .collect();
+    assert!(
+        err_text.contains("Unknown parameter(s) for tool 'edit_body'"),
+        "expected unknown parameter rejection under canonical 'edit_body', got: {err_text}"
+    );
+
+    let spans = exporter.spans.lock().unwrap().clone();
+    let span = spans
+        .iter()
+        .find(|s| s.name == "mcp.edit_body" && s.span_context.trace_id().to_string() == trace_id_str)
+        .expect("mcp.edit_body span must be recorded when invoking 'edit' alias");
+    let attr_map: std::collections::HashMap<&str, &opentelemetry::Value> = span
+        .attributes
+        .iter()
+        .map(|kv| (kv.key.as_str(), &kv.value))
+        .collect();
+    assert_eq!(
+        attr_map.get("mcp.tool.name").map(|v| v.as_str()),
+        Some(std::borrow::Cow::Borrowed("edit_body"))
+    );
+    assert_eq!(
+        attr_map.get("tool.name").map(|v| v.as_str()),
+        Some(std::borrow::Cow::Borrowed("edit_body"))
+    );
+    assert_eq!(
+        attr_map.get("gen_ai.tool.name").map(|v| v.as_str()),
+        Some(std::borrow::Cow::Borrowed("edit_body"))
+    );
+}
+
 
 

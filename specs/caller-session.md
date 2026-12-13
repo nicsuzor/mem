@@ -16,13 +16,13 @@ tags: [spec, mcp, otel, observability, sessions]
 
 ## Purpose
 
-Every PKB read and write is attributed to the calling agent's active session or client identifier via stateless MCP requests (`2026-07-28`, `2025-11-25`, and `2025-06-18`), so the task graph and trace store can answer which session performed every operation. The server never carries sticky transport sessions across requests (`NeverSessionManager`).
+Every PKB read and write is attributed to the originating caller session or client identity on stateless MCP requests (`2026-07-28`, `2025-11-25`, and `2025-06-18`), so the PKB owner can answer which workflow session or client surface initiated every operation in the trace store. The server never carries sticky transport sessions across requests (`NeverSessionManager`).
 
 ## Requirements
 
-### US-1 Every call carries its caller's session
+### US-1 Caller session attribution for PKB owner audits
 
-Every PKB call is stamped with the caller's session ID and exported on the server span (`session.id`, `gen_ai.conversation.id`, and `aops.session.source` in `header`, `meta`, `argument`, or `none`).
+As a PKB owner reviewing task history and trace logs, I want every MCP read and write stamped with the originating caller session ID and exported on the server span (`session.id`, `gen_ai.conversation.id`, and `aops.session.source` in `header`, `meta`, `argument`, or `none`) so I can trace any change back to the run that produced it.
 
 - **AC-1.1** `ClientContext::extract` checks sources in precedence order:
   1. `_meta` (`baggage["session.id"]`, `session_id`, or `sessionId`) (`source = "meta"`).
@@ -34,15 +34,17 @@ Every PKB call is stamped with the caller's session ID and exported on the serve
 - **AC-1.3** Given `x-agent-id` / `_meta.agent_id` or `x-prompt-id` / `_meta.prompt_id`, the server span exports `agent.id` and `prompt.id`.
 - **AC-1.4** Any W3C `traceparent` in HTTP headers or request `_meta` parents the server span under the caller's span.
 
-### US-2 Unattributed calls remain allowed under stateless MCP
+### US-2 Unattributed read and write access for PKB operators
 
-Because every request on the stateless `/mcp` endpoint is independent and sessionless:
+As a PKB operator querying or updating notes over stateless MCP without an active session envelope, I can call PKB read and write tools directly on `/mcp` while missing attribution is recorded explicitly in telemetry:
 
-- **AC-2.1** Calls without a `session_id` succeed on reads and writes rather than failing with `-32602`, while emitting `aops.session.source = "none"` and `aops.session.missing = true` on the server span.
+- **AC-2.1** Calls without a `session_id` succeed on reads and writes, while emitting `aops.session.source = "none"` and `aops.session.missing = true` on the server span.
 - **AC-2.2** `ServerHandler::supported_protocol_versions()` advertises `2026-07-28`, `2025-11-25`, and `2025-06-18` (supporting stateless `initialize` + `notifications/initialized` returning `202 Accepted` alongside `2026-07-28` `server/discover`), echoes `MCP-Protocol-Version` on HTTP responses, and keeps `get_info()` instructions 100% byte-static.
 - **AC-2.3** `src/remote.rs` emits `Mcp-Param-Project` / `Mcp-Param-Id` HTTP routing headers and does not inject deprecated `session_id` into tool `arguments`.
 
-### US-3 Stateless client identity
+### US-3 Attributed human dashboard edits over stateless transport
+
+As a PKB owner making changes from the dashboard UI, I want stateless `/mcp` calls to carry my verified client identity so dashboard edits are attributed to me while tool argument envelopes remain tamper-resistant:
 
 - **AC-3.1** Client identity (`client_name`) is extracted per request from `_meta["io.modelcontextprotocol/clientInfo"]["name"]` (with `x-client-name` header fallback) so `overwhelm-dashboard` calls can perform attributed human edits (`set_by: "nic"`) statelessly without persistent transport sessions.
-- **AC-3.2** Caller-supplied `_client` in tool arguments is always stripped by `execute_tool_call` so agents cannot spoof dashboard identity.
+- **AC-3.2** Caller-supplied `_client` in tool arguments is always stripped by `execute_tool_call` so callers cannot spoof dashboard identity.

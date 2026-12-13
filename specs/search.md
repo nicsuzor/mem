@@ -149,7 +149,7 @@ Candidate retrieval fetches up to:
 - $N_{\text{lex}} = 100$ top pure Okapi BM25 candidates (`POOL_SIZE_LEX`), tracking distinct matched query terms (`matched_terms`) per hit
 - Direct exact-identity matches across `VectorStore::documents` and `GraphStructuralLookup::aliases` (`extract_exact_id_candidates`), respecting `since`, `before`, `type_filter`, and pre-pool gate predicates so exact-ID and `[[wikilink]]` targets enter $P$ even when outside top-100 dense/BM25.
 
-MCP search handlers request `fetch_limit = (POOL_SIZE_DENSE + POOL_SIZE_LEX).max(limit * 5)` (or `.max(limit * 10)` when filtering by type / `actionable_only`), ensuring candidates are scored across the full union pool before post-filters and `limit` truncation.
+MCP search handlers request `fetch_limit = (POOL_SIZE_DENSE + POOL_SIZE_LEX).max((limit + offset) * 5)` (or `.max((limit + offset) * 10)` when filtering by type / `actionable_only`, with `offset = 0` for `task_search`), ensuring candidates are scored across the full union pool before post-filters, `offset` slicing, and `limit` pagination.
 
 ### 4.3. Raw-Score Silence Floor ($\tau_{\cos} = 0.55$)
 
@@ -205,13 +205,13 @@ When a `CrossEncoderReranker` is configured and loaded (`src/rerank.rs`):
 - **Pair Encoding**: Evaluates $(q, \text{passage})$ using the local ONNX transformer model.
 - **Scoring**: Sigmoid probability transformation with threshold gating ($\tau_h = 0.50$, $\tau_{\cos} = 0.65$, $\tau_s = 0.40$).
 - **Ordering**: Reranker scores replace $s_{\text{fused}}$ for evaluated candidates; un-reranked candidates past $N_{\text{rerank}}$ preserve relative order.
-- **Fail-Fast Discipline**: If reranking is enabled but fails, errors propagate as `RerankerError` via `try_search_hybrid`.
+- **Contention Fallback & Hard-Error Propagation**: Hard reranker failures (`RerankerError::Unavailable`, `RerankerError::Inference`) propagate via `try_search_hybrid` / `try_search_hybrid_with_config_outcome`, while session lock contention (`RerankerError::Contended`) logs a warning and degrades gracefully to TM2C2 fused scores with `reranker_degraded: true` (and `ranking: "fused"`).
 
 ### 4.7. Concurrent Dense Query Encoding & Warm Session Pool
 
 To ensure concurrent search calls execute in parallel without serialising behind a single session lock or stalling on synchronous disk I/O:
 1. **Pre-warmed Session Pool**: In CPU mode, the ONNX `SessionPool` initializes up to `max_sessions_cpu()` sessions during construction using scoped parallel threads. Multi-core systems with $\ge 5$ cores allocate at least 5 sessions (up to 8, computed as $\max(\min(5, \text{cores}), \text{clamp}(\lfloor \text{cores} / 2 \rfloor, 2, 8))$), ensuring a fan-out of 5 searches runs on dedicated sessions simultaneously. On constrained hosts ($< 5$ cores), concurrency scales with available cores to bound memory and CPU footprint. The core-count target is then capped by memory (`max_sessions_for()`): each session holds its own optimised copy of the model weights and grows its own inference arena, so the pool takes at most as many sessions as fit in half the process memory limit (the cgroup limit if set, else physical memory) at one on-disk model size (`model.onnx` plus `model.onnx_data`) each, and never fewer than 1. The other half is headroom for the graph, the vector store and inference arenas. A 10 GiB container with BGE-M3 (2.27 GB) therefore runs 2 sessions, not the 6 its 12 cores would ask for. For test harnesses and mocks, `Embedder::new_dummy()` pre-warms at least 5 dummy session locks regardless of host cores to ensure deterministic concurrency verification in CI.
-2. **Non-blocking Query Path**: `acquire_session` non-blockingly probes sessions via `try_lock()`. If all sessions are busy under heavy concurrency, it dispatches using round-robin index rotation across the pre-warmed pool. Synchronous ONNX model file reading or `commit_from_file` calls are strictly prohibited on the query path and never hold exclusive write locks on `sessions`.
+2. **Two-Lane Non-blocking Query Path (`acquire_session_for_lane`)**: `InferenceLane::Foreground` probes session `0` first via `try_lock()`, probes background sessions `&sessions[1..]` via `try_lock()` if session `0` is busy, and otherwise acquires session `0`. `InferenceLane::Background` restricts strictly to `&sessions[1..]` via `try_lock()` and round-robin index rotation whenever `total >= 2` (so background indexing never starves foreground queries), using session `0` only on single-session pools (`total == 1`, coordinated via `OnnxLiveness::wait_for_foreground_if_single_session`). Synchronous ONNX model file reading or `commit_from_file` calls are strictly prohibited on the query path and never hold exclusive write locks on `sessions`.
 3. **Concurrency Target (AC2)**: Five parallel searches complete in under twice the latency of a single search ($T_{\text{fanout}(5)} < 2 \times T_{\text{single}}$) on multi-core systems whose memory cap admits 5 sessions ($\ge 5$ cores and a limit of at least ten model sizes, or in mock test suites). Where the memory cap admits fewer, the fan-out queues on the sessions that fit: a slower fan-out, never an out-of-memory kill.
 
 ---
@@ -362,9 +362,9 @@ Search candidates are sorted descending by final score. Ties are broken determin
 2. `id` ascending (lexicographical);
 3. `chunk_id` ascending.
 
-Before truncating to `limit` in MCP `search`, `collapse_repetitive_series` caps repetitive series document types (`daily`, `transcript`) at `MAX_REPETITIVE_SERIES_SLOTS = 2` hits per series whenever the caller's `type` filter does not explicitly request that series (case-insensitive positive match). Relative order among all retained documents is preserved, and exact-ID `1.000` hits are never dropped.
+Before paginating in MCP `search`, `collapse_repetitive_series` caps repetitive series document types (`daily`, `transcript`) at `MAX_REPETITIVE_SERIES_SLOTS = 2` hits per series whenever the caller's `type` filter does not explicitly request that series (case-insensitive positive match). Relative order among all retained documents is preserved, and exact-ID `1.000` hits are never dropped.
 
-The final result vector is truncated to `limit`.
+In MCP `search`, `total` records the pre-limit match count over the filtered/collapsed hit list, results are paginated via `.skip(offset).take(limit)`, and responses emit `total`, `showing`, `count`, `offset`, `has_more`, `ranking`, `reranker_loaded`, and `reranker_degraded` (CLI and `task_search` truncate at `limit`).
 
 ---
 
@@ -379,7 +379,7 @@ Retrieval surfaces adhere to identical scoring semantics:
 - `summary`: Compact agent scan projection (`id`, `title`, `type`, `status`, `score`, and matching `snippet`), enabling fast relevance judgment without full reads.
 - `snippet`: Standard projection including `extract` as short snippet alongside priors and tags.
 - `chunk`: Standard projection including full matched chunk body in `extract`.
-- `full`: Complete document body up to `max_bytes` in `extract`.
+- `full`: Complete document body read from disk in `extract`, uncapped unless an explicit `max_bytes` limit is passed (when `max_bytes` is supplied and exceeded, truncates with a single suffix plus `truncated` and `total_bytes`).
 - `ids`: Identity list projection (`ids` / `results` as ID strings, no `extract`).
 
 In default format (`format` omitted or `"markdown"`), `search` emits `extract` on every hit in `structuredContent.results[]` for `snippet`, `chunk`, and `full` (omitted for `metadata` and `ids`) and omits the extract text from `content[0].text` (which carries only the compact markdown header and per-hit metadata) so each extract appears once on the wire.
@@ -412,7 +412,7 @@ The read-only `resolve` MCP tool resolves explicit `ids` (string or array) and i
 
 ### 9.6. Prompt Hydration (`hydrate`)
 The read-only `hydrate` MCP tool assembles a bounded prompt-context brief `<pkb-context ...>` within a configurable `budget_ms` (default `2500`, hard-capped at `5000`):
-- **Reranker Fail-Fast**: Matches `search` (§9.2): when the reranker is enabled in configuration (`is_enabled()`) but fails to load (`!is_model_loaded()`), `hydrate` returns `INTERNAL_ERROR` (`"reranker_unavailable"`) rather than silently degrading; when the reranker is disabled in configuration (`!is_enabled()`), `hydrate` executes in `"fused"` mode with `degraded: false`.
+- **Reranker Fail-Fast & Contention Degradation**: Matches §4.6 and §9.2: when the reranker is enabled in configuration (`is_enabled()`) and fails to load (`!is_model_loaded()`), `hydrate` returns `INTERNAL_ERROR` (`"reranker_unavailable"`); when disabled in configuration (`!is_enabled()`), `hydrate` runs in `"fused"` mode with `degraded: false`; when loaded and session-contended (`RerankerError::Contended`), `hydrate` degrades gracefully to `"fused"` mode with `degraded: true`.
 - **Input Handling and Abstention**: Truncates `prompt` safely at `8192` UTF-8 bytes via `floor_char_boundary` (`query_truncated: true`) and accepts machine-generated prompts via `prompt_kind`. Empty/whitespace prompts abstain with `reason: "filler"`, bare `/command` prompts with no arguments abstain with `reason: "slash"`, populated graphs with an empty vector index (`graph_doc_count > 0 && store.is_empty()`) abstain with `reason: "index_empty"`, and queries whose unpinned hits fail the silence floor (or whose minimal `<pkb-context>` wrapper cannot fit inside `max_chars`) abstain with `reason: "below_floor"` (`abstained: true`, `brief: ""`).
 - **Policy & Pinning**: Enforces pre-pool gates (`tier == knowledge` including the archive-folder rule of §9.4, no `{confidential, private, sensitive}` tags and not inside a `sensitive` folder, not superseded, and 14-day window on `type: daily` by `date`), includes closed tasks labelled with their `status`, pins explicit live identifiers resolved from `prompt` via the shared `resolve` helper, never suppresses hits via `shown_before`, applies the calibrated silence floor (`tau_s` when reranked; Stage 2 fused floor otherwise) to unpinned hits, and caps output at `max_items` ($\le 5$) and `max_chars` ($\le 2500$) while never emitting an unclosed `<pkb-context>` tag.
 - **Deadline Degrade Ladder**: Evaluates elapsed budget against `budget_ms`: full rerank pool (`< 40%`), halved rerank pool (`40%..70%`), skip cross-encoder (`70%..100%`, returning `ranking: "fused"`, `degraded: true`), and overload abstention (`>= 100%`, returning `abstained: true`, `reason: "overloaded"`, `degraded: true`, `brief: ""`).
