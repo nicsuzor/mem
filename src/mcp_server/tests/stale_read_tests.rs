@@ -219,6 +219,7 @@ fn test_list_tasks_self_invalidates_and_returns_untracked_file() {
         "---\nid: untracked-task\ntitle: Untracked\ntype: task\nstatus: in_progress\nproject: proj-test\n---\n\nBody.\n",
     )
     .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(25));
 
     // With self-invalidation, list_tasks automatically discovers the new file
     let after = server
@@ -297,6 +298,7 @@ fn test_list_tasks_self_invalidates_on_same_count_node_swap() {
         "---\nid: task-two\ntitle: Task Two\ntype: task\nstatus: ready\nproject: proj-test\n---\n",
     )
     .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(25));
 
     let list2 = server
         .handle_list_tasks(&json!({"format": "json", "include_done": true}))

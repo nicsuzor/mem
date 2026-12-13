@@ -3560,13 +3560,16 @@ fn test_create_task_rejects_follow_up_tasks() {
         "---\nid: task-root\ntitle: Root Task\ntype: task\nstatus: ready\n---\n\n# Root Task\n",
     )]);
 
-    let res = server.handle_create_task(&json!({
-        "title": "New Task With Follow Ups",
-        "slug": "new-task-with-follow-ups",
-        "parent": "task-root",
-        "project": "proj",
-        "follow_up_tasks": ["task-root"]
-    }));
+    let res = server.dispatch_tool_sync(
+        "create_task",
+        &json!({
+            "title": "New Task With Follow Ups",
+            "slug": "new-task-with-follow-ups",
+            "parent": "task-root",
+            "project": "proj",
+            "follow_up_tasks": ["task-root"]
+        }),
+    );
 
     let err = res.expect_err("create_task must reject follow_up_tasks");
     assert!(

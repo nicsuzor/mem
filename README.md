@@ -10,7 +10,7 @@ A fast, local semantic search engine and knowledge graph for your personal knowl
 - **Knowledge graph** — Seven edge types extracted from frontmatter (`parent`, `depends_on`, `soft_depends_on`, `supersedes`, `contributes_to`) and body (`link` from wikilinks), plus auto-discovered `similar_to` edges from semantic similarity. PageRank, betweenness centrality, and path tracing
 - **Task management** — Create, prioritize, and track tasks with dependency graphs; `ready` and `blocked` filters use graph analysis
 - **Memory system** — Store and retrieve observations, notes, and insights with semantic search
-- **MCP server** — 40 tools for AI assistants over stdio transport
+- **MCP server** -- 20 published tools (plus retired backwards-compatibility shims) for AI assistants over stdio and stateless HTTP/2 transport
 - **CLI** — Full-featured command-line interface for search, tasks, memory, and graph operations
 - **Telemetry** — Built-in usage tracking for MCP tools (call counts, response sizes, latency)
 - **Fast** — Lazy ONNX session pooling, SIMD-accelerated vector ops, parallel batch embedding
@@ -33,7 +33,7 @@ Supports Linux x86_64 and macOS Apple Silicon. Installs the `pkb` binary (MCP se
 cargo install --git https://github.com/nicsuzor/mem.git
 ```
 
-Requires Rust >= 1.88.
+Requires Rust >= 1.91.
 
 ### cargo-binstall
 
@@ -170,7 +170,7 @@ Nothing else feeds the maths: not dates, type, tags, severity, stakeholders or p
 ```yaml
 # A priced target
 type: target
-worth: high                       # a float, or an anchor word (flow-rule §5.6)
+worth: high                       # a float, or an anchor word (flow-rule section 5.6)
 due: 2026-05-07
 deadline_class: hard              # fake | soft | hard; an unclassed date reads as fake
 
@@ -336,7 +336,7 @@ Create / Read / Update / Delete / List mark whether the tool adds, reports on, m
 
 ## MCP Tools
 
-The `pkb` binary exposes 39 tools over MCP stdio transport. Any MCP-compatible client can use them.
+The `pkb` binary publishes 20 canonical MCP tools over stdio and stateless HTTP/2 (`2026-07-28`, `2025-11-25`, and `2025-06-18`, with `Mcp-Param-*` routing headers and W3C `baggage` / `_session` attribution). All 20 published `inputSchema` definitions enforce `"additionalProperties": false` with Draft 2020-12 typed `outputSchema` responses (`structuredContent`).
 It also provides **MCP prompts** to guide AI assistants through common search and navigation patterns.
 
 ### Prompts
@@ -353,16 +353,16 @@ It also provides **MCP prompts** to guide AI assistants through common search an
 
 ### Tools
 
+The 20 canonical tools published by `tools/list` (`PkbSearchServer::published_tools()`):
+
 | Category | Tools |
 |----------|-------|
-| **Search** | `search`, `get_document`, `list_documents`, `find_duplicates` |
-| **Tasks** | `task_search`, `list_tasks`, `get_task`, `create_task`, `create_subtask`, `update_task`, `complete_task`, `release_task`, `decompose_task`, `get_dependency_tree`, `get_task_children`, `task_summary`, `get_network_metrics`, `top_n_by_metric` |
-| **Memory** | `retrieve_memory`, `search_by_tag`, `list_memories`, `delete` (pass `type: "memory"` to restrict to memory-type documents) |
-| **CRUD** | `create`, `create_memory`, `append`, `delete` |
-| **Graph** | `pkb_trace`, `pkb_orphans`, `graph_stats`, `graph_excalidraw`, `diff_excalidraw`, `sync_excalidraw`, `export_graph` |
-| **Canvas files** | `list_excalidraw`, `get_excalidraw`, `write_excalidraw` |
-| **Batch** | `batch_update`, `batch_reparent`, `batch_archive`, `batch_merge`, `batch_create_epics`, `batch_reclassify`, `merge_node` |
-| **System** | `get_stats` |
+| **Search & Resolution** | `search`, `resolve`, `hydrate`, `get_document`, `list_documents` |
+| **Tasks** | `get_task`, `get_task_status`, `list_tasks`, `create_task`, `update_task`, `claim_task`, `release_task`, `decompose_task` |
+| **Document CRUD** | `create`, `update_body`, `edit_body`, `append`, `convert_document`, `delete` (pass `type: "memory"` to restrict to memory-type documents) |
+| **System** | `status` |
+
+Retired tools (including `batch_*`, `find_duplicates`, `task_summary`, `get_stats`, `refresh_graph`, `export_graph`, `*_excalidraw`, and `pkb_*`) remain callable via `tools/call` backwards-compatibility shims without appearing in `tools/list`.
 
 ### `export_graph`: Graph export (DOT or JSON)
 
@@ -391,7 +391,7 @@ dot -Tsvg graph.dot -o graph.svg
 MCP Client <--stdio--> pkb (MCP server)
                          |
                    +-----+------+
-                   |  Dispatch  |  (18 tools, ServerHandler trait)
+                   |  Dispatch  |  (20 published tools, ServerHandler trait)
                    +-----+------+
                     +----|----+
              +------+ +--+-+ +----------+

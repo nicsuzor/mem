@@ -40,17 +40,21 @@ pub fn compute_degrees(node_ids: &[String], edges: &[Edge]) -> HashMap<String, (
 pub fn compute_betweenness_centrality(node_ids: &[String], edges: &[Edge]) -> HashMap<String, f64> {
     use rayon::prelude::*;
 
-    let n = node_ids.len();
-    if n == 0 {
+    if node_ids.is_empty() {
         return HashMap::new();
     }
-    let id_to_idx: HashMap<&str, usize> = node_ids
+    let mut sorted_ids: Vec<&str> = node_ids.iter().map(String::as_str).collect();
+    sorted_ids.sort_unstable();
+    sorted_ids.dedup();
+    let n = sorted_ids.len();
+
+    let id_to_idx: HashMap<&str, usize> = sorted_ids
         .iter()
         .enumerate()
-        .map(|(i, id)| (id.as_str(), i))
+        .map(|(i, &id)| (id, i))
         .collect();
 
-    // Build adjacency list
+    // Build canonical sorted adjacency list so BFS and accumulation are permutation-invariant
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     for e in edges {
         if let (Some(&si), Some(&ti)) = (
@@ -60,8 +64,11 @@ pub fn compute_betweenness_centrality(node_ids: &[String], edges: &[Edge]) -> Ha
             adj[si].push(ti);
         }
     }
+    for neighbors in &mut adj {
+        neighbors.sort_unstable();
+    }
 
-    let cb: Vec<f64> = (0..n)
+    let per_source: Vec<Vec<f64>> = (0..n)
         .into_par_iter()
         .map(|s| {
             let mut local_cb = vec![0.0f64; n];
@@ -102,15 +109,15 @@ pub fn compute_betweenness_centrality(node_ids: &[String], edges: &[Edge]) -> Ha
             }
             local_cb
         })
-        .reduce(
-            || vec![0.0f64; n],
-            |mut a, b| {
-                for (x, y) in a.iter_mut().zip(b.iter()) {
-                    *x += y;
-                }
-                a
-            },
-        );
+        .collect();
+
+    // Sum per-source contributions deterministically in canonical index order 0..n
+    let mut cb = vec![0.0f64; n];
+    for local in per_source {
+        for (x, y) in cb.iter_mut().zip(local.iter()) {
+            *x += *y;
+        }
+    }
 
     // Normalize (undirected normalization: divide by (n-1)(n-2))
     let norm = if n > 2 {
@@ -119,37 +126,42 @@ pub fn compute_betweenness_centrality(node_ids: &[String], edges: &[Edge]) -> Ha
         1.0
     };
 
-    node_ids
+    sorted_ids
         .iter()
         .enumerate()
-        .map(|(i, id)| (id.clone(), (cb[i] * norm * 10000.0).round() / 10000.0))
+        .map(|(i, &id)| (id.to_string(), (cb[i] * norm * 10000.0).round() / 10000.0))
         .collect()
 }
 
 /// PageRank via power iteration (20 iterations, damping=0.85).
 pub fn compute_pagerank(node_ids: &[String], edges: &[Edge]) -> HashMap<String, f64> {
-    let n = node_ids.len();
-    if n == 0 {
+    if node_ids.is_empty() {
         return HashMap::new();
     }
 
-    let id_to_idx: HashMap<&str, usize> = node_ids
+    let mut sorted_ids: Vec<&str> = node_ids.iter().map(String::as_str).collect();
+    sorted_ids.sort_unstable();
+    sorted_ids.dedup();
+    let n = sorted_ids.len();
+
+    let id_to_idx: HashMap<&str, usize> = sorted_ids
         .iter()
         .enumerate()
-        .map(|(i, id)| (id.as_str(), i))
+        .map(|(i, &id)| (id, i))
         .collect();
 
-    // Build adjacency: out_edges[i] = list of targets
+    // Build canonical sorted adjacency: out_edges[i] = sorted list of targets
     let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut in_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
     for e in edges {
         if let (Some(&si), Some(&ti)) = (
             id_to_idx.get(e.source.as_str()),
             id_to_idx.get(e.target.as_str()),
         ) {
             out_edges[si].push(ti);
-            in_edges[ti].push(si);
         }
+    }
+    for neighbors in &mut out_edges {
+        neighbors.sort_unstable();
     }
 
     let d = 0.85f64;
@@ -175,10 +187,10 @@ pub fn compute_pagerank(node_ids: &[String], edges: &[Edge]) -> HashMap<String, 
         rank = new_rank;
     }
 
-    node_ids
+    sorted_ids
         .iter()
         .enumerate()
-        .map(|(i, id)| (id.clone(), (rank[i] * 10000.0).round() / 10000.0))
+        .map(|(i, &id)| (id.to_string(), (rank[i] * 10000.0).round() / 10000.0))
         .collect()
 }
 
@@ -205,4 +217,80 @@ pub fn compute_network_metrics(
         betweenness: betweenness.get(node_id).copied().unwrap_or(0.0),
         pagerank: pagerank.get(node_id).copied().unwrap_or(0.0),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::EdgeType;
+
+    #[test]
+    fn test_shuffled_order_deterministic_betweenness_and_pagerank() {
+        let base_nodes: Vec<String> = (0..12).map(|i| format!("n-{i:02}")).collect();
+        let mut base_edges: Vec<Edge> = Vec::new();
+        for i in 0..11 {
+            base_edges.push(Edge {
+                source: base_nodes[i].clone(),
+                target: base_nodes[i + 1].clone(),
+                edge_type: EdgeType::DependsOn,
+            });
+            if i + 2 < 12 {
+                base_edges.push(Edge {
+                    source: base_nodes[i].clone(),
+                    target: base_nodes[i + 2].clone(),
+                    edge_type: EdgeType::ContributesTo,
+                });
+            }
+        }
+        // Extra diamond & cycle edges for tie-breaking and float accumulation
+        base_edges.push(Edge {
+            source: "n-11".into(),
+            target: "n-00".into(),
+            edge_type: EdgeType::Link,
+        });
+        base_edges.push(Edge {
+            source: "n-03".into(),
+            target: "n-07".into(),
+            edge_type: EdgeType::Link,
+        });
+
+        let baseline_bw = compute_betweenness_centrality(&base_nodes, &base_edges);
+        let baseline_pr = compute_pagerank(&base_nodes, &base_edges);
+
+        // Permute both node_ids and edges in multiple deterministic pseudo-random shuffles
+        let mut reversed_nodes = base_nodes.clone();
+        reversed_nodes.reverse();
+        let mut reversed_edges = base_edges.clone();
+        reversed_edges.reverse();
+
+        let mut interleaved_nodes = Vec::new();
+        for i in (0..base_nodes.len()).step_by(2) {
+            interleaved_nodes.push(base_nodes[i].clone());
+        }
+        for i in (1..base_nodes.len()).step_by(2).rev() {
+            interleaved_nodes.push(base_nodes[i].clone());
+        }
+        let mut rotated_edges = base_edges.clone();
+        rotated_edges.rotate_left(7);
+
+        for (nodes_perm, edges_perm) in [
+            (reversed_nodes, reversed_edges),
+            (interleaved_nodes, rotated_edges),
+        ] {
+            let bw = compute_betweenness_centrality(&nodes_perm, &edges_perm);
+            let pr = compute_pagerank(&nodes_perm, &edges_perm);
+            for id in &base_nodes {
+                assert_eq!(
+                    bw[id].to_bits(),
+                    baseline_bw[id].to_bits(),
+                    "betweenness must be bit-identical for {id} across input permutations"
+                );
+                assert_eq!(
+                    pr[id].to_bits(),
+                    baseline_pr[id].to_bits(),
+                    "pagerank must be bit-identical for {id} across input permutations"
+                );
+            }
+        }
+    }
 }

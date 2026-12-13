@@ -475,6 +475,8 @@ impl PkbSearchServer {
     }
 
     pub fn handle_export_graph(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
+        const EXPORT_GRAPH_INLINE_MAX_NODES: usize = 100;
+
         self.ensure_graph_fresh();
         let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("dot");
         let focus = args.get("focus").and_then(|v| v.as_str());
@@ -485,15 +487,55 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
+        if !matches!(format, "dot" | "json" | "file") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Unsupported format: '{format}'. Expected 'dot', 'json', or 'file'."
+                )),
+                data: None,
+            });
+        }
+
         let graph = self.graph.read();
+        if format != "file" && focus.is_none() && project.is_none() {
+            let candidate_count =
+                graph.count_filtered_export_nodes(focus, max_depth, project, include_done);
+            if candidate_count > EXPORT_GRAPH_INLINE_MAX_NODES {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Full graph has {candidate_count} nodes (exceeds inline limit of {EXPORT_GRAPH_INLINE_MAX_NODES}). \
+                         Pass `focus` or `project` (with `max_depth: 2`) for a bounded subgraph, or pass `format: \"file\"` for a full-graph file pointer."
+                    )),
+                    data: None,
+                });
+            }
+        }
+
+        let salience_map: std::collections::HashMap<String, f64> = {
+            let sal = self.salience_store.read();
+            graph
+                .nodes_map()
+                .keys()
+                .map(|id| (id.clone(), sal.get_salience(id)))
+                .collect()
+        };
+
         match format {
             "dot" => {
                 let dot = graph.output_dot(focus, max_depth, project, include_done);
                 Ok(CallToolResult::success(vec![ContentBlock::text(dot)]))
             }
             "json" => {
-                let json = graph
-                    .output_json_filtered(focus, max_depth, project, include_done)
+                let (json, _, _) = graph
+                    .output_json_filtered_with_salience(
+                        focus,
+                        max_depth,
+                        project,
+                        include_done,
+                        Some(&salience_map),
+                    )
                     .map_err(|e| McpError {
                         code: ErrorCode::INTERNAL_ERROR,
                         message: Cow::from(format!("Failed to generate graph JSON: {e}")),
@@ -501,13 +543,45 @@ impl PkbSearchServer {
                     })?;
                 Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
             }
-            other => Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(format!(
-                    "Unsupported format: '{other}'. Expected 'dot' or 'json'."
-                )),
-                data: None,
-            }),
+            "file" => {
+                let (json, node_count, edge_count) = graph
+                    .output_json_filtered_with_salience(
+                        focus,
+                        max_depth,
+                        project,
+                        include_done,
+                        Some(&salience_map),
+                    )
+                    .map_err(|e| McpError {
+                        code: ErrorCode::INTERNAL_ERROR,
+                        message: Cow::from(format!("Failed to generate graph JSON: {e}")),
+                        data: None,
+                    })?;
+                drop(graph);
+
+                let ts = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
+                let out_path = std::env::temp_dir().join(format!(
+                    "pkb_export_{}_{}.json",
+                    std::process::id(),
+                    ts
+                ));
+                std::fs::write(&out_path, json.as_bytes()).map_err(|e| McpError {
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from(format!("Failed to write graph export file: {e}")),
+                    data: None,
+                })?;
+
+                let ptr = serde_json::json!({
+                    "format": "file",
+                    "path": out_path.to_string_lossy(),
+                    "bytes": json.len(),
+                    "node_count": node_count,
+                    "edge_count": edge_count,
+                });
+                let ptr_text = serde_json::to_string(&ptr).unwrap_or_default();
+                Ok(Self::structured_result(ptr_text, ptr))
+            }
+            _ => unreachable!(),
         }
     }
 
@@ -640,6 +714,8 @@ impl PkbSearchServer {
         // Update vector store and schedule background graph rebuild
         for (_id, path) in &report.created_nodes {
             if let Some(doc) = crate::pkb::parse_file_relative(path, &self.pkb_root) {
+                self.freshness
+                    .record_internal_upsert(&doc.path, &doc.file_hash);
                 self.try_upsert_document(&doc);
             }
         }
@@ -647,6 +723,8 @@ impl PkbSearchServer {
             if let Some(node) = self.graph.read().get_node(id) {
                 let path = self.pkb_root.join(&node.path);
                 if let Some(doc) = crate::pkb::parse_file_relative(&path, &self.pkb_root) {
+                    self.freshness
+                        .record_internal_upsert(&doc.path, &doc.file_hash);
                     self.try_upsert_document(&doc);
                 }
             }
@@ -905,6 +983,9 @@ impl PkbSearchServer {
             freshness_json["stale_document_paths"] = serde_json::json!(paths);
         }
 
+        let (active_waiters, last_successful_embed_age_ms, max_mutex_hold_ms) =
+            self.onnx_liveness_telemetry();
+
         let info = serde_json::json!({
             "name": env!("CARGO_PKG_NAME"),
             "version": env!("CARGO_PKG_VERSION"),
@@ -932,10 +1013,15 @@ impl PkbSearchServer {
                 "embed_worker_running": embed_worker_running,
                 "graph_rebuild_pending": graph_rebuild_pending,
             },
+            "liveness": {
+                "active_waiters": active_waiters,
+                "last_successful_embed_age_ms": last_successful_embed_age_ms,
+                "max_mutex_hold_ms": max_mutex_hold_ms,
+            },
             "freshness": freshness_json
         });
-        let json = serde_json::to_string_pretty(&info).unwrap_or_default();
-        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
+        let json = serde_json::to_string(&info).unwrap_or_default();
+        Ok(Self::structured_result(json, info))
     }
 
     pub(crate) fn handle_batch_reclassify(

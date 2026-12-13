@@ -134,6 +134,254 @@ impl InstrumentedGraphStore {
     }
 }
 
+#[derive(Debug, Clone)]
+enum InternalPatchRecord {
+    Upserted { file_hash: String },
+    Removed,
+}
+
+const WATCHER_HEALTHY_FALLBACK_INTERVAL_MS: u64 = 30_000;
+const WATCHER_DEGRADED_FALLBACK_INTERVAL_MS: u64 = 1_000;
+
+/// Event-driven graph freshness tracker combining an O(1) atomic generation counter,
+/// a recursive `notify` filesystem watcher, internal-write synchronization, and a
+/// debounced/error fallback to `scan_generation`.
+pub(crate) struct GraphFreshnessTracker {
+    pkb_root: PathBuf,
+    canonical_pkb_root: Option<PathBuf>,
+    started_at: std::time::Instant,
+    disk_generation: std::sync::atomic::AtomicU64,
+    synced_generation: std::sync::atomic::AtomicU64,
+    watcher_degraded: std::sync::atomic::AtomicBool,
+    last_fallback_scan_ms: std::sync::atomic::AtomicU64,
+    internal_patches: Mutex<HashMap<PathBuf, InternalPatchRecord>>,
+    _watcher: Option<Mutex<notify::RecommendedWatcher>>,
+    event_rx: Option<Mutex<std::sync::mpsc::Receiver<notify::Result<notify::Event>>>>,
+}
+
+impl GraphFreshnessTracker {
+    fn new(pkb_root: PathBuf) -> Self {
+        use notify::Watcher;
+
+        let canonical_pkb_root = std::fs::canonicalize(&pkb_root).ok();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut degraded = false;
+        let watcher = match notify::recommended_watcher(move |res| {
+            let _ = tx.send(res);
+        }) {
+            Ok(mut w) => {
+                if let Err(e) = w.watch(&pkb_root, notify::RecursiveMode::Recursive) {
+                    tracing::warn!(
+                        "Failed to watch {} recursively ({e}); falling back to debounced scan_generation",
+                        pkb_root.display()
+                    );
+                    degraded = true;
+                    None
+                } else {
+                    Some(Mutex::new(w))
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to initialize filesystem watcher ({e}); falling back to debounced scan_generation"
+                );
+                degraded = true;
+                None
+            }
+        };
+
+        Self {
+            pkb_root,
+            canonical_pkb_root,
+            started_at: std::time::Instant::now(),
+            disk_generation: std::sync::atomic::AtomicU64::new(0),
+            synced_generation: std::sync::atomic::AtomicU64::new(0),
+            watcher_degraded: std::sync::atomic::AtomicBool::new(degraded),
+            last_fallback_scan_ms: std::sync::atomic::AtomicU64::new(0),
+            internal_patches: Mutex::new(HashMap::new()),
+            _watcher: watcher,
+            event_rx: if degraded { None } else { Some(Mutex::new(rx)) },
+        }
+    }
+
+    fn normalize_rel_path(&self, path: &Path) -> Option<PathBuf> {
+        let rel = if path.is_absolute() {
+            if let Ok(r) = path.strip_prefix(&self.pkb_root) {
+                r.to_path_buf()
+            } else {
+                let canon_root = self.canonical_pkb_root.as_ref()?;
+                path.strip_prefix(canon_root).ok()?.to_path_buf()
+            }
+        } else {
+            path.to_path_buf()
+        };
+
+        let mut clean = PathBuf::new();
+        for comp in rel.components() {
+            let s = comp.as_os_str().to_string_lossy();
+            if s.starts_with('.')
+                || matches!(
+                    s.as_ref(),
+                    "node_modules" | "__pycache__" | "target"
+                )
+            {
+                return None;
+            }
+            clean.push(comp);
+        }
+        Some(clean)
+    }
+
+    fn is_markdown_rel(rel: &Path) -> bool {
+        rel.extension().and_then(|e| e.to_str()) == Some("md")
+    }
+
+    fn abs_for_rel(&self, rel: &Path) -> PathBuf {
+        self.pkb_root.join(rel)
+    }
+
+    fn bump_disk_generation(&self) {
+        self.disk_generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn disk_generation(&self) -> u64 {
+        self.disk_generation.load(Ordering::SeqCst)
+    }
+
+    fn synced_generation(&self) -> u64 {
+        self.synced_generation.load(Ordering::SeqCst)
+    }
+
+    fn mark_synced(&self, target_gen: u64) {
+        self.synced_generation.store(target_gen, Ordering::SeqCst);
+        self.touch_fallback_timestamp();
+    }
+
+    fn touch_fallback_timestamp(&self) {
+        let now_ms = self.started_at.elapsed().as_millis() as u64;
+        self.last_fallback_scan_ms.store(now_ms, Ordering::Relaxed);
+    }
+
+    fn should_run_debounced_fallback(&self) -> bool {
+        let interval_ms = if self.watcher_degraded.load(Ordering::Relaxed) {
+            WATCHER_DEGRADED_FALLBACK_INTERVAL_MS
+        } else {
+            WATCHER_HEALTHY_FALLBACK_INTERVAL_MS
+        };
+        let now_ms = self.started_at.elapsed().as_millis() as u64;
+        let last_ms = self.last_fallback_scan_ms.load(Ordering::Relaxed);
+        now_ms.saturating_sub(last_ms) >= interval_ms
+    }
+
+    fn record_internal_upsert(&self, path: &Path, file_hash: &str) {
+        if let Some(rel) = self.normalize_rel_path(path) {
+            if Self::is_markdown_rel(&rel) {
+                self.internal_patches.lock().insert(
+                    rel,
+                    InternalPatchRecord::Upserted {
+                        file_hash: file_hash.to_string(),
+                    },
+                );
+            }
+        }
+    }
+
+    fn record_internal_removal(&self, path: &Path) {
+        if let Some(rel) = self.normalize_rel_path(path) {
+            if Self::is_markdown_rel(&rel) {
+                self.internal_patches
+                    .lock()
+                    .insert(rel, InternalPatchRecord::Removed);
+            }
+        }
+    }
+
+    fn clear_internal_patches(&self) {
+        self.internal_patches.lock().clear();
+    }
+
+    fn event_matches_internal_patch(&self, rel: &Path) -> bool {
+        let record = {
+            let patches = self.internal_patches.lock();
+            patches.get(rel).cloned()
+        };
+        let Some(record) = record else {
+            return false;
+        };
+        let abs = self.abs_for_rel(rel);
+        match record {
+            InternalPatchRecord::Upserted { file_hash } => {
+                if let Ok(bytes) = std::fs::read(&abs) {
+                    let actual_hash = blake3::hash(&bytes).to_hex().to_string();
+                    if actual_hash == file_hash {
+                        return true;
+                    }
+                }
+                self.internal_patches.lock().remove(rel);
+                false
+            }
+            InternalPatchRecord::Removed => {
+                if !abs.exists() {
+                    return true;
+                }
+                self.internal_patches.lock().remove(rel);
+                false
+            }
+        }
+    }
+
+    /// Drain all pending watcher events without blocking.
+    fn drain_watcher_events(&self) {
+        let Some(ref rx_mutex) = self.event_rx else {
+            return;
+        };
+        let rx = rx_mutex.lock();
+        loop {
+            match rx.try_recv() {
+                Ok(Ok(event)) => {
+                    if event.need_rescan() {
+                        self.bump_disk_generation();
+                        continue;
+                    }
+                    // Pure access/open events never mutate markdown contents.
+                    if matches!(event.kind, notify::EventKind::Access(_)) {
+                        continue;
+                    }
+                    let is_dir_structural = matches!(
+                        event.kind,
+                        notify::EventKind::Remove(notify::event::RemoveKind::Folder)
+                            | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                    );
+                    for p in &event.paths {
+                        let Some(rel) = self.normalize_rel_path(p) else {
+                            continue;
+                        };
+                        if Self::is_markdown_rel(&rel) {
+                            if !self.event_matches_internal_patch(&rel) {
+                                self.bump_disk_generation();
+                            }
+                        } else if is_dir_structural && rel.extension().is_none() {
+                            self.bump_disk_generation();
+                        }
+                    }
+                }
+                Ok(Err(err)) => {
+                    tracing::warn!("Filesystem watcher event error ({err}); marking degraded");
+                    self.watcher_degraded.store(true, Ordering::Relaxed);
+                    self.bump_disk_generation();
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    tracing::warn!("Filesystem watcher channel disconnected; marking degraded");
+                    self.watcher_degraded.store(true, Ordering::Relaxed);
+                    self.bump_disk_generation();
+                    break;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct PkbSearchServer {
     pub(crate) store: Arc<RwLock<VectorStore>>,
@@ -244,6 +492,10 @@ pub struct PkbSearchServer {
     pub(crate) rebuild_mutex: Arc<Mutex<()>>,
     /// Total count of full graph rebuilds performed.
     pub(crate) rebuild_count: Arc<std::sync::atomic::AtomicUsize>,
+    /// Diagnostic counter of fallback `scan_generation` walks run by `ensure_graph_fresh`.
+    pub(crate) fallback_scan_count: Arc<std::sync::atomic::AtomicU64>,
+    /// Event-driven O(1) graph freshness tracker (atomic generation + `notify` watcher).
+    pub(crate) freshness: Arc<GraphFreshnessTracker>,
     /// True when this server process owns the exclusive `.lock` guard acquired at `pkb mcp` startup.
     pub(crate) owns_index_lock: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -309,6 +561,7 @@ impl PkbSearchServer {
             let g = graph.read();
             store.read().sync_aliases_from_graph(&g);
         }
+        let freshness = Arc::new(GraphFreshnessTracker::new(pkb_root.clone()));
         Self {
             store,
             embedder,
@@ -347,6 +600,8 @@ impl PkbSearchServer {
             })),
             rebuild_mutex: Arc::new(Mutex::new(())),
             rebuild_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            fallback_scan_count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            freshness,
             owns_index_lock: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -373,6 +628,17 @@ impl PkbSearchServer {
         }
     }
 
+    /// Aggregate ONNX session liveness telemetry across embedder and reranker.
+    pub(crate) fn onnx_liveness_telemetry(&self) -> (usize, Option<u64>, u64) {
+        let active_waiters = self.embedder.active_waiters() + self.reranker.active_waiters();
+        let last_successful_embed_age_ms = self.embedder.last_successful_embed_age_ms();
+        let max_mutex_hold_ms = self
+            .embedder
+            .max_mutex_hold_ms()
+            .max(self.reranker.max_mutex_hold_ms());
+        (active_waiters, last_successful_embed_age_ms, max_mutex_hold_ms)
+    }
+
     /// Compute server health and readiness status for `GET /health`.
     pub fn health_status(&self) -> (axum::http::StatusCode, serde_json::Value) {
         let graph_doc_count = self
@@ -393,11 +659,14 @@ impl PkbSearchServer {
         let last_reindex = self.last_reindex.read().clone();
         let index_empty = graph_doc_count > 0 && vector_count == 0;
         let ready = !index_empty && embedder_loaded && reranker_ready;
+        let (active_waiters, last_successful_embed_age_ms, max_mutex_hold_ms) =
+            self.onnx_liveness_telemetry();
         let status_code = if ready {
             axum::http::StatusCode::OK
         } else {
             axum::http::StatusCode::SERVICE_UNAVAILABLE
         };
+        let stale_count = self.stale_count;
         let payload = serde_json::json!({
             "status": if ready { "ok" } else { "unhealthy" },
             "ready": ready,
@@ -406,8 +675,12 @@ impl PkbSearchServer {
             "vector_count": vector_count,
             "empty_embeddings": empty_embeddings,
             "embed_pending": embed_pending,
+            "stale_count": stale_count,
             "embedder_loaded": embedder_loaded,
             "reranker_loaded": reranker_loaded,
+            "active_waiters": active_waiters,
+            "last_successful_embed_age_ms": last_successful_embed_age_ms,
+            "max_mutex_hold_ms": max_mutex_hold_ms,
             "last_reindex": last_reindex,
         });
         (status_code, payload)
@@ -427,6 +700,12 @@ impl PkbSearchServer {
     /// Total count of full graph rebuilds that have executed.
     pub fn rebuild_count(&self) -> usize {
         self.rebuild_count
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Count of `scan_generation` fallback walks executed by `ensure_graph_fresh`.
+    pub fn fallback_scan_count(&self) -> u64 {
+        self.fallback_scan_count
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -547,25 +826,51 @@ impl PkbSearchServer {
 
     /// Ensure the in-memory graph index is up-to-date with on-disk state.
     ///
-    /// Validates the cached generation stamp against a fast stat-only scan of the
-    /// filesystem. If an external write occurred (git-sync sidecar, CLI, direct disk edit),
-    /// the graph is automatically rebuilt from disk before the read proceeds.
+    /// Drains non-blocking `notify` filesystem watcher events, checks the O(1)
+    /// atomic generation counter, and only runs `scan_generation` on debounced
+    /// or watcher-degraded fallback intervals.
     pub(crate) fn ensure_graph_fresh(&self) {
         let tracer = opentelemetry::global::tracer("mem");
         use opentelemetry::trace::Tracer;
         let span = tracer.start("ensure_graph_fresh");
         let _guard = opentelemetry::trace::mark_span_as_active(span);
 
-        let current_gen = crate::pkb::scan_generation(&self.pkb_root);
-        let cached_gen = self.graph.read().generation();
-        if current_gen != cached_gen {
-            let _lock = self.rebuild_mutex.lock();
+        self.freshness.drain_watcher_events();
+
+        let disk_gen = self.freshness.disk_generation();
+        let synced_gen = self.freshness.synced_generation();
+        let needs_rebuild = if disk_gen != synced_gen {
+            true
+        } else if self.freshness.should_run_debounced_fallback() {
+            self.fallback_scan_count.fetch_add(1, Ordering::Relaxed);
+            self.freshness.touch_fallback_timestamp();
+            let current_gen = crate::pkb::scan_generation(&self.pkb_root);
             let cached_gen = self.graph.read().generation();
-            if current_gen != cached_gen {
+            current_gen != cached_gen
+        } else {
+            false
+        };
+
+        if needs_rebuild {
+            let _lock = self.rebuild_mutex.lock();
+            self.freshness.drain_watcher_events();
+            let disk_gen_locked = self.freshness.disk_generation();
+            let synced_gen_locked = self.freshness.synced_generation();
+            let still_needs = if disk_gen_locked != synced_gen_locked {
+                true
+            } else if disk_gen != synced_gen {
+                false
+            } else {
+                // Triggered by debounced fallback; re-check GenerationStamp under lock
+                // against the freshly swapped graph so concurrent callers rebuild once.
+                let cached_gen = self.graph.read().generation();
+                crate::pkb::scan_generation(&self.pkb_root) != cached_gen
+            };
+            if still_needs {
                 tracing::info!(
                     target: "pkb::invalidation",
-                    disk_count = current_gen.file_count,
-                    cached_count = cached_gen.file_count,
+                    disk_gen = disk_gen_locked,
+                    synced_gen = synced_gen_locked,
                     "In-memory graph index out of date with disk; invalidating and rebuilding"
                 );
                 self.rebuild_graph();
@@ -604,6 +909,13 @@ impl PkbSearchServer {
         use opentelemetry::trace::Tracer;
         let span = tracer.start("rebuild_graph");
         let _guard = opentelemetry::trace::mark_span_as_active(span);
+
+        // Drain events and snapshot disk_generation before scanning disk so any
+        // external disk mutation landing mid-scan increments disk_generation past
+        // target_gen and stays visible to the next ensure_graph_fresh check.
+        self.freshness.drain_watcher_events();
+        let target_gen = self.freshness.disk_generation();
+        self.freshness.clear_internal_patches();
 
         let _t_snap = std::time::Instant::now();
         let snapshot = self.acquire_store_read().averaged_embeddings();
@@ -691,6 +1003,7 @@ impl PkbSearchServer {
             let g = self.graph.read();
             self.acquire_store_read().sync_aliases_from_graph(&g);
         }
+        self.freshness.mark_synced(target_gen);
         (scanned, parsed, loaded)
     }
 
@@ -712,6 +1025,7 @@ impl PkbSearchServer {
     /// Concurrency: the graph write lock serialises concurrent writers
     /// safely (each patch is a HashMap insert; no clone-and-swap race).
     pub(crate) fn rebuild_graph_for_pkb_document(&self, doc: &crate::pkb::PkbDocument) {
+        self.freshness.record_internal_upsert(&doc.path, &doc.file_hash);
         let node = crate::graph::GraphNode::from_pkb_document(doc);
         let patched_id = node.id.clone();
 
@@ -743,6 +1057,9 @@ impl PkbSearchServer {
     /// multiple documents atomically (e.g. decompose_task) to avoid N
     /// separate lock acquisitions.
     pub(crate) fn batch_upsert_and_rebuild(&self, docs: Vec<crate::pkb::PkbDocument>) {
+        for doc in &docs {
+            self.freshness.record_internal_upsert(&doc.path, &doc.file_hash);
+        }
         let _t = std::time::Instant::now();
         {
             let mut g = self.graph.write();
@@ -775,6 +1092,11 @@ impl PkbSearchServer {
         let _t = std::time::Instant::now();
         {
             let mut g = self.graph.write();
+            if let Some(node) = g.nodes_map().get(id) {
+                if !node.path.as_os_str().is_empty() {
+                    self.freshness.record_internal_removal(&node.path);
+                }
+            }
             let affected = g.remove_node_in_place(id, &self.pkb_root);
             g.reclassify();
             // Same as rebuild_graph_for_pkb_document: insert inside the write
@@ -802,6 +1124,13 @@ impl PkbSearchServer {
         let _t = std::time::Instant::now();
         {
             let mut g = self.graph.write();
+            for id in ids {
+                if let Some(node) = g.nodes_map().get(id) {
+                    if !node.path.as_os_str().is_empty() {
+                        self.freshness.record_internal_removal(&node.path);
+                    }
+                }
+            }
             let affected = g.remove_nodes_in_place(ids, &self.pkb_root);
             g.reclassify();
             let mut patched = self.patched_during_rebuild.lock();
@@ -877,6 +1206,10 @@ impl PkbSearchServer {
         let pre_bump_delay_ms = self.pre_epoch_bump_delay_ms.clone();
 
         let do_rebuild_once = move || {
+            let tracer = opentelemetry::global::tracer("mem");
+            use opentelemetry::trace::Tracer;
+            let span = tracer.start("tier2_graph_rebuild");
+            let _span_guard = opentelemetry::trace::mark_span_as_active(span);
             let _t_total = std::time::Instant::now();
 
             // Drain the patch tracker. Patches arriving after this point
@@ -1066,7 +1399,7 @@ impl PkbSearchServer {
 
         match tokio::runtime::Handle::try_current() {
             Ok(_) => {
-                tokio::task::spawn_blocking(worker);
+                Self::spawn_blocking_with_trace(worker);
             }
             Err(_) => {
                 // No tokio runtime (CLI / test path) — run inline.
@@ -1214,7 +1547,7 @@ impl PkbSearchServer {
         // handler returns without waiting for disk.
         match tokio::runtime::Handle::try_current() {
             Ok(_) => {
-                tokio::task::spawn_blocking(do_save);
+                Self::spawn_blocking_with_trace(do_save);
             }
             Err(_) => {
                 // No runtime (e.g. CLI test path) — save inline.
@@ -1362,6 +1695,7 @@ impl PkbSearchServer {
     /// Constants for inline embedding of small writes.
     pub const INLINE_EMBED_MAX_BYTES: usize = 4096;
     pub const INLINE_EMBED_TIMEOUT_MS: u64 = 1500;
+    pub const INLINE_EMBED_ACQUIRE_TIMEOUT_MS: u64 = 50;
 
     /// Check whether creating a document with an explicit `id` at `rel_path` conflicts
     /// with an existing document in either the vector store or knowledge graph.
@@ -1645,20 +1979,15 @@ impl PkbSearchServer {
             return InlineEmbedOutcome::FallbackNeeded;
         }
         let is_new = existing_entry.is_none();
-        let doc_clone = doc.clone();
-        let embedder_clone = self.embedder.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let handle = std::thread::spawn(move || {
-            let res = crate::vectordb::VectorStore::prepare_upsert(
-                &doc_clone,
-                &embedder_clone,
-                existing_entry.as_ref(),
-            );
-            let _ = tx.send(res);
-        });
+        let acquire_timeout = std::time::Duration::from_millis(Self::INLINE_EMBED_ACQUIRE_TIMEOUT_MS);
 
-        match rx.recv_timeout(std::time::Duration::from_millis(Self::INLINE_EMBED_TIMEOUT_MS)) {
-            Ok(Ok(prepared)) => {
+        match crate::vectordb::VectorStore::try_prepare_upsert_inline(
+            doc,
+            &self.embedder,
+            existing_entry.as_ref(),
+            acquire_timeout,
+        ) {
+            Ok(Some(prepared)) => {
                 let wal_record = match &prepared {
                     crate::vectordb::PreparedUpsert::MetadataOnly(patch) => {
                         crate::vectordb::WalRecord::MetadataOnly(patch.clone())
@@ -1678,7 +2007,6 @@ impl PkbSearchServer {
                     tracing::error!(
                         "try_upsert_document duplicate ID check failed: {e}; skipping vector store update and embed queue"
                     );
-                    let _ = handle.join();
                     return InlineEmbedOutcome::DuplicateIdRejected;
                 }
                 if let Err(e) =
@@ -1694,18 +2022,17 @@ impl PkbSearchServer {
                     inline_embedded = true,
                     elapsed_ms = started_at.elapsed().as_secs_f64() * 1000.0
                 );
-                let _ = handle.join();
                 InlineEmbedOutcome::Applied
             }
-            Ok(Err(e)) => {
-                tracing::warn!("Inline embed prepare_upsert failed ({e}); falling back to async schedule_embed");
+            Ok(None) => {
+                tracing::debug!(
+                    "Inline embed background lane contended after {}ms; falling back to async schedule_embed",
+                    Self::INLINE_EMBED_ACQUIRE_TIMEOUT_MS
+                );
                 InlineEmbedOutcome::FallbackNeeded
             }
-            Err(_) => {
-                tracing::warn!(
-                    "Inline embed timed out after {}ms; falling back to async schedule_embed",
-                    Self::INLINE_EMBED_TIMEOUT_MS
-                );
+            Err(e) => {
+                tracing::warn!("Inline embed prepare_upsert failed ({e}); falling back to async schedule_embed");
                 InlineEmbedOutcome::FallbackNeeded
             }
         }
@@ -1824,7 +2151,7 @@ impl PkbSearchServer {
                 };
                 match tokio::runtime::Handle::try_current() {
                     Ok(_) => {
-                        tokio::task::spawn_blocking(do_save);
+                        Self::spawn_blocking_with_trace(do_save);
                     }
                     Err(_) => do_save(),
                 }
@@ -1833,7 +2160,7 @@ impl PkbSearchServer {
 
         match tokio::runtime::Handle::try_current() {
             Ok(_) => {
-                tokio::task::spawn_blocking(worker);
+                Self::spawn_blocking_with_trace(worker);
             }
             Err(_) => {
                 // No runtime (e.g. CLI test path) — run inline.
@@ -2019,6 +2346,24 @@ impl PkbSearchServer {
         name: &str,
         args: &JsonValue,
     ) -> Result<CallToolResult, McpError> {
+        let already_entered = DISPATCH_CALLER_CONTEXT.with(|c| c.borrow().is_some());
+        let (_guard, clean_owned);
+        let dispatch_args = if already_entered {
+            args
+        } else {
+            let fallback_cx = DispatchCallerContext {
+                session_id: extract_fallback_session_from_args(args),
+                is_dashboard: args.get("_client").and_then(|v| v.as_str())
+                    == Some(DASHBOARD_CLIENT),
+            };
+            _guard = Some(CallerContextGuard::enter(fallback_cx));
+            let (stripped, _) = strip_envelope_and_legacy_keys(args);
+            clean_owned = stripped;
+            &clean_owned
+        };
+        validate_known_published_params(name, dispatch_args)?;
+        let args = dispatch_args;
+
         let mut res = match name {
             "search" => self.handle_pkb_search(args),
             "resolve" => self.handle_resolve(args),
@@ -2107,6 +2452,41 @@ impl PkbSearchServer {
         res
     }
 
+    pub(crate) fn spawn_blocking_with_trace<F, R>(f: F) -> tokio::task::JoinHandle<R>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let otel_cx = opentelemetry::Context::current();
+        let tracing_span = tracing::Span::current();
+        let dispatch = tracing::dispatcher::get_default(|d| d.clone());
+        tokio::task::spawn_blocking(move || {
+            tracing::dispatcher::with_default(&dispatch, || {
+                use opentelemetry::trace::TraceContextExt;
+                let _tracing_guard = tracing_span.entered();
+                let _otel_guard = if otel_cx.span().span_context().is_valid() {
+                    Some(otel_cx.attach())
+                } else {
+                    None
+                };
+                f()
+            })
+        })
+    }
+
+    pub(crate) fn merge_request_meta(
+        request_meta: Option<rmcp::model::RequestMetaObject>,
+        context_meta: rmcp::model::RequestMetaObject,
+    ) -> Option<rmcp::model::RequestMetaObject> {
+        let mut merged = request_meta.unwrap_or_default();
+        merged.extend(context_meta);
+        if merged.0.is_empty() {
+            None
+        } else {
+            Some(merged)
+        }
+    }
+
     pub async fn execute_tool_call(
         &self,
         tool_name: &str,
@@ -2116,7 +2496,7 @@ impl PkbSearchServer {
     ) -> Result<CallToolResult, McpError> {
         let start = std::time::Instant::now();
         let tool_name = tool_name.to_string();
-        let mut args = args.clone();
+        let args = args.clone();
 
         let client_context =
             crate::otel::client_context::ClientContext::extract(parts, meta, &args);
@@ -2132,16 +2512,27 @@ impl PkbSearchServer {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let this_task = self.clone();
         let canonical_name_task = canonical_name.clone();
+        let caller_otel_cx = opentelemetry::Context::current();
+        let caller_tracing_span = tracing::Span::current();
+        let caller_dispatch = tracing::dispatcher::get_default(|d| d.clone());
 
         tokio::task::spawn_blocking(move || {
+            tracing::dispatcher::with_default(&caller_dispatch, || {
+            use opentelemetry::trace::{TraceContextExt, Tracer};
             crate::otel::call_metrics::CallMetrics::start_recording();
+
+            let _caller_tracing_guard = caller_tracing_span.entered();
+            let _caller_otel_guard = if caller_otel_cx.span().span_context().is_valid() {
+                Some(caller_otel_cx.attach())
+            } else {
+                None
+            };
 
             let parent_cx = client_context
                 .parent_context
                 .unwrap_or_else(opentelemetry::Context::current);
 
             let tracer = opentelemetry::global::tracer("mem");
-            use opentelemetry::trace::Tracer;
 
             let mut builder = tracer
                 .span_builder(format!("mcp.{}", canonical_name_task))
@@ -2153,20 +2544,43 @@ impl PkbSearchServer {
                 opentelemetry::KeyValue::new("openinference.project.name", project_name.clone()),
                 opentelemetry::KeyValue::new("project.name", project_name),
                 opentelemetry::KeyValue::new("tool.name", canonical_name_task.clone()),
+                opentelemetry::KeyValue::new("gen_ai.operation.name", "execute_tool"),
+                opentelemetry::KeyValue::new("gen_ai.tool.name", canonical_name_task.clone()),
+                opentelemetry::KeyValue::new("mcp.method.name", "tools/call"),
+                opentelemetry::KeyValue::new("mcp.tool.name", canonical_name_task.clone()),
                 opentelemetry::KeyValue::new(
                     "aops.session.source",
                     client_context.session_source.as_str(),
                 ),
             ];
 
+            if parent_cx.span().span_context().is_valid() {
+                attrs.push(opentelemetry::KeyValue::new(
+                    "trace.parent_sampled",
+                    parent_cx.span().span_context().is_sampled(),
+                ));
+            }
             if let Some(ref sid) = client_context.session_id {
                 attrs.push(opentelemetry::KeyValue::new("session.id", sid.clone()));
+                attrs.push(opentelemetry::KeyValue::new(
+                    "gen_ai.conversation.id",
+                    sid.clone(),
+                ));
             }
             if let Some(ref aid) = client_context.agent_id {
                 attrs.push(opentelemetry::KeyValue::new("agent.id", aid.clone()));
             }
             if let Some(ref pid) = client_context.prompt_id {
                 attrs.push(opentelemetry::KeyValue::new("prompt.id", pid.clone()));
+            }
+            if let Some(ref caller) = client_context.caller {
+                attrs.push(opentelemetry::KeyValue::new("caller", caller.clone()));
+            }
+            if let Some(ref proto_ver) = client_context.mcp_protocol_version {
+                attrs.push(opentelemetry::KeyValue::new(
+                    "mcp.protocol.version",
+                    proto_ver.clone(),
+                ));
             }
             if let Some(ref cname) = client_context.client_name {
                 attrs.push(opentelemetry::KeyValue::new("client.name", cname.clone()));
@@ -2210,12 +2624,37 @@ impl PkbSearchServer {
                 ));
             }
 
+            let used_legacy_session_arg = args
+                .as_object()
+                .is_some_and(|m| m.contains_key("session_id"));
+            if used_legacy_session_arg {
+                attrs.push(opentelemetry::KeyValue::new(
+                    "mcp.deprecated.session_id",
+                    true,
+                ));
+                opentelemetry::global::meter("mem-mcp")
+                    .u64_counter("mcp.deprecated.session_id")
+                    .build()
+                    .add(
+                        1,
+                        &[opentelemetry::KeyValue::new(
+                            "mcp.tool.name",
+                            canonical_name_task.clone(),
+                        )],
+                    );
+            }
+
             let input_str = serde_json::to_string(&args).unwrap_or_default();
-            let truncated_input = Self::truncate_span_value(input_str);
+            let (truncated_input, input_truncated) =
+                Self::truncate_span_value_with_flag(input_str);
             attrs.push(opentelemetry::KeyValue::new("input.value", truncated_input));
             attrs.push(opentelemetry::KeyValue::new(
                 "input.mime_type",
                 "application/json",
+            ));
+            attrs.push(opentelemetry::KeyValue::new(
+                "mcp.input.truncated",
+                input_truncated,
             ));
 
             builder = builder.with_attributes(attrs);
@@ -2224,12 +2663,20 @@ impl PkbSearchServer {
             let cx = parent_cx.with_span(span);
             let _guard = cx.clone().attach();
 
-            apply_client_identity(&mut args, client_context.client_name.as_deref());
-            apply_baggage_session(&mut args, client_context.baggage_session_id.as_deref());
-            let res = match this_task.dispatch_tool_sync(&canonical_name_task, &args) {
+            let (clean_args, _) = strip_envelope_and_legacy_keys(&args);
+            let dispatch_cx = DispatchCallerContext {
+                session_id: client_context.session_id.clone(),
+                is_dashboard: client_context.client_name.as_deref() == Some(DASHBOARD_CLIENT),
+            };
+            let _caller_guard = CallerContextGuard::enter(dispatch_cx);
+            let res = match this_task.dispatch_tool_sync(&canonical_name_task, &clean_args) {
                 Ok(ok) => Ok(ok),
                 Err(e) if e.code == ErrorCode::INVALID_PARAMS => {
-                    Ok(CallToolResult::error(vec![ContentBlock::text(e.message)]))
+                    let mut err_res = CallToolResult::error(vec![ContentBlock::text(e.message)]);
+                    if let Some(data) = e.data {
+                        err_res.structured_content = Some(data);
+                    }
+                    Ok(err_res)
                 }
                 Err(e) => Err(e),
             };
@@ -2237,18 +2684,21 @@ impl PkbSearchServer {
             let metrics =
                 crate::otel::call_metrics::CallMetrics::finish_recording().unwrap_or_default();
 
-            // Add output attributes
+            // Add output attributes (single-counted structured_content when present)
             let is_error = res
                 .as_ref()
                 .map_or(true, |r| r.is_error == Some(true));
             let output_str = match &res {
-                Ok(r) => serde_json::to_string(r).unwrap_or_default(),
+                Ok(r) => match &r.structured_content {
+                    Some(sc) => serde_json::to_string(sc).unwrap_or_default(),
+                    None => serde_json::to_string(r).unwrap_or_default(),
+                },
                 Err(e) => serde_json::to_string(e).unwrap_or_default(),
             };
             let response_bytes = output_str.len();
-            let truncated_output = Self::truncate_span_value(output_str);
+            let (truncated_output, output_truncated) =
+                Self::truncate_span_value_with_flag(output_str);
 
-            use opentelemetry::trace::TraceContextExt;
             let current_span = cx.span();
 
             current_span.set_attribute(opentelemetry::KeyValue::new(
@@ -2258,6 +2708,10 @@ impl PkbSearchServer {
             current_span.set_attribute(opentelemetry::KeyValue::new(
                 "output.mime_type",
                 "application/json",
+            ));
+            current_span.set_attribute(opentelemetry::KeyValue::new(
+                "mcp.output.truncated",
+                output_truncated,
             ));
 
             // Required per-call attributes
@@ -2418,6 +2872,7 @@ impl PkbSearchServer {
             drop(_guard);
 
             let _ = tx.send((res, response_bytes, is_error));
+            });
         });
 
         let (result, response_bytes, is_error) = rx.await.map_err(|_| McpError {
@@ -2462,7 +2917,11 @@ impl PkbSearchServer {
 
 impl ServerHandler for PkbSearchServer {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
-        Cow::Borrowed(&[ProtocolVersion::V_2026_07_28])
+        Cow::Borrowed(&[
+            ProtocolVersion::V_2026_07_28,
+            ProtocolVersion::V_2025_11_25,
+            ProtocolVersion::V_2025_06_18,
+        ])
     }
 
     fn discover(
@@ -2491,11 +2950,7 @@ impl ServerHandler for PkbSearchServer {
         let args = Self::args_to_value(request.arguments);
         let name = request.name.clone();
         let parts = context.extensions.get::<http::request::Parts>().cloned();
-        let meta = if !context.meta.0.is_empty() {
-            Some(context.meta.clone())
-        } else {
-            request.meta.clone()
-        };
+        let meta = Self::merge_request_meta(request.meta.clone(), context.meta.clone());
         let ct = context.ct.clone();
         let this = self.clone();
 
@@ -2546,18 +3001,11 @@ impl ServerHandler for PkbSearchServer {
     }
 
     fn get_info(&self) -> rmcp::model::ServerConfig {
-        let mut instructions = String::from(
+        let instructions = String::from(
             "Personal Knowledge Base (PKB) MCP server. \
              Use `search` (with compact `detail` levels such as `snippet` or `ids`) and `resolve` to locate notes and tasks, \
              `get_document` / `get_task` / `hydrate` to inspect full records, and `create_task` / `claim_task` / `release_task` to manage tasks.",
         );
-        if self.stale_count > 0 {
-            instructions.push_str(&format!(
-                "\n\nWARNING: Index is stale — {} document(s) need re-indexing. \
-                 Search results may be incomplete or outdated.",
-                self.stale_count
-            ));
-        }
 
         rmcp::model::ServerConfig::new(
             ServerCapabilities::builder()
@@ -2579,6 +3027,7 @@ pub(crate) const DASHBOARD_CLIENT: &str = "overwhelm-dashboard";
 /// Set the server-owned `_client` marker from the request's client identity.
 /// Any caller-supplied `_client` is dropped first, so an agent cannot claim
 /// dashboard identity through tool arguments and attribute links to Nic.
+#[cfg(test)]
 pub(crate) fn apply_client_identity(args: &mut JsonValue, client_name: Option<&str>) {
     if let Some(obj) = args.as_object_mut() {
         obj.remove("_client");
@@ -2588,24 +3037,125 @@ pub(crate) fn apply_client_identity(args: &mut JsonValue, client_name: Option<&s
     }
 }
 
-/// Set the server-owned `_baggage_session_id` marker from `baggage["session.id"]`.
-/// Any caller-supplied `_baggage_session_id` is dropped first.
-pub(crate) fn apply_baggage_session(args: &mut JsonValue, baggage_session_id: Option<&str>) {
-    if let Some(obj) = args.as_object_mut() {
-        obj.remove("_baggage_session_id");
-        if let Some(sid) = baggage_session_id {
-            obj.insert(
-                "_baggage_session_id".to_string(),
-                serde_json::json!(sid),
-            );
-        }
+#[derive(Debug, Default, Clone)]
+pub(crate) struct DispatchCallerContext {
+    pub session_id: Option<String>,
+    pub is_dashboard: bool,
+}
+
+thread_local! {
+    static DISPATCH_CALLER_CONTEXT: std::cell::RefCell<Option<DispatchCallerContext>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) struct CallerContextGuard {
+    previous: Option<DispatchCallerContext>,
+}
+
+impl CallerContextGuard {
+    pub(crate) fn enter(cx: DispatchCallerContext) -> Self {
+        let previous = DISPATCH_CALLER_CONTEXT.with(|cell| cell.borrow_mut().replace(cx));
+        Self { previous }
     }
 }
 
-/// Whether this call came from the dashboard. Reads only the server-owned
-/// `_client` marker set by [`apply_client_identity`].
+impl Drop for CallerContextGuard {
+    fn drop(&mut self) {
+        let prev = self.previous.take();
+        DISPATCH_CALLER_CONTEXT.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
+pub(crate) const ENVELOPE_AND_LEGACY_KEYS: &[&str] = &[
+    "_session",
+    "_meta",
+    "_client",
+    "_baggage_session_id",
+    "session_id",
+];
+
+pub(crate) fn strip_envelope_and_legacy_keys(args: &JsonValue) -> (JsonValue, bool) {
+    let mut cloned = args.clone();
+    let mut had_legacy = false;
+    if let Some(obj) = cloned.as_object_mut() {
+        for key in ENVELOPE_AND_LEGACY_KEYS {
+            if obj.remove(*key).is_some() && *key == "session_id" {
+                had_legacy = true;
+            }
+        }
+    }
+    (cloned, had_legacy)
+}
+
+pub(crate) fn extract_fallback_session_from_args(args: &JsonValue) -> Option<String> {
+    args.get("_baggage_session_id")
+        .or_else(|| args.get("_session").and_then(|s| s.get("session_id")))
+        .or_else(|| args.get("session_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub(crate) fn effective_session_id(args: &JsonValue) -> Option<String> {
+    let from_guard = DISPATCH_CALLER_CONTEXT.with(|cell| {
+        cell.borrow().as_ref().map(|cx| cx.session_id.clone())
+    });
+    match from_guard {
+        Some(sid) => sid,
+        None => extract_fallback_session_from_args(args),
+    }
+}
+
+pub(crate) fn validate_known_published_params(
+    tool_name: &str,
+    args: &JsonValue,
+) -> Result<(), McpError> {
+    let Some(allowed_props) = schemas::published_tool_property_set(tool_name) else {
+        return Ok(());
+    };
+    if args.is_null() {
+        return Ok(());
+    }
+    let Some(obj) = args.as_object() else {
+        return Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from("Tool arguments must be a JSON object."),
+            data: None,
+        });
+    };
+    let mut unknown: Vec<&str> = obj
+        .keys()
+        .map(|k| k.as_str())
+        .filter(|k| !allowed_props.contains(*k))
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(format!(
+                "Unknown parameter(s) for tool '{}': {}.",
+                tool_name,
+                unknown.join(", ")
+            )),
+            data: None,
+        });
+    }
+    Ok(())
+}
+
+/// Whether this call came from the dashboard. Reads the dispatch caller
+/// context when inside `execute_tool_call`, or `_client` on direct handler calls.
 pub(crate) fn is_dashboard_client(args: &JsonValue) -> bool {
-    args.get("_client").and_then(|v| v.as_str()) == Some(DASHBOARD_CLIENT)
+    let from_guard = DISPATCH_CALLER_CONTEXT.with(|cell| {
+        cell.borrow().as_ref().map(|cx| cx.is_dashboard)
+    });
+    match from_guard {
+        Some(v) => v,
+        None => args.get("_client").and_then(|v| v.as_str()) == Some(DASHBOARD_CLIENT),
+    }
 }
 
 
@@ -2634,6 +3184,84 @@ pub(crate) fn process_tool_links(links_val: &mut JsonValue, is_dashboard: bool) 
         }
     }
     Ok(())
+}
+
+/// Validate optional `format` parameter against an explicit allowlist of formats.
+pub(crate) fn validate_format_param<'a>(
+    args: &'a JsonValue,
+    allowed: &[&str],
+    default: &'a str,
+) -> Result<&'a str, McpError> {
+    match args.get("format").filter(|v| !v.is_null()) {
+        None => Ok(default),
+        Some(val) => {
+            let Some(fmt) = val.as_str() else {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Invalid format. Valid values: {}",
+                        allowed.join(", ")
+                    )),
+                    data: None,
+                });
+            };
+            if allowed.iter().any(|a| fmt.eq_ignore_ascii_case(a)) {
+                Ok(fmt)
+            } else {
+                Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Invalid format '{fmt}'. Valid values: {}",
+                        allowed.join(", ")
+                    )),
+                    data: None,
+                })
+            }
+        }
+    }
+}
+
+/// Validate and normalize `links` or `_add_links` on document/task creation.
+pub(crate) fn prepare_tool_links_create(
+    args: &JsonValue,
+    is_dashboard: bool,
+) -> Result<Option<JsonValue>, McpError> {
+    let has_links = args.get("links").is_some_and(|v| !v.is_null());
+    let has_add_links = args.get("_add_links").is_some_and(|v| !v.is_null());
+    if has_links && has_add_links {
+        return Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from("Cannot specify 'links' alongside '_add_links'."),
+            data: None,
+        });
+    }
+    let (field_name, raw_val) = if has_links {
+        ("links", args.get("links").cloned())
+    } else if has_add_links {
+        ("_add_links", args.get("_add_links").cloned())
+    } else {
+        return Ok(None);
+    };
+    if let Some(mut links_val) = raw_val {
+        if !links_val.is_array() {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "{field_name} must be an array of objects; got {links_val}"
+                )),
+                data: None,
+            });
+        }
+        process_tool_links(&mut links_val, is_dashboard)?;
+        crate::graph::validate_links_value_for(field_name, &links_val).map_err(|e| McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(e),
+            data: None,
+        })?;
+        Ok(Some(links_val))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Validate and normalize `links`, `_add_links`, and `_remove_links` inside an update map.
@@ -3103,5 +3731,283 @@ mod index_integrity_and_health_tests {
             .handle_pkb_search(&serde_json::json!({"query": "ghost"}))
             .expect("ghost-only graph must not fail with index_empty");
         assert_eq!(search_res.structured_content.unwrap()["total"], 0);
+    }
+}
+
+#[cfg(test)]
+mod part_b_concurrency_and_freshness_tests {
+    use super::*;
+
+    fn seed_doc_with_vec(server: &PkbSearchServer, rel: &str, id: &str, title: &str, body: &str) {
+        let p = server.pkb_root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(
+            &p,
+            format!("---\nid: {id}\ntitle: \"{title}\"\ntype: note\nstatus: active\n---\n\n{body}\n"),
+        )
+        .unwrap();
+        let doc = crate::pkb::parse_file_relative(&p, &server.pkb_root).unwrap();
+        let emb = server.embedder.encode_query(body).unwrap();
+        server
+            .store
+            .write()
+            .insert_precomputed(&doc, vec![doc.body.clone()], vec![emb]);
+        server
+            .graph
+            .write()
+            .replace_node(crate::graph::GraphNode::from_pkb_document(&doc));
+    }
+
+    #[test]
+    fn item_4a_try_inline_embed_propagates_call_metrics_without_detached_thread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut embedder = Embedder::new_dummy().with_overrides(2, 1, 32);
+        embedder.set_dummy_delay(std::time::Duration::from_millis(30));
+        let embedder = Arc::new(embedder);
+        let graph = GraphStore::build_from_directory(root);
+        let server = PkbSearchServer::new(
+            Arc::new(RwLock::new(VectorStore::new(crate::embeddings::EMBEDDING_DIM))),
+            Arc::clone(&embedder),
+            root.to_path_buf(),
+            root.join("pkb_vectors.bin"),
+            Arc::new(RwLock::new(graph)),
+        );
+
+        let doc = crate::pkb::PkbDocument {
+            path: PathBuf::from("notes/inline-metrics.md"),
+            title: "Inline Metrics".to_string(),
+            tags: vec![],
+            doc_type: Some("note".to_string()),
+            status: None,
+            consolidated: None,
+            consolidated_at: None,
+            modified: None,
+            body: "Short inline body for metrics propagation.".to_string(),
+            content_hash: "c1".to_string(),
+            file_hash: "f1".to_string(),
+            frontmatter: Some(serde_json::json!({ "id": "inline-metrics-1" })),
+        };
+
+        crate::otel::call_metrics::CallMetrics::start_recording();
+        server.try_upsert_document(&doc);
+        let metrics = crate::otel::call_metrics::CallMetrics::finish_recording().unwrap();
+
+        assert!(
+            metrics.embed_time_us >= 25_000,
+            "inline embed must propagate CURRENT_CALL_METRICS embed_time_us >= 25_000us, got {}us",
+            metrics.embed_time_us
+        );
+        assert!(
+            server.embed_pending.lock().is_empty(),
+            "successful inline embed must not queue duplicate background job"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn item_4a_try_inline_embed_contended_falls_back_once_without_runaway_thread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut embedder = Embedder::new_dummy().with_overrides(2, 1, 1);
+        // 1700ms > old 1500ms timeout so pre-fix detached thread times out and leaks
+        embedder.set_dummy_delay(std::time::Duration::from_millis(1700));
+        let embedder = Arc::new(embedder);
+        let graph = GraphStore::build_from_directory(root);
+        let server = Arc::new(PkbSearchServer::new(
+            Arc::new(RwLock::new(VectorStore::new(crate::embeddings::EMBEDDING_DIM))),
+            Arc::clone(&embedder),
+            root.to_path_buf(),
+            root.join("pkb_vectors.bin"),
+            Arc::new(RwLock::new(graph)),
+        ));
+
+        // Contend background lane
+        let emb_bg = Arc::clone(&embedder);
+        let bg_handle = std::thread::spawn(move || {
+            let _ = emb_bg.encode_batch(&["bg-hold"]);
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+        let doc = crate::pkb::PkbDocument {
+            path: PathBuf::from("notes/contended-inline.md"),
+            title: "Contended Inline".to_string(),
+            tags: vec![],
+            doc_type: Some("note".to_string()),
+            status: None,
+            consolidated: None,
+            consolidated_at: None,
+            modified: None,
+            body: "Short contended body.".to_string(),
+            content_hash: "c2".to_string(),
+            file_hash: "f2".to_string(),
+            frontmatter: Some(serde_json::json!({ "id": "contended-inline-1" })),
+        };
+
+        let t0 = std::time::Instant::now();
+        server.try_upsert_document(&doc);
+        let elapsed = t0.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_millis(400),
+            "contended inline embed must fall back promptly without waiting 1500ms, took {elapsed:?}"
+        );
+        // Skeleton entry inserted + background job queued once
+        assert!(
+            server.store.read().get_entry("contended-inline-1").is_some(),
+            "fallback skeleton entry must exist"
+        );
+
+        bg_handle.join().unwrap();
+        // Wait for background worker to finish
+        for _ in 0..100 {
+            if !server.embed_worker_running.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        // Only server + local embedder + Arc clones should remain; zero runaway detached threads
+        assert_eq!(
+            Arc::strong_count(&embedder),
+            2,
+            "no detached runaway thread may hold Arc<Embedder>"
+        );
+    }
+
+    #[test]
+    fn item_4c_search_and_hydrate_degrade_gracefully_when_reranker_contended() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let reranker = Arc::new(crate::rerank::CrossEncoderReranker::new_dummy_loaded());
+        let server = PkbSearchServer::new(
+            Arc::new(RwLock::new(VectorStore::new(crate::embeddings::EMBEDDING_DIM))),
+            Arc::new(Embedder::new_dummy()),
+            root.to_path_buf(),
+            root.join("pkb_vectors.bin"),
+            Arc::new(RwLock::new(GraphStore::build_from_directory(root))),
+        )
+        .with_reranker(Arc::clone(&reranker));
+
+        seed_doc_with_vec(
+            &server,
+            "notes/rerank-degrade.md",
+            "rerank-degrade-1",
+            "Reranker Degradation Signal",
+            "reranker degradation signal lattice",
+        );
+
+        // Hold reranker session lock on another thread for 500ms (> ~225ms timeout)
+        let lock = reranker.dummy_session_lock().expect("dummy lock");
+        let (tx_locked, rx_locked) = std::sync::mpsc::channel();
+        let hold_thread = std::thread::spawn(move || {
+            let _g = lock.lock();
+            let _ = tx_locked.send(());
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        });
+        rx_locked.recv().unwrap();
+
+        let search_res = server
+            .handle_pkb_search(&serde_json::json!({
+                "query": "reranker degradation signal",
+                "format": "json",
+            }))
+            .expect("contended reranker on search must degrade gracefully, not fail");
+        let search_sc = search_res.structured_content.unwrap();
+        assert_eq!(search_sc["reranker_loaded"], true);
+        assert_eq!(search_sc["reranker_degraded"], true);
+        assert_eq!(search_sc["ranking"], "fused");
+        assert!(search_sc["total"].as_u64().unwrap_or(0) >= 1);
+
+        let hydrate_res = server
+            .handle_hydrate(&serde_json::json!({
+                "prompt": "reranker degradation signal",
+            }))
+            .expect("contended reranker on hydrate must degrade gracefully, not fail");
+        let hydrate_sc = hydrate_res.structured_content.unwrap();
+        assert_eq!(hydrate_sc["reranker_loaded"], true);
+        assert_eq!(hydrate_sc["degraded"], true);
+        assert_eq!(hydrate_sc["ranking"], "fused");
+        assert_eq!(hydrate_sc["abstained"], false);
+
+        hold_thread.join().unwrap();
+    }
+
+    #[test]
+    fn item_5a_ensure_graph_fresh_o1_internal_skip_and_notify_external_rebuild() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("tasks")).unwrap();
+        std::fs::write(
+            root.join("polecat.yaml"),
+            "projects:\n  proj-test: {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tasks/init.md"),
+            "---\nid: init-task\ntitle: Init\ntype: task\nstatus: ready\nproject: proj-test\n---\nBody\n",
+        )
+        .unwrap();
+
+        let graph = GraphStore::build_from_directory(root);
+        let server = PkbSearchServer::new(
+            Arc::new(RwLock::new(VectorStore::new(3))),
+            Arc::new(Embedder::new_dummy()),
+            root.to_path_buf(),
+            root.join("db.bin"),
+            Arc::new(RwLock::new(graph)),
+        );
+
+        let scans_before = server.fallback_scan_count();
+        for _ in 0..20 {
+            server.ensure_graph_fresh();
+        }
+        assert_eq!(
+            server.fallback_scan_count(),
+            scans_before,
+            "steady-state ensure_graph_fresh must be O(1) without per-read scan_generation walks"
+        );
+
+        // Internal single-doc patch via MCP create_task + wait for notify delivery
+        let rebuilds_before = server.rebuild_count();
+        server
+            .handle_create_task(&serde_json::json!({
+                "title": "Internal Patch Task",
+                "slug": "internal-patch-task",
+                "project": "proj-test",
+                "parent": "proj-test",
+                "allow_missing_parent": true,
+            }))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        server.ensure_graph_fresh();
+        assert_eq!(
+            server.rebuild_count(),
+            rebuilds_before,
+            "internal single-doc patch must not force a full rebuild on ensure_graph_fresh"
+        );
+        assert_eq!(
+            server.fallback_scan_count(),
+            scans_before,
+            "internal single-doc patch must not trigger fallback scan_generation"
+        );
+
+        // External disk edit triggers rebuild via notify watcher
+        std::fs::write(
+            root.join("tasks/external-edit.md"),
+            "---\nid: ext-edit-1\ntitle: External Edit\ntype: task\nstatus: ready\nproject: proj-test\n---\nExternal body\n",
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        server.ensure_graph_fresh();
+        assert_eq!(
+            server.rebuild_count(),
+            rebuilds_before + 1,
+            "external disk edit must trigger full graph rebuild"
+        );
+        assert!(server.graph.read().resolve("ext-edit-1").is_some());
+        assert_eq!(
+            server.fallback_scan_count(),
+            scans_before,
+            "notify-driven rebuild must not require fallback scan_generation"
+        );
     }
 }

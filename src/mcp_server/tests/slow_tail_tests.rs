@@ -446,6 +446,7 @@ fn test_ensure_graph_fresh_rebuilds_once_under_concurrent_callers() {
         "---\nid: ext-1\ntitle: External Task\ntype: task\nstatus: ready\n---\nExternal\n",
     )
     .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(25));
 
     // Launch 10 concurrent threads all calling ensure_graph_fresh simultaneously
     let barrier = Arc::new(std::sync::Barrier::new(10));

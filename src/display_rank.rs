@@ -978,11 +978,14 @@ pub fn do_next_draw_sample<R: rand::Rng + ?Sized>(
                 true
             }
         });
-        cliff_items.sort_by(|a, b| match (a.due, b.due) {
-            (Some(da), Some(db)) => da.cmp(&db),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
+        cliff_items.sort_by(|a, b| {
+            match (a.due, b.due) {
+                (Some(da), Some(db)) => da.cmp(&db),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            }
+            .then_with(|| display_cmp(a, b))
         });
         for c in cliff_items {
             result.push(c);
@@ -1014,4 +1017,102 @@ pub fn do_next_draw_sample<R: rand::Rng + ?Sized>(
     }
 
     result
+}
+
+#[cfg(test)]
+mod determinism_tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn make_task(
+        id: &str,
+        status: &str,
+        due: Option<NaiveDate>,
+        depends_on: Vec<&str>,
+        blocks: Vec<&str>,
+        flow: Option<FlowOutput>,
+    ) -> DisplayTask {
+        DisplayTask {
+            id: id.to_string(),
+            node_type: Some("task".to_string()),
+            status: Some(status.to_string()),
+            is_leaf: true,
+            has_acceptance_criteria: false,
+            depends_on: depends_on.into_iter().map(String::from).collect(),
+            blocks: blocks.into_iter().map(String::from).collect(),
+            parent: None,
+            due,
+            deadline_class: Some(DeadlineClass::Hard),
+            effort_days: 3,
+            flow,
+            uncertainty: 0.0,
+        }
+    }
+
+    #[test]
+    fn classify_tasks_is_deterministic_across_hashmap_seeds_and_insert_orders() {
+        let today = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
+        let tied_due = NaiveDate::from_ymd_opt(2026, 5, 6).unwrap();
+
+        let entries = [
+            ("task-z", make_task("task-z", "ready", Some(tied_due), vec![], vec!["task-b"], None)),
+            ("task-a", make_task("task-a", "ready", Some(tied_due), vec![], vec!["task-c"], None)),
+            ("task-m", make_task("task-m", "ready", Some(tied_due), vec![], vec![], None)),
+            ("task-b", make_task("task-b", "ready", None, vec!["task-z"], vec!["task-d"], None)),
+            ("task-c", make_task("task-c", "ready", None, vec!["task-a"], vec!["task-d"], None)),
+            ("task-d", make_task("task-d", "ready", None, vec!["task-b", "task-c"], vec![], None)),
+            ("task-done", make_task("task-done", "done", None, vec![], vec!["task-e"], None)),
+            ("task-e", make_task("task-e", "ready", None, vec!["task-done"], vec![], None)),
+        ];
+
+        let mut baseline = None;
+        for round in 0..25 {
+            let mut map = HashMap::new();
+            let rotated: Vec<_> = if round % 2 == 0 {
+                entries.iter().cycle().skip(round % entries.len()).take(entries.len()).collect()
+            } else {
+                entries.iter().rev().cycle().skip(round % entries.len()).take(entries.len()).collect()
+            };
+            for (k, v) in rotated {
+                map.insert((*k).to_string(), v.clone());
+            }
+            let classified = classify_tasks(&map, today, 7);
+            match &baseline {
+                None => baseline = Some(classified),
+                Some(exp) => assert_eq!(
+                    &classified, exp,
+                    "classify_tasks differed on HashMap round {round}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn do_next_draw_sample_cliff_tie_break_is_order_independent() {
+        use rand::SeedableRng;
+
+        let today = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
+        let same_due = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
+        let a = DisplayItem::new("task-a", None, Some(same_due), Some(DeadlineClass::Hard), 3, today, 7);
+        let b = DisplayItem::new("task-b", None, Some(same_due), Some(DeadlineClass::Hard), 3, today, 7);
+
+        let config = DrawConfig::new(0.80).with_cliff_first(true);
+        let mut rng1 = rand::rngs::StdRng::seed_from_u64(1);
+        let mut rng2 = rand::rngs::StdRng::seed_from_u64(1);
+
+        let ab: Vec<String> = do_next_draw_sample(&[a.clone(), b.clone()], &config, 2, &mut rng1)
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        let ba: Vec<String> = do_next_draw_sample(&[b, a], &config, 2, &mut rng2)
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+
+        assert_eq!(ab, vec!["task-a", "task-b"]);
+        assert_eq!(
+            ba, ab,
+            "cliff tie-break in do_next_draw_sample must not depend on input HashMap/slice order"
+        );
+    }
 }

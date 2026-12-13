@@ -2426,16 +2426,52 @@ fn split_raw_frontmatter_and_body(content: &str) -> SplitFrontmatter<'_> {
 /// the YAML block into the body.
 ///
 /// If no frontmatter block is present, the input is returned unchanged, preserving byte-identity.
+fn looks_like_yaml_frontmatter(raw_fm: &str) -> bool {
+    if serde_yaml::from_str::<serde_json::Value>(raw_fm)
+        .map(|v| v.is_object())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let mut saw_key_value = false;
+    for raw_line in raw_fm.lines() {
+        let trimmed_end = raw_line.trim_end();
+        let trimmed = trimmed_end.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        // Indented continuation / sequence item
+        if raw_line.starts_with(' ') || raw_line.starts_with('\t') || trimmed == "-" || trimmed.starts_with("- ") {
+            continue;
+        }
+        // Top-level YAML key: `ident:` where ident matches [A-Za-z_][A-Za-z0-9_-]*
+        if let Some((key, rest)) = trimmed.split_once(':') {
+            let valid_key = !key.is_empty()
+                && key
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            let valid_sep = rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t');
+            if valid_key && valid_sep {
+                saw_key_value = true;
+                continue;
+            }
+        }
+        return false;
+    }
+    saw_key_value
+}
+
 pub fn extract_body_content(input: &str) -> &str {
     let clean = input.strip_prefix('\u{feff}').unwrap_or(input);
     let trimmed_start = clean.trim_start_matches([' ', '\t', '\r', '\n']);
 
     // Case 1: Starts directly with frontmatter delimiter `---`
     if let SplitFrontmatter::Present(raw_fm, body) = split_raw_frontmatter_and_body(trimmed_start) {
-        if serde_yaml::from_str::<serde_json::Value>(&raw_fm)
-            .map(|v| v.is_object())
-            .unwrap_or(false)
-        {
+        if looks_like_yaml_frontmatter(&raw_fm) {
             return body.trim_start_matches(['\r', '\n']);
         }
     }
@@ -2451,10 +2487,7 @@ pub fn extract_body_content(input: &str) -> &str {
                 if let SplitFrontmatter::Present(raw_fm, body) =
                     split_raw_frontmatter_and_body(rest_trimmed)
                 {
-                    if serde_yaml::from_str::<serde_json::Value>(&raw_fm)
-                        .map(|v| v.is_object())
-                        .unwrap_or(false)
-                    {
+                    if looks_like_yaml_frontmatter(&raw_fm) {
                         return body.trim_start_matches(['\r', '\n']);
                     }
                 }
@@ -3019,17 +3052,151 @@ pub fn edit_body(
     dry_run: bool,
 ) -> Result<EditBodyResult> {
     with_path_lock(path, || {
-        edit_body_inner(path, diff, preserve_frontmatter, expected_modified, dry_run)
+        edit_body_with_transform(path, preserve_frontmatter, expected_modified, dry_run, |content| {
+            let res = crate::udiff::apply_diff(content, diff).map_err(anyhow::Error::from)?;
+            Ok((res.new_content, res.hunks_applied))
+        })
     })
 }
 
-fn edit_body_inner(
+/// Apply exact `old_str`/`new_str` and/or `section` heading replacement to a document body.
+pub fn edit_body_exact(
     path: &Path,
-    diff: &str,
+    old_str: Option<&str>,
+    new_str: &str,
+    section: Option<&str>,
     preserve_frontmatter: bool,
     expected_modified: Option<&str>,
     dry_run: bool,
 ) -> Result<EditBodyResult> {
+    with_path_lock(path, || {
+        edit_body_with_transform(path, preserve_frontmatter, expected_modified, dry_run, |content| {
+            let updated = apply_exact_or_section_edit(content, old_str, new_str, section)?;
+            Ok((updated, 1))
+        })
+    })
+}
+
+fn find_section_content_span(body: &str, section: &str) -> Result<(usize, usize)> {
+    let target_norm = section.trim().trim_start_matches('#').trim();
+    if target_norm.is_empty() {
+        return Err(anyhow::Error::new(ValidationError(
+            "section name cannot be empty".to_string(),
+        )));
+    }
+
+    let mut offset = 0usize;
+    let mut heading_level: Option<usize> = None;
+    let mut content_start: Option<usize> = None;
+    let mut in_fence = false;
+
+    for line in body.split_inclusive('\n') {
+        let line_len = line.len();
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+        }
+        if !in_fence && trimmed.starts_with('#') {
+            let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+            let after_hashes = &trimmed[hashes..];
+            if hashes > 0 && (after_hashes.starts_with(' ') || after_hashes.starts_with('\t')) {
+                let heading_text = after_hashes.trim();
+                if let Some(level) = heading_level {
+                    if hashes <= level {
+                        return Ok((content_start.unwrap(), offset));
+                    }
+                } else if heading_text.eq_ignore_ascii_case(target_norm) {
+                    heading_level = Some(hashes);
+                    content_start = Some(offset + line_len);
+                }
+            }
+        }
+        offset += line_len;
+    }
+
+    match content_start {
+        Some(start) => Ok((start, body.len())),
+        None => Err(anyhow::Error::new(ValidationError(format!(
+            "section '{}' not found in document body",
+            section
+        )))),
+    }
+}
+
+fn apply_exact_or_section_edit(
+    body: &str,
+    old_str: Option<&str>,
+    new_str: &str,
+    section: Option<&str>,
+) -> Result<String> {
+    let (scope_start, scope_end) = match section {
+        Some(sec) => find_section_content_span(body, sec)?,
+        None => (0, body.len()),
+    };
+    let slice = &body[scope_start..scope_end];
+
+    match old_str {
+        Some(needle) => {
+            if needle.is_empty() {
+                return Err(anyhow::Error::new(ValidationError(
+                    "'old_str' cannot be empty".to_string(),
+                )));
+            }
+            let matches: Vec<(usize, &str)> = slice.match_indices(needle).collect();
+            if matches.is_empty() {
+                return Err(anyhow::Error::new(ValidationError(format!(
+                    "'old_str' not found{}",
+                    section
+                        .map(|s| format!(" in section '{}'", s))
+                        .unwrap_or_default()
+                ))));
+            }
+            if matches.len() > 1 {
+                return Err(anyhow::Error::new(ValidationError(format!(
+                    "'old_str' matched {} times{} (must match uniquely; add more context or specify 'section')",
+                    matches.len(),
+                    section
+                        .map(|s| format!(" in section '{}'", s))
+                        .unwrap_or_default()
+                ))));
+            }
+            let rel_idx = matches[0].0;
+            let abs_idx = scope_start + rel_idx;
+            let mut out = String::with_capacity(body.len() + new_str.len());
+            out.push_str(&body[..abs_idx]);
+            out.push_str(new_str);
+            out.push_str(&body[abs_idx + needle.len()..]);
+            Ok(out)
+        }
+        None => {
+            // Section-wide replacement: replace content under matching heading
+            let trimmed_new = new_str.trim_matches('\n');
+            let mut out = String::with_capacity(body.len() + trimmed_new.len() + 4);
+            out.push_str(&body[..scope_start]);
+            if !trimmed_new.is_empty() {
+                out.push('\n');
+                out.push_str(trimmed_new);
+                out.push('\n');
+                if scope_end < body.len() {
+                    out.push('\n');
+                }
+            }
+            out.push_str(&body[scope_end..]);
+            Ok(out)
+        }
+    }
+}
+
+fn edit_body_with_transform<F>(
+    path: &Path,
+    preserve_frontmatter: bool,
+    expected_modified: Option<&str>,
+    dry_run: bool,
+    transform: F,
+) -> Result<EditBodyResult>
+where
+    F: FnOnce(&str) -> Result<(String, usize)>,
+{
     use gray_matter::engine::YAML;
     use gray_matter::Matter;
 
@@ -3038,9 +3205,7 @@ fn edit_body_inner(
 
     if !preserve_frontmatter {
         let body_chars_before = file_content.len();
-        let diff_res =
-            crate::udiff::apply_diff(&file_content, diff).map_err(anyhow::Error::from)?;
-        let new_content = diff_res.new_content;
+        let (new_content, hunks_applied) = transform(&file_content)?;
         let body_chars_after = new_content.len();
 
         let doc_id = path
@@ -3060,7 +3225,7 @@ fn edit_body_inner(
             body_chars_before,
             body_chars_after,
             modified: String::new(),
-            hunks_applied: diff_res.hunks_applied,
+            hunks_applied,
             diff: diff_output,
         });
     }
@@ -3124,9 +3289,9 @@ fn edit_body_inner(
         }
     }
 
-    let diff_res = crate::udiff::apply_diff(&parsed.content, diff).map_err(anyhow::Error::from)?;
+    let (edited_body, hunks_applied) = transform(&parsed.content)?;
 
-    let trimmed_body = diff_res.new_content.trim_end_matches('\n');
+    let trimmed_body = edited_body.trim_end_matches('\n');
     let body_chars_after = trimmed_body.len();
 
     let doc_id = fm
@@ -3149,8 +3314,7 @@ fn edit_body_inner(
     } else {
         format!("{}\n", old_body)
     };
-    let new_body = diff_res
-        .new_content
+    let new_body = edited_body
         .trim_start_matches(['\r', '\n'])
         .trim_end_matches('\n');
     let new_body_str = if new_body.is_empty() {
@@ -3171,7 +3335,7 @@ fn edit_body_inner(
             body_chars_before,
             body_chars_after,
             modified: current_modified,
-            hunks_applied: diff_res.hunks_applied,
+            hunks_applied,
             diff: diff_output,
         });
     }
@@ -3199,7 +3363,7 @@ fn edit_body_inner(
         body_chars_before,
         body_chars_after,
         modified: new_modified,
-        hunks_applied: diff_res.hunks_applied,
+        hunks_applied,
         diff: diff_output,
     })
 }
@@ -3377,6 +3541,24 @@ fn rewrite_body_inner(
         let yaml = serde_yaml::to_string(&fm).context("Failed to serialize frontmatter")?;
         let body_chars_after = trimmed_body.len();
         let new_content = format!("---\n{}---\n\n{}\n", yaml, trimmed_body);
+        // Mechanical single-frontmatter post-condition check before touching disk
+        match split_raw_frontmatter_and_body(&new_content) {
+            SplitFrontmatter::Present(_, remaining_body) => {
+                let trimmed_rem = remaining_body.trim_start_matches([' ', '\t', '\r', '\n']);
+                if extract_body_content(trimmed_rem).len() != trimmed_rem.len() {
+                    anyhow::bail!(
+                        "Refusing to rewrite body of {}: duplicate frontmatter block detected after body extraction",
+                        path.display()
+                    );
+                }
+            }
+            _ => {
+                anyhow::bail!(
+                    "Refusing to rewrite body of {}: serialized document missing single frontmatter block",
+                    path.display()
+                );
+            }
+        }
         (
             new_content,
             body_chars_before,

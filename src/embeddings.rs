@@ -6,10 +6,12 @@
 
 use anyhow::{bail, Context, Result};
 use ort::session::Session;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const EMBEDDING_DIM: usize = 1024;
 pub const DEFAULT_QUERY_DENSE_TOKEN_CAP: usize = 160;
@@ -795,9 +797,144 @@ fn parse_meminfo_total(meminfo: &str) -> Option<u64> {
         .map(|kb| kb * 1024)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InferenceLane {
+    Foreground,
+    Background,
+}
+
+struct WaiterGuard<'a>(&'a AtomicUsize);
+
+impl<'a> WaiterGuard<'a> {
+    fn new(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(counter)
+    }
+}
+
+impl Drop for WaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct FgWaiterGuard<'a> {
+    counter: &'a AtomicUsize,
+    cv: &'a Condvar,
+}
+
+impl<'a> FgWaiterGuard<'a> {
+    fn new(counter: &'a AtomicUsize, cv: &'a Condvar) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self { counter, cv }
+    }
+}
+
+impl Drop for FgWaiterGuard<'_> {
+    fn drop(&mut self) {
+        if self.counter.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.cv.notify_all();
+        }
+    }
+}
+
+struct HoldGuard<'a> {
+    id: u64,
+    started: Instant,
+    active_holds: &'a Mutex<HashMap<u64, Instant>>,
+    max_hold_ms: &'a AtomicU64,
+}
+
+impl<'a> HoldGuard<'a> {
+    fn new(
+        active_holds: &'a Mutex<HashMap<u64, Instant>>,
+        max_hold_ms: &'a AtomicU64,
+        next_id: &'a AtomicU64,
+    ) -> Self {
+        let id = next_id.fetch_add(1, Ordering::Relaxed);
+        let started = Instant::now();
+        active_holds.lock().insert(id, started);
+        Self {
+            id,
+            started,
+            active_holds,
+            max_hold_ms,
+        }
+    }
+}
+
+impl Drop for HoldGuard<'_> {
+    fn drop(&mut self) {
+        self.active_holds.lock().remove(&self.id);
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        self.max_hold_ms.fetch_max(elapsed_ms, Ordering::Relaxed);
+    }
+}
+
+struct OnnxLiveness {
+    active_waiters: AtomicUsize,
+    active_holds: Mutex<HashMap<u64, Instant>>,
+    max_hold_ms: AtomicU64,
+    next_hold_id: AtomicU64,
+    last_successful_embed: Mutex<Option<Instant>>,
+    fg_waiters: AtomicUsize,
+    fg_mu: Mutex<()>,
+    fg_cv: Condvar,
+    bg_single_gate: Mutex<()>,
+}
+
+impl OnnxLiveness {
+    fn new() -> Self {
+        Self {
+            active_waiters: AtomicUsize::new(0),
+            active_holds: Mutex::new(HashMap::new()),
+            max_hold_ms: AtomicU64::new(0),
+            next_hold_id: AtomicU64::new(1),
+            last_successful_embed: Mutex::new(None),
+            fg_waiters: AtomicUsize::new(0),
+            fg_mu: Mutex::new(()),
+            fg_cv: Condvar::new(),
+            bg_single_gate: Mutex::new(()),
+        }
+    }
+
+    fn wait_for_foreground_if_single_session(&self, session_count: usize) {
+        if session_count > 1 || self.fg_waiters.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut guard = self.fg_mu.lock();
+        while self.fg_waiters.load(Ordering::Acquire) > 0 {
+            self.fg_cv.wait(&mut guard);
+        }
+    }
+
+    fn record_embed_success(&self) {
+        *self.last_successful_embed.lock() = Some(Instant::now());
+    }
+
+    fn active_waiters(&self) -> usize {
+        self.active_waiters.load(Ordering::Relaxed)
+    }
+
+    fn last_successful_embed_age_ms(&self) -> Option<u64> {
+        self.last_successful_embed
+            .lock()
+            .map(|t| t.elapsed().as_millis() as u64)
+    }
+
+    fn max_mutex_hold_ms(&self) -> u64 {
+        let mut max_ms = self.max_hold_ms.load(Ordering::Relaxed);
+        let holds = self.active_holds.lock();
+        for started in holds.values() {
+            max_ms = max_ms.max(started.elapsed().as_millis() as u64);
+        }
+        max_ms
+    }
+}
+
 struct SessionPool {
     sessions: parking_lot::RwLock<Vec<Arc<Mutex<Session>>>>,
-    next_session_idx: std::sync::atomic::AtomicUsize,
+    next_bg_session_idx: std::sync::atomic::AtomicUsize,
     model_path: PathBuf,
     tokenizer: tokenizers::Tokenizer,
     /// Whether the model expects token_type_ids as input (BERT: yes, XLM-RoBERTa: no).
@@ -975,7 +1112,7 @@ impl SessionPool {
 
         let pool = Self {
             sessions: parking_lot::RwLock::new(initial_sessions),
-            next_session_idx: std::sync::atomic::AtomicUsize::new(0),
+            next_bg_session_idx: std::sync::atomic::AtomicUsize::new(0),
             model_path: config.model_path.clone(),
             tokenizer,
             uses_token_type_ids,
@@ -1245,19 +1382,49 @@ impl SessionPool {
         Ok(())
     }
 
-    /// Get the first available (unlocked) session, or distribute across sessions via round-robin.
-    /// Never performs synchronous disk I/O or takes exclusive write locks on the query path.
-    fn acquire_session(&self) -> Arc<Mutex<Session>> {
+    /// Select a session for the requested lane without blocking the RwLock.
+    ///
+    /// - `Foreground`: prefers dedicated session `0` (untouched by background when `len >= 2`),
+    ///   then falls back to any currently unlocked background session before waiting on session `0`.
+    /// - `Background`: when `len >= 2`, restricts purely to `&sessions[1..]` so background batch
+    ///   indexing can never starve foreground queries; when `len == 1`, returns `&sessions[0]`
+    ///   (paired with `OnnxLiveness::wait_for_foreground_if_single_session`).
+    fn acquire_session_for_lane(&self, lane: InferenceLane) -> (Arc<Mutex<Session>>, usize) {
         let sessions = self.sessions.read();
-        // Try each session without blocking
-        for session in sessions.iter() {
-            if session.try_lock().is_some() {
-                return Arc::clone(session);
+        let total = sessions.len();
+        match lane {
+            InferenceLane::Foreground => {
+                if let Some(first) = sessions.first() {
+                    if first.try_lock().is_some() {
+                        return (Arc::clone(first), total);
+                    }
+                }
+                for session in sessions.iter().skip(1) {
+                    if session.try_lock().is_some() {
+                        return (Arc::clone(session), total);
+                    }
+                }
+                (Arc::clone(&sessions[0]), total)
+            }
+            InferenceLane::Background => {
+                if total >= 2 {
+                    let bg = &sessions[1..];
+                    for session in bg {
+                        if session.try_lock().is_some() {
+                            return (Arc::clone(session), total);
+                        }
+                    }
+                    let idx = self.next_bg_session_idx.fetch_add(1, Ordering::Relaxed) % bg.len();
+                    (Arc::clone(&bg[idx]), total)
+                } else {
+                    (Arc::clone(&sessions[0]), total)
+                }
             }
         }
-        // All busy — distribute across existing sessions via round-robin so callers don't all block on session 0
-        let idx = self.next_session_idx.fetch_add(1, Ordering::Relaxed) % sessions.len();
-        Arc::clone(&sessions[idx])
+    }
+
+    fn acquire_session(&self) -> Arc<Mutex<Session>> {
+        self.acquire_session_for_lane(InferenceLane::Foreground).0
     }
 }
 
@@ -1280,8 +1447,12 @@ pub struct Embedder {
     query_cache: parking_lot::Mutex<LruQueryCache>,
     /// Dummy sessions for testing concurrency without model files
     dummy_sessions: parking_lot::RwLock<Vec<Arc<Mutex<()>>>>,
+    /// Round-robin index for contended dummy background lane
+    dummy_bg_idx: std::sync::atomic::AtomicUsize,
     /// Artificial delay for dummy sessions in tests
     dummy_delay: parking_lot::Mutex<Option<std::time::Duration>>,
+    /// Real-time ONNX session liveness and two-lane coordination telemetry
+    liveness: Arc<OnnxLiveness>,
 }
 
 fn ensure_ort_from_env() -> Result<bool> {
@@ -1359,7 +1530,9 @@ impl Embedder {
                     .map(|_| Arc::new(Mutex::new(())))
                     .collect(),
             ),
+            dummy_bg_idx: std::sync::atomic::AtomicUsize::new(0),
             dummy_delay: parking_lot::Mutex::new(None),
+            liveness: Arc::new(OnnxLiveness::new()),
         }
     }
 
@@ -1395,8 +1568,22 @@ impl Embedder {
                     .map(|_| Arc::new(Mutex::new(())))
                     .collect(),
             ),
+            dummy_bg_idx: std::sync::atomic::AtomicUsize::new(0),
             dummy_delay: parking_lot::Mutex::new(None),
+            liveness: Arc::new(OnnxLiveness::new()),
         }
+    }
+
+    pub fn active_waiters(&self) -> usize {
+        self.liveness.active_waiters()
+    }
+
+    pub fn last_successful_embed_age_ms(&self) -> Option<u64> {
+        self.liveness.last_successful_embed_age_ms()
+    }
+
+    pub fn max_mutex_hold_ms(&self) -> u64 {
+        self.liveness.max_mutex_hold_ms()
     }
 
     pub fn query_cache_len(&self) -> usize {
@@ -1464,7 +1651,7 @@ impl Embedder {
         EMBEDDING_DIM
     }
 
-    /// Encode a query with instruction prefix (asymmetric retrieval).
+    /// Encode a query with instruction prefix (asymmetric retrieval) on the priority foreground lane.
     pub fn encode_query(&self, text: &str) -> Result<Vec<f32>> {
         let tracer = opentelemetry::global::tracer("mem");
         use opentelemetry::trace::Tracer;
@@ -1478,7 +1665,11 @@ impl Embedder {
         }
 
         let prefixed = format!("{QUERY_PREFIX}{text}");
-        let results = self.encode_batch_with_cap(&[&prefixed], self.config.query_dense_token_cap)?;
+        let results = self.encode_batch_in_lane(
+            &[&prefixed],
+            self.config.query_dense_token_cap,
+            InferenceLane::Foreground,
+        )?;
         let res = results
             .into_iter()
             .next()
@@ -1531,37 +1722,230 @@ impl Embedder {
     }
 
     pub fn encode_batch_with_cap(&self, texts: &[&str], token_cap: usize) -> Result<Vec<Vec<f32>>> {
+        self.encode_batch_in_lane(texts, token_cap, InferenceLane::Background)
+    }
+
+    /// Attempt to encode a small inline batch synchronously on the caller thread within
+    /// `acquire_timeout`. Returns `Ok(None)` immediately when all background sessions are
+    /// contended or a foreground query is waiting, without spawning detached threads.
+    pub fn try_encode_batch_inline(
+        &self,
+        texts: &[&str],
+        acquire_timeout: Duration,
+    ) -> Result<Option<Vec<Vec<f32>>>> {
+        if texts.is_empty() {
+            return Ok(Some(vec![]));
+        }
+        let start = Instant::now();
+
+        if self.is_dummy {
+            let dummy_pool = self.dummy_sessions.read().clone();
+            let total = dummy_pool.len();
+            if total == 1 && self.liveness.fg_waiters.load(Ordering::Acquire) > 0 {
+                return Ok(None);
+            }
+            let candidates: &[Arc<Mutex<()>>] = if total >= 2 {
+                &dummy_pool[1..]
+            } else {
+                &dummy_pool[..]
+            };
+            let acquired = {
+                let tracer = opentelemetry::global::tracer("mem");
+                use opentelemetry::trace::Tracer;
+                let mut span = tracer.start("session_mutex_wait");
+                let mut guard = None;
+                for s in candidates {
+                    if let Some(g) = s.try_lock() {
+                        guard = Some(g);
+                        break;
+                    }
+                }
+                if guard.is_none() && !acquire_timeout.is_zero() {
+                    let _waiter = WaiterGuard::new(&self.liveness.active_waiters);
+                    let idx = self.dummy_bg_idx.fetch_add(1, Ordering::Relaxed) % candidates.len();
+                    guard = candidates[idx].try_lock_for(acquire_timeout);
+                }
+                use opentelemetry::trace::Span;
+                span.end();
+                guard
+            };
+            let Some(_guard) = acquired else {
+                return Ok(None);
+            };
+            let _hold = HoldGuard::new(
+                &self.liveness.active_holds,
+                &self.liveness.max_hold_ms,
+                &self.liveness.next_hold_id,
+            );
+            let delay = *self.dummy_delay.lock();
+            if let Some(d) = delay {
+                std::thread::sleep(d);
+            }
+            self.liveness.record_embed_success();
+            crate::otel::call_metrics::CallMetrics::record_embed_duration(start.elapsed());
+            return Ok(Some(vec![vec![0.0; EMBEDDING_DIM]; texts.len()]));
+        }
+
+        let pool = self.ensure_pool()?;
+        let max_batch = if self.override_batch_size > 0 {
+            self.override_batch_size
+        } else if pool.gpu_mode.load(Ordering::Relaxed) {
+            Self::MAX_BATCH_GPU
+        } else {
+            Self::MAX_BATCH_CPU
+        };
+        if texts.len() > max_batch {
+            return Ok(None);
+        }
+
+        let sessions = pool.sessions.read().clone();
+        let total = sessions.len();
+        if total == 1 && self.liveness.fg_waiters.load(Ordering::Acquire) > 0 {
+            return Ok(None);
+        }
+        let candidates: &[Arc<Mutex<Session>>] = if total >= 2 {
+            &sessions[1..]
+        } else {
+            &sessions[..]
+        };
+
+        let acquired = {
+            let tracer = opentelemetry::global::tracer("mem");
+            use opentelemetry::trace::Tracer;
+            let mut span = tracer.start("session_mutex_wait");
+            let mut guard = None;
+            for s in candidates {
+                if let Some(g) = s.try_lock() {
+                    guard = Some(g);
+                    break;
+                }
+            }
+            if guard.is_none() && !acquire_timeout.is_zero() {
+                let _waiter = WaiterGuard::new(&self.liveness.active_waiters);
+                let idx = pool.next_bg_session_idx.fetch_add(1, Ordering::Relaxed) % candidates.len();
+                guard = candidates[idx].try_lock_for(acquire_timeout);
+            }
+            use opentelemetry::trace::Span;
+            span.end();
+            guard
+        };
+        let Some(mut session) = acquired else {
+            return Ok(None);
+        };
+        let _hold = HoldGuard::new(
+            &self.liveness.active_holds,
+            &self.liveness.max_hold_ms,
+            &self.liveness.next_hold_id,
+        );
+        let res = self.run_single_batch_with_session(texts, pool, self.config.max_length, &mut session)?;
+        self.liveness.record_embed_success();
+        crate::otel::call_metrics::CallMetrics::record_embed_duration(start.elapsed());
+        Ok(Some(res))
+    }
+
+    fn encode_batch_in_lane(
+        &self,
+        texts: &[&str],
+        token_cap: usize,
+        lane: InferenceLane,
+    ) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(vec![]);
         }
 
         if self.is_dummy {
-            let tracer = opentelemetry::global::tracer("mem");
-            use opentelemetry::trace::Tracer;
-            let mut span = tracer.start("session_mutex_wait");
+            let max_batch = if self.override_batch_size > 0 {
+                self.override_batch_size
+            } else {
+                Self::MAX_BATCH_CPU
+            };
             let dummy_pool = self.dummy_sessions.read().clone();
-            let mut _guard = None;
-            for s in &dummy_pool {
-                if let Some(g) = s.try_lock() {
-                    _guard = Some(g);
-                    break;
+            let total = dummy_pool.len();
+            let encode_dummy_chunk = |chunk_len: usize| -> Vec<Vec<f32>> {
+                let _fg_guard = (lane == InferenceLane::Foreground)
+                    .then(|| FgWaiterGuard::new(&self.liveness.fg_waiters, &self.liveness.fg_cv));
+                let _bg_single = (lane == InferenceLane::Background && total <= 1).then(|| {
+                    match self.liveness.bg_single_gate.try_lock() {
+                        Some(g) => g,
+                        None => {
+                            let _waiter = WaiterGuard::new(&self.liveness.active_waiters);
+                            self.liveness.bg_single_gate.lock()
+                        }
+                    }
+                });
+                if lane == InferenceLane::Background {
+                    self.liveness.wait_for_foreground_if_single_session(total);
                 }
-            }
-            let _guard = _guard.unwrap_or_else(|| {
-                static DUMMY_IDX: std::sync::atomic::AtomicUsize =
-                    std::sync::atomic::AtomicUsize::new(0);
-                let idx = DUMMY_IDX.fetch_add(1, Ordering::Relaxed) % dummy_pool.len();
-                dummy_pool[idx].lock()
-            });
-            use opentelemetry::trace::Span;
-            span.end();
 
-            let delay = *self.dummy_delay.lock();
-            if let Some(d) = delay {
-                std::thread::sleep(d);
-            }
+                let tracer = opentelemetry::global::tracer("mem");
+                use opentelemetry::trace::Tracer;
+                let mut span = tracer.start("session_mutex_wait");
+                let mut _guard = None;
+                match lane {
+                    InferenceLane::Foreground => {
+                        if let Some(first) = dummy_pool.first() {
+                            _guard = first.try_lock();
+                        }
+                        if _guard.is_none() {
+                            for s in dummy_pool.iter().skip(1) {
+                                if let Some(g) = s.try_lock() {
+                                    _guard = Some(g);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    InferenceLane::Background => {
+                        let candidates: &[Arc<Mutex<()>>] = if total >= 2 {
+                            &dummy_pool[1..]
+                        } else {
+                            &dummy_pool[..]
+                        };
+                        for s in candidates {
+                            if let Some(g) = s.try_lock() {
+                                _guard = Some(g);
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _guard = _guard.unwrap_or_else(|| {
+                    let _waiter = WaiterGuard::new(&self.liveness.active_waiters);
+                    match lane {
+                        InferenceLane::Foreground => dummy_pool[0].lock(),
+                        InferenceLane::Background => {
+                            let candidates: &[Arc<Mutex<()>>] = if total >= 2 {
+                                &dummy_pool[1..]
+                            } else {
+                                &dummy_pool[..]
+                            };
+                            let idx = self.dummy_bg_idx.fetch_add(1, Ordering::Relaxed)
+                                % candidates.len();
+                            candidates[idx].lock()
+                        }
+                    }
+                });
+                use opentelemetry::trace::Span;
+                span.end();
 
-            return Ok(vec![vec![0.0; EMBEDDING_DIM]; texts.len()]);
+                let _hold = HoldGuard::new(
+                    &self.liveness.active_holds,
+                    &self.liveness.max_hold_ms,
+                    &self.liveness.next_hold_id,
+                );
+                let delay = *self.dummy_delay.lock();
+                if let Some(d) = delay {
+                    std::thread::sleep(d);
+                }
+                vec![vec![0.0; EMBEDDING_DIM]; chunk_len]
+            };
+
+            let mut all = Vec::with_capacity(texts.len());
+            for chunk in texts.chunks(max_batch) {
+                all.extend(encode_dummy_chunk(chunk.len()));
+            }
+            self.liveness.record_embed_success();
+            return Ok(all);
         }
 
         let pool = self.ensure_pool()?;
@@ -1573,33 +1957,37 @@ impl Embedder {
             Self::MAX_BATCH_CPU
         };
 
-        // GPU mode: single session, sequential large batches (GPU parallelizes internally)
-        if pool.gpu_mode.load(Ordering::Relaxed) {
+        // GPU mode (or single-session pool): sequential batches so foreground queries can preempt
+        let session_count = pool.sessions.read().len();
+        if pool.gpu_mode.load(Ordering::Relaxed) || session_count <= 1 {
             if texts.len() <= max_batch {
-                return self.encode_single_batch(texts, pool, token_cap);
+                let res = self.encode_single_batch_in_lane(texts, pool, token_cap, lane)?;
+                self.liveness.record_embed_success();
+                return Ok(res);
             }
             let mut all = Vec::with_capacity(texts.len());
             for chunk in texts.chunks(max_batch) {
-                all.extend(self.encode_single_batch(chunk, pool, token_cap)?);
+                all.extend(self.encode_single_batch_in_lane(chunk, pool, token_cap, lane)?);
             }
+            self.liveness.record_embed_success();
             return Ok(all);
         }
 
-        // CPU mode: scale up sessions and split in parallel via rayon
+        // CPU mode with >= 2 sessions: foreground never shares session 0 with background;
+        // background distributes across background sessions [1..] via rayon.
         if texts.len() > max_batch {
             use rayon::prelude::*;
-            use std::sync::atomic::{AtomicUsize, Ordering};
 
             let sub_batches: Vec<&[&str]> = texts.chunks(max_batch).collect();
             let total_batches = sub_batches.len();
             let total_texts = texts.len();
-            pool.ensure_sessions(sub_batches.len())?;
+            pool.ensure_sessions(sub_batches.len() + 1)?;
 
             let done = AtomicUsize::new(0);
             let results: Vec<Result<Vec<Vec<f32>>>> = sub_batches
                 .par_iter()
                 .map(|batch| {
-                    let r = self.encode_single_batch(batch, pool, token_cap);
+                    let r = self.encode_single_batch_in_lane(batch, pool, token_cap, lane);
                     let completed = done.fetch_add(1, Ordering::Relaxed) + 1;
                     if completed.is_multiple_of(10) || completed == total_batches {
                         let pct = (completed * 100) / total_batches;
@@ -1613,17 +2001,69 @@ impl Embedder {
             for r in results {
                 all.extend(r?);
             }
+            self.liveness.record_embed_success();
             return Ok(all);
         }
 
-        self.encode_single_batch(texts, pool, token_cap)
+        let res = self.encode_single_batch_in_lane(texts, pool, token_cap, lane)?;
+        self.liveness.record_embed_success();
+        Ok(res)
     }
 
-    fn encode_single_batch(
+    fn encode_single_batch_in_lane(
         &self,
         texts: &[&str],
         pool: &Arc<SessionPool>,
         token_cap: usize,
+        lane: InferenceLane,
+    ) -> Result<Vec<Vec<f32>>> {
+        let _fg_guard = (lane == InferenceLane::Foreground)
+            .then(|| FgWaiterGuard::new(&self.liveness.fg_waiters, &self.liveness.fg_cv));
+        let (session_arc, session_total) = pool.acquire_session_for_lane(lane);
+        let _bg_single = (lane == InferenceLane::Background && session_total <= 1).then(|| {
+            match self.liveness.bg_single_gate.try_lock() {
+                Some(g) => g,
+                None => {
+                    let _waiter = WaiterGuard::new(&self.liveness.active_waiters);
+                    self.liveness.bg_single_gate.lock()
+                }
+            }
+        });
+        if lane == InferenceLane::Background {
+            self.liveness
+                .wait_for_foreground_if_single_session(session_total);
+        }
+
+        let mut session = {
+            let tracer = opentelemetry::global::tracer("mem");
+            use opentelemetry::trace::Tracer;
+            let mut span = tracer.start("session_mutex_wait");
+            let s = match session_arc.try_lock() {
+                Some(g) => g,
+                None => {
+                    let _waiter = WaiterGuard::new(&self.liveness.active_waiters);
+                    session_arc.lock()
+                }
+            };
+            use opentelemetry::trace::Span;
+            span.end();
+            s
+        };
+        let _hold = HoldGuard::new(
+            &self.liveness.active_holds,
+            &self.liveness.max_hold_ms,
+            &self.liveness.next_hold_id,
+        );
+
+        self.run_single_batch_with_session(texts, pool, token_cap, &mut session)
+    }
+
+    fn run_single_batch_with_session(
+        &self,
+        texts: &[&str],
+        pool: &Arc<SessionPool>,
+        token_cap: usize,
+        session: &mut Session,
     ) -> Result<Vec<Vec<f32>>> {
         let configured_max = self.config.max_length.min(token_cap);
         let batch_size = texts.len();
@@ -1668,18 +2108,6 @@ impl Embedder {
         use ort::value::TensorRef;
         let input_ids_val = TensorRef::from_array_view((shape, input_ids_data.as_slice()))?;
         let attention_val = TensorRef::from_array_view((shape, attention_data.as_slice()))?;
-
-        // Acquire a session from the pool and run inference
-        let session_arc = pool.acquire_session();
-        let mut session = {
-            let tracer = opentelemetry::global::tracer("mem");
-            use opentelemetry::trace::Tracer;
-            let mut span = tracer.start("session_mutex_wait");
-            let s = session_arc.lock();
-            use opentelemetry::trace::Span;
-            span.end();
-            s
-        };
 
         // Conditionally include token_type_ids (BERT needs them, XLM-RoBERTa does not)
         let outputs = if pool.uses_token_type_ids {
@@ -4048,5 +4476,75 @@ vectors in `VectorStore` and fuses dense similarity with lexical BM25 scores.";
 
         let dummy = Embedder::new_dummy();
         assert!(dummy.encode_query("hello").is_ok());
+    }
+
+    #[test]
+    fn test_two_lane_foreground_encode_query_not_starved_by_background_batch() {
+        // Multi-session pool (2 sessions): 4 background threads saturating background capacity
+        // at 150ms each (300ms+ queue) must not starve foreground encode_query.
+        let mut emb = Embedder::new_dummy().with_overrides(2, 1, 32);
+        emb.set_dummy_delay(std::time::Duration::from_millis(150));
+        let embedder = Arc::new(emb);
+
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let e = Arc::clone(&embedder);
+            handles.push(std::thread::spawn(move || {
+                e.encode_batch(&["bg-doc"]).expect("bg encode_batch");
+            }));
+        }
+
+        // Let background threads claim all available background sessions
+        std::thread::sleep(std::time::Duration::from_millis(30));
+
+        let t0 = std::time::Instant::now();
+        let q = embedder.encode_query("urgent foreground query").expect("fg encode_query");
+        let fg_elapsed = t0.elapsed();
+        assert_eq!(q.len(), EMBEDDING_DIM);
+
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        // Isolated foreground runs on its dedicated lane in ~150ms; if starved behind the
+        // two waves of 4x150ms background calls across 2 sessions, it takes >= 270ms+.
+        assert!(
+            fg_elapsed < std::time::Duration::from_millis(240),
+            "foreground encode_query was starved by background encode_batch: took {fg_elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn test_two_lane_single_session_foreground_preempts_background_batches() {
+        // Even with 1 session (e.g. GPU or low-memory container), foreground encode_query
+        // must preempt queued background batches rather than waiting behind all queued calls.
+        let mut emb = Embedder::new_dummy().with_overrides(1, 1, 32);
+        emb.set_dummy_delay(std::time::Duration::from_millis(120));
+        let embedder = Arc::new(emb);
+
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let e = Arc::clone(&embedder);
+            handles.push(std::thread::spawn(move || {
+                e.encode_batch(&["bg-chunk"]).expect("bg encode_batch");
+            }));
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(25));
+
+        let t0 = std::time::Instant::now();
+        let q = embedder.encode_query("priority fg query").expect("fg encode_query");
+        let fg_elapsed = t0.elapsed();
+        assert_eq!(q.len(), EMBEDDING_DIM);
+
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        // At most 1 in-flight 120ms bg call + own 120ms fg call (~240ms), never 4x120ms+ (~480-600ms).
+        assert!(
+            fg_elapsed < std::time::Duration::from_millis(330),
+            "foreground encode_query waited behind full background queue on 1-session pool: {fg_elapsed:?}"
+        );
     }
 }

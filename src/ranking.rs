@@ -519,6 +519,14 @@ pub fn try_fuse_tm2c2<G: GraphStructuralLookup>(
     )
 }
 
+/// Outcome of [`try_fuse_tm2c2_with_exact_outcome`], preserving whether the cross-encoder
+/// reranker degraded due to session contention.
+#[derive(Debug, Clone)]
+pub struct FusionOutcome {
+    pub results: Vec<SearchResult>,
+    pub reranker_degraded: bool,
+}
+
 /// Fuse vector, BM25, and direct exact-identity search results in a single unified pass
 /// using TM2C2 normalised convex combination, recalibrated raw-score silence floor,
 /// bounded stemmed title relevance, structural priors, optional temporal/access priors,
@@ -535,6 +543,34 @@ pub fn try_fuse_tm2c2_with_exact<G: GraphStructuralLookup>(
     temporal_hook: Option<&TemporalAccessHook>,
     limit: usize,
 ) -> std::result::Result<Vec<SearchResult>, crate::rerank::RerankerError> {
+    try_fuse_tm2c2_with_exact_outcome(
+        vector_results,
+        bm25_results,
+        exact_candidates,
+        query,
+        config,
+        reranker,
+        graph_lookup,
+        temporal_hook,
+        limit,
+    )
+    .map(|o| o.results)
+}
+
+/// Same as [`try_fuse_tm2c2_with_exact`], additionally reporting whether `CrossEncoderReranker`
+/// degraded gracefully due to contention.
+#[allow(clippy::too_many_arguments)]
+pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
+    vector_results: Vec<SearchResult>,
+    bm25_results: Vec<SearchResult>,
+    exact_candidates: Vec<SearchResult>,
+    query: &str,
+    config: &RankingConfig,
+    reranker: Option<&crate::rerank::CrossEncoderReranker>,
+    graph_lookup: &G,
+    temporal_hook: Option<&TemporalAccessHook>,
+    limit: usize,
+) -> std::result::Result<FusionOutcome, crate::rerank::RerankerError> {
     // 1. Candidate pool union: P = P_dense (top 100) union P_lex (top 100) union direct exact-ID matches
     let mut map: HashMap<String, Candidate> = HashMap::new();
 
@@ -586,7 +622,10 @@ pub fn try_fuse_tm2c2_with_exact<G: GraphStructuralLookup>(
     }
 
     if map.is_empty() {
-        return Ok(Vec::new());
+        return Ok(FusionOutcome {
+            results: Vec::new(),
+            reranker_degraded: false,
+        });
     }
 
     // 2. Raw-score silence floor with exact-ID bypass and multi-term lexical gate
@@ -612,7 +651,10 @@ pub fn try_fuse_tm2c2_with_exact<G: GraphStructuralLookup>(
 
     if !has_exact_id && dense_below_floor {
         if max_raw_lex <= 0.0 {
-            return Ok(Vec::new());
+            return Ok(FusionOutcome {
+                results: Vec::new(),
+                reranker_degraded: false,
+            });
         }
         let query_content_tokens = crate::bm25::content_terms_v2(&clean_query).len();
         if query_content_tokens >= 3 {
@@ -620,7 +662,10 @@ pub fn try_fuse_tm2c2_with_exact<G: GraphStructuralLookup>(
                 .values()
                 .any(|c| c.in_lex && c.result.matched_terms >= 2);
             if !any_multi_term {
-                return Ok(Vec::new());
+                return Ok(FusionOutcome {
+                    results: Vec::new(),
+                    reranker_degraded: false,
+                });
             }
         }
     }
@@ -710,8 +755,18 @@ pub fn try_fuse_tm2c2_with_exact<G: GraphStructuralLookup>(
             .then_with(|| a.chunk_id.cmp(&b.chunk_id))
     });
 
+    let mut reranker_degraded = false;
     if let Some(r) = reranker {
-        r.rerank(&clean_query, &mut intermediate, config.rerank_top_n)?;
+        match r.rerank(&clean_query, &mut intermediate, config.rerank_top_n) {
+            Ok(()) => {}
+            Err(crate::rerank::RerankerError::Contended(reason)) => {
+                tracing::warn!(
+                    "CrossEncoderReranker contended ({reason}); degrading gracefully to fused scores"
+                );
+                reranker_degraded = true;
+            }
+            Err(err) => return Err(err),
+        }
     }
 
     // 5. Single-pass post-fusion priors: M_struct, title_match_boost, type_boost,
@@ -810,7 +865,10 @@ pub fn try_fuse_tm2c2_with_exact<G: GraphStructuralLookup>(
     });
 
     intermediate.truncate(limit);
-    Ok(intermediate)
+    Ok(FusionOutcome {
+        results: intermediate,
+        reranker_degraded,
+    })
 }
 
 /// Maximum bounded weight applied to max-denominator title coverage in [`title_match_boost`].

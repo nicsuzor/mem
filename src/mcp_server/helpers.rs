@@ -134,16 +134,6 @@ impl PkbSearchServer {
         Ok(self.abs_path(rel))
     }
 
-    /// Optionally truncate a document/task body to at most `max_bytes` bytes,
-    /// on a UTF-8-safe boundary, appending a marker noting the true size and
-    /// how to read the rest.
-    /// `max_bytes: None` (the default in every caller) is a no-op — full-body
-    /// reads are unchanged unless a caller opts in.
-    pub(crate) fn truncate_body(body: String, max_bytes: Option<usize>) -> String {
-        let (truncated, _, _) = Self::truncate_body_with_info(body, max_bytes);
-        truncated
-    }
-
     pub(crate) fn truncate_body_with_info(
         body: String,
         max_bytes: Option<usize>,
@@ -204,6 +194,23 @@ impl PkbSearchServer {
         }
     }
 
+    /// Prune null, empty strings, and empty objects while preserving explicit `[]` arrays.
+    pub(crate) fn prune_null_and_empty_preserving_arrays(val: &mut JsonValue) -> bool {
+        match val {
+            JsonValue::Null => true,
+            JsonValue::String(s) => s.is_empty(),
+            JsonValue::Array(arr) => {
+                arr.retain_mut(|elem| !Self::prune_null_and_empty_preserving_arrays(elem));
+                false
+            }
+            JsonValue::Object(map) => {
+                map.retain(|_, v| !Self::prune_null_and_empty_preserving_arrays(v));
+                map.is_empty()
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn structured_result(
         content_text: String,
         structured: JsonValue,
@@ -258,6 +265,12 @@ impl PkbSearchServer {
         } else {
             format!("\n\n## Completion Evidence\n\n{}\n", evidence.trim())
         };
+        if let Ok(existing) = std::fs::read_to_string(path) {
+            let normalized = existing.replace("\r\n", "\n");
+            if normalized.contains(evidence_block.trim()) {
+                return Ok(());
+            }
+        }
         crate::document_crud::append_to_document(path, &evidence_block, None, None)
             .map(|_| ())
             .map_err(|e| McpError {
@@ -268,17 +281,43 @@ impl PkbSearchServer {
     }
 
     /// Cap a JSON string recorded as an OTel span attribute (`input.value` /
-    /// `output.value`) at `SPAN_VALUE_MAX_BYTES`, cutting on a UTF-8 char
-    /// boundary and appending `...`. A raw byte slice here panics when a
-    /// multi-byte char straddles the cut, and the release build aborts on
-    /// panic, taking the whole server down (#686).
-    pub(crate) fn truncate_span_value(value: String) -> String {
-        if value.len() > SPAN_VALUE_MAX_BYTES {
-            let boundary = value.floor_char_boundary(SPAN_VALUE_MAX_BYTES - 3);
-            format!("{}...", &value[..boundary])
-        } else {
-            value
+    /// `output.value`) at `SPAN_VALUE_MAX_BYTES`, wrapping over-cap payloads in
+    /// valid JSON `{"_truncated": true, "total_bytes": N, "preview": "..."}` cut
+    /// on a UTF-8 char boundary via `floor_char_boundary` (#686).
+    pub(crate) fn truncate_span_value_with_flag(value: String) -> (String, bool) {
+        let total_bytes = value.len();
+        if total_bytes <= SPAN_VALUE_MAX_BYTES {
+            return (value, false);
         }
+        let wrapper_overhead = serde_json::to_string(&serde_json::json!({
+            "_truncated": true,
+            "total_bytes": total_bytes,
+            "preview": ""
+        }))
+        .map(|s| s.len())
+        .unwrap_or(64);
+        let mut cut = SPAN_VALUE_MAX_BYTES.saturating_sub(wrapper_overhead);
+        loop {
+            let boundary = value.floor_char_boundary(cut.min(total_bytes));
+            let wrapped = serde_json::to_string(&serde_json::json!({
+                "_truncated": true,
+                "total_bytes": total_bytes,
+                "preview": &value[..boundary]
+            }))
+            .unwrap_or_else(|_| {
+                format!(r#"{{"_truncated":true,"total_bytes":{total_bytes},"preview":""}}"#)
+            });
+            if wrapped.len() <= SPAN_VALUE_MAX_BYTES || boundary == 0 {
+                return (wrapped, true);
+            }
+            let excess = wrapped.len() - SPAN_VALUE_MAX_BYTES;
+            cut = boundary.saturating_sub(excess.max(1));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn truncate_span_value(value: String) -> String {
+        Self::truncate_span_value_with_flag(value).0
     }
 
     pub(crate) fn args_to_value(args: Option<JsonObject>) -> JsonValue {
@@ -293,6 +332,52 @@ impl PkbSearchServer {
         match chars.next() {
             None => String::new(),
             Some(f) => f.to_uppercase().collect::<String>() + chars.as_str(),
+        }
+    }
+
+    pub(crate) fn collect_conflict_warnings(
+        graph: &crate::graph_store::GraphStore,
+        node_id: &str,
+    ) -> Vec<String> {
+        let mut warnings: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for link in graph.links_in(node_id) {
+            let src = link.from.as_deref().or(link.id.as_deref()).unwrap_or("unknown");
+            if link.effect == crate::graph::LinkEffect::Harms {
+                warnings.insert(format!("incoming harms ({}) from {}", link.label.as_str(), src));
+            }
+            if link.label == crate::graph::LinkLabel::Alternative {
+                warnings.insert(format!("incoming alternative from {}", src));
+            }
+        }
+        warnings.into_iter().collect()
+    }
+
+    pub(crate) fn attach_epistemic_cues(
+        obj: &mut JsonValue,
+        graph: &crate::graph_store::GraphStore,
+        node: Option<&crate::graph::GraphNode>,
+    ) {
+        let Some(n) = node else {
+            return;
+        };
+        let Some(map) = obj.as_object_mut() else {
+            return;
+        };
+        if let Some(ref as_at) = n.as_at {
+            map.insert("as_at".to_string(), serde_json::json!(as_at));
+        }
+        if let Some(ref maturity) = n.maturity {
+            map.insert("maturity".to_string(), serde_json::json!(maturity));
+        }
+        if let Some(conf) = n.confidence {
+            map.insert("confidence".to_string(), serde_json::json!(conf));
+        }
+        if !n.superseded_by.is_empty() {
+            map.insert("superseded_by".to_string(), serde_json::json!(n.superseded_by));
+        }
+        let warnings = Self::collect_conflict_warnings(graph, &n.id);
+        if !warnings.is_empty() {
+            map.insert("conflict_warnings".to_string(), serde_json::json!(warnings));
         }
     }
 }

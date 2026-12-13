@@ -407,13 +407,23 @@ impl PkbSearchServer {
         r: &'a crate::vectordb::SearchResult,
         node: Option<&crate::graph::GraphNode>,
         detail: &str,
-        max_bytes: usize,
-    ) -> Cow<'a, str> {
+        max_bytes: Option<usize>,
+    ) -> (Cow<'a, str>, bool, usize) {
         match detail.to_ascii_lowercase().as_str() {
-            "metadata" | "ids" => Cow::Borrowed(""),
-            "snippet" | "summary" => Cow::Borrowed(&r.snippet),
+            "metadata" | "ids" => (Cow::Borrowed(""), false, 0),
+            "snippet" | "summary" => {
+                let total = r.snippet.len();
+                match max_bytes {
+                    Some(cap) if total > cap => {
+                        let (txt, trunc, tot) =
+                            Self::truncate_body_with_info(r.snippet.clone(), Some(cap));
+                        (Cow::Owned(txt), trunc, tot)
+                    }
+                    _ => (Cow::Borrowed(&r.snippet), false, total),
+                }
+            }
             "full" => {
-                // Read full document from disk
+                // Read full document from disk (uncapped unless explicit max_bytes is given)
                 let abs_path = node
                     .and_then(|n| self.abs_path_for_node(n, None).ok())
                     .unwrap_or_else(|| {
@@ -426,22 +436,51 @@ impl PkbSearchServer {
                 if !abs_path.as_os_str().is_empty() {
                     match std::fs::read_to_string(&abs_path) {
                         Ok(content) => {
-                            if content.len() > max_bytes {
-                                let mut truncated = Self::truncate_body(content, Some(max_bytes));
-                                truncated
-                                    .push_str(&format!("\n... [truncated at {max_bytes} bytes]"));
-                                Cow::Owned(truncated)
-                            } else {
-                                Cow::Owned(content)
+                            let total = content.len();
+                            match max_bytes {
+                                Some(cap) if total > cap => {
+                                    let (txt, trunc, tot) =
+                                        Self::truncate_body_with_info(content, Some(cap));
+                                    (Cow::Owned(txt), trunc, tot)
+                                }
+                                _ => (Cow::Owned(content), false, total),
                             }
                         }
-                        Err(_) => Cow::Borrowed(&r.chunk_text),
+                        Err(_) => {
+                            let total = r.chunk_text.len();
+                            match max_bytes {
+                                Some(cap) if total > cap => {
+                                    let (txt, trunc, tot) =
+                                        Self::truncate_body_with_info(r.chunk_text.clone(), Some(cap));
+                                    (Cow::Owned(txt), trunc, tot)
+                                }
+                                _ => (Cow::Borrowed(&r.chunk_text), false, total),
+                            }
+                        }
                     }
                 } else {
-                    Cow::Borrowed(&r.chunk_text)
+                    let total = r.chunk_text.len();
+                    match max_bytes {
+                        Some(cap) if total > cap => {
+                            let (txt, trunc, tot) =
+                                Self::truncate_body_with_info(r.chunk_text.clone(), Some(cap));
+                            (Cow::Owned(txt), trunc, tot)
+                        }
+                        _ => (Cow::Borrowed(&r.chunk_text), false, total),
+                    }
                 }
             }
-            _ => Cow::Borrowed(&r.chunk_text), // "chunk"
+            _ => {
+                let total = r.chunk_text.len();
+                match max_bytes {
+                    Some(cap) if total > cap => {
+                        let (txt, trunc, tot) =
+                            Self::truncate_body_with_info(r.chunk_text.clone(), Some(cap));
+                        (Cow::Owned(txt), trunc, tot)
+                    }
+                    _ => (Cow::Borrowed(&r.chunk_text), false, total),
+                }
+            }
         }
     }
 
@@ -469,6 +508,7 @@ impl PkbSearchServer {
 
         let limit =
             (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize).min(MAX_RESULTS);
+        let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
         let boost_id = args.get("boost_id").and_then(|v| v.as_str());
         let detail = args
@@ -511,15 +551,11 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .or_else(|| args.get("include_closed").and_then(|v| v.as_bool()))
             .unwrap_or(false);
-        let max_bytes = args
+        let max_bytes: Option<usize> = args
             .get("max_bytes")
             .and_then(|v| v.as_u64())
-            .map(|v| v as usize)
-            .unwrap_or(4000);
-        let format = args
-            .get("format")
-            .and_then(|v| v.as_str())
-            .unwrap_or("markdown");
+            .map(|v| v as usize);
+        let format = super::validate_format_param(args, &["markdown", "json"], "markdown")?;
 
         let _date_filter = crate::date_filter::DateFilter::from_args(args)?;
 
@@ -531,11 +567,7 @@ impl PkbSearchServer {
             });
         }
 
-        let ranking_label = if self.reranker.is_enabled() && self.reranker.is_model_loaded() {
-            "reranked"
-        } else {
-            "fused"
-        };
+        let ranking_requested = self.reranker.is_enabled() && self.reranker.is_model_loaded();
         let reranker_loaded = self.reranker.is_model_loaded();
 
         let doc_type = args.get("type").and_then(|v| v.as_str());
@@ -655,9 +687,9 @@ impl PkbSearchServer {
 
         let fetch_limit = (crate::ranking::POOL_SIZE_DENSE + crate::ranking::POOL_SIZE_LEX).max(
             if doc_type.is_some() || actionable_only {
-                limit * 10
+                limit.saturating_add(offset) * 10
             } else {
-                limit * 5
+                limit.saturating_add(offset) * 5
             },
         );
         let pkb_root: &std::path::Path = &self.pkb_root;
@@ -681,8 +713,8 @@ impl PkbSearchServer {
         };
 
         let retrieve_start = std::time::Instant::now();
-        let results = store
-            .try_search_hybrid_with_config(
+        let outcome = store
+            .try_search_hybrid_with_config_outcome(
                 query,
                 &query_embedding,
                 fetch_limit,
@@ -701,6 +733,13 @@ impl PkbSearchServer {
                 message: Cow::from(e.to_string()),
                 data: None,
             })?;
+        let reranker_degraded = outcome.reranker_degraded;
+        let ranking_label = if ranking_requested && !reranker_degraded {
+            "reranked"
+        } else {
+            "fused"
+        };
+        let results = outcome.results;
         let retrieve_ms = retrieve_start.elapsed().as_secs_f64() * 1000.0;
 
         let mut scored: Vec<_> = results
@@ -784,7 +823,9 @@ impl PkbSearchServer {
             |(_, score, _, _, _)| *score,
         );
 
-        scored.truncate(limit);
+        let total = scored.len();
+        let scored: Vec<_> = scored.into_iter().skip(offset).take(limit).collect();
+        let has_more = offset + scored.len() < total;
 
         let record_telemetry = |ids: Vec<String>, abstained: bool| {
             crate::otel::call_metrics::CallMetrics::record_search_telemetry(
@@ -793,7 +834,7 @@ impl PkbSearchServer {
                     result_ids: ids,
                     abstained,
                     reranker_loaded,
-                    degraded: false,
+                    degraded: reranker_degraded,
                     stage_embed_ms: Some(embed_ms),
                     stage_retrieve_ms: Some(retrieve_ms),
                     stage_total_ms: Some(search_start.elapsed().as_secs_f64() * 1000.0),
@@ -805,14 +846,18 @@ impl PkbSearchServer {
         };
 
         if scored.is_empty() {
-            record_telemetry(Vec::new(), true);
+            record_telemetry(Vec::new(), total == 0);
             let mut zero = serde_json::json!({
-                "total": 0,
+                "query": query,
+                "total": total,
                 "showing": 0,
                 "count": 0,
+                "offset": offset,
+                "has_more": false,
                 "results": [],
                 "ranking": ranking_label,
                 "reranker_loaded": reranker_loaded,
+                "reranker_degraded": reranker_degraded,
             });
             self.attach_reranker_reason(&mut zero, reranker_loaded);
             return Ok(Self::structured_result(
@@ -835,13 +880,16 @@ impl PkbSearchServer {
 
             let mut payload = serde_json::json!({
                 "query": query,
-                "total": id_list.len(),
+                "total": total,
                 "showing": id_list.len(),
                 "count": id_list.len(),
+                "offset": offset,
+                "has_more": has_more,
                 "ids": id_list.clone(),
                 "results": id_list,
                 "ranking": ranking_label,
                 "reranker_loaded": reranker_loaded,
+                "reranker_degraded": reranker_degraded,
             });
             self.attach_reranker_reason(&mut payload, reranker_loaded);
 
@@ -895,18 +943,20 @@ impl PkbSearchServer {
 
                     if detail.eq_ignore_ascii_case("metadata") {
                         let hit_status = status.or_else(|| r.status.clone());
-                        return serde_json::json!({
+                        let mut obj = serde_json::json!({
                             "id": display_id,
                             "title": r.title,
                             "type": node_type,
                             "status": hit_status,
                             "score": score,
                         });
+                        Self::attach_epistemic_cues(&mut obj, &graph, node);
+                        return obj;
                     }
 
                     if detail.eq_ignore_ascii_case("summary") {
                         let hit_status = status.or_else(|| r.status.clone());
-                        return serde_json::json!({
+                        let mut obj = serde_json::json!({
                             "id": display_id,
                             "title": r.title,
                             "type": node_type,
@@ -914,6 +964,8 @@ impl PkbSearchServer {
                             "score": score,
                             "snippet": r.snippet,
                         });
+                        Self::attach_epistemic_cues(&mut obj, &graph, node);
+                        return obj;
                     }
 
                     let mut obj = serde_json::json!({
@@ -933,21 +985,29 @@ impl PkbSearchServer {
                         obj["project"] = serde_json::json!(p);
                     }
                     if !detail.eq_ignore_ascii_case("metadata") {
-                        let ext = self.resolve_hit_extract(r, node, detail, max_bytes);
+                        let (ext, trunc, total_bytes) = self.resolve_hit_extract(r, node, detail, max_bytes);
                         obj["extract"] = serde_json::json!(ext.as_ref());
+                        if max_bytes.is_some() {
+                            obj["truncated"] = serde_json::json!(trunc);
+                            obj["total_bytes"] = serde_json::json!(total_bytes);
+                        }
                     }
+                    Self::attach_epistemic_cues(&mut obj, &graph, node);
                     obj
                 })
                 .collect();
 
             let mut payload = serde_json::json!({
                 "query": query,
-                "total": json_results.len(),
+                "total": total,
                 "showing": json_results.len(),
                 "count": json_results.len(),
+                "offset": offset,
+                "has_more": has_more,
                 "results": json_results,
                 "ranking": ranking_label,
                 "reranker_loaded": reranker_loaded,
+                "reranker_degraded": reranker_degraded,
             });
             self.attach_reranker_reason(&mut payload, reranker_loaded);
             let json_str = serde_json::to_string(&payload).unwrap_or_default();
@@ -1007,16 +1067,41 @@ impl PkbSearchServer {
             if !detail.eq_ignore_ascii_case("metadata") && !r.tags.is_empty() {
                 output.push_str(&format!("**Tags:** {}\n", r.tags.join(", ")));
             }
+            if let Some(n) = node {
+                let mut prov_parts: Vec<String> = Vec::new();
+                if let Some(ref aa) = n.as_at {
+                    prov_parts.push(format!("as_at={aa}"));
+                }
+                if let Some(ref mat) = n.maturity {
+                    prov_parts.push(format!("maturity={mat}"));
+                }
+                if let Some(conf) = n.confidence {
+                    prov_parts.push(format!("confidence={conf:.2}"));
+                }
+                if !n.superseded_by.is_empty() {
+                    prov_parts.push(format!("superseded_by={}", n.superseded_by.join(", ")));
+                }
+                if !prov_parts.is_empty() {
+                    output.push_str(&format!("**Provenance:** {}\n", prov_parts.join(", ")));
+                }
+                let warnings = Self::collect_conflict_warnings(&graph, &n.id);
+                if !warnings.is_empty() {
+                    output.push_str(&format!("**Conflicts:** {}\n", warnings.join("; ")));
+                }
+            }
             output.push('\n');
         }
 
         let mut payload = serde_json::json!({
             "query": query,
-            "total": scored.len(),
+            "total": total,
             "showing": scored.len(),
             "count": scored.len(),
+            "offset": offset,
+            "has_more": has_more,
             "ranking": ranking_label,
             "reranker_loaded": reranker_loaded,
+            "reranker_degraded": reranker_degraded,
             "results": scored.iter().map(|(r, score, recency_decay, read_boost, salience)| {
                 let node = graph.get_node(&r.id);
                 let display_id = node
@@ -1030,24 +1115,28 @@ impl PkbSearchServer {
                 let hit_status = node.and_then(|n| n.status.clone()).or_else(|| r.status.clone());
 
                 if detail.eq_ignore_ascii_case("metadata") {
-                    serde_json::json!({
+                    let mut obj = serde_json::json!({
                         "id": display_id,
                         "title": r.title,
                         "type": node_type,
                         "status": hit_status,
                         "score": score,
-                    })
+                    });
+                    Self::attach_epistemic_cues(&mut obj, &graph, node);
+                    obj
                 } else if detail.eq_ignore_ascii_case("summary") {
-                    serde_json::json!({
+                    let mut obj = serde_json::json!({
                         "id": display_id,
                         "title": r.title,
                         "type": node_type,
                         "status": hit_status,
                         "score": score,
                         "snippet": r.snippet,
-                    })
+                    });
+                    Self::attach_epistemic_cues(&mut obj, &graph, node);
+                    obj
                 } else {
-                    let extract = self.resolve_hit_extract(r, node, detail, max_bytes);
+                    let (extract, trunc, total_bytes) = self.resolve_hit_extract(r, node, detail, max_bytes);
                     let project = node.and_then(|n| n.project.clone());
                     let mut obj = serde_json::json!({
                         "id": display_id,
@@ -1060,12 +1149,17 @@ impl PkbSearchServer {
                         "salience": salience,
                         "extract": extract.as_ref(),
                     });
+                    if max_bytes.is_some() {
+                        obj["truncated"] = serde_json::json!(trunc);
+                        obj["total_bytes"] = serde_json::json!(total_bytes);
+                    }
                     if let Some(ref s) = hit_status {
                         obj["status"] = serde_json::json!(s);
                     }
                     if let Some(p) = project {
                         obj["project"] = serde_json::json!(p);
                     }
+                    Self::attach_epistemic_cues(&mut obj, &graph, node);
                     obj
                 }
             }).collect::<Vec<_>>(),
@@ -2282,6 +2376,7 @@ mod search_status_projection_tests {
                 .graph
                 .write()
                 .replace_node(crate::graph::GraphNode::from_pkb_document(&doc));
+            server.rebuild_graph();
 
             let res = server
                 .handle_pkb_search(&serde_json::json!({

@@ -1,7 +1,6 @@
 use super::*;
-use futures_util::future::BoxFuture;
-use opentelemetry_sdk::export::trace::{ExportResult, SpanData, SpanExporter};
-use opentelemetry_sdk::trace::TracerProvider;
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{SdkTracerProvider, SpanData, SpanExporter};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -11,13 +10,12 @@ struct TestSpanExporter {
 }
 
 impl SpanExporter for TestSpanExporter {
-    fn export(&mut self, batch: Vec<SpanData>) -> BoxFuture<'static, ExportResult> {
+    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
         if let Ok(mut lock) = self.spans.lock() {
             lock.extend(batch);
         }
-        Box::pin(std::future::ready(Ok(())))
+        Ok(())
     }
-    fn shutdown(&mut self) {}
 }
 
 fn setup_test_server(root: &Path) -> PkbSearchServer {
@@ -210,10 +208,10 @@ fn test_search_defaults_to_snippet_detail_and_compact() {
 async fn test_otel_spans_record_token_metrics() {
     let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
     let exporter = TestSpanExporter::default();
-    let provider = TracerProvider::builder()
+    let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let _prev = opentelemetry::global::set_tracer_provider(provider.clone());
+    opentelemetry::global::set_tracer_provider(provider.clone());
 
     let tmp = tempfile::tempdir().unwrap();
     let server = setup_test_server(tmp.path());

@@ -12,7 +12,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 // ===========================================================================
@@ -20,7 +20,7 @@ use std::path::Path;
 // ===========================================================================
 
 /// One node as emitted by `export_graph` JSON: the node's serialized fields
-/// plus the engine's ranking, so consumers never re-derive it.
+/// plus the engine's ranking and salience, so consumers never re-derive it.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct ExportNode {
     #[serde(flatten)]
@@ -31,6 +31,28 @@ pub struct ExportNode {
     /// 1-based position among exported nodes ordered by `display_cmp` (§7.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_rank: Option<usize>,
+    /// Decayed salience score when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub salience: Option<f64>,
+}
+
+/// One edge as emitted by `export_graph` JSON, preserving flow link labels, polarity, and weights.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ExportEdge {
+    pub source: String,
+    pub target: String,
+    #[serde(rename = "type")]
+    pub edge_type: EdgeType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<crate::graph::LinkLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<crate::graph::LinkEffect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantum: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probability: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -48,11 +70,11 @@ pub struct OutputGraph {
     pub cliff: Vec<String>,
 }
 
-/// `export_graph` JSON document: [`OutputGraph`] with ranked [`ExportNode`]s.
+/// `export_graph` JSON document: [`OutputGraph`] with ranked [`ExportNode`]s and [`ExportEdge`]s.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct ExportGraph {
     pub nodes: Vec<ExportNode>,
-    pub edges: Vec<Edge>,
+    pub edges: Vec<ExportEdge>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ready: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -810,7 +832,7 @@ impl GraphStore {
                 continue;
             }
             if let Some(child) = self.get_node(&child_id) {
-                if child.node_type.as_deref() != Some("template")
+                if child.node_type.as_deref() == Some("task")
                     && !crate::graph::is_closed_for_hierarchy(child.status.as_deref())
                 {
                     result.push(child_id.clone());
@@ -1327,7 +1349,7 @@ impl GraphStore {
     }
 
     pub fn get_neighbors(&self, id: &str) -> Vec<&GraphNode> {
-        let mut neighbor_ids: HashSet<&str> = HashSet::new();
+        let mut neighbor_ids: BTreeSet<&str> = BTreeSet::new();
         for e in &self.edges {
             if e.source == id {
                 neighbor_ids.insert(&e.target);
@@ -1983,7 +2005,8 @@ impl GraphStore {
             }
         }
 
-        self.nodes
+        let mut result: Vec<&GraphNode> = self
+            .nodes
             .values()
             .filter(|n| {
                 let has_valid_parent = match &n.parent {
@@ -2006,20 +2029,23 @@ impl GraphStore {
                     !linked.contains(n.id.as_str())
                 }
             })
-            .collect()
+            .collect();
+        result.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        result
     }
 
     /// Compute connected components (undirected).
     ///
     /// Returns a list of components, each a list of node IDs.
-    /// Components are sorted by size (largest first).
+    /// Components are sorted by size (largest first), with ties broken canonically by first ID.
     pub fn connected_components(&self) -> Vec<Vec<String>> {
         let adj = self.undirected_adjacency();
-        let mut visited: HashSet<&str> = HashSet::new();
+        let mut visited: BTreeSet<&str> = BTreeSet::new();
         let mut components: Vec<Vec<String>> = Vec::new();
+        let sorted_ids: BTreeSet<&str> = self.nodes.keys().map(String::as_str).collect();
 
-        for id in self.nodes.keys() {
-            if visited.contains(id.as_str()) {
+        for id in sorted_ids {
+            if visited.contains(id) {
                 continue;
             }
             let mut component = Vec::new();
@@ -2039,10 +2065,11 @@ impl GraphStore {
                 }
             }
 
+            component.sort_unstable();
             components.push(component);
         }
 
-        components.sort_by_key(|b| std::cmp::Reverse(b.len()));
+        components.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         components
     }
 
@@ -2275,9 +2302,9 @@ impl GraphStore {
     // Internal helpers
     // -----------------------------------------------------------------------
 
-    /// Build undirected adjacency list from edges (deduplicated).
-    fn undirected_adjacency(&self) -> HashMap<&str, Vec<&str>> {
-        let mut adj: HashMap<&str, HashSet<&str>> = HashMap::new();
+    /// Build undirected adjacency list from edges (deduplicated, canonical sorted order).
+    fn undirected_adjacency(&self) -> BTreeMap<&str, Vec<&str>> {
+        let mut adj: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for edge in &self.edges {
             adj.entry(edge.source.as_str())
                 .or_default()
@@ -2317,6 +2344,99 @@ impl GraphStore {
         Ok(written)
     }
 
+    /// Count nodes matching export filters (used to guard large inline dumps).
+    pub fn count_filtered_export_nodes(
+        &self,
+        focus: Option<&str>,
+        max_depth: usize,
+        project: Option<&str>,
+        include_done: bool,
+    ) -> usize {
+        let mut nodes: Vec<GraphNode> = match focus {
+            Some(query) => match self.resolve(query).map(|n| n.id.clone()) {
+                Some(id) => crate::excalidraw::extract_ego_subgraph(self, &id, max_depth.max(1)).0,
+                None => Vec::new(),
+            },
+            None => self.nodes.values().cloned().collect(),
+        };
+        nodes.retain(|n| n.task_id.is_some());
+        if !include_done {
+            nodes.retain(|n| {
+                !crate::graph::COMPLETED_STATUSES.contains(&n.status.as_deref().unwrap_or(""))
+            });
+        }
+        if let Some(proj) = project {
+            nodes.retain(|n| n.project.as_deref() == Some(proj));
+        }
+        nodes.len()
+    }
+
+    fn build_export_edges(&self, structural_edges: &[Edge], kept_ids: &HashSet<&str>) -> Vec<ExportEdge> {
+        let mut out: Vec<ExportEdge> = Vec::new();
+        let mut seen_flow: HashSet<(String, String, EdgeType)> = HashSet::new();
+
+        for fe in self.resolve_flow_edges() {
+            if !kept_ids.contains(fe.src.as_str()) || !kept_ids.contains(fe.dst.as_str()) {
+                continue;
+            }
+            let edge_type = match fe.label {
+                crate::graph::LinkLabel::Needs => EdgeType::DependsOn,
+                crate::graph::LinkLabel::Supports => EdgeType::SoftDependsOn,
+                crate::graph::LinkLabel::PartOf => EdgeType::Parent,
+                crate::graph::LinkLabel::Settles => EdgeType::Closes,
+                crate::graph::LinkLabel::Serves
+                | crate::graph::LinkLabel::Alternative
+                | crate::graph::LinkLabel::Link => EdgeType::ContributesTo,
+            };
+            seen_flow.insert((fe.src.clone(), fe.dst.clone(), edge_type.clone()));
+            out.push(ExportEdge {
+                source: fe.src.clone(),
+                target: fe.dst.clone(),
+                edge_type,
+                label: Some(fe.label),
+                effect: Some(fe.effect),
+                quantum: Some(fe.quantum),
+                probability: Some(fe.probability),
+                weight: Some(fe.strength()),
+            });
+        }
+
+        for e in structural_edges {
+            if !kept_ids.contains(e.source.as_str()) || !kept_ids.contains(e.target.as_str()) {
+                continue;
+            }
+            if seen_flow.contains(&(e.source.clone(), e.target.clone(), e.edge_type.clone())) {
+                continue;
+            }
+            out.push(ExportEdge {
+                source: e.source.clone(),
+                target: e.target.clone(),
+                edge_type: e.edge_type.clone(),
+                label: None,
+                effect: None,
+                quantum: None,
+                probability: None,
+                weight: None,
+            });
+        }
+
+        out.sort_by(|a, b| {
+            (
+                &a.source,
+                &a.target,
+                a.edge_type.as_str(),
+                a.label.map(|l| l.as_str()).unwrap_or(""),
+            )
+                .cmp(&(
+                    &b.source,
+                    &b.target,
+                    b.edge_type.as_str(),
+                    b.label.map(|l| l.as_str()).unwrap_or(""),
+                ))
+        });
+        out
+    }
+
     /// Full graph as JSON — all task nodes and their edges, with optional filters.
     pub fn output_json_filtered(
         &self,
@@ -2325,7 +2445,26 @@ impl GraphStore {
         project: Option<&str>,
         include_done: bool,
     ) -> Result<String> {
-        let (mut nodes, mut edges): (Vec<GraphNode>, Vec<Edge>) = match focus {
+        let (json, _, _) = self.output_json_filtered_with_salience(
+            focus,
+            max_depth,
+            project,
+            include_done,
+            None,
+        )?;
+        Ok(json)
+    }
+
+    /// Full graph as JSON with optional salience map, returning `(json, node_count, edge_count)`.
+    pub fn output_json_filtered_with_salience(
+        &self,
+        focus: Option<&str>,
+        max_depth: usize,
+        project: Option<&str>,
+        include_done: bool,
+        salience_scores: Option<&HashMap<String, f64>>,
+    ) -> Result<(String, usize, usize)> {
+        let (mut nodes, edges): (Vec<GraphNode>, Vec<Edge>) = match focus {
             Some(query) => match self.resolve(query).map(|n| n.id.clone()) {
                 Some(id) => crate::excalidraw::extract_ego_subgraph(self, &id, max_depth.max(1)),
                 None => (Vec::new(), Vec::new()),
@@ -2333,7 +2472,7 @@ impl GraphStore {
             None => (self.nodes.values().cloned().collect(), self.edges.clone()),
         };
 
-        // Only include nodes with explicit task_id (real tasks, not bare notes)
+        // Only include nodes with explicit task_id (real tasks/targets/notes with explicit id)
         nodes.retain(|n| n.task_id.is_some());
 
         if !include_done {
@@ -2344,12 +2483,10 @@ impl GraphStore {
         if let Some(proj) = project {
             nodes.retain(|n| n.project.as_deref() == Some(proj));
         }
-        nodes.sort_by(|a, b| a.label.cmp(&b.label));
+        nodes.sort_by(|a, b| a.label.cmp(&b.label).then_with(|| a.id.cmp(&b.id)));
 
         let placed_ids: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
-        edges.retain(|e| {
-            placed_ids.contains(e.source.as_str()) && placed_ids.contains(e.target.as_str())
-        });
+        let export_edges = self.build_export_edges(&edges, &placed_ids);
 
         let ready: Vec<String> = self
             .ready
@@ -2433,23 +2570,27 @@ impl GraphStore {
                     today,
                     buffer_days,
                 ));
+                let salience = salience_scores.and_then(|m| m.get(&node.id).copied());
                 ExportNode {
                     node,
                     display,
                     display_rank,
+                    salience,
                 }
             })
             .collect();
 
+        let node_count = nodes.len();
+        let edge_count = export_edges.len();
         let graph = ExportGraph {
             nodes,
-            edges,
+            edges: export_edges,
             ready,
             blocked,
             roots,
             cliff: cliff_list,
         };
-        Ok(serde_json::to_string_pretty(&graph)?)
+        Ok((serde_json::to_string_pretty(&graph)?, node_count, edge_count))
     }
 
     /// Full graph as JSON — all task nodes and their edges.
@@ -2606,7 +2747,7 @@ impl GraphStore {
         project: Option<&str>,
         include_done: bool,
     ) -> String {
-        let (mut nodes, mut edges): (Vec<GraphNode>, Vec<Edge>) = match focus {
+        let (mut nodes, edges): (Vec<GraphNode>, Vec<Edge>) = match focus {
             Some(query) => match self.resolve(query).map(|n| n.id.clone()) {
                 Some(id) => crate::excalidraw::extract_ego_subgraph(self, &id, max_depth.max(1)),
                 None => (Vec::new(), Vec::new()),
@@ -2625,9 +2766,7 @@ impl GraphStore {
         nodes.sort_by(|a, b| a.id.cmp(&b.id));
 
         let kept_ids: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
-        edges.retain(|e| {
-            kept_ids.contains(e.source.as_str()) && kept_ids.contains(e.target.as_str())
-        });
+        let export_edges = self.build_export_edges(&edges, &kept_ids);
 
         let mut dot = String::from("digraph PKB {\n  rankdir=LR;\n");
         for node in &nodes {
@@ -2644,12 +2783,28 @@ impl GraphStore {
                 dot_escape(node.status.as_deref().unwrap_or("")),
             ));
         }
-        for edge in &edges {
+        for edge in &export_edges {
+            let mut attrs = vec![format!("type=\"{}\"", edge.edge_type.as_str())];
+            if let Some(lbl) = edge.label {
+                attrs.push(format!("label=\"{}\"", lbl.as_str()));
+            }
+            if let Some(eff) = edge.effect {
+                attrs.push(format!("effect=\"{}\"", eff.as_str()));
+            }
+            if let Some(q) = edge.quantum {
+                attrs.push(format!("quantum={q}"));
+            }
+            if let Some(p) = edge.probability {
+                attrs.push(format!("probability={p}"));
+            }
+            if let Some(w) = edge.weight {
+                attrs.push(format!("weight={w}"));
+            }
             dot.push_str(&format!(
-                "  \"{}\" -> \"{}\" [type=\"{}\"];\n",
+                "  \"{}\" -> \"{}\" [{}];\n",
                 dot_escape(&edge.source),
                 dot_escape(&edge.target),
-                edge.edge_type.as_str(),
+                attrs.join(", "),
             ));
         }
         dot.push_str("}\n");
@@ -2887,10 +3042,13 @@ where
         link: &'a crate::graph::Link,
     }
 
-    let mut decls_by_edge: HashMap<(String, String, crate::graph::LinkLabel), Vec<Decl<'a>>> =
-        HashMap::new();
+    let mut sorted_nodes: Vec<&'a GraphNode> = nodes.into_iter().collect();
+    sorted_nodes.sort_unstable_by(|a, b| a.id.cmp(&b.id));
 
-    for node in nodes {
+    let mut decls_by_edge: BTreeMap<(String, String, crate::graph::LinkLabel), Vec<Decl<'a>>> =
+        BTreeMap::new();
+
+    for node in sorted_nodes {
         for link in &node.links {
             if let Some(ref target) = link.to {
                 decls_by_edge
@@ -3803,18 +3961,20 @@ pub fn tarjan_scc(adjacency: &HashMap<String, Vec<String>>) -> Vec<Vec<String>> 
         .map(|(i, s)| (s.as_str(), i))
         .collect();
 
-    // Convert adjacency to integer form
+    // Convert adjacency to integer form (sorted for deterministic traversal)
     let adj: Vec<Vec<usize>> = all_nodes
         .iter()
         .map(|v| {
-            adjacency
+            let mut neighbors: Vec<usize> = adjacency
                 .get(v.as_str())
                 .map(|ws| {
                     ws.iter()
                         .filter_map(|w| node_to_idx.get(w.as_str()).copied())
                         .collect::<Vec<_>>()
                 })
-                .unwrap_or_default()
+                .unwrap_or_default();
+            neighbors.sort_unstable();
+            neighbors
         })
         .collect();
 
@@ -7252,5 +7412,214 @@ mod tests {
             ff_node.uncertainty, 0.0,
             "a frontmatter-only open_question flag must earn 0 uncertainty"
         );
+    }
+
+    #[test]
+    fn test_shuffled_order_deterministic_rebuild_and_queries() {
+        use std::collections::HashMap;
+
+        let doc_with_links = |path: &str,
+                              title: &str,
+                              doc_type: &str,
+                              status: &str,
+                              id: &str,
+                              depends_on: &[&str],
+                              links: serde_json::Value,
+                              worth: Option<f64>|
+         -> PkbDocument {
+            let mut d = make_doc(path, title, doc_type, status, id, None, depends_on);
+            if let Some(serde_json::Value::Object(ref mut fm)) = d.frontmatter {
+                if !links.as_array().is_some_and(|a| a.is_empty()) {
+                    fm.insert("links".to_string(), links);
+                }
+                if let Some(w) = worth {
+                    fm.insert("worth".to_string(), serde_json::json!(w));
+                }
+            }
+            d
+        };
+
+        let doc_a = doc_with_links(
+            "tasks/alpha.md",
+            "Alpha",
+            "task",
+            "ready",
+            "node-alpha",
+            &[],
+            serde_json::json!([
+                {"to": "goal-1", "label": "serves", "quantum": 0.6, "probability": 0.8},
+                {"to": "node-beta", "label": "needs", "quantum": 1.0}
+            ]),
+            None,
+        );
+        let doc_b = doc_with_links(
+            "tasks/beta.md",
+            "Beta",
+            "task",
+            "ready",
+            "node-beta",
+            &["node-gamma"],
+            serde_json::json!([
+                {"to": "goal-1", "label": "serves", "quantum": 0.4, "effect": "harms"}
+            ]),
+            None,
+        );
+        let doc_g = make_doc(
+            "tasks/gamma.md",
+            "Gamma",
+            "task",
+            "ready",
+            "node-gamma",
+            None,
+            &[],
+        );
+        let doc_goal = doc_with_links(
+            "goals/goal-1.md",
+            "Goal 1",
+            "target",
+            "active",
+            "goal-1",
+            &[],
+            serde_json::json!([]),
+            Some(10.0),
+        );
+        // Second small disconnected component (exact size tie if another size-2 exists)
+        let doc_x1 = make_doc("tasks/x1.md", "X1", "task", "ready", "comp-x1", None, &[]);
+        let doc_x2 = make_doc(
+            "tasks/x2.md",
+            "X2",
+            "task",
+            "ready",
+            "comp-x2",
+            Some("comp-x1"),
+            &[],
+        );
+        let doc_y1 = make_doc("tasks/y1.md", "Y1", "task", "ready", "comp-y1", None, &[]);
+        let doc_y2 = make_doc(
+            "tasks/y2.md",
+            "Y2",
+            "task",
+            "ready",
+            "comp-y2",
+            Some("comp-y1"),
+            &[],
+        );
+        let doc_orphan_a = make_doc("notes/oa.md", "Orphan A", "note", "active", "orphan-a", None, &[]);
+        let doc_orphan_b = make_doc("notes/ob.md", "Orphan B", "note", "active", "orphan-b", None, &[]);
+
+        let base_docs = vec![
+            doc_a,
+            doc_b,
+            doc_g,
+            doc_goal,
+            doc_x1,
+            doc_x2,
+            doc_y1,
+            doc_y2,
+            doc_orphan_a,
+            doc_orphan_b,
+        ];
+        let root = Path::new("/tmp/test-det-pkb");
+        let baseline = GraphStore::build(&base_docs, root);
+
+        let base_flow: Vec<_> = base_docs
+            .iter()
+            .map(|d| {
+                let n = baseline.get_node(&d.id()).unwrap();
+                (
+                    n.id.clone(),
+                    n.flow.as_ref().and_then(|f| f.gain).map(f64::to_bits),
+                    n.flow.as_ref().and_then(|f| f.loss_averted).map(f64::to_bits),
+                    n.flow.as_ref().and_then(|f| f.decision_value).map(f64::to_bits),
+                    n.pagerank.to_bits(),
+                    n.betweenness.to_bits(),
+                )
+            })
+            .collect();
+        let base_orphans: Vec<String> = baseline.orphans().into_iter().map(|n| n.id.clone()).collect();
+        let base_components = baseline.connected_components();
+        let base_neighbors: Vec<String> = baseline
+            .get_neighbors("node-beta")
+            .into_iter()
+            .map(|n| n.id.clone())
+            .collect();
+
+        // Check salience ordering determinism under score ties
+        let mut sal = crate::salience::SalienceStore::new(crate::salience::SalienceConfig::default());
+        let now = chrono::Utc::now();
+        for id in ["z-doc", "a-doc", "m-doc", "b-doc"] {
+            sal.set_initial_score(id, 0.5, now);
+        }
+        let sal_baseline = sal.top_salient(10);
+
+        // Run repeated rebuilds with reversed / shuffled doc orders and fresh HashMaps
+        for trial in 0..8 {
+            let mut perm = base_docs.clone();
+            if trial % 2 == 0 {
+                perm.reverse();
+            } else {
+                let shift = trial % perm.len();
+                perm.rotate_left(shift);
+            }
+            let rebuilt = GraphStore::build(&perm, root);
+            let node_map: HashMap<String, GraphNode> = perm
+                .iter()
+                .map(|d| (d.id(), GraphNode::from_pkb_document(d)))
+                .collect();
+            let rebuilt_from_map = GraphStore::rebuild_from_nodes(node_map, root);
+
+            for g in [&rebuilt, &rebuilt_from_map] {
+                let cur_flow: Vec<_> = base_docs
+                    .iter()
+                    .map(|d| {
+                        let n = g.get_node(&d.id()).unwrap();
+                        (
+                            n.id.clone(),
+                            n.flow.as_ref().and_then(|f| f.gain).map(f64::to_bits),
+                            n.flow.as_ref().and_then(|f| f.loss_averted).map(f64::to_bits),
+                            n.flow.as_ref().and_then(|f| f.decision_value).map(f64::to_bits),
+                            n.pagerank.to_bits(),
+                            n.betweenness.to_bits(),
+                        )
+                    })
+                    .collect();
+                assert_eq!(cur_flow, base_flow, "flow/centrality mismatch at trial {trial}");
+                let cur_orphans: Vec<String> = g.orphans().into_iter().map(|n| n.id.clone()).collect();
+                assert_eq!(cur_orphans, base_orphans, "orphans order mismatch at trial {trial}");
+                assert_eq!(
+                    g.connected_components(),
+                    base_components,
+                    "connected_components order mismatch at trial {trial}"
+                );
+                let cur_neighbors: Vec<String> = g
+                    .get_neighbors("node-beta")
+                    .into_iter()
+                    .map(|n| n.id.clone())
+                    .collect();
+                assert_eq!(
+                    cur_neighbors, base_neighbors,
+                    "get_neighbors order mismatch at trial {trial}"
+                );
+            }
+
+            let mut sal2 = crate::salience::SalienceStore::new(crate::salience::SalienceConfig::default());
+            for id in ["b-doc", "z-doc", "a-doc", "m-doc"] {
+                sal2.set_initial_score(id, 0.5, now);
+            }
+            assert_eq!(sal2.top_salient(10), sal_baseline, "salience order must be deterministic on ties");
+            assert_eq!(
+                sal2.iter_scores(),
+                sal.iter_scores(),
+                "salience iter_scores must be deterministic"
+            );
+        }
+
+        // Retired fields must never reappear on ExportNode JSON
+        let exported_json = baseline.output_json_filtered(None, 2, None, true).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&exported_json).unwrap();
+        for node in parsed["nodes"].as_array().unwrap() {
+            assert!(node.get("focus_score").is_none());
+            assert!(node.get("downstream_weight").is_none());
+        }
     }
 }

@@ -158,7 +158,7 @@ macro_rules! edge_label_schema {
         computed { $( $(#[$cdoc:meta])* $cvar:ident => $cname:literal, $cq:expr => $crepl:ident; )* }
     ) => {
         /// Edge labels for flow rule links (flow-rule §5.2, pkb-flow-engine §3.1).
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         pub enum LinkLabel {
             $( $(#[$sdoc])* #[serde(rename = $sname)] $svar, )+
             $( $(#[$cdoc])* #[serde(rename = $cname)] $cvar, )*
@@ -1236,6 +1236,10 @@ pub struct GraphNode {
     pub goal_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maturity: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
     /// Hand-writable: the one directed edge of the supersession pair
@@ -2652,6 +2656,8 @@ impl GraphNode {
                     })
             })
             .map(|s| s.trim().to_string());
+        let as_at = fm_nonempty_str("as_at");
+        let maturity = fm_nonempty_str("maturity");
         let confidence = fm
             .as_ref()
             .and_then(|f| f.get("confidence"))
@@ -3411,6 +3417,8 @@ impl GraphNode {
             severity,
             goal_type,
             source,
+            as_at,
+            maturity,
             confidence,
             supersedes,
             superseded_by,

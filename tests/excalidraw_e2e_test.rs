@@ -2234,6 +2234,7 @@ priority: 1\n\
 project: testproj\n\
 ---\n\n# External\n";
     fs::write(&ext_task_path, ext_md).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(25));
 
     // Build a canvas containing a card for task_deadbeef with the same title/status
     let mut file = ExcalidrawFile::default();

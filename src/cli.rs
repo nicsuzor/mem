@@ -3839,7 +3839,56 @@ async fn main() -> Result<()> {
                                     req.headers_mut().insert(http::header::ACCEPT, val);
                                 }
                             }
-                            next.run(req).await
+                            let req_proto = req
+                                .headers()
+                                .get("mcp-protocol-version")
+                                .cloned();
+                            let mut resp = next.run(req).await;
+                            let proto_header = http::HeaderName::from_static("mcp-protocol-version");
+                            if let Some(proto) = req_proto {
+                                resp.headers_mut().entry(proto_header).or_insert(proto);
+                                resp
+                            } else if resp.headers().get(&proto_header).is_none()
+                                && resp.status().is_success()
+                                && resp
+                                    .headers()
+                                    .get(http::header::CONTENT_TYPE)
+                                    .and_then(|v| v.to_str().ok())
+                                    .is_some_and(|ct| ct.contains("application/json"))
+                            {
+                                let (mut parts, body) = resp.into_parts();
+                                match axum::body::to_bytes(body, 1024 * 1024).await {
+                                    Ok(bytes) => {
+                                        if let Ok(json_val) =
+                                            serde_json::from_slice::<serde_json::Value>(&bytes)
+                                        {
+                                            if let Some(ver) = json_val
+                                                .pointer("/result/protocolVersion")
+                                                .and_then(|v| v.as_str())
+                                                .or_else(|| {
+                                                    json_val
+                                                        .pointer("/result/supportedVersions")
+                                                        .map(|_| "2026-07-28")
+                                                })
+                                            {
+                                                if let Ok(hv) = http::HeaderValue::from_str(ver) {
+                                                    parts.headers.insert(proto_header, hv);
+                                                }
+                                            }
+                                        }
+                                        axum::response::Response::from_parts(
+                                            parts,
+                                            axum::body::Body::from(bytes),
+                                        )
+                                    }
+                                    Err(_) => axum::response::Response::from_parts(
+                                        parts,
+                                        axum::body::Body::empty(),
+                                    ),
+                                }
+                            } else {
+                                resp
+                            }
                         },
                     ));
 
@@ -3876,9 +3925,9 @@ async fn main() -> Result<()> {
             }
         }
     }
-    if otel_provider.is_some() {
+    if let Some(provider) = otel_provider {
         eprintln!("   Flushing OpenTelemetry spans...");
-        opentelemetry::global::shutdown_tracer_provider();
+        let _ = provider.shutdown();
     }
 
     Ok(())

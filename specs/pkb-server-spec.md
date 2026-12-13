@@ -196,9 +196,10 @@ End-to-end retrieval specification lives in [`specs/search.md`](search.md).
 - `since` / `before` (string, optional): ISO date range filters.
 - `boost_id` (string, optional): Target node ID for graph-proximity boosting.
 - `floor` / `min_score` (number, optional, default 0.0): Strict relevance floor in `[0.0, 1.0]`. Items below floor are never promoted above floor by recency or read priors.
-- `detail` (string, optional, enum: `["chunk", "snippet", "full", "metadata", "ids"]`, default `"chunk"`): Level of text detail in results. 'chunk' returns matching chunk text; 'snippet' returns short ~300-char extract; 'full' returns complete document body (subject to max_bytes); 'metadata' returns lean metadata only (id, title, type, status, score; omitting ranking internals and tag lists); 'ids' returns matching IDs only. Unknown values return `INVALID_PARAMS`.
+- `detail` (string, optional, enum: `["chunk", "snippet", "summary", "full", "metadata", "ids"]`, default `"snippet"`): Level of text detail in results. 'chunk' returns matching chunk text; 'snippet' returns short ~300-char extract; 'summary' returns hit summary; 'full' returns complete document body (uncapped when `max_bytes` is omitted, or truncated with a single notice plus `truncated` and `total_bytes` when explicit `max_bytes` is provided); 'metadata' returns lean metadata only (id, title, type, status, score; omitting ranking internals and tag lists); 'ids' returns matching IDs only. Unknown values return `INVALID_PARAMS`.
+- `offset` (integer, optional, default 0): Pagination offset into the pre-limit scored hit list (`total` reflects pre-limit match count, alongside `has_more`).
 - `ids_only` (boolean, optional): Return only matching document IDs.
-- `max_bytes` (integer, optional): Maximum byte cap for returned extracts.
+- `max_bytes` (integer, optional): Explicit byte cap for returned extracts (`truncated` and `total_bytes` are emitted on hits when provided).
 - `format` (string, optional, enum: `["markdown", "json"]`): Output formatting mode.
 
 **Structured Output (`results`)**:
@@ -215,6 +216,7 @@ Each returned result item contains:
 - `recency_decay` (number, omitted when `detail: "metadata"`): Document recency factor in `[0.85, 1.0]`. Daily notes decay via `0.85 + 0.15 * exp(-age / 14)`; tasks, epics, projects, and targets are immune (`1.0`).
 - `recent_read_boost` (number, omitted when `detail: "metadata"`): Multiplicative access boost factor in `[1.0, 1.20]` derived from salience.
 - `salience` (number, omitted when `detail: "metadata"`): Decayed salience score (`[0.0, 100.0]`) tracking historical document access frequency and recency.
+- `as_at` / `maturity` / `confidence` / `superseded_by` / `conflict_warnings` (optional): Compact epistemic provenance and incoming `harms` / `alternative` conflict cues surfaced on `search` and `hydrate` results when present.
 
 #### Document Retrieval Schema (`get_document`)
 
@@ -223,15 +225,15 @@ Each returned result item contains:
 - `ids` (array of strings, optional): Batch read of document IDs.
 - `detail` (string, optional, enum: `["metadata", "summary", "full"]`, default `"full"`): Content detail level. 'full' returns complete document body and metadata; 'summary' returns excerpted body up to 300 chars; 'metadata' returns frontmatter and document metadata without body. Unknown values return `INVALID_PARAMS`.
 - `fields` (string or array of strings, optional): Field projection in JSON mode. When specified, only named keys are retained in output.
-- `metadata_only` (boolean, optional): Return only parsed frontmatter.
+- `metadata_only` (boolean, optional): Return only parsed frontmatter (preserving explicit `[]` list fields such as `tags: []` and `depends_on: []` in `frontmatter`).
 - `max_bytes` (integer, optional, default none / full body): Maximum body length before truncation. When omitted, single reads return the full body. When truncated, the returned body carries an in-text notice at the cut naming the cut and explaining how to read the rest.
-- `format` (string, optional, enum: `["markdown", "json"]`): Return format.
+- `format` (string, optional, enum: `["markdown", "json", "body"]`): Return format (`"body"` returns pure prose body without heading or frontmatter wrapper, round-tripping cleanly into `update_body` via `new_body` or `body`).
 
 **Structured Output**:
-Single and batch reads return each document payload once using `body` (the redundant `content` key is removed; batch reads carry them under `items`). Null and empty frontmatter keys are stripped.
+Single and batch reads return each document payload once using `body` (the redundant `content` key is removed; batch reads carry them under `items`). Empty-list `[]` frontmatter fields are preserved on `update_body` / `update_task` and `get_document(metadata_only=true)`; `null`, empty strings, and empty objects are stripped (and empty arrays are stripped when `metadata_only` is false).
 - `id` (string): Resolved canonical ID (always the canonical node ID, even when requested by alias).
 - `title` (string): Document title.
-- `frontmatter` (object): Parsed YAML frontmatter (with null and empty values stripped).
+- `frontmatter` (object): Parsed YAML frontmatter (`null`, empty strings, and empty objects stripped; explicit `[]` list fields preserved when `metadata_only` is true).
 - `links_in` (array of objects, optional): Inbound links and edges pointing to this node (wikilinks, dependencies, hierarchy, and flow links), listing each source ID in `from`.
 - `body` (string): Document body text (full by default; carries cut notice if truncated by `max_bytes`).
 - `truncated` (boolean): Whether content was truncated by `max_bytes`.
@@ -265,7 +267,7 @@ Responses carry matching documents under a single `documents` array (never dupli
 #### Task Listing Schema (`list_tasks`)
 
 **Structured Output (`tasks`)**:
-Responses carry matching tasks under a single `tasks` array (never duplicating under `items`). Empty matches return `"tasks": []`. Batch task reads (`get_task` with `ids`) return `items` and honour `fields` projection. Detail level on `get_task` supports `"full"`, `"summary"`, `"metadata"`, and rejects unknown values with `INVALID_PARAMS`. Null and empty frontmatter keys are stripped.
+Responses carry matching tasks under a single `tasks` array (never duplicating under `items`). Empty matches return `"tasks": []`. Batch task reads (`get_task` with `ids`) return `items` and honour `fields` projection. Detail level on `get_task` supports `"full"`, `"summary"`, `"metadata"`, and rejects unknown values with `INVALID_PARAMS`. Null and empty frontmatter keys are stripped in `get_task` and `list_tasks` responses (while explicit `[]` list fields remain preserved on disk across updates and on `get_document(metadata_only=true)`).
 
 **Success criteria**:
 
@@ -308,7 +310,7 @@ Track work across sessions. "What needs doing? What's blocked?"
 - `fields` (string or array of strings, optional): Specific fields to retain in output.
 - `include_routes` (boolean, optional, default true): Whether to compute flow routes.
 
-**Task lifecycle and statuses**: Single source of truth is `references/TAXONOMY.md` §Status Values and Transitions. The 12 canonical statuses are `inbox`, `ready`, `queued`, `in_progress`, `done`, `partial`, `failed`, `cancelled`, `review`, `paused`, `someday`, and `archived`. `blocked` is a computed graph condition (`is_blocked: true`) rather than a stored status.
+**Task lifecycle and statuses**: Single source of truth is `references/TAXONOMY.md` (Status Values and Transitions). The 12 canonical statuses are `inbox`, `ready`, `queued`, `in_progress`, `done`, `partial`, `failed`, `cancelled`, `review`, `paused`, `someday`, and `archived`. `blocked` is a computed graph condition (`is_blocked: true`) rather than a stored status.
 
 **Archived notes**: `archived` is accepted as a status on any note (both tasks and non-task documents). An archive script moves every PKB note with status `archived` into the sessions repository (`archived/`) and removes it from the PKB.
 
@@ -413,15 +415,15 @@ When the MCP server runs over Streamable HTTP (`pkb mcp --http`):
 
 | Route | Protocol | Session Management | Response Format | Purpose |
 | ----- | -------- | ------------------ | --------------- | ------- |
-| `/mcp` | MCP `2026-07-28` | Stateless (`NeverSessionManager`) | Direct JSON (`application/json`) | Single stateless MCP endpoint serving `server/discover`, `tools/list`, `tools/call`, `prompts/list`, and `prompts/get` with per-request metadata and `session_id` enforcement. |
-| `/health` | HTTP `GET` | None | JSON (`application/json`) | Readiness and index health probe returning `200 OK` (`status: "ok"`) when ready or `503 Service Unavailable` (`status: "unhealthy"`) when `!ready` — `index_empty` (`graph_doc_count > 0 && vector_count == 0`), `!embedder_loaded`, or (when the reranker is enabled) `!reranker_loaded`. Payload includes `status`, `ready`, `index_empty`, `graph_doc_count`, `vector_count`, `empty_embeddings`, `embed_pending`, `embedder_loaded`, `reranker_loaded`, and `last_reindex` (whose `outcome` reports `"ok"`, `"partial: ..."`, or `"error: ..."`). |
+| `/mcp` | MCP `2026-07-28`, `2025-11-25`, `2025-06-18` | Stateless (`NeverSessionManager`) | Direct JSON (`application/json`) | Single stateless MCP endpoint serving `server/discover`, stateless `initialize`, `notifications/initialized` (`202 Accepted`), `tools/list`, `tools/call`, `prompts/list`, and `prompts/get` with per-request metadata and optional session attribution. |
+| `/health` | HTTP `GET` | None | JSON (`application/json`) | Readiness and index health probe returning `200 OK` (`status: "ok"`) when ready or `503 Service Unavailable` (`status: "unhealthy"`) when `!ready` (`index_empty` where `graph_doc_count > 0 && vector_count == 0`, `!embedder_loaded`, or an enabled reranker with `!reranker_loaded`). Payload includes `status`, `ready`, `index_empty`, `graph_doc_count`, `vector_count`, `empty_embeddings`, `embed_pending`, `stale_count`, `embedder_loaded`, `reranker_loaded`, `active_waiters`, `last_successful_embed_age_ms`, `max_mutex_hold_ms`, and `last_reindex` (whose `outcome` reports `"ok"`, `"partial: ..."`, or `"error: ..."`). |
 
 ### Route Semantics (`/mcp`)
 
-- Every request carries MCP `2026-07-28` protocol metadata (`MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, and `Mcp-Name` for `tools/call`/`prompts/get`, plus `params._meta` client protocol/capabilities/clientInfo fields).
+- Requests negotiate MCP `2026-07-28`, `2025-11-25`, or `2025-06-18` via `MCP-Protocol-Version` (echoed on HTTP responses), with `2026-07-28` calls carrying `Mcp-Method`, `Mcp-Name` for `tools/call` and `prompts/get`, and `params._meta` protocol, capabilities, and `clientInfo` fields.
 - Clients discover server capabilities and instructions via `server/discover` (cached `ttl_ms = 300_000`, `cache_scope = "public"`) and tool definitions via `tools/list` (`ttl_ms = 86_400_000`, `cache_scope = "public"`). The published `tools/list` catalog exposes the 20 core primitives; retired tools (including `find_duplicates`, `task_summary`, `get_stats`, `refresh_graph`, and the `batch_*` tools) remain callable via `tools/call` compatibility shims (`get_retired_tools()`).
 - Responses return directly as `application/json` with no SSE streaming or transport session headers.
-- Every `tools/call` (reads and writes) requires a non-empty `session_id` (via `x-session-id` header, `_meta.session_id`, or `arguments["session_id"]`), and rejects missing/empty `session_id` with JSON-RPC `INVALID_PARAMS` (`-32602`) per [[caller-session]].
+- Caller session attribution (`x-session-id` / `baggage["session.id"]` / `_meta.session_id`, `_session`, or deprecated `arguments["session_id"]`) is recorded per request; calls without a `session_id` still succeed on reads and writes rather than failing with `-32602`, emitting `aops.session.source = "none"` and `aops.session.missing = true` on the server span per [[caller-session]].
 - Trace context is parented under any supplied W3C `traceparent`, and `allowed_hosts` / HTTP/2 `Host` normalization guard against DNS rebinding.
 
 ## Data Format
@@ -463,9 +465,9 @@ Binary vector database at `$ACA_DATA/pkb_vectors.bin`. Contains BGE-M3 embedding
 
 - **Single-Writer Lock**: `pkb mcp` (stdio and HTTP) and CLI write commands (`pkb reindex`, `pkb add`, `pkb forget`) acquire an exclusive advisory lock (`{db_path}.lock`) at startup and fail fast with an explicit error if another writer already holds it. While holding the lock, the MCP server marks itself as the lock owner (`owns_index_lock`) so background saves and WAL compaction proceed without self-deadlock.
 - **Stale Path-ID Eviction & Duplicate Frontmatter ID Refusal**: Re-indexing a file path under a new document ID evicts any prior vector/BM25 entry still bound to that path. Creating a document with an explicit frontmatter `id` already owned by another file path is rejected before disk write (`INVALID_PARAMS`, naming both conflicting paths), and full `pkb reindex` fails explicitly if two files declare the same explicit frontmatter `id`.
-- **Inline Small-Write Embedding & Reconciliation**: Writes with bodies `<= 4 KB` attempt synchronous embedding under a `1500 ms` timeout so small documents become semantically searchable immediately on return, falling back to a metadata/skeleton entry plus asynchronous background embedding on timeout or error. On `pkb mcp` startup and every 60 seconds thereafter, the server runs `reconcile_empty_embeddings` to queue any remaining skeleton entries with empty embeddings for background embedding.
+- **Inline Small-Write Embedding & Reconciliation**: Writes with bodies `<= 4 KB` attempt synchronous inline embedding on the background ONNX lane under a `50 ms` session-acquire timeout (`INLINE_EMBED_ACQUIRE_TIMEOUT_MS`, separate from the `1500 ms` `INLINE_EMBED_TIMEOUT_MS` budget constant) without spawning detached threads, falling back immediately to a metadata/skeleton entry plus asynchronous background embedding when sessions are contended or a foreground query is waiting on a single-session pool. On `pkb mcp` startup and every 60 seconds thereafter, the server runs `reconcile_empty_embeddings` to queue any remaining skeleton entries with empty embeddings for background embedding.
 - **Model Asset Verification (`models.toml`)**: Loading local BGE-M3 ONNX/tokenizer assets from disk cache verifies pinned assets against the embedded `models.toml` manifest (`tokenizer.json` SHA-256 `6710678b12670bc442b99edc952c4d996ae309a7020c1fa0096dd245c2faf790`) via `model_manifest::verify_file_integrity` (shared with reranker manifest bounds checks). Unpinned optional ONNX assets pass without hash pinning; dummy embedder mode skips asset verification.
-- **Empty-Index Error & Zero-Hit Semantics (`search`)**: When the knowledge graph has file-backed document nodes (`graph_doc_count > 0`) while the vector store is empty (`store.is_empty()`), `search` fails explicitly with `INTERNAL_ERROR` (`"index_empty: ..."`) instead of silently returning zero hits. When the vault itself has no document nodes or a query matches zero documents against a populated index, `search` returns empty text (`""`) in `content[0].text` alongside the structured zero-hit payload (`{ "total": 0, "showing": 0, "count": 0, "results": [] }`).
+- **Empty-Index Error & Zero-Hit Semantics (`search`)**: When the knowledge graph has file-backed document nodes (`graph_doc_count > 0`) while the vector store is empty (`store.is_empty()`), `search` fails explicitly with `INTERNAL_ERROR` (`"index_empty: ..."`) instead of silently returning zero hits. When the vault itself has no document nodes or a query matches zero documents against a populated index, `search` returns empty text (`""`) in `content[0].text` alongside the structured zero-hit payload (`{ "query": <query>, "total": 0, "showing": 0, "count": 0, "offset": 0, "has_more": false, "results": [], "ranking": "fused"|"reranked", "reranker_loaded": bool, "reranker_degraded": bool }`, plus `"reranker_reason"` when `!reranker_loaded`).
 
 #### Persisted Format & Schema Evolution Policy
 
@@ -508,6 +510,18 @@ cross-process index-lock deferrals.
 Startup, reload, and drain events stay INFO; failures stay WARN/ERROR.
 `RUST_LOG=info,mem=debug,pkb=debug,adhoc_grouping=debug` restores the detail.
 Covered by `tests/server_log_levels.rs`.
+
+### MCP Protocol and Schema Contract
+
+- **Published surface**: `tools/list` publishes 20 canonical tools (retired aliases resolve via internal dispatch only). Every published tool declares `"additionalProperties": false` in `inputSchema` and typed Draft 2020-12 properties in `outputSchema` (`structuredContent`).
+- **Centralized envelope handling**: `execute_tool_call` strips `_session`, `_meta`, `_client`, `_baggage_session_id`, and legacy top-level `session_id` before centralized unknown-parameter validation, emits `mcp.deprecated.session_id` telemetry when legacy `session_id` is used, preserves structured `McpError.data` (e.g. `machine_specific_path`) in error `CallToolResult` responses, and passes extracted `session_id` context cleanly to `claim_task`, `release_task`, and `create_task`.
+- **Body editing (`edit_body`, `update_body`)**: `edit_body` accepts exact `old_str`/`new_str` and optional `section` heading replacement alongside unified `diff`, while `update_body` accepts `body` as an alias for `new_body`, extracts frontmatter safely around unquoted YAML colons, and validates single-frontmatter output before writing.
+- **Task-scoped closure cascades**: `open_descendants` and `recursive=true` close cascades scope strictly to `type == "task"` descendants so `note`, `review`, and `knowledge` children neither block closure nor receive cascade-stamped `done`.
+- **Stale blocker cleanup**: `claim_task` and `release_task(status="done")` clear stale `reason` and `blocker` fields.
+- **List pagination and field projection**: `list_tasks` and `list_documents` emit `has_more` and `next_offset`, and `list_tasks` `fields` projection preserves `pr_url`, `branch`, `type`, and `created`.
+- **Bounded graph exports (`export_graph`)**: `export_graph` preserves `serves` edges, `helps`/`harms` polarity, `quantum`, `probability`, typed weights, and `salience` in bounded subgraphs (`focus`/`project` with `max_depth: 2`), and requires `format: "file"` pointer output for large unbounded full-graph dumps.
+- **Tool safety hints and idempotency**: `claim_task` (`title: "Claim Task"`), `release_task`, and `update_task` mark `idempotentHint: false`; `update_task` deduplicates identical appended `## Completion Evidence` blocks; `update_body` marks `destructiveHint: true`.
+- **Stateless HTTP/2 and protocol negotiation**: `/mcp` negotiates `2026-07-28`, `2025-11-25`, and `2025-06-18` without sticky sessions (`NeverSessionManager`), handling stateless `initialize` + `notifications/initialized` (`202 Accepted`) alongside `2026-07-28` `server/discover` (`resultType: "complete"` on tool calls) and echoing `MCP-Protocol-Version` on HTTP responses. `ServerHandler::get_info()` instructions remain 100% byte-static, and `src/remote.rs` emits `Mcp-Param-Project` / `Mcp-Param-Id` routing headers without injecting `session_id`.
 
 ### Project registry (polecat.yaml)
 

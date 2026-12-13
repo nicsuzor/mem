@@ -754,6 +754,12 @@ pub struct NestedTaskNode {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_context: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<bool>,
@@ -1147,6 +1153,9 @@ fn build_nested_json_node(
             due: node.due.clone(),
             assignee: node.assignee.clone(),
             project: node.project.clone(),
+            pr_url: node.pr_url.clone(),
+            branch: node.branch.clone(),
+            created: node.created.clone(),
             is_context: if is_ctx { Some(true) } else { None },
             blocked: if is_ctx {
                 None
@@ -1185,6 +1194,9 @@ fn build_nested_json_node(
         due: node.due.clone(),
         assignee: node.assignee.clone(),
         project: node.project.clone(),
+        pr_url: node.pr_url.clone(),
+        branch: node.branch.clone(),
+        created: node.created.clone(),
         is_context: if is_ctx { Some(true) } else { None },
         blocked: if is_ctx {
             None

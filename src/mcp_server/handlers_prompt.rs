@@ -189,9 +189,9 @@ impl PkbSearchServer {
 
                 msg.push_str(
                     "\nEfficiency guidance:\n\
-                     1. Call 'search' with `{\"session_id\": \"<session_id>\", \"query\": \"...\", \"type\": \"task\", \"limit\": ...}` (compact snippet default).\n\
-                     2. Alternatively, call 'list_tasks' with `{\"session_id\": \"<session_id>\", \"status\": ...}` when filtering strictly by status.\n\
-                     3. Inspect matching tasks with 'get_task' (`{\"session_id\": \"<session_id>\", \"id\": \"...\", \"detail\": \"summary\"}` or `\"metadata\"`), or check readiness via fastpath 'get_task_status' (`{\"session_id\": \"<session_id>\", \"id\": \"...\"}`, < 150 bytes)."
+                     1. Call 'search' with `{\"query\": \"...\", \"type\": \"task\", \"limit\": ...}` (compact snippet default).\n\
+                     2. Alternatively, call 'list_tasks' with `{\"status\": ...}` when filtering strictly by status.\n\
+                     3. Inspect matching tasks with 'get_task' (`{\"id\": \"...\", \"detail\": \"summary\"}` or `\"metadata\"`), or check readiness via fastpath 'get_task_status' (`{\"id\": \"...\"}`, < 150 bytes)."
                 );
 
                 Ok(
@@ -212,8 +212,8 @@ impl PkbSearchServer {
                      - Query: {}\n\
                      - Result limit: {}\n\n\
                      Efficiency guidance:\n\
-                     1. Call 'search' with `{{\"session_id\": \"<session_id>\", \"query\": {}, \"limit\": {}}}` (compact snippet default to conserve context).\n\
-                     2. Drill down into matching documents using 'get_document' with `{{\"session_id\": \"<session_id>\", \"id\": \"...\", \"detail\": \"summary\"}}` or specific `\"fields\"` before fetching \"full\".",
+                     1. Call 'search' with `{{\"query\": {}, \"limit\": {}}}` (compact snippet default to conserve context).\n\
+                     2. Drill down into matching documents using 'get_document' with `{{\"id\": \"...\", \"detail\": \"summary\"}}` or specific `\"fields\"` before fetching \"full\".",
                     query, query_json, limit, query_json, limit
                 );
 
@@ -241,8 +241,8 @@ impl PkbSearchServer {
 
                 msg.push_str(
                     "\nEfficiency guidance:\n\
-                     1. For tasks, call 'get_task' with `{\"session_id\": \"<session_id>\", \"id\": \"...\", \"detail\": \"summary\", \"fields\": [\"id\", \"title\", \"status\", \"depends_on\", \"blocks\", \"children\", \"parent\", \"links_in\", \"links_out\", \"display\"]}` to inspect relationships without body or route pathfinding.\n\
-                     2. For documents/notes, call 'get_document' with `{\"session_id\": \"<session_id>\", \"id\": \"...\", \"detail\": \"summary\", \"format\": \"json\", \"fields\": [\"id\", \"title\", \"frontmatter\", \"links_in\"]}`."
+                     1. For tasks, call 'get_task' with `{\"id\": \"...\", \"detail\": \"summary\", \"fields\": [\"id\", \"title\", \"status\", \"depends_on\", \"blocks\", \"children\", \"parent\", \"links_in\", \"links_out\", \"display\"]}` to inspect relationships without body or route pathfinding.\n\
+                     2. For documents/notes, call 'get_document' with `{\"id\": \"...\", \"detail\": \"summary\", \"format\": \"json\", \"fields\": [\"id\", \"title\", \"frontmatter\", \"links_in\"]}`."
                 );
 
                 Ok(
@@ -271,8 +271,8 @@ impl PkbSearchServer {
                      - Tag: {}\n\
                      - Result limit: {}\n\n\
                      Efficiency guidance:\n\
-                     1. Call 'list_documents' with `{{\"session_id\": \"<session_id>\", \"tags\": [{}], \"limit\": {}}}` for all tagged documents and notes.\n\
-                     2. Call 'list_tasks' with `{{\"session_id\": \"<session_id>\", \"tags\": [{}], \"limit\": {}}}` for tagged tasks in flow order.\n\
+                     1. Call 'list_documents' with `{{\"tags\": [{}], \"limit\": {}}}` for all tagged documents and notes.\n\
+                     2. Call 'list_tasks' with `{{\"tags\": [{}], \"limit\": {}}}` for tagged tasks in flow order.\n\
                      3. Inspect specific items using 'get_document' or 'get_task' with `\"detail\": \"summary\"`.",
                     tag, tag_json, limit, tag_json, limit, tag_json, limit
                 );
@@ -291,7 +291,7 @@ impl PkbSearchServer {
                      Shortcut parameters:\n\
                      - Task ID: {}\n\n\
                      Efficiency guidance:\n\
-                     Call fastpath 'get_task_status' with `{{\"session_id\": \"<session_id>\", \"id\": {}}}` (< 150 bytes returning {{id, status, ready, blocked, assignee}}), or call 'get_task' with `{{\"session_id\": \"<session_id>\", \"id\": {}, \"detail\": \"metadata\"}}`.",
+                     Call fastpath 'get_task_status' with `{{\"id\": {}}}` (< 150 bytes returning {{id, status, ready, blocked, assignee}}), or call 'get_task' with `{{\"id\": {}, \"detail\": \"metadata\"}}`.",
                     id, id_json, id_json, id_json
                 );
 
@@ -317,13 +317,13 @@ impl PkbSearchServer {
                         let proj_json = serde_json::to_string(proj).unwrap_or_default();
                         msg.push_str(&format!("- Project filter: {}\n", proj_json));
                         format!(
-                            r#"{{"session_id": "<session_id>", "status": ["ready", "queued"], "limit": {}, "project": {}}}"#,
+                            r#"{{"status": ["ready", "queued"], "limit": {}, "project": {}}}"#,
                             limit, proj_json
                         )
                     }
                     None => {
                         format!(
-                            r#"{{"session_id": "<session_id>", "status": ["ready", "queued"], "limit": {}}}"#,
+                            r#"{{"status": ["ready", "queued"], "limit": {}}}"#,
                             limit
                         )
                     }
@@ -349,7 +349,7 @@ impl PkbSearchServer {
                      Shortcut parameters:\n\
                      - Task ID: {}\n\n\
                      Efficiency guidance:\n\
-                     Call 'get_task' with `{{\"session_id\": \"<session_id>\", \"id\": {}, \"detail\": \"metadata\"}}` to inspect 'depends_on' (upstream blockers), 'blocks' (downstream dependents), 'children', 'parent', and 'blocked' without fetching the body or computing routes.",
+                     Call 'get_task' with `{{\"id\": {}, \"detail\": \"metadata\"}}` to inspect 'depends_on' (upstream blockers), 'blocks' (downstream dependents), 'children', 'parent', and 'blocked' without fetching the body or computing routes.",
                     id, id_json, id_json
                 );
 
