@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.16](https://github.com/nicsuzor/mem/compare/mem-v0.5.15...mem-v0.5.16) (2026-12-13)
+
+
+### Features
+
+* **mcp,otel,onnx,graph:** upgrade MCP protocol, OTel tracing, two-lane ONNX, and graph/search contracts ([#895](https://github.com/nicsuzor/mem/issues/895)) ([b70ed3c](https://github.com/nicsuzor/mem/commit/b70ed3c030aec65f9cdc84dd42f3c4f0d4e40b2a))
+
 ## [0.5.15](https://github.com/nicsuzor/mem/compare/mem-v0.5.14...mem-v0.5.15) (2026-12-10)
 
 
