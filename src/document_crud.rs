@@ -103,9 +103,9 @@ pub struct DocumentFields {
     pub links: Vec<serde_json::Value>,
     pub worth: Option<serde_json::Value>,
     pub deadline_class: Option<String>,
-    /// Project slug, used only for `type: template`: canonicalised against
-    /// polecat.yaml, written to frontmatter, and sets the default directory
-    /// (`<project>/workflows`). Ignored for other types.
+    /// Project slug, canonicalised against polecat.yaml and written to
+    /// frontmatter. For workflow templates (`type: work, genre: template`) it
+    /// also sets the default directory (`<project>/workflows`).
     pub project: Option<String>,
     /// Override subdirectory placement (e.g. "notes", "projects")
     pub dir: Option<String>,
@@ -151,6 +151,7 @@ pub struct TaskFields {
     pub waiting_since: Option<String>,
     pub due: Option<String>,
     pub project: Option<String>,
+    pub role: Option<String>,
     pub task_type: Option<String>,
     pub status: Option<String>,
     pub session_id: Option<String>,
@@ -236,7 +237,6 @@ pub fn preview_document_path(root: &Path, fields: &DocumentFields) -> Result<(St
     let project = match fields
         .project
         .as_deref()
-        .filter(|_| is_template)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
@@ -452,17 +452,19 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
         crate::graph::validate_deadline_class_value(&dc_val).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
 
-    // Workflows only: validate + canonicalize the project slug against
-    // polecat.yaml, as create_task does. Other types ignore `project`.
+    // Validate + canonicalize the project slug against polecat.yaml, as
+    // create_task does. Workflow templates also use `project` for directory placement.
     let is_template = is_workflow_template(&fields.doc_type, fields.genre.as_deref());
     let project = match fields
         .project
         .as_deref()
-        .filter(|_| is_template)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(raw) => Some(crate::polecat_config::resolve_project(root, raw)?),
+        Some(raw) => Some(
+            crate::polecat_config::resolve_project(root, raw)
+                .map_err(|e| anyhow::Error::new(ValidationError(format!("{e:#}"))))?,
+        ),
         None => None,
     };
 
@@ -901,6 +903,9 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
     if let Some(ref s) = fields.project {
         validate_str_scalar("project", s, max_len)?;
     }
+    if let Some(ref s) = fields.role {
+        validate_str_scalar("role", s, max_len)?;
+    }
     if let Some(ref s) = fields.session_id {
         validate_str_scalar("session_id", s, max_len)?;
     }
@@ -1050,6 +1055,13 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
 
     if let Some(ref project) = project {
         fm.push_str(&format!("project: {}\n", project));
+    }
+
+    if let Some(role) = fields.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        fm.push_str(&format!(
+            "role: \"{}\"\n",
+            yaml_escape_double_quoted(role)
+        ));
     }
 
     if !fields.tags.is_empty() {
@@ -1909,11 +1921,26 @@ fn first_duplicate_top_level_key(raw: &str) -> Option<String> {
 /// Special handling: if `updates` contains a `body` or `content` key, the value
 /// is written to the markdown body section (after `---`) rather than frontmatter.
 pub fn update_document(path: &Path, updates: HashMap<String, serde_json::Value>) -> Result<()> {
-    with_path_lock(path, || update_document_inner(path, updates))
+    with_path_lock(path, || update_document_inner(path, updates, None))
 }
 
-fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value>) -> Result<()> {
-    if updates.is_empty() {
+/// Internal helper for `release_task` to atomically update frontmatter and stamp
+/// an immutable `verdict_id` (only when unset or matching).
+pub(crate) fn update_document_with_verdict(
+    path: &Path,
+    updates: HashMap<String, serde_json::Value>,
+    verdict_id: Option<&str>,
+) -> Result<()> {
+    with_path_lock(path, || update_document_inner(path, updates, verdict_id))
+}
+
+fn update_document_inner(
+    path: &Path,
+    updates: HashMap<String, serde_json::Value>,
+    verdict_id: Option<&str>,
+) -> Result<()> {
+    let stamp_verdict = verdict_id.map(str::trim).filter(|s| !s.is_empty());
+    if updates.is_empty() && stamp_verdict.is_none() {
         return Ok(());
     }
 
@@ -2112,6 +2139,27 @@ fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value
     }
 
     // Auto-update modified timestamp
+    if let Some(vid) = stamp_verdict {
+        let existing_vid = fm
+            .get("verdict_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match existing_vid {
+            None => {
+                fm.insert(
+                    "verdict_id".to_string(),
+                    serde_json::Value::String(vid.to_string()),
+                );
+            }
+            Some(existing) if existing == vid => {}
+            Some(existing) => {
+                return Err(anyhow::Error::new(ValidationError(format!(
+                    "Cannot overwrite existing immutable verdict_id '{existing}' with '{vid}'"
+                ))));
+            }
+        }
+    }
     if let Some(old_id) = renamed_old_id {
         if !updates.contains_key("alias") && !updates.contains_key("aliases") {
             let mut aliases = Vec::new();
@@ -3188,7 +3236,7 @@ pub fn edit_body_exact(
     })
 }
 
-fn find_section_content_span(body: &str, section: &str) -> Result<(usize, usize)> {
+pub(crate) fn find_section_content_span(body: &str, section: &str) -> Result<(usize, usize)> {
     let target_norm = section.trim().trim_start_matches('#').trim();
     if target_norm.is_empty() {
         return Err(anyhow::Error::new(ValidationError(
@@ -3232,6 +3280,12 @@ fn find_section_content_span(body: &str, section: &str) -> Result<(usize, usize)
             section
         )))),
     }
+}
+
+/// Extract trimmed content for a fence-aware ATX heading section, if present.
+pub fn extract_section_content(body: &str, section: &str) -> Option<String> {
+    let (start, end) = find_section_content_span(body, section).ok()?;
+    Some(body[start..end].trim().to_string())
 }
 
 fn apply_exact_or_section_edit(
@@ -3298,6 +3352,78 @@ fn apply_exact_or_section_edit(
     }
 }
 
+fn extract_verdict_id_state(content: &str) -> std::result::Result<Option<serde_json::Value>, ()> {
+    match extract_raw_frontmatter(content) {
+        RawFrontmatter::None => Ok(None),
+        RawFrontmatter::Unterminated => Err(()),
+        RawFrontmatter::Present(raw) => {
+            if raw.trim().is_empty() {
+                return Ok(None);
+            }
+            if first_duplicate_top_level_key(&raw).is_some() {
+                return Err(());
+            }
+            match serde_yaml::from_str::<serde_json::Value>(&raw) {
+                Ok(serde_json::Value::Object(map)) => {
+                    Ok(map.get("verdict_id").filter(|v| !v.is_null()).cloned())
+                }
+                Ok(serde_json::Value::Null) => Ok(None),
+                Ok(_) | Err(_) => Err(()),
+            }
+        }
+    }
+}
+
+fn raw_frontmatter_has_verdict_id_key(content: &str) -> bool {
+    let RawFrontmatter::Present(raw) = extract_raw_frontmatter(content) else {
+        return false;
+    };
+    raw.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed == "verdict_id:" || trimmed.starts_with("verdict_id:")
+    })
+}
+
+fn ensure_verdict_id_unchanged(old_content: &str, new_content: &str) -> Result<()> {
+    let old_state = extract_verdict_id_state(old_content);
+    let new_state = extract_verdict_id_state(new_content);
+    match (old_state, new_state) {
+        (Ok(Some(old_vid)), Ok(Some(new_vid))) if old_vid == new_vid => Ok(()),
+        (Ok(Some(_)), _) => Err(anyhow::Error::new(ValidationError(
+            "'verdict_id' is immutable and set only by the release_task verifier; \
+             it cannot be modified or cleared manually."
+                .to_string(),
+        ))),
+        (Ok(None), Ok(None)) => Ok(()),
+        (Ok(None), Ok(Some(_))) => Err(anyhow::Error::new(ValidationError(
+            "'verdict_id' is immutable and set only by the release_task verifier; \
+             it cannot be added or set manually."
+                .to_string(),
+        ))),
+        (Ok(None), Err(())) if raw_frontmatter_has_verdict_id_key(new_content) => {
+            Err(anyhow::Error::new(ValidationError(
+                "'verdict_id' is immutable and set only by the release_task verifier; \
+                 it cannot be added or set manually."
+                    .to_string(),
+            )))
+        }
+        (Ok(None), Err(())) => Ok(()),
+        (Err(()), Ok(Some(_))) => Err(anyhow::Error::new(ValidationError(
+            "'verdict_id' is immutable and set only by the release_task verifier; \
+             it cannot be added or set manually."
+                .to_string(),
+        ))),
+        (Err(()), _) if raw_frontmatter_has_verdict_id_key(old_content) => {
+            Err(anyhow::Error::new(ValidationError(
+                "'verdict_id' is immutable and set only by the release_task verifier; \
+                 it cannot be modified or cleared manually."
+                    .to_string(),
+            )))
+        }
+        (Err(()), _) => Ok(()),
+    }
+}
+
 fn edit_body_with_transform<F>(
     path: &Path,
     preserve_frontmatter: bool,
@@ -3317,6 +3443,7 @@ where
     if !preserve_frontmatter {
         let body_chars_before = file_content.len();
         let (new_content, hunks_applied) = transform(&file_content)?;
+        ensure_verdict_id_unchanged(&file_content, &new_content)?;
         let body_chars_after = new_content.len();
 
         let doc_id = path
@@ -3541,6 +3668,7 @@ fn rewrite_body_inner(
         // meaningless here, same as today's behaviour.
         let body_chars_before = file_content.len();
         let new_content = format!("{}\n", trimmed_body);
+        ensure_verdict_id_unchanged(&file_content, &new_content)?;
         let body_chars_after = new_content.len();
         let doc_id = path
             .file_stem()
@@ -6395,6 +6523,71 @@ mod tests {
         assert!(on_disk.contains("Existing body content."));
     }
 
+    #[test]
+    fn rewrite_and_edit_body_preserve_false_reject_verdict_id_mutation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stamped_path = tmp.path().join("stamped.md");
+        let stamped_orig = "---\nid: stamped\ntitle: Stamped\ntype: task\nverdict_id: v-immutable-1\n---\n\nBody.\n";
+        fs::write(&stamped_path, stamped_orig).unwrap();
+
+        let strip_err = rewrite_body(
+            &stamped_path,
+            "---\nid: stamped\ntitle: Stamped\ntype: task\n---\n\nBody.\n",
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(strip_err.downcast_ref::<ValidationError>().is_some());
+
+        let alter_err = rewrite_body(
+            &stamped_path,
+            "---\nid: stamped\ntitle: Stamped\ntype: task\nverdict_id: v-tampered\n---\n\nBody.\n",
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(alter_err.downcast_ref::<ValidationError>().is_some());
+
+        let edit_err = edit_body_exact(
+            &stamped_path,
+            Some("v-immutable-1"),
+            "v-tampered",
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(edit_err.downcast_ref::<ValidationError>().is_some());
+
+        // Keeping verdict_id unchanged is permitted
+        rewrite_body(
+            &stamped_path,
+            "---\nid: stamped\ntitle: Stamped\ntype: task\nverdict_id: v-immutable-1\n---\n\nUpdated body.\n",
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(fs::read_to_string(&stamped_path)
+            .unwrap()
+            .contains("verdict_id: v-immutable-1"));
+
+        let unstamped_path = tmp.path().join("unstamped.md");
+        fs::write(
+            &unstamped_path,
+            "---\nid: unstamped\ntitle: Unstamped\ntype: task\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let add_err = rewrite_body(
+            &unstamped_path,
+            "---\nid: unstamped\ntitle: Unstamped\ntype: task\nverdict_id: v-forged\n---\n\nBody.\n",
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(add_err.downcast_ref::<ValidationError>().is_some());
+    }
+
     // =====================================================================
     // Frontmatter duplication regression tests (mem_a1a743a2)
     // =====================================================================
@@ -8602,6 +8795,9 @@ pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(),
     }
     if key == "follow_up_tasks" {
         return Err("'follow_up_tasks' is no longer supported and cannot be set. The PKB no longer accepts follow-up task input.".to_string());
+    }
+    if key == "verdict_id" {
+        return Err("'verdict_id' is immutable and set only by the release_task verifier; it cannot be modified or cleared manually.".to_string());
     }
     if value.is_null() && !matches!(key, "_add_links" | "_remove_links") {
         if key == "title" {

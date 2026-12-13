@@ -172,6 +172,24 @@ impl PkbSearchServer {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
+        let role = match args.get("role") {
+            None | Some(JsonValue::Null) => None,
+            Some(v) => v
+                .as_str()
+                .map(|s| {
+                    let t = s.trim();
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(t.to_string())
+                    }
+                })
+                .ok_or_else(|| McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from("Parameter 'role' must be a string."),
+                    data: None,
+                })?,
+        };
         if let Some(obj) = args.as_object() {
             let received: Vec<&str> = obj.keys().map(|s| s.as_str()).collect();
             tracing::debug!(
@@ -299,7 +317,8 @@ impl PkbSearchServer {
                 .and_then(|v| v.as_str())
                 .map(String::from),
             due: args.get("due").and_then(|v| v.as_str()).map(String::from),
-            project,
+            project: project.clone(),
+            role: role.clone(),
             dir: args.get("dir").and_then(|v| v.as_str()).map(String::from),
             task_type: args.get("type").and_then(|v| v.as_str()).map(String::from),
             status: args
@@ -560,9 +579,9 @@ impl PkbSearchServer {
         });
 
         // Incremental graph update for the new file
-        if let Some(doc) = parsed {
+        let newly_ready = if let Some(doc) = parsed {
             let t = std::time::Instant::now();
-            self.rebuild_graph_for_pkb_document(&doc);
+            let ready = self.rebuild_graph_for_pkb_document_diff(&doc);
             let elapsed_graph = t.elapsed();
             tracing::debug!(target: "perf::create_task", phase = "rebuild_graph_fast", elapsed_ms = elapsed_graph.as_secs_f64() * 1000.0);
 
@@ -570,15 +589,44 @@ impl PkbSearchServer {
             self.try_upsert_document(&doc);
             let elapsed_upsert = t.elapsed();
             tracing::debug!(target: "perf::create_task", phase = "vector_upsert_and_save", elapsed_ms = elapsed_upsert.as_secs_f64() * 1000.0);
+            ready
         } else {
             tracing::warn!(
                 "Incremental parse failed for {:?}, doing full rebuild",
                 path
             );
+            let pre_ready = self.snapshot_ready_ids();
             let t = std::time::Instant::now();
             self.rebuild_graph();
             tracing::debug!(target: "perf::create_task", phase = "rebuild_graph_full", elapsed_ms = t.elapsed().as_secs_f64() * 1000.0);
-        }
+            self.newly_ready_since(&pre_ready)
+        };
+
+        let (ev_project, ev_role) = {
+            let g = self.graph.read();
+            let proj = self
+                .resolve_node_project_in_graph(&g, &task_id)
+                .or_else(|| self.canonicalize_project_opt(project.as_deref()));
+            let r = g
+                .get_node(&task_id)
+                .and_then(|n| n.contact.as_ref())
+                .and_then(|c| c.role.clone())
+                .filter(|s| !s.trim().is_empty())
+                .or(role);
+            (proj, r)
+        };
+        self.emit_feed_event(crate::event_feed::NewEvent {
+            event_type: "task.created".to_string(),
+            project: ev_project,
+            role: ev_role,
+            actor: self.current_actor_opt(),
+            task_id: Some(task_id.clone()),
+            doc_id: None,
+            verdict_id: None,
+            artifacts: Vec::new(),
+            summary: format!("Created task {}: {}", task_id, title),
+        });
+        self.emit_task_ready_events(&newly_ready);
 
         tracing::debug!(target: "perf::create_task", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
 
@@ -2636,6 +2684,16 @@ impl PkbSearchServer {
             updates.insert("parent".to_string(), serde_json::Value::Null);
         }
 
+        if updates.contains_key("verdict_id") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(
+                    "Field 'verdict_id' is immutable and can only be stamped by release_task.",
+                ),
+                data: None,
+            });
+        }
+
         for (k, v) in &updates {
             crate::document_crud::validate_update_field(k, v).map_err(|e| McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -2865,6 +2923,7 @@ impl PkbSearchServer {
 
         // Reject closing a task that still has open children, unless recursive=true.
         // Applies when status is being set to done, cancelled, or archived.
+        let mut newly_ready: Vec<String> = Vec::new();
         let new_status = updates.get("status").and_then(|v| v.as_str());
         if let Some(ns) = new_status {
             if !crate::graph::is_valid_status(ns) {
@@ -2929,7 +2988,7 @@ impl PkbSearchServer {
                         if let Some(doc) =
                             crate::pkb::parse_file_relative(desc_path, &self.pkb_root)
                         {
-                            self.rebuild_graph_for_pkb_document(&doc);
+                            newly_ready.extend(self.rebuild_graph_for_pkb_document_diff(&doc));
                             self.try_upsert_document(&doc);
                         }
                     }
@@ -3058,7 +3117,7 @@ impl PkbSearchServer {
 
         if let Some(doc) = parsed {
             let t = std::time::Instant::now();
-            self.rebuild_graph_for_pkb_document(&doc);
+            newly_ready.extend(self.rebuild_graph_for_pkb_document_diff(&doc));
             let elapsed_graph = t.elapsed();
             tracing::debug!(target: "perf::update_task", phase = "rebuild_graph_fast", elapsed_ms = elapsed_graph.as_secs_f64() * 1000.0);
 
@@ -3071,10 +3130,14 @@ impl PkbSearchServer {
                 "Incremental parse failed for {:?}, doing full rebuild",
                 path
             );
+            let pre_ready = self.snapshot_ready_ids();
             let t = std::time::Instant::now();
             self.rebuild_graph();
             tracing::debug!(target: "perf::update_task", phase = "rebuild_graph_full", elapsed_ms = t.elapsed().as_secs_f64() * 1000.0);
+            newly_ready.extend(self.newly_ready_since(&pre_ready));
         }
+
+        self.emit_task_ready_events(&newly_ready);
 
         tracing::debug!(target: "perf::update_task", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
 

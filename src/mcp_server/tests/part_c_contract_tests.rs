@@ -65,7 +65,7 @@ fn make_part_c_server(root: &Path) -> PkbSearchServer {
 #[test]
 fn test_item6_all_22_published_input_schemas_have_additional_properties_false() {
     let tools = PkbSearchServer::get_published_tools();
-    assert_eq!(tools.len(), 22, "expected 22 published tools");
+    assert_eq!(tools.len(), 23, "expected 23 published tools");
 
     for tool in &tools {
         let schema = serde_json::to_value(tool.input_schema.as_ref()).unwrap();
@@ -423,7 +423,7 @@ fn test_item7_compact_json_and_structured_outputs_for_status_resolve_decompose_a
 #[test]
 fn test_item7_typed_schemas_and_draft_2020_12_contract_all_22_tools() {
     let tools = PkbSearchServer::get_published_tools();
-    assert_eq!(tools.len(), 22);
+    assert_eq!(tools.len(), 23);
 
     // Check typed inner input/output schemas
     let tool_map: std::collections::HashMap<String, Tool> = tools
@@ -492,7 +492,7 @@ fn test_item7_typed_schemas_and_draft_2020_12_contract_all_22_tools() {
         "get_document.salience must declare schema type"
     );
 
-    // Execute ALL 22 published tools (including search ids_only + list_tasks tree) and validate structuredContent against Draft 2020-12
+    // Execute ALL 23 published tools (including search ids_only + list_tasks tree) and validate structuredContent against Draft 2020-12
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
 
@@ -519,6 +519,7 @@ fn test_item7_typed_schemas_and_draft_2020_12_contract_all_22_tools() {
         ("release_task", json!({"id": "task-alpha", "status": "review", "summary": "Contract review release", "reason": "Review requested", "_session": {"session_id": "contract-sess"}})),
         ("decompose_task", json!({"parent_id": "task-alpha", "subtasks": [{"title": "Contract Sub"}]})),
         ("status", json!({})),
+        ("feed", json!({"post_comment": "Contract feed note", "project": "proj-test", "limit": 10})),
         ("hydrate", json!({"prompt": "Alpha task context", "max_items": 3})),
         ("delete", json!({"id": "note-delete"})),
     ];
@@ -547,7 +548,7 @@ fn test_item7_typed_schemas_and_draft_2020_12_contract_all_22_tools() {
             );
         }
     }
-    assert_eq!(covered.len(), 22, "all 22 published tools must be exercised");
+    assert_eq!(covered.len(), 23, "all 23 published tools must be exercised");
 }
 
 #[test]

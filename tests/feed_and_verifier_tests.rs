@@ -1,0 +1,1914 @@
+//! Integration tests for the MCP `feed` tool, HTTP `GET /events` SSE stream,
+//! SQLite WAL event persistence, and `release_task` verifier gating.
+//!
+//! Exercises strictly public interfaces:
+//! - `mem::mcp_server::PkbSearchServer::get_published_tools()`
+//! - `pkb mcp --http --port 0` (`/mcp` JSON-RPC and `GET /events` SSE)
+//! - Local `TcpListener` mock verifier configured via `MEM_VERIFIER_URL`
+
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const SSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[cfg(target_os = "linux")]
+trait KillOnParentDeath {
+    fn kill_on_parent_death(&mut self) -> &mut Self;
+}
+
+#[cfg(target_os = "linux")]
+impl KillOnParentDeath for Command {
+    fn kill_on_parent_death(&mut self) -> &mut Self {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            self.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        self
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+trait KillOnParentDeath {
+    fn kill_on_parent_death(&mut self) -> &mut Self;
+}
+
+#[cfg(not(target_os = "linux"))]
+impl KillOnParentDeath for Command {
+    fn kill_on_parent_death(&mut self) -> &mut Self {
+        self
+    }
+}
+
+fn pkb_binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_pkb"))
+}
+
+fn create_test_pkb() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let temp_dir = tempfile::tempdir().expect("create tempdir for test PKB");
+    let pkb_root = temp_dir.path().to_path_buf();
+    std::fs::create_dir_all(pkb_root.join("tasks")).expect("create tasks dir");
+    std::fs::create_dir_all(pkb_root.join("epics")).expect("create epics dir");
+    std::fs::create_dir_all(pkb_root.join("memories")).expect("create memories dir");
+
+    let polecat_yaml = "\
+projects:
+  alpha:
+    slug: alpha
+  beta:
+    slug: beta
+";
+    std::fs::write(pkb_root.join("polecat.yaml"), polecat_yaml).expect("write polecat.yaml");
+
+    let db_path = pkb_root.join("test_vectors.bin");
+    (temp_dir, pkb_root, db_path)
+}
+
+struct TestServer {
+    child: Option<Child>,
+    port: u16,
+}
+
+impl TestServer {
+    fn start(pkb_root: &Path, db_path: &Path, extra_env: &[(&str, Option<&str>)]) -> Self {
+        let mut cmd = Command::new(pkb_binary());
+        cmd.env_remove("PKB_DB_PATH")
+            .env_remove("PKB_MCP_URL")
+            .env_remove("MEM_VERIFIER_URL")
+            .env_remove("MEM_VERIFIER_FAIL_OPEN")
+            .env("ACA_DATA", pkb_root.to_str().unwrap())
+            .env("AOPS_DUMMY_EMBEDDER", "1")
+            .args([
+                "--pkb-root",
+                pkb_root.to_str().unwrap(),
+                "--db-path",
+                db_path.to_str().unwrap(),
+                "mcp",
+                "--http",
+                "--port",
+                "0",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_parent_death();
+
+        for (key, val) in extra_env {
+            match val {
+                Some(v) => {
+                    cmd.env(key, v);
+                }
+                None => {
+                    cmd.env_remove(key);
+                }
+            }
+        }
+
+        let mut child = cmd.spawn().expect("spawn pkb mcp --http");
+        let stderr = child.stderr.take().expect("take stderr");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stderr_lines = Arc::new(Mutex::new(Vec::new()));
+        let stderr_lines_clone = stderr_lines.clone();
+
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            let mut sent = false;
+            while let Ok(bytes) = reader.read_line(&mut line) {
+                if bytes == 0 {
+                    break;
+                }
+                stderr_lines_clone.lock().unwrap().push(line.clone());
+                if !sent {
+                    if let Some(idx) = line.find("Starting MCP HTTP/SSE server on http://") {
+                        let url = &line[idx + "Starting MCP HTTP/SSE server on http://".len()..];
+                        if let Some(end) = url.find("/mcp") {
+                            if let Some(port_str) = url[..end].split(':').next_back() {
+                                if let Ok(port) = port_str.parse::<u16>() {
+                                    let _ = tx.send(port);
+                                    sent = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                line.clear();
+            }
+        });
+
+        let startup_timeout = std::env::var("MCP_TEST_STARTUP_TIMEOUT_SECS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .map(Duration::from_secs)
+            .unwrap_or(Duration::from_secs(60));
+        let port = rx.recv_timeout(startup_timeout).unwrap_or_else(|err| {
+            let _ = child.kill();
+            let _ = child.wait();
+            let lines = stderr_lines.lock().unwrap().join("");
+            panic!("failed to parse port from stderr ({err:?}). Server stderr:\n{lines}");
+        });
+
+        let srv = Self {
+            child: Some(child),
+            port,
+        };
+        srv.wait_ready();
+        srv
+    }
+
+    fn wait_ready(&self) {
+        let addr: SocketAddr = format!("127.0.0.1:{}", self.port).parse().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+                std::thread::sleep(Duration::from_millis(100));
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("HTTP server on port {} not ready within 30s", self.port);
+    }
+
+    fn stop(mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn connect_with_timeout(port: u16, read_timeout: Duration) -> TcpStream {
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        .unwrap_or_else(|e| panic!("connect to 127.0.0.1:{port} failed: {e}"));
+    stream.set_read_timeout(Some(read_timeout)).unwrap();
+    stream.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
+    stream
+}
+
+fn http_post_mcp(port: u16, body: &str, method: &str, tool_name: Option<&str>) -> (u16, String) {
+    let mut stream = connect_with_timeout(port, IO_TIMEOUT);
+    let mut req = format!(
+        "POST /mcp HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Content-Type: application/json\r\n\
+         Accept: application/json, text/event-stream\r\n\
+         MCP-Protocol-Version: 2026-07-28\r\n\
+         Mcp-Method: {method}\r\n\
+         Content-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(name) = tool_name {
+        req.push_str(&format!("Mcp-Name: {name}\r\n"));
+    }
+    req.push_str("Connection: close\r\n\r\n");
+    req.push_str(body);
+
+    stream.write_all(req.as_bytes()).expect("write HTTP request");
+    stream.flush().expect("flush HTTP request");
+
+    let mut raw = Vec::new();
+    let deadline = Instant::now() + IO_TIMEOUT;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "HTTP POST /mcp timed out reading response"
+        );
+        let mut buf = [0u8; 4096];
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                panic!("HTTP POST /mcp read timed out: {e}");
+            }
+            Err(e) => panic!("HTTP POST /mcp read error: {e}"),
+        }
+    }
+
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let (head, resp_body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("invalid HTTP status line in response:\n{text}"));
+    (status, resp_body.to_string())
+}
+
+fn call_tool_raw(port: u16, id: u64, tool: &str, mut args: Value) -> (u16, Value) {
+    if let Some(obj) = args.as_object_mut() {
+        obj.entry("session_id".to_string())
+            .or_insert_with(|| json!("test-feed-verifier-session"));
+    }
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": {
+            "name": tool,
+            "arguments": args,
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": {
+                    "name": "feed-verifier-test",
+                    "version": "0.1"
+                }
+            }
+        }
+    })
+    .to_string();
+
+    let (status, resp_body) = http_post_mcp(port, &body, "tools/call", Some(tool));
+    let parsed: Value = serde_json::from_str(&resp_body).unwrap_or_else(|e| {
+        panic!("invalid JSON from tool '{tool}' (status {status}): {e}\nBody:\n{resp_body}")
+    });
+    (status, parsed)
+}
+
+fn call_tool_ok(port: u16, id: u64, tool: &str, args: Value) -> Value {
+    let (status, resp) = call_tool_raw(port, id, tool, args);
+    assert_eq!(
+        status, 200,
+        "tool '{tool}' expected HTTP 200, got {status}: {resp}"
+    );
+    assert!(
+        resp.get("error").is_none(),
+        "tool '{tool}' returned JSON-RPC error: {resp}"
+    );
+    let result = resp
+        .get("result")
+        .unwrap_or_else(|| panic!("tool '{tool}' missing 'result': {resp}"));
+    assert_ne!(
+        result.get("isError").and_then(|v| v.as_bool()),
+        Some(true),
+        "tool '{tool}' returned isError=true: {resp}"
+    );
+
+    if let Some(sc) = result.get("structuredContent") {
+        return sc.clone();
+    }
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("tool '{tool}' missing structuredContent and text: {resp}"));
+    serde_json::from_str(text).unwrap_or_else(|_| json!({ "text": text }))
+}
+
+fn call_tool_err_message(port: u16, id: u64, tool: &str, args: Value) -> String {
+    let (status, resp) = call_tool_raw(port, id, tool, args);
+    if let Some(err) = resp.get("error") {
+        return err["message"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| err.to_string());
+    }
+    if let Some(result) = resp.get("result") {
+        if result.get("isError").and_then(|v| v.as_bool()) == Some(true) {
+            return result["content"][0]["text"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| result.to_string());
+        }
+    }
+    panic!("expected tool '{tool}' to fail, but got HTTP {status}: {resp}");
+}
+
+#[derive(Debug)]
+struct SseFrame {
+    id: Option<String>,
+    event: Option<String>,
+    data: Value,
+}
+
+struct SseClient {
+    reader: BufReader<TcpStream>,
+    chunked: bool,
+    chunk_remaining: usize,
+    eof: bool,
+    line_buf: Vec<u8>,
+}
+
+enum SseLine {
+    Line(String),
+    Eof,
+    TimedOut,
+}
+
+fn is_timeout_err(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+impl SseClient {
+    fn connect(port: u16, path_and_query: &str) -> Self {
+        let mut stream = connect_with_timeout(port, SSE_TIMEOUT);
+        let req = format!(
+            "GET {path_and_query} HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Accept: text/event-stream\r\n\
+             Connection: keep-alive\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).expect("write SSE request");
+        stream.flush().expect("flush SSE request");
+
+        let mut reader = BufReader::new(stream);
+        let mut status_line = String::new();
+        reader
+            .read_line(&mut status_line)
+            .expect("read SSE status line");
+        assert!(
+            status_line.starts_with("HTTP/1.") && status_line.contains(" 200 "),
+            "expected HTTP 200 OK from GET {path_and_query}, got: {status_line:?}"
+        );
+
+        let mut headers = HashMap::new();
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).expect("read SSE header line");
+            assert!(n > 0, "unexpected EOF while reading SSE headers");
+            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = trimmed.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+
+        let content_type = headers
+            .get("content-type")
+            .map(String::as_str)
+            .unwrap_or("");
+        assert!(
+            content_type.to_ascii_lowercase().contains("text/event-stream"),
+            "expected Content-Type text/event-stream, got {content_type:?} (headers: {headers:?})"
+        );
+        let chunked = headers
+            .get("transfer-encoding")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+
+        Self {
+            reader,
+            chunked,
+            chunk_remaining: 0,
+            eof: false,
+            line_buf: Vec::new(),
+        }
+    }
+
+    fn set_timeout_until(&self, deadline: Instant) -> bool {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(remaining))
+            .expect("set SSE read timeout");
+        true
+    }
+
+    fn read_exact_until(&mut self, buf: &mut [u8], deadline: Instant) -> Result<bool, SseLine> {
+        let mut read = 0;
+        while read < buf.len() {
+            if !self.set_timeout_until(deadline) {
+                return Err(SseLine::TimedOut);
+            }
+            match self.reader.read(&mut buf[read..]) {
+                Ok(0) => {
+                    self.eof = true;
+                    return Err(SseLine::Eof);
+                }
+                Ok(n) => read += n,
+                Err(e) if is_timeout_err(&e) => {
+                    if Instant::now() >= deadline {
+                        return Err(SseLine::TimedOut);
+                    }
+                }
+                Err(e) => panic!("read HTTP chunk bytes: {e}"),
+            }
+        }
+        Ok(true)
+    }
+
+    fn read_decoded_line(&mut self, deadline: Instant) -> SseLine {
+        if self.eof {
+            return SseLine::Eof;
+        }
+        loop {
+            if let Some(pos) = self.line_buf.iter().position(|&b| b == b'\n') {
+                let mut line_bytes: Vec<u8> = self.line_buf.drain(..=pos).collect();
+                if line_bytes.ends_with(b"\n") {
+                    line_bytes.pop();
+                }
+                if line_bytes.ends_with(b"\r") {
+                    line_bytes.pop();
+                }
+                return SseLine::Line(String::from_utf8_lossy(&line_bytes).to_string());
+            }
+
+            if self.chunked {
+                if self.chunk_remaining == 0 {
+                    let mut size_line = String::new();
+                    loop {
+                        if !self.set_timeout_until(deadline) {
+                            return SseLine::TimedOut;
+                        }
+                        match self.reader.read_line(&mut size_line) {
+                            Ok(0) => {
+                                self.eof = true;
+                                return SseLine::Eof;
+                            }
+                            Ok(_) if size_line.ends_with('\n') => break,
+                            Ok(_) => {
+                                self.eof = true;
+                                return SseLine::Eof;
+                            }
+                            Err(e) if is_timeout_err(&e) => {
+                                if Instant::now() >= deadline {
+                                    return SseLine::TimedOut;
+                                }
+                            }
+                            Err(e) => panic!("read HTTP chunk size: {e}"),
+                        }
+                    }
+                    let hex_part = size_line
+                        .trim()
+                        .split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    let size = usize::from_str_radix(hex_part, 16)
+                        .unwrap_or_else(|e| panic!("invalid chunk size {size_line:?}: {e}"));
+                    if size == 0 {
+                        self.eof = true;
+                        return SseLine::Eof;
+                    }
+                    self.chunk_remaining = size;
+                }
+                let to_read = self.chunk_remaining.min(4096);
+                let mut buf = vec![0u8; to_read];
+                if let Err(outcome) = self.read_exact_until(&mut buf, deadline) {
+                    return outcome;
+                }
+                self.line_buf.extend_from_slice(&buf);
+                self.chunk_remaining -= to_read;
+                if self.chunk_remaining == 0 {
+                    let mut crlf = [0u8; 2];
+                    if let Err(outcome) = self.read_exact_until(&mut crlf, deadline) {
+                        return outcome;
+                    }
+                }
+            } else {
+                if !self.set_timeout_until(deadline) {
+                    return SseLine::TimedOut;
+                }
+                let mut buf = [0u8; 4096];
+                match self.reader.read(&mut buf) {
+                    Ok(0) => {
+                        self.eof = true;
+                        return SseLine::Eof;
+                    }
+                    Ok(n) => self.line_buf.extend_from_slice(&buf[..n]),
+                    Err(e) if is_timeout_err(&e) => {
+                        if Instant::now() >= deadline {
+                            return SseLine::TimedOut;
+                        }
+                    }
+                    Err(e) => panic!("read SSE stream: {e}"),
+                }
+            }
+        }
+    }
+
+    fn next_frame(&mut self, timeout: Duration) -> SseFrame {
+        let deadline = Instant::now() + timeout;
+        let mut id = None;
+        let mut event = None;
+        let mut data_lines = Vec::new();
+
+        while Instant::now() < deadline {
+            let line = match self.read_decoded_line(deadline) {
+                SseLine::Line(line) => line,
+                SseLine::Eof => panic!("SSE stream ended before frame arrived"),
+                SseLine::TimedOut => break,
+            };
+            if line.is_empty() {
+                if id.is_some() || event.is_some() || !data_lines.is_empty() {
+                    let data_raw = data_lines.join("\n");
+                    let data: Value = serde_json::from_str(&data_raw).unwrap_or_else(|e| {
+                        panic!("SSE frame data is not valid JSON: {e}\nRaw:\n{data_raw}")
+                    });
+                    return SseFrame { id, event, data };
+                }
+                continue;
+            }
+            if line.starts_with(':') {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("id:") {
+                id = Some(rest.trim().to_string());
+            } else if let Some(rest) = line.strip_prefix("event:") {
+                event = Some(rest.trim().to_string());
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                data_lines.push(rest.trim_start().to_string());
+            }
+        }
+
+        panic!("timed out after {timeout:?} waiting for SSE frame");
+    }
+}
+
+fn event_type_of(ev: &Value) -> &str {
+    ev.get("event_type")
+        .or_else(|| ev.get("type"))
+        .or_else(|| ev.get("event"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| panic!("event missing event_type/type: {ev}"))
+}
+
+fn event_matches_id(ev: &Value, id: &str) -> bool {
+    ["task_id", "doc_id", "entity_id", "target_id", "id"]
+        .iter()
+        .any(|k| ev.get(*k).and_then(|v| v.as_str()) == Some(id))
+        || ev
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.contains(id))
+}
+
+fn collect_md_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            collect_md_files(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
+            out.push(path);
+        }
+    }
+}
+
+fn read_task_frontmatter_on_disk(pkb_root: &Path, task_id: &str) -> Value {
+    let mut files = Vec::new();
+    collect_md_files(pkb_root, &mut files);
+    for path in files {
+        let raw = std::fs::read_to_string(&path).expect("read markdown file");
+        let Some(rest) = raw.strip_prefix("---\n") else {
+            continue;
+        };
+        let Some(end) = rest.find("\n---") else {
+            continue;
+        };
+        let yaml_block = &rest[..end];
+        let val: Value = serde_yaml::from_str(yaml_block)
+            .unwrap_or_else(|e| panic!("invalid YAML frontmatter in {}: {e}", path.display()));
+        if val.get("id").and_then(|v| v.as_str()) == Some(task_id) {
+            return val;
+        }
+    }
+    panic!("task '{task_id}' markdown file not found under {}", pkb_root.display());
+}
+
+struct MockVerifier {
+    url: String,
+    received: Arc<Mutex<Vec<Value>>>,
+    count: Arc<AtomicUsize>,
+    responses: Arc<Mutex<VecDeque<(u16, Value)>>>,
+    stop: Arc<AtomicBool>,
+    addr: SocketAddr,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MockVerifier {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock verifier");
+        listener.set_nonblocking(true).expect("set nonblocking");
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://127.0.0.1:{}/verify", addr.port());
+
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let count = Arc::new(AtomicUsize::new(0));
+        let responses: Arc<Mutex<VecDeque<(u16, Value)>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let received_c = received.clone();
+        let count_c = count.clone();
+        let responses_c = responses.clone();
+        let stop_c = stop.clone();
+
+        let handle = std::thread::spawn(move || {
+            while !stop_c.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        if stop_c.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        stream.set_nonblocking(false).ok();
+                        stream.set_read_timeout(Some(IO_TIMEOUT)).ok();
+                        stream.set_write_timeout(Some(IO_TIMEOUT)).ok();
+
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let header_end;
+                        loop {
+                            let n = stream.read(&mut tmp).unwrap_or(0);
+                            if n == 0 {
+                                header_end = buf.windows(4).position(|w| w == b"\r\n\r\n");
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos);
+                                break;
+                            }
+                        }
+
+                        if let Some(pos) = header_end {
+                            let head_str = String::from_utf8_lossy(&buf[..pos]);
+                            let content_len: usize = head_str
+                                .lines()
+                                .skip(1)
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        v.trim().parse().ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or(0);
+
+                            let body_start = pos + 4;
+                            while buf.len() - body_start < content_len {
+                                let n = stream.read(&mut tmp).unwrap_or(0);
+                                if n == 0 {
+                                    break;
+                                }
+                                buf.extend_from_slice(&tmp[..n]);
+                            }
+                            let body_bytes =
+                                &buf[body_start..body_start + content_len.min(buf.len() - body_start)];
+                            let body_json: Value = serde_json::from_slice(body_bytes)
+                                .unwrap_or_else(|e| {
+                                    panic!(
+                                        "mock verifier received invalid JSON: {e}\nRaw:\n{}",
+                                        String::from_utf8_lossy(body_bytes)
+                                    )
+                                });
+                            received_c.lock().unwrap().push(body_json);
+                            count_c.fetch_add(1, Ordering::SeqCst);
+
+                            let (status, resp_json) = responses_c
+                                .lock()
+                                .unwrap()
+                                .pop_front()
+                                .unwrap_or_else(|| {
+                                    (
+                                        200,
+                                        json!({
+                                            "verdict": "PASS",
+                                            "verdict_id": "verdict-default",
+                                            "findings": []
+                                        }),
+                                    )
+                                });
+                            let resp_body = resp_json.to_string();
+                            let reason_phrase = if status == 200 { "OK" } else { "Error" };
+                            let http_resp = format!(
+                                "HTTP/1.1 {status} {reason_phrase}\r\n\
+                                 Content-Type: application/json\r\n\
+                                 Content-Length: {}\r\n\
+                                 Connection: close\r\n\r\n{}",
+                                resp_body.len(),
+                                resp_body
+                            );
+                            let _ = stream.write_all(http_resp.as_bytes());
+                            let _ = stream.flush();
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            url,
+            received,
+            count,
+            responses,
+            stop,
+            addr,
+            handle: Some(handle),
+        }
+    }
+
+    fn push_response(&self, status: u16, body: Value) {
+        self.responses.lock().unwrap().push_back((status, body));
+    }
+
+    fn request_count(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
+
+    fn last_request(&self) -> Value {
+        self.received
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("no requests received by mock verifier")
+    }
+}
+
+impl Drop for MockVerifier {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(100));
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[test]
+fn test_feed_tool_schema_and_annotations() {
+    let tools = mem::mcp_server::PkbSearchServer::get_published_tools();
+    let feed = tools
+        .iter()
+        .find(|t| t.name.as_ref() == "feed")
+        .expect("PkbSearchServer::get_published_tools() must publish 'feed'");
+
+    let in_schema = serde_json::to_value(feed.input_schema.as_ref()).unwrap();
+    assert_eq!(
+        in_schema.get("additionalProperties"),
+        Some(&json!(false)),
+        "feed input_schema must set additionalProperties: false"
+    );
+    let props = in_schema["properties"]
+        .as_object()
+        .expect("feed input_schema must declare properties");
+    for key in ["project", "since_seq", "limit", "post_comment"] {
+        assert!(
+            props.contains_key(key),
+            "feed input_schema.properties missing '{key}'"
+        );
+    }
+    jsonschema::meta::validate(&in_schema)
+        .unwrap_or_else(|e| panic!("feed input_schema invalid: {e}"));
+
+    let ann = feed
+        .annotations
+        .as_ref()
+        .expect("feed must set explicit ToolAnnotations");
+    assert_eq!(ann.read_only_hint, Some(false));
+    assert_eq!(ann.destructive_hint, Some(false));
+    assert_eq!(ann.idempotent_hint, Some(false));
+    assert_eq!(ann.open_world_hint, Some(false));
+
+    let out_schema = serde_json::to_value(
+        feed.output_schema
+            .as_ref()
+            .expect("feed must set output_schema")
+            .as_ref(),
+    )
+    .unwrap();
+    assert_eq!(
+        out_schema.get("$schema").and_then(|v| v.as_str()),
+        Some("https://json-schema.org/draft/2020-12/schema"),
+        "feed output_schema must declare Draft 2020-12 $schema"
+    );
+    jsonschema::meta::validate(&out_schema)
+        .unwrap_or_else(|e| panic!("feed output_schema failed meta::validate: {e}"));
+    jsonschema::draft202012::new(&out_schema)
+        .expect("feed output_schema must compile as Draft 2020-12");
+}
+
+#[test]
+fn test_event_feed_mutations_sse_replay_broadcast_and_persistence() {
+    let (_temp_dir, pkb_root, db_path) = create_test_pkb();
+    let server = TestServer::start(&pkb_root, &db_path, &[]);
+    let port = server.port;
+
+    // 1. Immediate ready task in alpha
+    let immediate = call_tool_ok(
+        port,
+        1,
+        "create_task",
+        json!({
+            "title": "Alpha Immediate Task",
+            "slug": "alpha-immediate",
+            "project": "alpha",
+            "status": "ready",
+            "role": "builder",
+            "body": "Immediate ready task."
+        }),
+    );
+    let immediate_id = immediate["id"].as_str().unwrap().to_string();
+
+    // 2. Parent task in alpha (ready -> claimed in_progress)
+    let parent = call_tool_ok(
+        port,
+        2,
+        "create_task",
+        json!({
+            "title": "Alpha Parent Task",
+            "slug": "alpha-parent",
+            "project": "alpha",
+            "status": "ready",
+            "role": "builder",
+            "body": "## Acceptance\n- [x] Parent ready\n"
+        }),
+    );
+    let parent_id = parent["id"].as_str().unwrap().to_string();
+
+    call_tool_ok(
+        port,
+        3,
+        "claim_task",
+        json!({
+            "id": parent_id,
+            "assignee": "builder-1"
+        }),
+    );
+
+    // 3. Blocked ready task in alpha depending on in_progress parent
+    let blocked = call_tool_ok(
+        port,
+        4,
+        "create_task",
+        json!({
+            "title": "Alpha Blocked Task",
+            "slug": "alpha-blocked",
+            "project": "alpha",
+            "status": "ready",
+            "role": "builder",
+            "depends_on": [parent_id],
+            "body": "Blocked until parent finishes."
+        }),
+    );
+    let blocked_id = blocked["id"].as_str().unwrap().to_string();
+
+    // 4. Inbox task in beta (must be isolated from alpha and must not emit task.ready)
+    let beta_inbox = call_tool_ok(
+        port,
+        5,
+        "create_task",
+        json!({
+            "title": "Beta Inbox Task",
+            "slug": "beta-inbox",
+            "project": "beta",
+            "status": "inbox",
+            "body": "Beta inbox work."
+        }),
+    );
+    let beta_inbox_id = beta_inbox["id"].as_str().unwrap().to_string();
+
+    // 5. Knowledge note create + upsert_section in alpha
+    let note = call_tool_ok(
+        port,
+        6,
+        "create",
+        json!({
+            "title": "Alpha Architecture Note",
+            "type": "knowledge",
+            "slug": "alpha-arch-note",
+            "project": "alpha",
+            "body": "# Alpha Architecture\n\nInitial content.\n"
+        }),
+    );
+    let note_id = note["id"].as_str().unwrap().to_string();
+
+    call_tool_ok(
+        port,
+        7,
+        "upsert_section",
+        json!({
+            "id": note_id,
+            "heading": "Decisions",
+            "content": "Recorded architecture decision for alpha."
+        }),
+    );
+
+    // 6. Comment posted via feed
+    call_tool_ok(
+        port,
+        8,
+        "feed",
+        json!({
+            "post_comment": "Looks solid",
+            "project": "alpha"
+        }),
+    );
+
+    // Verify blocked task has NOT emitted task.ready prior to parent release
+    let pre_release_feed = call_tool_ok(
+        port,
+        9,
+        "feed",
+        json!({
+            "project": "alpha",
+            "since_seq": 0,
+            "limit": 50
+        }),
+    );
+    let pre_events = pre_release_feed["events"]
+        .as_array()
+        .expect("feed must return events array");
+    assert!(
+        !pre_events
+            .iter()
+            .any(|ev| event_type_of(ev) == "task.ready" && event_matches_id(ev, &blocked_id)),
+        "blocked task '{blocked_id}' must not emit task.ready while parent '{parent_id}' is in_progress: {pre_events:?}"
+    );
+
+    // 7. Release parent task -> done, unblocking blocked task
+    call_tool_ok(
+        port,
+        10,
+        "release_task",
+        json!({
+            "id": parent_id,
+            "status": "done",
+            "summary": "Parent completed with PR",
+            "pr_url": "https://example.com/pr/1",
+            "branch": "feat/alpha-parent"
+        }),
+    );
+
+    // 8. Query feed(project: "alpha", since_seq: 0, limit: 50)
+    let feed_page = call_tool_ok(
+        port,
+        11,
+        "feed",
+        json!({
+            "project": "alpha",
+            "since_seq": 0,
+            "limit": 50
+        }),
+    );
+    let events = feed_page["events"]
+        .as_array()
+        .expect("feed must return events array");
+    assert!(!events.is_empty(), "alpha feed must not be empty");
+
+    let mut prev_seq = 0u64;
+    for ev in events {
+        let seq = ev["seq"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("event missing integer seq: {ev}"));
+        assert!(
+            seq > prev_seq,
+            "event seq must be strictly monotonic: {seq} <= {prev_seq}"
+        );
+        prev_seq = seq;
+
+        assert_eq!(
+            ev["project"].as_str(),
+            Some("alpha"),
+            "alpha feed leaked non-alpha event: {ev}"
+        );
+        assert!(
+            !event_matches_id(ev, &beta_inbox_id),
+            "alpha feed must not include beta task '{beta_inbox_id}': {ev}"
+        );
+
+        let summary = ev["summary"]
+            .as_str()
+            .unwrap_or_else(|| panic!("event missing string summary: {ev}"));
+        assert!(
+            !summary.trim().is_empty() && summary.len() <= 512,
+            "event summary must be concise and non-empty: {summary:?}"
+        );
+    }
+
+    for expected_kind in [
+        "task.created",
+        "task.ready",
+        "task.claimed",
+        "knowledge.updated",
+        "comment.posted",
+        "task.released",
+    ] {
+        assert!(
+            events.iter().any(|ev| event_type_of(ev) == expected_kind),
+            "missing expected event kind '{expected_kind}' in alpha feed: {events:?}"
+        );
+    }
+
+    // task.ready checks: immediate + unblocked carry role and project, and blocked transitioned after release
+    let ready_events: Vec<&Value> = events
+        .iter()
+        .filter(|ev| event_type_of(ev) == "task.ready")
+        .collect();
+    for ready_ev in &ready_events {
+        assert_eq!(ready_ev["project"].as_str(), Some("alpha"));
+        assert!(
+            ready_ev["role"]
+                .as_str()
+                .is_some_and(|r| !r.trim().is_empty()),
+            "task.ready event must carry role: {ready_ev}"
+        );
+    }
+    assert!(
+        ready_events
+            .iter()
+            .any(|ev| event_matches_id(ev, &immediate_id)),
+        "immediate ready task must emit task.ready: {ready_events:?}"
+    );
+    let released_seq = events
+        .iter()
+        .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &parent_id))
+        .expect("task.released for parent")["seq"]
+        .as_u64()
+        .unwrap();
+    let blocked_ready_evs: Vec<&&Value> = ready_events
+        .iter()
+        .filter(|ev| event_matches_id(ev, &blocked_id))
+        .collect();
+    assert_eq!(
+        blocked_ready_evs.len(),
+        1,
+        "blocked task must emit task.ready exactly once upon unblock: {blocked_ready_evs:?}"
+    );
+    assert!(
+        blocked_ready_evs[0]["seq"].as_u64().unwrap() > released_seq,
+        "blocked task task.ready must follow parent task.released"
+    );
+
+    // task.released carries artifacts
+    let released_ev = events
+        .iter()
+        .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &parent_id))
+        .unwrap();
+    let artifacts = released_ev
+        .get("artifacts")
+        .filter(|a| !a.is_null())
+        .unwrap_or_else(|| panic!("task.released must carry artifacts: {released_ev}"));
+    let artifacts_json = serde_json::to_string(artifacts).unwrap();
+    assert!(
+        artifacts_json.contains("https://example.com/pr/1"),
+        "task.released artifacts must include pr_url: {artifacts_json}"
+    );
+
+    // Comment check
+    assert!(
+        events.iter().any(|ev| {
+            event_type_of(ev) == "comment.posted"
+                && ev.to_string().contains("Looks solid")
+        }),
+        "comment.posted event missing 'Looks solid': {events:?}"
+    );
+
+    // Pagination check: since_seq + limit
+    let first_seq = events[0]["seq"].as_u64().unwrap();
+    let paged = call_tool_ok(
+        port,
+        12,
+        "feed",
+        json!({
+            "project": "alpha",
+            "since_seq": first_seq,
+            "limit": 2
+        }),
+    );
+    let paged_events = paged["events"].as_array().expect("paged events array");
+    assert_eq!(
+        paged_events.len(),
+        2,
+        "feed limit=2 must return 2 events: {paged_events:?}"
+    );
+    assert_eq!(paged_events[0]["seq"], events[1]["seq"]);
+    assert_eq!(paged_events[1]["seq"], events[2]["seq"]);
+
+    // 9. SSE GET /events?project=alpha&since_seq=<first_seq> replay + live broadcast
+    let mut sse = SseClient::connect(port, &format!("/events?project=alpha&since_seq={first_seq}"));
+    let expected_replay_count = events.len() - 1;
+    let mut last_replay_seq = first_seq;
+    for idx in 0..expected_replay_count {
+        let frame = sse.next_frame(SSE_TIMEOUT);
+        let frame_id = frame
+            .id
+            .as_deref()
+            .unwrap_or_else(|| panic!("SSE replay frame {idx} missing id:"));
+        let frame_event = frame
+            .event
+            .as_deref()
+            .unwrap_or_else(|| panic!("SSE replay frame {idx} missing event:"));
+        let frame_seq = frame.data["seq"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("SSE replay frame {idx} missing data.seq: {:?}", frame.data));
+        assert!(frame_seq > first_seq);
+        assert_eq!(frame_id, frame_seq.to_string());
+        assert_eq!(frame_event, event_type_of(&frame.data));
+        assert_eq!(frame.data["project"].as_str(), Some("alpha"));
+        assert_eq!(frame_seq, events[idx + 1]["seq"].as_u64().unwrap());
+        last_replay_seq = frame_seq;
+    }
+
+    // Trigger beta mutation first, then alpha comment while SSE stream is open
+    call_tool_ok(
+        port,
+        13,
+        "create_task",
+        json!({
+            "title": "Beta Live Mutation",
+            "slug": "beta-live",
+            "project": "beta",
+            "status": "ready",
+            "body": "Must not leak onto alpha SSE stream."
+        }),
+    );
+    call_tool_ok(
+        port,
+        14,
+        "feed",
+        json!({
+            "post_comment": "Live SSE check",
+            "project": "alpha"
+        }),
+    );
+
+    let live_frame = sse.next_frame(SSE_TIMEOUT);
+    assert_eq!(live_frame.event.as_deref(), Some("comment.posted"));
+    assert_eq!(live_frame.data["project"].as_str(), Some("alpha"));
+    assert!(
+        live_frame.data.to_string().contains("Live SSE check"),
+        "expected live SSE frame for 'Live SSE check', got {:?}",
+        live_frame.data
+    );
+    let live_seq = live_frame.data["seq"].as_u64().unwrap();
+    assert!(
+        live_seq > last_replay_seq,
+        "live SSE seq {live_seq} must exceed replay seq {last_replay_seq}"
+    );
+    drop(sse);
+
+    // 10. Restart server on same pkb_root + db_path and verify SQLite WAL persistence
+    server.stop();
+    let restarted = TestServer::start(&pkb_root, &db_path, &[]);
+    let port2 = restarted.port;
+
+    let persisted_feed = call_tool_ok(
+        port2,
+        15,
+        "feed",
+        json!({
+            "project": "alpha",
+            "since_seq": 0,
+            "limit": 100
+        }),
+    );
+    let persisted_events = persisted_feed["events"]
+        .as_array()
+        .expect("persisted events array");
+    assert!(
+        persisted_events.iter().any(|ev| ev["seq"] == json!(live_seq) && ev.to_string().contains("Live SSE check")),
+        "SQLite WAL replay must preserve pre-restart events including seq={live_seq}: {persisted_events:?}"
+    );
+
+    let mut sse_restarted = SseClient::connect(port2, "/events?project=alpha&since_seq=0");
+    let mut saw_live_seq_via_sse = false;
+    for _ in 0..persisted_events.len() {
+        let f = sse_restarted.next_frame(SSE_TIMEOUT);
+        assert_eq!(f.data["project"].as_str(), Some("alpha"));
+        if f.data["seq"] == json!(live_seq) {
+            saw_live_seq_via_sse = true;
+        }
+    }
+    assert!(
+        saw_live_seq_via_sse,
+        "GET /events after restart must replay pre-restart events from SQLite WAL"
+    );
+    drop(sse_restarted);
+
+    call_tool_ok(
+        port2,
+        16,
+        "feed",
+        json!({
+            "post_comment": "Post-restart event",
+            "project": "alpha"
+        }),
+    );
+    let post_restart_feed = call_tool_ok(
+        port2,
+        17,
+        "feed",
+        json!({
+            "project": "alpha",
+            "since_seq": live_seq,
+            "limit": 50
+        }),
+    );
+    let post_events = post_restart_feed["events"]
+        .as_array()
+        .expect("post-restart events array");
+    let new_seq = post_events
+        .iter()
+        .find(|ev| ev.to_string().contains("Post-restart event"))
+        .expect("post-restart comment missing")["seq"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        new_seq > live_seq,
+        "post-restart seq {new_seq} must be strictly greater than pre-restart max seq {live_seq}"
+    );
+
+    // 11. create(type: "task") emits task.created + task.ready (not knowledge.updated),
+    // and complete_task emits task.released before unblocked task.ready.
+    let created_via_doc = call_tool_ok(
+        port2,
+        18,
+        "create",
+        json!({
+            "type": "task",
+            "title": "Created Via Document Tool",
+            "slug": "created-via-doc",
+            "project": "alpha",
+            "status": "ready",
+            "role": "builder",
+            "body": "Task created through generic create tool."
+        }),
+    );
+    let created_task_id = created_via_doc["id"].as_str().unwrap().to_string();
+
+    let dependent_via_doc = call_tool_ok(
+        port2,
+        19,
+        "create",
+        json!({
+            "type": "task",
+            "title": "Dependent Via Document Tool",
+            "slug": "dependent-via-doc",
+            "project": "alpha",
+            "status": "ready",
+            "role": "builder",
+            "depends_on": [created_task_id],
+            "body": "Blocked until created_via_doc completes."
+        }),
+    );
+    let dependent_task_id = dependent_via_doc["id"].as_str().unwrap().to_string();
+
+    call_tool_ok(
+        port2,
+        20,
+        "complete_task",
+        json!({
+            "id": created_task_id,
+            "completion_evidence": "Completed via complete_task",
+            "pr_url": "https://example.com/pr/99"
+        }),
+    );
+
+    let after_create_complete = call_tool_ok(
+        port2,
+        21,
+        "feed",
+        json!({
+            "project": "alpha",
+            "since_seq": new_seq,
+            "limit": 50
+        }),
+    );
+    let cc_events = after_create_complete["events"]
+        .as_array()
+        .expect("events after create + complete_task");
+    assert!(
+        cc_events
+            .iter()
+            .any(|ev| event_type_of(ev) == "task.created" && event_matches_id(ev, &created_task_id)),
+        "create(type: \"task\") must emit task.created: {cc_events:?}"
+    );
+    assert!(
+        cc_events
+            .iter()
+            .any(|ev| event_type_of(ev) == "task.ready" && event_matches_id(ev, &created_task_id)),
+        "create(type: \"task\", status: \"ready\") must emit task.ready: {cc_events:?}"
+    );
+    assert!(
+        !cc_events
+            .iter()
+            .any(|ev| event_type_of(ev) == "knowledge.updated" && event_matches_id(ev, &created_task_id)),
+        "create(type: \"task\") must not emit knowledge.updated: {cc_events:?}"
+    );
+    let completed_released = cc_events
+        .iter()
+        .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &created_task_id))
+        .expect("complete_task must emit task.released");
+    let unblocked_ready = cc_events
+        .iter()
+        .find(|ev| event_type_of(ev) == "task.ready" && event_matches_id(ev, &dependent_task_id))
+        .expect("complete_task must emit task.ready for unblocked dependent");
+    assert!(
+        completed_released["seq"].as_u64().unwrap() < unblocked_ready["seq"].as_u64().unwrap(),
+        "task.released must precede unblocked task.ready"
+    );
+    assert!(
+        completed_released["artifacts"]
+            .to_string()
+            .contains("https://example.com/pr/99"),
+        "complete_task task.released must carry pr_url artifact: {completed_released}"
+    );
+}
+
+#[test]
+fn test_release_task_verifier_gating_and_immutability() {
+    let (_temp_dir, pkb_root, db_path) = create_test_pkb();
+
+    let task_body = "\
+## Ask
+Implement feature cleanly.
+
+## Acceptance
+- [x] Behavior verified
+
+## Standard of Proof
+Integration test passes.
+";
+
+    // 1. Unset MEM_VERIFIER_URL -> release_task(done) succeeds with no verdict_id
+    let srv_unset = TestServer::start(&pkb_root, &db_path, &[]);
+    let t_unset = call_tool_ok(
+        srv_unset.port,
+        1,
+        "create_task",
+        json!({
+            "title": "Unset Verifier Task",
+            "slug": "unset-verifier",
+            "project": "alpha",
+            "status": "ready",
+            "body": task_body
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call_tool_ok(
+        srv_unset.port,
+        2,
+        "claim_task",
+        json!({ "id": t_unset, "assignee": "builder-1" }),
+    );
+    call_tool_ok(
+        srv_unset.port,
+        3,
+        "release_task",
+        json!({
+            "id": t_unset,
+            "status": "done",
+            "summary": "Completed without verifier",
+            "pr_url": "https://example.com/pr/10"
+        }),
+    );
+    let fm_unset = read_task_frontmatter_on_disk(&pkb_root, &t_unset);
+    assert_eq!(fm_unset["status"].as_str(), Some("done"));
+    assert!(
+        fm_unset.get("verdict_id").is_none_or(|v| v.is_null()),
+        "unset MEM_VERIFIER_URL must not stamp verdict_id: {fm_unset}"
+    );
+    srv_unset.stop();
+
+    // 2. Local mock verifier: REVISE, FAIL, non-done bypass, PASS, AMENDED, update_task immutability
+    let mock = MockVerifier::start();
+    let srv_mock = TestServer::start(
+        &pkb_root,
+        &db_path,
+        &[("MEM_VERIFIER_URL", Some(&mock.url))],
+    );
+    let port = srv_mock.port;
+
+    let t_gate = call_tool_ok(
+        port,
+        10,
+        "create_task",
+        json!({
+            "title": "Verified Gate Task",
+            "slug": "verified-gate",
+            "project": "alpha",
+            "status": "ready",
+            "body": task_body
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call_tool_ok(
+        port,
+        11,
+        "claim_task",
+        json!({ "id": t_gate, "assignee": "builder-1" }),
+    );
+
+    // 2a. REVISE verdict
+    mock.push_response(
+        200,
+        json!({
+            "verdict": "REVISE",
+            "verdict_id": "verdict-revise-1",
+            "findings": ["Missing edge-case assertion"]
+        }),
+    );
+    let revise_err = call_tool_err_message(
+        port,
+        12,
+        "release_task",
+        json!({
+            "id": t_gate,
+            "status": "done",
+            "summary": "Attempt 1 summary",
+            "pr_url": "https://example.com/pr/20",
+            "branch": "feat/gate"
+        }),
+    );
+    assert!(
+        revise_err.contains("REVISE") && revise_err.contains("Missing edge-case assertion"),
+        "REVISE error must include verdict and findings: {revise_err}"
+    );
+    let req_payload = mock.last_request();
+    assert_eq!(req_payload["task_id"].as_str(), Some(t_gate.as_str()));
+    for required_key in [
+        "task_id",
+        "ask",
+        "acceptance",
+        "standard_of_proof",
+        "summary",
+        "artifacts",
+    ] {
+        assert!(
+            req_payload.get(required_key).is_some_and(|v| !v.is_null()),
+            "verifier POST JSON missing '{required_key}': {req_payload}"
+        );
+    }
+    let fm_after_revise = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
+    assert_eq!(fm_after_revise["status"].as_str(), Some("in_progress"));
+    assert!(fm_after_revise.get("verdict_id").is_none_or(|v| v.is_null()));
+
+    // 2b. FAIL verdict
+    mock.push_response(
+        200,
+        json!({
+            "verdict": "FAIL",
+            "verdict_id": "verdict-fail-2",
+            "findings": ["Proof artifact does not match acceptance"]
+        }),
+    );
+    let fail_err = call_tool_err_message(
+        port,
+        13,
+        "release_task",
+        json!({
+            "id": t_gate,
+            "status": "done",
+            "summary": "Attempt 2 summary",
+            "pr_url": "https://example.com/pr/20",
+            "branch": "feat/gate"
+        }),
+    );
+    assert!(
+        fail_err.contains("FAIL") && fail_err.contains("Proof artifact does not match acceptance"),
+        "FAIL error must include verdict and findings: {fail_err}"
+    );
+    let fm_after_fail = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
+    assert_eq!(fm_after_fail["status"].as_str(), Some("in_progress"));
+    assert!(fm_after_fail.get("verdict_id").is_none_or(|v| v.is_null()));
+
+    let feed_before_pass = call_tool_ok(
+        port,
+        14,
+        "feed",
+        json!({ "project": "alpha", "since_seq": 0, "limit": 100 }),
+    );
+    let events_before_pass = feed_before_pass["events"].as_array().unwrap();
+    assert!(
+        !events_before_pass
+            .iter()
+            .any(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_gate)),
+        "REVISE/FAIL must not emit task.released for '{t_gate}': {events_before_pass:?}"
+    );
+
+    // 2c. Non-done status (partial with reason) bypasses verifier (0 HTTP calls)
+    let t_partial = call_tool_ok(
+        port,
+        15,
+        "create_task",
+        json!({
+            "title": "Partial Handback Task",
+            "slug": "partial-handback",
+            "project": "alpha",
+            "status": "ready",
+            "body": task_body
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call_tool_ok(
+        port,
+        16,
+        "claim_task",
+        json!({ "id": t_partial, "assignee": "builder-1" }),
+    );
+    let calls_before_partial = mock.request_count();
+    call_tool_ok(
+        port,
+        17,
+        "release_task",
+        json!({
+            "id": t_partial,
+            "status": "partial",
+            "summary": "Partial progress saved",
+            "reason": "Blocked on external dependency"
+        }),
+    );
+    assert_eq!(
+        mock.request_count(),
+        calls_before_partial,
+        "non-done release_task(partial) must bypass verifier with 0 HTTP calls"
+    );
+
+    // 2d. PASS stamps verdict_id, emits task.released with verdict_id, and update_task cannot mutate verdict_id
+    mock.push_response(
+        200,
+        json!({
+            "verdict": "PASS",
+            "verdict_id": "verdict-pass-42",
+            "findings": []
+        }),
+    );
+    call_tool_ok(
+        port,
+        18,
+        "release_task",
+        json!({
+            "id": t_gate,
+            "status": "done",
+            "summary": "All acceptance criteria verified",
+            "pr_url": "https://example.com/pr/20",
+            "branch": "feat/gate"
+        }),
+    );
+    let fm_pass = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
+    assert_eq!(fm_pass["status"].as_str(), Some("done"));
+    assert_eq!(fm_pass["verdict_id"].as_str(), Some("verdict-pass-42"));
+
+    let feed_after_pass = call_tool_ok(
+        port,
+        19,
+        "feed",
+        json!({ "project": "alpha", "since_seq": 0, "limit": 100 }),
+    );
+    let pass_released = feed_after_pass["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_gate))
+        .expect("PASS release_task must emit task.released");
+    assert_eq!(
+        pass_released["verdict_id"].as_str(),
+        Some("verdict-pass-42"),
+        "task.released must carry verdict_id: {pass_released}"
+    );
+
+    let _tamper_err = call_tool_err_message(
+        port,
+        20,
+        "update_task",
+        json!({
+            "id": t_gate,
+            "verdict_id": "verdict-tampered"
+        }),
+    );
+    let fm_pass_after = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
+    assert_eq!(
+        fm_pass_after["verdict_id"].as_str(),
+        Some("verdict-pass-42"),
+        "verdict_id must remain immutable after rejected update_task"
+    );
+
+    // update_body(preserve_frontmatter: false) cannot strip or alter verdict_id
+    let assert_validation_err = |resp: Value, context: &str| {
+        assert_eq!(
+            resp["result"]["isError"],
+            json!(true),
+            "{context} must fail with isError=true: {resp}"
+        );
+        assert_eq!(
+            resp["result"]["structuredContent"]["error_type"],
+            json!("validation_error"),
+            "{context} must return validation_error: {resp}"
+        );
+        let msg = resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            msg.contains("verdict_id"),
+            "{context} error message must mention verdict_id: {resp}"
+        );
+    };
+
+    let (_, strip_resp) = call_tool_raw(
+        port,
+        201,
+        "update_body",
+        json!({
+            "id": t_gate,
+            "new_body": "---\nid: stripped\ntitle: Stripped\ntype: task\nstatus: done\n---\n\nTampered body.\n",
+            "preserve_frontmatter": false
+        }),
+    );
+    assert_validation_err(
+        strip_resp,
+        "update_body(preserve_frontmatter=false) stripping verdict_id",
+    );
+
+    let (_, alter_resp) = call_tool_raw(
+        port,
+        202,
+        "update_body",
+        json!({
+            "id": t_gate,
+            "new_body": format!("---\nid: {t_gate}\ntitle: Gate Task\ntype: task\nstatus: done\nverdict_id: verdict-tampered\n---\n\nTampered body.\n"),
+            "preserve_frontmatter": false
+        }),
+    );
+    assert_validation_err(
+        alter_resp,
+        "update_body(preserve_frontmatter=false) altering verdict_id",
+    );
+
+    let (_, edit_alter_resp) = call_tool_raw(
+        port,
+        203,
+        "edit_body",
+        json!({
+            "id": t_gate,
+            "old_str": "verdict-pass-42",
+            "new_str": "verdict-tampered",
+            "preserve_frontmatter": false
+        }),
+    );
+    assert_validation_err(
+        edit_alter_resp,
+        "edit_body(preserve_frontmatter=false) altering verdict_id",
+    );
+
+    let (_, add_verdict_resp) = call_tool_raw(
+        port,
+        204,
+        "update_body",
+        json!({
+            "id": t_partial,
+            "new_body": format!("---\nid: {t_partial}\ntitle: Partial Handback Task\ntype: task\nstatus: partial\nverdict_id: verdict-forged\n---\n\nForged verdict.\n"),
+            "preserve_frontmatter": false
+        }),
+    );
+    assert_validation_err(
+        add_verdict_resp,
+        "update_body(preserve_frontmatter=false) manually adding verdict_id",
+    );
+
+    let fm_pass_after_body = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
+    assert_eq!(
+        fm_pass_after_body["verdict_id"].as_str(),
+        Some("verdict-pass-42"),
+        "verdict_id must remain immutable after rejected update_body/edit_body"
+    );
+    let fm_partial_after_body = read_task_frontmatter_on_disk(&pkb_root, &t_partial);
+    assert!(
+        fm_partial_after_body.get("verdict_id").is_none_or(|v| v.is_null()),
+        "verdict_id must remain absent after rejected manual add via update_body"
+    );
+
+    // 2e. AMENDED stamps verdict_id, emits task.released with verdict_id, and update_task cannot mutate verdict_id
+    let t_amend = call_tool_ok(
+        port,
+        21,
+        "create_task",
+        json!({
+            "title": "Amended Gate Task",
+            "slug": "amended-gate",
+            "project": "alpha",
+            "status": "ready",
+            "body": task_body
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call_tool_ok(
+        port,
+        22,
+        "claim_task",
+        json!({ "id": t_amend, "assignee": "builder-1" }),
+    );
+    mock.push_response(
+        200,
+        json!({
+            "verdict": "AMENDED",
+            "verdict_id": "verdict-amend-99",
+            "findings": ["Clarified scope qualifier"]
+        }),
+    );
+    call_tool_ok(
+        port,
+        23,
+        "release_task",
+        json!({
+            "id": t_amend,
+            "status": "done",
+            "summary": "Amended release completed",
+            "pr_url": "https://example.com/pr/21"
+        }),
+    );
+    let fm_amend = read_task_frontmatter_on_disk(&pkb_root, &t_amend);
+    assert_eq!(fm_amend["status"].as_str(), Some("done"));
+    assert_eq!(fm_amend["verdict_id"].as_str(), Some("verdict-amend-99"));
+
+    let feed_after_amend = call_tool_ok(
+        port,
+        24,
+        "feed",
+        json!({ "project": "alpha", "since_seq": 0, "limit": 100 }),
+    );
+    let amend_released = feed_after_amend["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_amend))
+        .expect("AMENDED release_task must emit task.released");
+    assert_eq!(
+        amend_released["verdict_id"].as_str(),
+        Some("verdict-amend-99"),
+        "task.released must carry verdict_id for AMENDED: {amend_released}"
+    );
+
+    let _tamper_amend_err = call_tool_err_message(
+        port,
+        25,
+        "update_task",
+        json!({
+            "id": t_amend,
+            "updates": { "verdict_id": "verdict-tampered-2" }
+        }),
+    );
+    let fm_amend_after = read_task_frontmatter_on_disk(&pkb_root, &t_amend);
+    assert_eq!(
+        fm_amend_after["verdict_id"].as_str(),
+        Some("verdict-amend-99"),
+        "verdict_id must remain immutable after rejected nested update_task"
+    );
+    srv_mock.stop();
+
+    // 3. Unreachable port + MEM_VERIFIER_FAIL_OPEN unset -> fails closed keeping task in_progress
+    let dead_listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let dead_port = dead_listener.local_addr().unwrap().port();
+    drop(dead_listener);
+    let dead_url = format!("http://127.0.0.1:{dead_port}/verify");
+
+    let srv_closed = TestServer::start(
+        &pkb_root,
+        &db_path,
+        &[("MEM_VERIFIER_URL", Some(&dead_url))],
+    );
+    let t_fail_open_test = call_tool_ok(
+        srv_closed.port,
+        30,
+        "create_task",
+        json!({
+            "title": "Unreachable Verifier Task",
+            "slug": "unreachable-verifier",
+            "project": "alpha",
+            "status": "ready",
+            "body": task_body
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call_tool_ok(
+        srv_closed.port,
+        31,
+        "claim_task",
+        json!({ "id": t_fail_open_test, "assignee": "builder-1" }),
+    );
+    let _closed_err = call_tool_err_message(
+        srv_closed.port,
+        32,
+        "release_task",
+        json!({
+            "id": t_fail_open_test,
+            "status": "done",
+            "summary": "Should fail closed when verifier is unreachable",
+            "pr_url": "https://example.com/pr/30"
+        }),
+    );
+    let fm_closed = read_task_frontmatter_on_disk(&pkb_root, &t_fail_open_test);
+    assert_eq!(fm_closed["status"].as_str(), Some("in_progress"));
+    assert!(fm_closed.get("verdict_id").is_none_or(|v| v.is_null()));
+    srv_closed.stop();
+
+    // 4. Unreachable port + MEM_VERIFIER_FAIL_OPEN=true -> succeeds without verdict_id
+    let srv_open = TestServer::start(
+        &pkb_root,
+        &db_path,
+        &[
+            ("MEM_VERIFIER_URL", Some(&dead_url)),
+            ("MEM_VERIFIER_FAIL_OPEN", Some("true")),
+        ],
+    );
+    call_tool_ok(
+        srv_open.port,
+        40,
+        "release_task",
+        json!({
+            "id": t_fail_open_test,
+            "status": "done",
+            "summary": "Should fail open when MEM_VERIFIER_FAIL_OPEN=true",
+            "pr_url": "https://example.com/pr/30"
+        }),
+    );
+    let fm_open = read_task_frontmatter_on_disk(&pkb_root, &t_fail_open_test);
+    assert_eq!(fm_open["status"].as_str(), Some("done"));
+    assert!(
+        fm_open.get("verdict_id").is_none_or(|v| v.is_null()),
+        "fail-open release must not stamp verdict_id: {fm_open}"
+    );
+}

@@ -145,7 +145,7 @@ A `template_id` back-reference is written to the instance frontmatter. The tool 
 Use `release_task` for all terminal/handoff transitions. Flat parameters — no nested objects:
 
 ```
-release_task(id, status, summary, pr_url?, branch?, blocker?, reason?)
+release_task(id?, project?, status, summary, pr_url?, branch?, blocker?, reason?, issue_url?, release_summary?, body?, recursive?)
 ```
 
 | Target Status | summary  | pr_url    | blocker   | reason    |
@@ -156,9 +156,19 @@ release_task(id, status, summary, pr_url?, branch?, blocker?, reason?)
 | `partial`     | REQUIRED | optional  | -         | REQUIRED  |
 | `failed`      | REQUIRED | -         | -         | REQUIRED  |
 
-`release_task` appends a timestamped evidence block to the task body, sets `released_at` in frontmatter, and records `pr_url`/`branch` if provided.
+`release_task` appends a timestamped evidence block to the task body, sets `released_at` in frontmatter, clears `handled_at`/`handled_by` (and clears stale `reason`/`blocker` on `done`), records `pr_url`/`branch`/`issue_url`/`release_summary` if provided, and emits a `task.released` event (followed by any unblocked `task.ready` events) to the event feed.
 
-**Hard errors**: missing summary, unknown status, task already terminal (done/cancelled).
+**Release verification (`MEM_VERIFIER_URL`, `status: "done"`)**:
+
+When `MEM_VERIFIER_URL` is configured and non-empty, `release_task` with `status: "done"` runs a synchronous verification webhook call (HTTP `POST`, 30s timeout) after local validation checks (unticked acceptance criteria items, open children unless `recursive=true`) and before any descendant cascade or disk write:
+
+- **Request payload**: `{ task_id, ask, acceptance, standard_of_proof, summary, artifacts }`, where `ask` comes from `## Goal` (falling back to title + body), `acceptance` comes from `## Acceptance` or `## Acceptance Criteria`, `standard_of_proof` comes from frontmatter (defaulting to `"operational"`), and `artifacts` deduplicates non-empty `pr_url`, `branch`, and `issue_url` values from arguments and frontmatter.
+- **Response contract**: `{ verdict, verdict_id, findings, latency_ms }` (direct JSON object or JSON-RPC `result` envelope).
+- **`PASS` / `AMENDED`**: requires a non-empty `verdict_id`. Stamps `verdict_id` immutably into task frontmatter (returning `INVALID_PARAMS` if the task already carries a different `verdict_id`; `update_task` also rejects any attempt to modify or clear `verdict_id`) and returns `"verdict_id"` in the structured tool response alongside the `task.released` event.
+- **`REVISE` / `FAIL`**: always rejects with `INVALID_PARAMS` and actionable `findings`, leaving the task status unchanged (e.g. `in_progress`) with no cascade or file mutation.
+- **Fail-closed vs `MEM_VERIFIER_FAIL_OPEN`**: verifier transport, HTTP, or parse errors fail closed with `INTERNAL_ERROR` (keeping the task in `in_progress`) unless `MEM_VERIFIER_FAIL_OPEN` is `"true"` (case-insensitive), which logs a warning and proceeds without stamping a `verdict_id`. `MEM_VERIFIER_FAIL_OPEN` never overrides an explicit `REVISE` or `FAIL` verdict.
+
+**Hard errors**: missing summary, unknown status, task already terminal (done/cancelled/failed), unticked acceptance items on `done`, missing `reason` on handback/failure statuses, conflicting existing `verdict_id`, or verifier rejection/closed failure.
 
 **Soft warnings**: context-specific fields missing (logged in response, tool still succeeds).
 

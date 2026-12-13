@@ -16,6 +16,7 @@ pub mod distance;
 pub mod document_crud;
 pub mod embeddings;
 pub mod eval;
+pub mod event_feed;
 pub mod excalidraw;
 pub mod facts;
 pub mod flow;
@@ -41,6 +42,7 @@ pub mod task_index;
 pub mod telemetry;
 pub mod udiff;
 pub mod vectordb;
+pub mod verifier;
 
 #[cfg(test)]
 mod edge_label_schema_tests;

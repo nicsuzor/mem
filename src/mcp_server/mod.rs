@@ -498,6 +498,8 @@ pub struct PkbSearchServer {
     pub(crate) freshness: Arc<GraphFreshnessTracker>,
     /// True when this server process owns the exclusive `.lock` guard acquired at `pkb mcp` startup.
     pub(crate) owns_index_lock: Arc<std::sync::atomic::AtomicBool>,
+    /// SQLite WAL-backed chronological event feed + broadcast channel for SSE subscribers.
+    pub(crate) event_feed: Arc<crate::event_feed::EventFeed>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -562,6 +564,21 @@ impl PkbSearchServer {
             store.read().sync_aliases_from_graph(&g);
         }
         let freshness = Arc::new(GraphFreshnessTracker::new(pkb_root.clone()));
+        let events_path = crate::event_feed::events_db_path(&db_path);
+        let event_feed = match crate::event_feed::EventFeed::open(&events_path) {
+            Ok(feed) => Arc::new(feed),
+            Err(e) => {
+                tracing::error!(
+                    path = %events_path.display(),
+                    error = %e,
+                    "Failed to open SQLite event feed DB; falling back to in-memory feed"
+                );
+                Arc::new(
+                    crate::event_feed::EventFeed::open_in_memory()
+                        .expect("in-memory SQLite event feed must open"),
+                )
+            }
+        };
         Self {
             store,
             embedder,
@@ -603,6 +620,7 @@ impl PkbSearchServer {
             fallback_scan_count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             freshness,
             owns_index_lock: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            event_feed,
         }
     }
 
@@ -1025,13 +1043,24 @@ impl PkbSearchServer {
     /// Concurrency: the graph write lock serialises concurrent writers
     /// safely (each patch is a HashMap insert; no clone-and-swap race).
     pub(crate) fn rebuild_graph_for_pkb_document(&self, doc: &crate::pkb::PkbDocument) {
+        let _ = self.rebuild_graph_for_pkb_document_diff(doc);
+    }
+
+    /// Upsert `doc` in place, reclassify, and return sorted node IDs that
+    /// newly transitioned into the `ready` set during this graph update.
+    pub(crate) fn rebuild_graph_for_pkb_document_diff(
+        &self,
+        doc: &crate::pkb::PkbDocument,
+    ) -> Vec<String> {
         self.freshness.record_internal_upsert(&doc.path, &doc.file_hash);
         let node = crate::graph::GraphNode::from_pkb_document(doc);
         let patched_id = node.id.clone();
 
         let _t = std::time::Instant::now();
-        {
+        let newly_ready = {
             let mut g = self.graph.write();
+            let pre_ready: HashSet<String> =
+                g.ready_tasks().into_iter().map(|n| n.id.clone()).collect();
             let affected = g.upsert_node_in_place(node, &self.pkb_root);
             g.reclassify();
             // Insert inside the write lock so the ID is visible to any
@@ -1043,26 +1072,39 @@ impl PkbSearchServer {
             for a in affected {
                 patched.insert(a);
             }
-        }
+            let mut newly_ready: Vec<String> = g
+                .ready_tasks()
+                .into_iter()
+                .filter(|n| !pre_ready.contains(&n.id))
+                .map(|n| n.id.clone())
+                .collect();
+            newly_ready.sort();
+            newly_ready
+        };
         tracing::debug!(target: "perf::graph_rebuild", phase = "inplace_patch", elapsed_ms = _t.elapsed().as_secs_f64() * 1000.0);
 
         // Schedule the coalesced background full rebuild (edges, downstream
         // metrics, target ancestors, similarity edges).
         self.schedule_graph_rebuild();
+        newly_ready
     }
 
     /// Batch in-place patch for multiple documents. Holds the graph write
-    /// lock once, upserts all nodes, runs reclassify once, then schedules
-    /// a single coalesced background rebuild. Use this after creating
-    /// multiple documents atomically (e.g. decompose_task) to avoid N
-    /// separate lock acquisitions.
-    pub(crate) fn batch_upsert_and_rebuild(&self, docs: Vec<crate::pkb::PkbDocument>) {
+    /// lock once, upserts all nodes, runs reclassify once, schedules a single
+    /// coalesced background rebuild, and returns sorted node IDs that newly
+    /// transitioned into `ready`.
+    pub(crate) fn batch_upsert_and_rebuild_diff(
+        &self,
+        docs: Vec<crate::pkb::PkbDocument>,
+    ) -> Vec<String> {
         for doc in &docs {
             self.freshness.record_internal_upsert(&doc.path, &doc.file_hash);
         }
         let _t = std::time::Instant::now();
-        {
+        let newly_ready = {
             let mut g = self.graph.write();
+            let pre_ready: HashSet<String> =
+                g.ready_tasks().into_iter().map(|n| n.id.clone()).collect();
             let mut patched = self.patched_during_rebuild.lock();
             for doc in &docs {
                 let node = crate::graph::GraphNode::from_pkb_document(doc);
@@ -1074,7 +1116,15 @@ impl PkbSearchServer {
                 }
             }
             g.reclassify();
-        }
+            let mut newly_ready: Vec<String> = g
+                .ready_tasks()
+                .into_iter()
+                .filter(|n| !pre_ready.contains(&n.id))
+                .map(|n| n.id.clone())
+                .collect();
+            newly_ready.sort();
+            newly_ready
+        };
         tracing::debug!(
             target: "perf::graph_rebuild",
             phase = "inplace_batch_patch",
@@ -1082,6 +1132,30 @@ impl PkbSearchServer {
             elapsed_ms = _t.elapsed().as_secs_f64() * 1000.0
         );
         self.schedule_graph_rebuild();
+        newly_ready
+    }
+
+    /// Snapshot currently ready node IDs from the in-memory graph.
+    pub(crate) fn snapshot_ready_ids(&self) -> HashSet<String> {
+        self.graph
+            .read()
+            .ready_tasks()
+            .into_iter()
+            .map(|n| n.id.clone())
+            .collect()
+    }
+
+    /// Return sorted ready node IDs not present in `pre_ready`.
+    pub(crate) fn newly_ready_since(&self, pre_ready: &HashSet<String>) -> Vec<String> {
+        let g = self.graph.read();
+        let mut ids: Vec<String> = g
+            .ready_tasks()
+            .into_iter()
+            .filter(|n| !pre_ready.contains(&n.id))
+            .map(|n| n.id.clone())
+            .collect();
+        ids.sort();
+        ids
     }
 
     /// Synchronous fast path for node removal. Evicts the node from `nodes`,
@@ -2425,6 +2499,7 @@ impl PkbSearchServer {
             "repair_index_orphans" => self.handle_repair_index_orphans(args),
             "get_consolidation_cluster" => self.handle_get_consolidation_cluster(args),
             "apply_consolidation_batch" => self.handle_apply_consolidation_batch(args),
+            "feed" => self.handle_feed(args),
             _ => Err(McpError {
                 code: ErrorCode::METHOD_NOT_FOUND,
                 message: Cow::from(format!("Unknown tool: {name}")),
@@ -2911,6 +2986,462 @@ impl PkbSearchServer {
 
         result
     }
+
+    /// Canonicalize a project alias against `polecat.yaml` when present.
+    pub(crate) fn canonicalize_project_opt(&self, raw: Option<&str>) -> Option<String> {
+        let trimmed = raw?.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        crate::polecat_config::resolve_project(&self.pkb_root, trimmed)
+            .ok()
+            .or_else(|| Some(trimmed.to_string()))
+    }
+
+    /// Resolve a node's effective project slug in `g`, walking `parent` links if needed.
+    pub(crate) fn resolve_node_project_in_graph(&self, g: &GraphStore, id: &str) -> Option<String> {
+        let mut cur = Some(id);
+        let mut depth = 0;
+        while let Some(nid) = cur {
+            depth += 1;
+            if depth > 100 {
+                break;
+            }
+            let node = g.get_node(nid)?;
+            if let Some(ref proj) = node.project {
+                return self
+                    .canonicalize_project_opt(Some(proj.as_str()))
+                    .or_else(|| Some(proj.clone()));
+            }
+            cur = node.parent.as_deref();
+        }
+        None
+    }
+
+    /// Return the active dispatch session ID as actor metadata, if any.
+    pub(crate) fn current_actor_opt(&self) -> Option<String> {
+        DISPATCH_CALLER_CONTEXT.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .and_then(|cx| cx.session_id.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
+    }
+
+    /// Append an event to the WAL-backed feed, logging on I/O failure.
+    pub(crate) fn emit_feed_event(&self, event: crate::event_feed::NewEvent) {
+        if let Err(e) = self.event_feed.emit(event) {
+            tracing::warn!(error = %e, "Failed to record event feed entry");
+        }
+    }
+
+    /// Emit `task.ready` events for each unique task ID that is currently ready.
+    pub(crate) fn emit_task_ready_events(&self, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        let events: Vec<crate::event_feed::NewEvent> = {
+            let g = self.graph.read();
+            ids.iter()
+                .filter(|id| seen.insert((*id).clone()))
+                .filter(|id| g.is_ready(id))
+                .filter_map(|id| {
+                    let node = g.get_node(id)?;
+                    let project = self.resolve_node_project_in_graph(&g, id);
+                    let role = node
+                        .contact
+                        .as_ref()
+                        .and_then(|c| c.role.as_deref())
+                        .map(str::trim)
+                        .filter(|r| !r.is_empty())
+                        .map(String::from);
+                    Some(crate::event_feed::NewEvent {
+                        event_type: "task.ready".to_string(),
+                        project,
+                        role,
+                        actor: None,
+                        task_id: Some(node.id.clone()),
+                        doc_id: None,
+                        verdict_id: None,
+                        artifacts: Vec::new(),
+                        summary: format!("Task {} ready: {}", node.id, node.label),
+                    })
+                })
+                .collect()
+        };
+        for ev in events {
+            self.emit_feed_event(ev);
+        }
+    }
+
+    /// Emit a `knowledge.updated` event for a created, edited, converted, or deleted document.
+    pub(crate) fn emit_knowledge_updated(
+        &self,
+        doc_id: &str,
+        project_hint: Option<&str>,
+        summary: String,
+    ) {
+        let project = self.canonicalize_project_opt(project_hint).or_else(|| {
+            let g = self.graph.read();
+            self.resolve_node_project_in_graph(&g, doc_id)
+        });
+        self.emit_feed_event(crate::event_feed::NewEvent {
+            event_type: "knowledge.updated".to_string(),
+            project,
+            role: None,
+            actor: self.current_actor_opt(),
+            task_id: None,
+            doc_id: Some(doc_id.to_string()),
+            verdict_id: None,
+            artifacts: Vec::new(),
+            summary,
+        });
+    }
+
+    /// MCP `feed` tool handler: query chronological WAL events and/or post a comment.
+    pub fn handle_feed(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
+        let invalid = |msg: &str| McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(msg.to_string()),
+            data: None,
+        };
+        let opt_string = |key: &str| -> Result<Option<String>, McpError> {
+            match args.get(key) {
+                None | Some(JsonValue::Null) => Ok(None),
+                Some(v) => v
+                    .as_str()
+                    .map(|s| {
+                        let t = s.trim();
+                        if t.is_empty() {
+                            None
+                        } else {
+                            Some(t.to_string())
+                        }
+                    })
+                    .ok_or_else(|| McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(format!("Parameter '{key}' must be a string.")),
+                        data: None,
+                    }),
+            }
+        };
+
+        let raw_project = opt_string("project")?;
+        let project = self.canonicalize_project_opt(raw_project.as_deref());
+        let task_id = opt_string("task_id")?;
+        let doc_id = opt_string("doc_id")?;
+        let role = opt_string("role")?;
+
+        let since_seq = match args.get("since_seq") {
+            None | Some(JsonValue::Null) => 0,
+            Some(v) => v
+                .as_i64()
+                .filter(|&n| n >= 0)
+                .ok_or_else(|| invalid("Parameter 'since_seq' must be a non-negative integer."))?,
+        };
+        let limit = match args.get("limit") {
+            None | Some(JsonValue::Null) => 50,
+            Some(v) => v
+                .as_i64()
+                .filter(|&n| n >= 1)
+                .map(|n| (n as usize).min(500))
+                .ok_or_else(|| invalid("Parameter 'limit' must be a positive integer."))?,
+        };
+
+        let mut posted = false;
+        let mut posted_seq: Option<i64> = None;
+        if let Some(comment_val) = args.get("post_comment").filter(|v| !v.is_null()) {
+            let comment_str = comment_val
+                .as_str()
+                .ok_or_else(|| invalid("Parameter 'post_comment' must be a string."))?;
+            let trimmed = comment_str.trim();
+            if trimmed.is_empty() {
+                return Err(invalid(
+                    "Parameter 'post_comment' must not be empty or whitespace-only.",
+                ));
+            }
+            let comment_project = project.clone().or_else(|| {
+                let g = self.graph.read();
+                task_id
+                    .as_deref()
+                    .and_then(|id| self.resolve_node_project_in_graph(&g, id))
+                    .or_else(|| {
+                        doc_id
+                            .as_deref()
+                            .and_then(|id| self.resolve_node_project_in_graph(&g, id))
+                    })
+            });
+            let record = self
+                .event_feed
+                .emit(crate::event_feed::NewEvent {
+                    event_type: "comment.posted".to_string(),
+                    project: comment_project,
+                    role,
+                    actor: self.current_actor_opt(),
+                    task_id,
+                    doc_id,
+                    verdict_id: None,
+                    artifacts: Vec::new(),
+                    summary: crate::event_feed::truncate_summary(trimmed),
+                })
+                .map_err(|e| McpError {
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from(format!("Failed to post feed comment: {e}")),
+                    data: None,
+                })?;
+            posted = true;
+            posted_seq = Some(record.seq);
+        }
+
+        let events = self
+            .event_feed
+            .query(project.as_deref(), since_seq, limit)
+            .map_err(|e| McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from(format!("Failed to query event feed: {e}")),
+                data: None,
+            })?;
+        let next_seq = events
+            .last()
+            .map(|e| e.seq)
+            .or(posted_seq)
+            .unwrap_or(since_seq);
+
+        let payload = serde_json::json!({
+            "ok": true,
+            "events": events,
+            "count": events.len(),
+            "next_seq": next_seq,
+            "posted": posted,
+            "seq": posted_seq
+        });
+        Ok(Self::structured_result(payload.to_string(), payload))
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct EventsStreamQuery {
+    project: Option<String>,
+    since_seq: Option<i64>,
+}
+
+/// Build the HTTP/SSE Axum router for `/mcp`, `/health`, and `/events`.
+pub fn build_http_router(
+    server: PkbSearchServer,
+    ct: tokio_util::sync::CancellationToken,
+    allowed_hosts: Vec<String>,
+) -> axum::Router {
+    use axum::extract::{Query, Request};
+    use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+    use axum::middleware::{self, Next};
+    use axum::response::sse::{Event, KeepAlive};
+    use axum::response::{IntoResponse, Response, Sse};
+    use axum::routing::{any_service, get};
+    use futures::StreamExt;
+    use rmcp::transport::streamable_http_server::{
+        session::never::NeverSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+    };
+
+    let mut config = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_stateless_protocol_metadata_required(false)
+        .with_json_response(true)
+        .with_sse_keep_alive(None)
+        .with_cancellation_token(ct.clone());
+    if !allowed_hosts.is_empty() {
+        config = config.with_allowed_hosts(allowed_hosts);
+    }
+    tracing::info!(allowed_hosts = ?config.allowed_hosts, "Configured MCP HTTP allowed hosts");
+
+    let session_manager = Arc::new(NeverSessionManager::default());
+    let server_http = server.clone();
+    let mcp_service =
+        StreamableHttpService::new(move || Ok(server_http.clone()), session_manager, config);
+    let server_health = server.clone();
+    let server_events = server;
+    let events_ct = ct;
+
+    axum::Router::new()
+        .route("/mcp", any_service(mcp_service))
+        .route(
+            "/health",
+            get(move || {
+                let srv = server_health.clone();
+                async move {
+                    let (status, payload) = srv.health_status();
+                    (status, axum::Json(payload))
+                }
+            }),
+        )
+        .route(
+            "/events",
+            get(
+                move |Query(query): Query<EventsStreamQuery>, headers: HeaderMap| {
+                    let srv = server_events.clone();
+                    let stream_ct = events_ct.clone();
+                    async move {
+                        let header_since = headers
+                            .get("last-event-id")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.trim().parse::<i64>().ok());
+                        let since_seq = query.since_seq.or(header_since).unwrap_or(0).max(0);
+                        let project = srv.canonicalize_project_opt(query.project.as_deref());
+                        match srv.event_feed.subscribe_and_replay(project, since_seq) {
+                            Ok(stream) => {
+                                let sse_stream = stream
+                                    .map(|ev| {
+                                        let data = serde_json::to_string(&ev).unwrap_or_default();
+                                        Ok::<Event, std::convert::Infallible>(
+                                            Event::default()
+                                                .id(ev.seq.to_string())
+                                                .event(ev.event_type)
+                                                .data(data),
+                                        )
+                                    })
+                                    .take_until(stream_ct.cancelled_owned());
+                                Sse::new(sse_stream)
+                                    .keep_alive(KeepAlive::default())
+                                    .into_response()
+                            }
+                            Err(e) => {
+                                tracing::error!(error = %e, "Failed to subscribe to SSE event feed");
+                                (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+                            }
+                        }
+                    }
+                },
+            ),
+        )
+        .layer(middleware::from_fn(|mut req: Request, next: Next| async move {
+            // Ensure Host header is present for HTTP/2 requests where the :authority pseudo-header
+            // is populated on uri.authority(), satisfying downstream rmcp DNS rebinding validation.
+            if !req.headers().contains_key(header::HOST) {
+                if let Some(auth) = req.uri().authority() {
+                    if let Ok(val) = HeaderValue::from_str(auth.as_str()) {
+                        req.headers_mut().insert(header::HOST, val);
+                    }
+                }
+            }
+            // Normalize Accept header to include both application/json and text/event-stream
+            // so clients sending only one (or */*) satisfy rmcp's accept validation.
+            let mut accept_str = req
+                .headers()
+                .get(header::ACCEPT)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let mut additions = Vec::new();
+            if !accept_str.contains("application/json") {
+                additions.push("application/json");
+            }
+            if !accept_str.contains("text/event-stream") {
+                additions.push("text/event-stream");
+            }
+            if !additions.is_empty() {
+                if accept_str.is_empty() {
+                    accept_str = additions.join(", ");
+                } else {
+                    accept_str = format!("{accept_str}, {}", additions.join(", "));
+                }
+                if let Ok(val) = HeaderValue::from_str(&accept_str) {
+                    req.headers_mut().insert(header::ACCEPT, val);
+                }
+            }
+            let req_proto = req.headers().get("mcp-protocol-version").cloned();
+            let req = if req_proto.is_none()
+                && req.method() == Method::POST
+                && req.uri().path() == "/mcp"
+            {
+                let (parts, body) = req.into_parts();
+                match axum::body::to_bytes(body, 4 * 1024 * 1024).await {
+                    Ok(bytes) => {
+                        if let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                            let method = json_val.get("method").and_then(|v| v.as_str());
+                            let has_id = json_val.get("id").is_some_and(|v| !v.is_null());
+                            let has_meta_proto = json_val
+                                .get("params")
+                                .and_then(|p| p.get("_meta"))
+                                .and_then(|m| m.get("io.modelcontextprotocol/protocolVersion"))
+                                .and_then(|v| v.as_str())
+                                .is_some();
+                            if has_id
+                                && !has_meta_proto
+                                && method.is_some_and(|m| m != "initialize" && m != "server/discover")
+                            {
+                                let err_body = serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "id": json_val
+                                        .get("id")
+                                        .cloned()
+                                        .unwrap_or(serde_json::Value::Null),
+                                    "error": {
+                                        "code": -32602,
+                                        "message": "Invalid params: request without MCP-Protocol-Version header requires io.modelcontextprotocol/protocolVersion in params._meta"
+                                    }
+                                });
+                                return Response::builder()
+                                    .status(StatusCode::BAD_REQUEST)
+                                    .header(header::CONTENT_TYPE, "application/json")
+                                    .body(axum::body::Body::from(
+                                        serde_json::to_vec(&err_body).unwrap_or_default(),
+                                    ))
+                                    .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
+                            }
+                        }
+                        Request::from_parts(parts, axum::body::Body::from(bytes))
+                    }
+                    Err(_) => {
+                        return Response::builder()
+                            .status(StatusCode::PAYLOAD_TOO_LARGE)
+                            .body(axum::body::Body::from("Payload Too Large"))
+                            .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
+                    }
+                }
+            } else {
+                req
+            };
+            let mut resp = next.run(req).await;
+            let proto_header = HeaderName::from_static("mcp-protocol-version");
+            if let Some(proto) = req_proto {
+                resp.headers_mut().entry(proto_header).or_insert(proto);
+                resp
+            } else if resp.headers().get(&proto_header).is_none()
+                && resp.status().is_success()
+                && resp
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|ct| ct.contains("application/json"))
+            {
+                let (mut parts, body) = resp.into_parts();
+                match axum::body::to_bytes(body, 1024 * 1024).await {
+                    Ok(bytes) => {
+                        if let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                            if let Some(ver) = json_val
+                                .pointer("/result/protocolVersion")
+                                .and_then(|v| v.as_str())
+                                .or_else(|| {
+                                    json_val
+                                        .pointer("/result/supportedVersions")
+                                        .map(|_| "2026-07-28")
+                                })
+                            {
+                                if let Ok(hv) = HeaderValue::from_str(ver) {
+                                    parts.headers.insert(proto_header, hv);
+                                }
+                            }
+                        }
+                        Response::from_parts(parts, axum::body::Body::from(bytes))
+                    }
+                    Err(_) => Response::from_parts(parts, axum::body::Body::empty()),
+                }
+            } else {
+                resp
+            }
+        }))
 }
 
 impl ServerHandler for PkbSearchServer {

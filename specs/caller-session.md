@@ -30,7 +30,7 @@ As a PKB owner reviewing task history and trace logs, I want every MCP read and 
   3. `arguments["_meta"]` (`baggage["session.id"]` or `session_id`).
   4. `arguments["_session"]["session_id"]` (preferred argument envelope) or deprecated legacy top-level `arguments["session_id"]` (`source = "argument"`).
   5. Allowlisted conversation ID fallback (`antigravity.google/conversation_id`).
-- **AC-1.2** No published tool schema declares `session_id` in `inputSchema.properties`; all 20 published tools declare `"additionalProperties": false`. `execute_tool_call` centrally strips `_session`, `_meta`, `_client`, `_baggage_session_id`, and legacy `session_id` before unknown-parameter validation and handler dispatch, while forwarding the extracted `session_id` context to lifecycle handlers (`claim_task`, `release_task`, `create_task`) and recording `mcp.deprecated.session_id = true` telemetry when legacy top-level `session_id` is sent.
+- **AC-1.2** No published tool schema declares `session_id` in `inputSchema.properties`; all 23 published tools declare `"additionalProperties": false`. `execute_tool_call` centrally strips `_session`, `_meta`, `_client`, `_baggage_session_id`, and legacy `session_id` before unknown-parameter validation and handler dispatch, while forwarding the extracted `session_id` context to lifecycle handlers (`claim_task`, `release_task`, `create_task`) and recording `mcp.deprecated.session_id = true` telemetry when legacy top-level `session_id` is sent.
 - **AC-1.3** Given `x-agent-id` / `_meta.agent_id` or `x-prompt-id` / `_meta.prompt_id`, the server span exports `agent.id` and `prompt.id`.
 - **AC-1.4** Any W3C `traceparent` in HTTP headers or request `_meta` parents the server span under the caller's span.
 

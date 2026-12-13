@@ -10,7 +10,7 @@ A fast, local semantic search engine and knowledge graph for your personal knowl
 - **Knowledge graph** — Seven edge types extracted from frontmatter (`parent`, `depends_on`, `soft_depends_on`, `supersedes`, `contributes_to`) and body (`link` from wikilinks), plus auto-discovered `similar_to` edges from semantic similarity. PageRank, betweenness centrality, and path tracing
 - **Task management** — Create, prioritize, and track tasks with dependency graphs; `ready` and `blocked` filters use graph analysis
 - **Memory system** — Store and retrieve observations, notes, and insights with semantic search
-- **MCP server** -- 22 published tools (plus retired backwards-compatibility shims) for AI assistants over stdio and stateless HTTP/2 transport
+- **MCP server** -- 23 published tools (plus retired backwards-compatibility shims) for AI assistants over stdio and stateless HTTP/2 transport, plus an SQLite WAL event feed (`feed` tool and `GET /events` SSE stream)
 - **CLI** — Full-featured command-line interface for search, tasks, memory, and graph operations
 - **Telemetry** — Built-in usage tracking for MCP tools (call counts, response sizes, latency)
 - **Fast** — Lazy ONNX session pooling, SIMD-accelerated vector ops, parallel batch embedding
@@ -340,7 +340,7 @@ Create / Read / Update / Delete / List mark whether the tool adds, reports on, m
 
 ## MCP Tools
 
-The `pkb` binary publishes 22 canonical MCP tools over stdio and stateless HTTP/2 (`2026-07-28`, `2025-11-25`, and `2025-06-18`, with `Mcp-Param-*` routing headers and W3C `baggage` / `_session` attribution). All 22 published `inputSchema` definitions enforce `"additionalProperties": false` with Draft 2020-12 typed `outputSchema` responses (`structuredContent`).
+The `pkb` binary publishes 23 canonical MCP tools over stdio and stateless HTTP/2 (`2026-07-28`, `2025-11-25`, and `2025-06-18`, with `Mcp-Param-*` routing headers and W3C `baggage` / `_session` attribution). All 23 published `inputSchema` definitions enforce `"additionalProperties": false` with Draft 2020-12 typed `outputSchema` responses (`structuredContent`).
 It also provides **MCP prompts** to guide AI assistants through common search and navigation patterns.
 
 ### Prompts
@@ -357,30 +357,38 @@ It also provides **MCP prompts** to guide AI assistants through common search an
 
 ### Tools
 
-The 22 canonical tools published by `tools/list` (`PkbSearchServer::get_published_tools()`):
+The 23 canonical tools published by `tools/list` (`PkbSearchServer::get_published_tools()`):
 
 | Category | Tools |
 |----------|-------|
 | **Search & Resolution** | `search`, `resolve`, `locate`, `hydrate`, `get_document`, `list_documents` |
 | **Tasks** | `get_task`, `get_task_status`, `list_tasks`, `create_task`, `update_task`, `claim_task`, `release_task`, `decompose_task` |
 | **Document CRUD** | `create`, `update_body`, `edit_body`, `upsert_section`, `append`, `convert_document`, `delete` |
-| **System** | `status` |
+| **System** | `status`, `feed` |
 
 Retired tools (including `batch_*`, `find_duplicates`, `task_summary`, `get_stats`, `refresh_graph`, `export_graph`, `*_excalidraw`, and `pkb_*`) remain callable via `tools/call` backwards-compatibility shims without appearing in `tools/list`. See `specs/pkb-server-spec.md` for compatibility shim contracts including bounded `export_graph` and `format: "file"`.
+
+### HTTP Routes (`pkb mcp --http`)
+
+| Route | Method / Transport | Purpose |
+|-------|--------------------|---------|
+| `/mcp` | Stateless HTTP (`POST`/`GET`) | MCP JSON-RPC endpoint (`server/discover`, stateless `initialize`, `tools/*`, `prompts/*`) |
+| `/events` | `GET` (SSE, `text/event-stream`) | Live event stream (`?project=&since_seq=` and `Last-Event-ID` fallback) replayed from SQLite WAL (`id: <seq>`, `event: <event_type>`, `data: <JSON>`) |
+| `/health` | `GET` (`application/json`) | Readiness and index health probe (`200 OK` when ready, `503` when unhealthy) |
 
 ## Architecture
 
 ```text
-MCP Client <--stdio / HTTP/2 (/mcp)--> pkb (MCP server)
+MCP Client <--stdio / HTTP/2 (/mcp, /events, /health)--> pkb (MCP server)
                          |
                    +-----+------+
-                   |  Dispatch  |  (22 published tools, ServerHandler trait)
+                   |  Dispatch  |  (23 published tools, ServerHandler trait)
                    +-----+------+
-                    +----|----+
-             +------+ +--+-+ +----------+
-             |Vector| |Graph| | Document |
-             |Store | |Store| | CRUD     |
-             +--+---+ +--+--+ +----------+
+                    +----|----+--------------+
+             +------+ +--+-+ +----------+   +-----------+
+             |Vector| |Graph| | Document |   | EventFeed |
+             |Store | |Store| | CRUD     |   | (WAL+SSE) |
+             +--+---+ +--+--+ +----------+   +-----------+
                 |         |
           +-----+------+  |
           |  Embedder   |  |  BGE-M3 via ONNX Runtime (1024-dim)
@@ -402,6 +410,8 @@ MCP Client <--stdio / HTTP/2 (/mcp)--> pkb (MCP server)
 | `AOPS_MODEL_PATH` | (auto) | Override model directory path |
 | `AOPS_MODEL_VARIANT` | `auto` | Embedding weights: `auto`, `quantized` (int8), `fp16`, or `fp32` (same as `--model`) |
 | `ORT_DYLIB_PATH` | (auto) | Override ONNX Runtime library path |
+| `MEM_VERIFIER_URL` | (unset) | Optional webhook URL (e.g. `http://127.0.0.1:8030/adjudicate`) for synchronous release verification on `release_task(status="done")` |
+| `MEM_VERIFIER_FAIL_OPEN` | `false` | When `"true"`, `release_task(status="done")` proceeds without `verdict_id` on verifier transport/HTTP/parse errors (never overrides `REVISE`/`FAIL`) |
 
 - **Model variants (`--model` / `AOPS_MODEL_VARIANT`)**: On CPU (when CUDA is unavailable) with no ONNX file already cached on disk, `auto` downloads `model_quantized.onnx` (569 MB `int8` + `tokenizer.json`) rather than the 2.27 GB `fp32` bundle (`model.onnx` + `model.onnx_data`); existing cached models are reused, preferring `quantized (int8)` when present. Use `fp16` (`model_fp16.onnx` auto-downloaded from `Xenova/bge-m3`, half the weight footprint of `fp32`) or `fp32` for GPU reindexing (`quantized (int8)` runs ~10x slower under CUDA). All three variants emit compatible 1024-dim vectors in one shared index, and `--model` applies to local embedding commands (`search --local`, `reindex`, `bench-reindex`, `status`, `mcp`) because `pkb search` queries the PKB server by default.
 
