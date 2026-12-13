@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.17](https://github.com/nicsuzor/mem/compare/mem-v0.5.16...mem-v0.5.17) (2026-12-13)
+
+
+### Bug Fixes
+
+* **review:** apply PR 895 dual-era HTTP, edit alias, cascade freshness, DOT weight, and spec/doc sync fixes ([#897](https://github.com/nicsuzor/mem/issues/897)) ([fff7a3e](https://github.com/nicsuzor/mem/commit/fff7a3ec5a156d32fec6c6598b90b43593bf1ca2))
+
 ## [0.5.16](https://github.com/nicsuzor/mem/compare/mem-v0.5.15...mem-v0.5.16) (2026-12-13)
 
 
