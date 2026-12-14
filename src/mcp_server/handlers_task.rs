@@ -835,11 +835,10 @@ impl PkbSearchServer {
             });
         }
 
-        // task_5f2c5fa6 (aops_fdf19283): the resolved path can exist but be a
-        // directory, not a file — a document/directory name collision. Left
-        // unchecked, the read below fails with a bare EISDIR ("Is a
-        // directory (os error 21)") that names neither the id nor the
-        // collision. Name it explicitly instead.
+        // The resolved path can exist but be a directory, not a file —
+        // a document/directory name collision. Left unchecked, the read below
+        // fails with a bare EISDIR ("Is a directory (os error 21)") that names
+        // neither the id nor the collision. Name it explicitly instead.
         if abs_path.is_dir() {
             let rel = abs_path
                 .strip_prefix(&self.pkb_root)

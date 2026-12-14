@@ -465,3 +465,90 @@ fn test_ac2_release_task_replies_as_task() {
         "release structured reply must carry type: task, got: {j:?}"
     );
 }
+
+#[test]
+fn test_delete_type_guard_legacy_alias_and_invalid_guard_single_and_batch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::create_dir_all(root.join("works")).unwrap();
+
+    std::fs::write(
+        root.join("notes/n1.md"),
+        "---\nid: note-single\ntitle: Single Note\ntype: note\n---\nBody.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/n2.md"),
+        "---\nid: note-batch\ntitle: Batch Note\ntype: note\n---\nBody.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("works/w1.md"),
+        "---\nid: work-single\ntitle: Single Work\ntype: work\n---\nAuthored body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("works/w2.md"),
+        "---\nid: work-batch\ntitle: Batch Work\ntype: work\n---\nAuthored body.\n",
+    )
+    .unwrap();
+
+    let server = make_server(root);
+
+    // Single delete: legacy alias `memory` matches normalized `knowledge` (`type: note` on disk)
+    let res = server
+        .handle_delete_document(&json!({
+            "id": "note-single",
+            "type": "memory"
+        }))
+        .expect("legacy alias guard 'memory' must match normalized 'knowledge' node");
+    assert_eq!(json_of(&res)["deleted"], true);
+    assert!(!root.join("notes/n1.md").exists());
+
+    // Single delete: unknown guard must NOT silently match `"work"`
+    let err = server
+        .handle_delete_document(&json!({
+            "id": "work-single",
+            "type": "totally_unknown_guard"
+        }))
+        .unwrap_err();
+    assert!(
+        err.message.contains("type guard mismatch"),
+        "unknown guard must fail on work node, got: {}",
+        err.message
+    );
+    assert!(root.join("works/w1.md").exists());
+
+    // Batch delete: legacy alias `note` deletes `note-batch` (`knowledge`) while rejecting `work-batch`
+    let batch_alias = server
+        .handle_delete_document(&json!({
+            "ids": ["note-batch", "work-batch"],
+            "type": "note"
+        }))
+        .unwrap();
+    let j_alias = json_of(&batch_alias);
+    assert_eq!(j_alias["deleted_count"], 1);
+    assert_eq!(j_alias["failed_count"], 1);
+    assert!(!root.join("notes/n2.md").exists());
+    assert!(root.join("works/w2.md").exists());
+
+    // Batch delete: unknown guard must NOT silently match `"work"`
+    let batch_invalid = server
+        .handle_delete_document(&json!({
+            "ids": ["work-batch"],
+            "type": "totally_unknown_guard"
+        }))
+        .unwrap();
+    let j_invalid = json_of(&batch_invalid);
+    assert_eq!(j_invalid["deleted_count"], 0);
+    assert_eq!(j_invalid["failed_count"], 1);
+    assert!(
+        j_invalid["results"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("type guard mismatch"),
+        "got: {j_invalid:?}"
+    );
+    assert!(root.join("works/w2.md").exists());
+}

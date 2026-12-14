@@ -1494,15 +1494,13 @@ pub fn create_memory(root: &Path, fields: MemoryFields) -> Result<PathBuf> {
 
     // Validation
     let mem_type = fields.memory_type.as_deref().unwrap_or("knowledge");
-    let canonical_mem_type = crate::graph::normalize_node_type(mem_type);
-    if !crate::graph::is_valid_node_type(canonical_mem_type) {
-        let valid_types = crate::graph::VALID_NODE_TYPES.join(", ");
-        anyhow::bail!(
-            "Invalid memory type: {}. Must be one of: {}",
+    let canonical_mem_type = crate::graph::try_normalize_node_type(mem_type).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Invalid memory type '{}'; valid primitives: {}",
             mem_type,
-            valid_types
-        );
-    }
+            crate::graph::VALID_NODE_TYPES.join(", ")
+        )
+    })?;
 
     let id = match fields.id {
         Some(explicit_id) => sanitize_explicit_id(&explicit_id),
@@ -8560,6 +8558,19 @@ pub struct MergeNodeSummary {
     pub modified_paths: Vec<PathBuf>,
 }
 
+fn is_immutable_frontmatter(fm: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let norm_type = fm
+        .get("type")
+        .and_then(|v| v.as_str())
+        .map(crate::graph::normalize_node_type);
+    crate::graph::is_immutable_node_type(norm_type)
+        || fm
+            .get("immutable")
+            .or_else(|| fm.get("gardening_immune"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+}
+
 /// Merge one or more source nodes into a canonical node.
 ///
 /// For each source ID this function:
@@ -8612,6 +8623,7 @@ pub fn merge_node(
     // written directly).
     let mut canonical_path: Option<PathBuf> = None;
     let mut canonical_supersedes: Vec<String> = Vec::new();
+    let mut pending_rewrites: Vec<(PathBuf, String)> = Vec::new();
 
     for file_path in &files {
         let content = match std::fs::read_to_string(file_path) {
@@ -8630,9 +8642,17 @@ pub fn merge_node(
             None => continue,
         };
 
+        let file_is_immutable = is_immutable_frontmatter(fm);
+
         // Track source file paths for later archiving
         if let Some(file_id) = fm.get("id").and_then(|v| v.as_str()) {
             if source_set.contains(file_id) {
+                if file_is_immutable {
+                    anyhow::bail!(
+                        "Cannot merge immutable or 'work' source node '{}'",
+                        file_id
+                    );
+                }
                 source_paths.insert(file_id.to_string(), file_path.clone());
                 // Don't update reference fields in source files —
                 // they'll be archived separately.
@@ -8683,42 +8703,43 @@ pub fn merge_node(
             }
         }
 
-        // Redirect wikilinks
-        for source_id in source_ids {
-            let wiki_plain = format!("[[{}]]", source_id);
-            let wiki_plain_new = format!("[[{}]]", canonical_id);
-            if new_content.contains(&wiki_plain) {
-                new_content = new_content.replace(&wiki_plain, &wiki_plain_new);
-                modified = true;
-                refs_redirected += 1;
-            }
-            let wiki_alias = format!("[[{}|", source_id);
-            let wiki_alias_new = format!("[[{}|", canonical_id);
-            if new_content.contains(&wiki_alias) {
-                new_content = new_content.replace(&wiki_alias, &wiki_alias_new);
-                modified = true;
-                refs_redirected += 1;
+        // Redirect wikilinks (skip immutable / `work` documents so authored artifacts are untouched)
+        if !file_is_immutable {
+            for source_id in source_ids {
+                let wiki_plain = format!("[[{}]]", source_id);
+                let wiki_plain_new = format!("[[{}]]", canonical_id);
+                if new_content.contains(&wiki_plain) {
+                    new_content = new_content.replace(&wiki_plain, &wiki_plain_new);
+                    modified = true;
+                    refs_redirected += 1;
+                }
+                let wiki_alias = format!("[[{}|", source_id);
+                let wiki_alias_new = format!("[[{}|", canonical_id);
+                if new_content.contains(&wiki_alias) {
+                    new_content = new_content.replace(&wiki_alias, &wiki_alias_new);
+                    modified = true;
+                    refs_redirected += 1;
+                }
             }
         }
 
         if modified {
             if !dry_run {
-                // Propagate, never discard. `let _ =` here swallowed every IO
-                // error and the counters below still ran, so a merge that wrote
-                // nothing reported files updated and references redirected. A
-                // caller cannot tell a refused write from a completed one, which
-                // is the same "asserts an outcome it never checked" failure this
-                // whole change is about.
-                atomic_write_file(file_path, &new_content, "merge_node").with_context(|| {
-                    format!(
-                        "merge_node: failed to redirect references in {}",
-                        file_path.display()
-                    )
-                })?;
-                modified_paths.push(file_path.clone());
+                pending_rewrites.push((file_path.clone(), new_content));
             }
             files_updated += 1;
         }
+    }
+
+    for (file_path, new_content) in pending_rewrites {
+        // Propagate, never discard: every reference rewrite error aborts loudly.
+        atomic_write_file(&file_path, &new_content, "merge_node").with_context(|| {
+            format!(
+                "merge_node: failed to redirect references in {}",
+                file_path.display()
+            )
+        })?;
+        modified_paths.push(file_path);
     }
 
     // Archive source nodes: status=done only. `superseded_by` is never
@@ -9597,5 +9618,110 @@ mod additional_tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("id: new-node-id"), "{text}");
         assert!(text.contains("old-node-id"), "old id must be preserved in alias: {text}");
+    }
+
+    #[test]
+    fn create_memory_rejects_invalid_memory_type() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = create_memory(
+            tmp.path(),
+            MemoryFields {
+                title: "Invalid Type Test".to_string(),
+                memory_type: Some("not_a_valid_type".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Invalid memory type 'not_a_valid_type'"),
+            "expected invalid memory type error, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn merge_node_rejects_immutable_or_work_source_and_skips_work_wikilinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("tasks")).unwrap();
+        std::fs::create_dir_all(root.join("works")).unwrap();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+
+        std::fs::write(
+            root.join("tasks/canon-1.md"),
+            "---\nid: canon-1\ntitle: Canonical\ntype: task\nstatus: ready\n---\n\nBody.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tasks/src-task.md"),
+            "---\nid: src-task\ntitle: Source Task\ntype: task\nstatus: ready\n---\n\nBody.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("works/src-work.md"),
+            "---\nid: src-work\ntitle: Authored Work\ntype: work\n---\n\nAuthored prose.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("notes/src-imm.md"),
+            "---\nid: src-imm\ntitle: Pinned Note\ntype: knowledge\nimmutable: true\n---\n\nPinned.\n",
+        )
+        .unwrap();
+
+        let task_ref = root.join("tasks/ref-task.md");
+        std::fs::write(
+            &task_ref,
+            "---\nid: ref-task\ntitle: Task Referrer\ntype: task\nstatus: ready\n---\n\nSee [[src-task]] and [[src-work]].\n",
+        )
+        .unwrap();
+        let work_ref = root.join("works/ref-work.md");
+        let work_ref_orig =
+            "---\nid: ref-work\ntitle: Work Referrer\ntype: work\n---\n\nCites [[src-task]] and [[src-task|Source]].\n";
+        std::fs::write(&work_ref, work_ref_orig).unwrap();
+        let imm_ref = root.join("notes/ref-imm.md");
+        let imm_ref_orig =
+            "---\nid: ref-imm\ntitle: Immutable Note\ntype: knowledge\nimmutable: true\n---\n\nCites [[src-task]].\n";
+        std::fs::write(&imm_ref, imm_ref_orig).unwrap();
+
+        // Reject merging a `work` source node and leave task_ref untouched
+        let err_work = merge_node(root, &["src-work".to_string()], "canon-1", false).unwrap_err();
+        assert!(
+            err_work.to_string().contains("immutable or 'work'"),
+            "unexpected error for work source: {err_work}"
+        );
+        assert!(
+            std::fs::read_to_string(&task_ref)
+                .unwrap()
+                .contains("[[src-work]]"),
+            "failed merge must not mutate referrer files"
+        );
+
+        // Reject merging an `immutable: true` source node
+        let err_imm = merge_node(root, &["src-imm".to_string()], "canon-1", false).unwrap_err();
+        assert!(
+            err_imm.to_string().contains("immutable or 'work'"),
+            "unexpected error for immutable source: {err_imm}"
+        );
+
+        // Merging a mutable source redirects task_ref wikilinks while skipping work/immutable files
+        let summary = merge_node(root, &["src-task".to_string()], "canon-1", false).unwrap();
+        assert_eq!(summary.files_updated, 1);
+        assert_eq!(summary.refs_redirected, 1);
+        assert!(
+            std::fs::read_to_string(&task_ref)
+                .unwrap()
+                .contains("[[canon-1]]"),
+            "mutable referrer wikilink must redirect"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&work_ref).unwrap(),
+            work_ref_orig,
+            "work file wikilinks must not be rewritten"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&imm_ref).unwrap(),
+            imm_ref_orig,
+            "immutable file wikilinks must not be rewritten"
+        );
     }
 }

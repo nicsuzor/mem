@@ -1,5 +1,5 @@
 //! Dedicated integration tests verifying the collapse and simplification of PKB node types
-//! and contributes_to float multiplier propagation (mem_5c476567).
+//! and contributes_to float multiplier propagation.
 
 use mem::batch_ops::filters::FilterSet;
 use mem::batch_ops::reclassify::batch_reclassify;

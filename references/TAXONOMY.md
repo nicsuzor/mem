@@ -18,7 +18,7 @@ This document is the **single authoritative source** for all framework concepts.
 
 Every node in the PKB is the same fundamental data structure. There is no structural difference between a "project" and a "task" at the data level — both are graph nodes with the same fields and computed properties.
 
-**Labels** (`type: project`, `type: epic`, etc.) are **views on computed property ranges**, not structural types assigned to fixed tree depths. A node is called an "epic" because its scope and uncertainty fall in the epic range — not because it happens to live at depth 3.
+**Labels** ("epic", "leaf task", etc.) are **views on computed property ranges**, not separate structural node types (`type: task` covers both containers and leaves, while `project` is an operational routing slug). A node is called an "epic" when its scope and uncertainty fall in the container range — not because it happens to live at depth 3.
 
 This matters because work decomposition is self-similar: decomposing a project looks exactly like decomposing a task. The stopping condition is residual uncertainty, which is a property of the node, not a function of its depth.
 
@@ -74,7 +74,7 @@ Every node carries core computed properties that drive both label assignment and
 
 ### Ranking
 
-Ranking is not one of these properties. The flow engine ranks work by its figures `gain`, `loss_averted` and `decision_value`, computed from `links` and target `worth` (`specs/flow-rule.md`, `specs/pkb-flow-engine.md`); the display order is `display_cmp` (`specs/ranking.md` §3). `scope`, `uncertainty`, `depth` and `leaf` are diagnostics and display fields; none of them enters the flow computation or `display_cmp`.
+Ranking is not one of these properties. The flow engine ranks work by its figures `gain`, `loss_averted` and `decision_value`, computed from `links` and target `worth` (`specs/flow-rule.md`, `specs/pkb-flow-engine.md`); the display order is `display_cmp` (`specs/ranking.md`, "Display comparator"). `scope`, `uncertainty`, `depth` and `leaf` are diagnostics and display fields; none of them enters the flow computation or `display_cmp`.
 
 ---
 
@@ -150,9 +150,9 @@ A workflow template (`type: work, genre: template`, or legacy `type: template`) 
 3. Work and release the instance normally; the template is untouched.
 4. The parent node becomes a registry of all instances via its `children` edges.
 
-## Goals, Targets, and Work — the three tiers
+## Targets and Work — Out-of-Tree Linking
 
-See [[pkb-type-taxonomy]] §"Goals, Targets, and Work — the three tiers" for the authoritative definition. Summary: `goal` (identity/why) and `target` (milestone/what) are strategic out-of-tree types connected to work only via `contributes_to`; `epic`/`task`/`learn` are the actionable work tier. Severity lives only on targets; goals carry none.
+See `specs/pkb-type-taxonomy.md` ("Targets and Work — Out-of-Tree Linking") for the authoritative definition. Summary: `target` is the out-of-tree strategic destination connected to work via `contributes_to` / `links` (subsuming legacy `goal` and `capability`); `task` is the actionable work primitive (`ACTIONABLE_TYPES = ["task"]`, subsuming legacy `epic`, `learn`, `pr`, `bug`, `feature`, `action`). Severity lives only on targets (`type: target`).
 
 ---
 
@@ -188,7 +188,7 @@ The tree hierarchy is a **spanning tree** of the underlying dependency graph. It
 | :--- | :--- | :--- |
 | `inbox` | Untriaged intake capture; default initial state with unknown priority, scoping, and readiness. | PKB engine default on task creation (`create_task` / `/q`), or `/reconcile` (demoting stalled/invalidated tasks). |
 | `ready` | Decomposed leaf task with all hard blockers (`depends_on`) resolved, ready for reification and dispatch. | PKB engine (computed graduation when leaf + no unmet blockers + AC), or human/planner at creation. |
-| `queued` | Explicitly promoted and reified dispatch gate; bound to executor and workflow, awaiting immediate worker execution. | User (by requesting work or promoting via `/wf-dispatch-queue`), or `/reify` (Pauli) when binding a node next to run. Automated workers never set `queued` on un-asked work. |
+| `queued` | Explicitly promoted and reified dispatch gate; bound to executor and workflow, awaiting immediate worker execution. | User (by requesting work or promoting via dispatch queue), or the workflow composer during reification when binding a node next to run. Automated workers never set `queued` on un-asked work. |
 | `in_progress` | Actively claimed and being executed in an active human or agent session. | Executing worker or agent via `pkb_claim_task` (or `update_task(status="in_progress")`). |
 | `done` | Cleanly completed deliverable meeting all acceptance criteria with verifiable evidence (at worker level: PR filed; at epic/PR-tracking level: PR merged). | Executing worker on PR open / deliverable completion via `pkb_release_task` (`/dump`), or `/reconcile` on observed PR merge. |
 | `partial` | Legitimately stopped at a scope seam, missing tool, external blocker, or context boundary before all ACs were met. | Executing worker via `pkb_release_task` (`/dump`), with required non-empty `reason` documenting unfinished items. |
@@ -197,7 +197,7 @@ The tree hierarchy is a **spanning tree** of the underlying dependency graph. It
 | `review` | Manual human hold applied directly by the user for inspection, sign-off, or approval. | User only (`assignee: user`). Automated agents and workers are strictly prohibited from setting or releasing `review`. |
 | `paused` | Intentionally suspended mid-flight with explicit intent to resume later. | User or interactive supervisor during session hold or interruption. |
 | `someday` | Parked aspirational idea or backlog item; differs from `inbox` by explicit intentional deferral. | User or planner (`/strategize`). |
-| `archived` | Non-actionable historical record or retired knowledge document retained in place, hidden from default search and hydration. | Knowledge base custodian (`pauli`) or `/reconcile` under the archive-vs-delete test. (Not used for active task workflows). |
+| `archived` | Non-actionable historical record or retired knowledge document retained in place, hidden from default search and hydration. | Knowledge base custodian or `/reconcile` under the archive-vs-delete test. (Not used for active task workflows). |
 
 ### Computed and Deprecated States (Not Stored Task Statuses)
 
@@ -306,15 +306,17 @@ Workflows define WHAT steps to take and in WHAT order. Skills define HOW to exec
 
 ### Is this a...?
 
-| Question                                                    | Answer       |
-| ----------------------------------------------------------- | ------------ |
-| Strategic identity-level commitment (why)?                  | **Goal**     |
-| Measurable milestone carrying severity (what)?              | **Target**   |
-| Scope 3–20, uncertainty < 0.5, can be reviewed as one unit? | **Epic**     |
-| Scope 0–3, uncertainty < 0.3, single-session deliverable?   | **Task**     |
-| Discovery or spike — not directly actionable?               | **Learn**    |
-| Sequence of steps describing WHAT to do?                    | **Workflow** |
-| Instructions for HOW to do one step?                        | **Skill**    |
+| Question                                                              | Answer                                   |
+| --------------------------------------------------------------------- | ---------------------------------------- |
+| Strategic outcome or measurable milestone (`worth`, `severity`)?      | **Target** (`type: target`)              |
+| Actionable container (`scope` 3–20) or single-session deliverable?    | **Task** (`type: task`)                  |
+| Bounded evergreen factual reference note (`<= 6,000` B)?              | **Knowledge** (`type: knowledge`)        |
+| Bounded map-of-content navigation router (`<= 4,000` B)?              | **Index** (`type: index`)                |
+| Long-form authored artifact (paper, spec, grant, manuscript, review)? | **Work** (`type: work`)                  |
+| Person or organisation directory record?                              | **Contact** (`type: contact`)            |
+| Chronological append-only daily/meeting/session record?               | **Log** (`type: log`)                    |
+| Recurring workflow template (`genre: template`)?                      | **Work** (`type: work, genre: template`) |
+| Instructions for HOW to do one step?                                  | **Skill** (plugin instruction asset)     |
 
 ### Status lifecycle
 
@@ -346,6 +348,6 @@ inbox → ready → queued → in_progress → done
 
 This document supersedes any conflicting definitions in other framework files. If another document defines these terms differently, that document should be updated to reference this one.
 
-**Referenced by**: all `SKILL.md` files, `aops-core/skills/planner/WORKFLOWS.md`, brain PKB (project: aops, topic: workflow-system-spec)
+**Referenced by**: framework skill definitions and PKB workflow documentation
 
 **Supersedes**: Fixed-depth waterfall definitions (Goal→Project→Epic→Task as structural types at fixed depths).

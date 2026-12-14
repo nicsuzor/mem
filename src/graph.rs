@@ -1476,7 +1476,7 @@ pub fn create_id_verbatim(prefix: &str) -> String {
 }
 
 /// Normalize legacy/alternate status values to the canonical set defined in
-/// `aops-core/TAXONOMY.md`. Canonical statuses pass through unchanged.
+/// `references/TAXONOMY.md`. Canonical statuses pass through unchanged.
 ///
 /// Canonical set (11 values): `inbox, ready, queued, in_progress,
 /// review, done, blocked, paused, someday, cancelled, partial`.
@@ -1486,7 +1486,7 @@ pub fn resolve_status_alias(status: &str) -> &str {
         "inbox" | "ready" | "queued" | "in_progress" | "review" | "done" | "paused" | "someday"
         | "cancelled" | "partial" | "failed" => status,
 
-        // Legacy "active" = in-flight / claimed work (per Nic 2026-06-27). The old
+        // Legacy "active" = in-flight / claimed work. The old
         // taxonomy collapsed ready/queued/in_progress into one "active" label, but
         // the load-bearing meaning of a node someone marked "active" is that work is
         // underway — so map it to "in_progress", not "ready". Computed graduation
@@ -1586,9 +1586,9 @@ pub fn parse_canonical_statuses_from_taxonomy(md: &str) -> Vec<String> {
 mod taxonomy_sync_tests {
     use super::*;
 
-    /// The vendored snapshot of the canonical taxonomy. Re-sync from
-    /// `aops-core/skills/remember/references/TAXONOMY.md` whenever the spec
-    /// changes — this test will fail until `VALID_STATUSES` is updated to match.
+    /// The vendored snapshot of the canonical taxonomy. Re-sync from the
+    /// canonical taxonomy specification whenever the spec changes — this test
+    /// will fail until `VALID_STATUSES` is updated to match.
     const VENDORED_TAXONOMY: &str = include_str!("../references/TAXONOMY.md");
 
     #[test]
@@ -1617,7 +1617,7 @@ mod taxonomy_sync_tests {
 
     #[test]
     fn active_alias_resolves_to_in_progress() {
-        // Legacy "active" means in-flight / claimed work, not "ready" (Nic 2026-06-27).
+        // Legacy "active" means in-flight / claimed work, not "ready".
         assert_eq!(resolve_status_alias("active"), "in_progress");
         // Canonical values still pass through untouched.
         assert_eq!(resolve_status_alias("ready"), "ready");

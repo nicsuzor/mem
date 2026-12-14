@@ -2545,8 +2545,8 @@ impl VectorStore {
     /// Scan every index entry and return those whose backing file is no
     /// longer a regular file on disk (deleted, or replaced by a directory).
     ///
-    /// This is the detection half of the ghost-search-hit defect class
-    /// (task_5f2c5fa6): a document can be deleted (or its file replaced)
+    /// This is the detection half of the ghost-search-hit defect class:
+    /// a document can be deleted (or its file replaced)
     /// without the vector store being told, because only a full reindex
     /// (`remove_deleted_by_ids`, driven by a directory scan) reconciles the
     /// store against disk — `refresh_graph`/`ensure_graph_fresh` rebuild the
@@ -2788,7 +2788,7 @@ mod tests {
         assert!(results.is_empty());
     }
 
-    // ── find_orphaned_entries (task_5f2c5fa6) ──
+    // ── find_orphaned_entries ──
 
     #[test]
     fn test_find_orphaned_entries_flags_entry_with_no_backing_file() {
@@ -2838,8 +2838,7 @@ mod tests {
     fn test_find_orphaned_entries_flags_path_replaced_by_directory() {
         // A path that now resolves to a directory (not merely "gone") must
         // also be flagged — is_file() is false either way, and there is
-        // nothing for a by-id read to open. Regression coverage for the
-        // aops_fdf19283 collision class (task_5f2c5fa6 checklist item 3).
+        // nothing for a by-id read to open (document/directory path collision).
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir_all(root.join("memories")).unwrap();
