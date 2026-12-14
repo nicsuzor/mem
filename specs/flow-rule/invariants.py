@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Demonstrate the seventeen invariants of the requirements brief (spec_866ee53d,
-section C) on synthetic nodes, using the committed synthetic-graph fixture.
+"""Demonstrate the seventeen invariants of the requirements brief (section C) on synthetic nodes, using the committed synthetic-graph fixture.
 
 Every number in flow-rule.md section 10 is printed by this script:
 

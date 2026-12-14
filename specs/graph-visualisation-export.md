@@ -5,7 +5,6 @@ type: spec
 status: draft
 tags: [spec, pkb, graph, export, excalidraw, visualisation]
 created: 2026-10-08
-task: mem_6695fcf9
 ---
 
 # PKB graph data and Excalidraw primitives

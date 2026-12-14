@@ -2136,7 +2136,7 @@ export function extractReferenceAtPosition(
     }
   }
 
-  // 4. Bare PKB IDs (e.g. task_5b905e12, mem_1e3f8515, task-123)
+  // 4. Bare PKB IDs (e.g. task_xxxxxxxx, mem_xxxxxxxx, task-123)
   const wordRegex = /[a-zA-Z0-9_\-\.]+/g;
   while ((match = wordRegex.exec(lineText)) !== null) {
     let word = match[0];
