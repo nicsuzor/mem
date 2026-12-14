@@ -10,7 +10,8 @@ name: Publish PKB image to GHCR
 #   - workflow_dispatch   — manual repackage of an existing release tag
 #
 # Tags pushed:
-#   - latest          (always)
+#   - latest          (non-prerelease only)
+#   - pre             (prerelease only)
 #   - <release-tag>   (e.g. mem-v0.3.59)
 #   - <version>       (e.g. v0.3.59)
 #
@@ -92,7 +93,8 @@ jobs:
         with:
           images: ghcr.io/nicsuzor/pkb
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ !contains(steps.tag.outputs.version, '-') }}
+            type=raw,value=pre,enable=${{ contains(steps.tag.outputs.version, '-') }}
             type=raw,value=${{ steps.tag.outputs.tag }}
             type=raw,value=${{ steps.tag.outputs.version }}
 
