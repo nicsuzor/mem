@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.2](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.1...mem-v2.0.0-pre.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **mcp:** accept the 2025-03-26 and 2024-11-05 initialize handshakes over HTTP ([#902](https://github.com/nicsuzor/mem/issues/902)) ([4fb62f0](https://github.com/nicsuzor/mem/commit/4fb62f048d6cfd21d6a2f955a3ab86351e11a160))
+
+
+### Tests
+
+* **mcp:** wait for file-watcher delivery in the node-swap list_tasks test ([#905](https://github.com/nicsuzor/mem/issues/905)) ([ca86da2](https://github.com/nicsuzor/mem/commit/ca86da2a31ecfccbc1fdeea8436dbe7bf158aa72))
+
 ## [2.0.0-pre.1](https://github.com/nicsuzor/mem/compare/mem-v0.5.17...mem-v2.0.0-pre.1) (2026-12-14)
 
 
