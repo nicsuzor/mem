@@ -1,4 +1,4 @@
-//! Raw `.excalidraw` canvas files stored in the PKB (`mem_24d027d4`).
+//! Raw `.excalidraw` canvas files stored in the PKB.
 //!
 //! Canvases are addressed by PKB-relative path, never by graph id: they carry no
 //! frontmatter, are not graph nodes, and are deliberately kept out of the

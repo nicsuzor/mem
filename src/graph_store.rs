@@ -3311,7 +3311,7 @@ fn compute_inverses(
     let mut children_updates: Vec<(usize, String)> = Vec::new();
     let mut subtask_updates: Vec<(usize, String)> = Vec::new();
     let mut contributed_by_updates: Vec<(usize, String)> = Vec::new();
-    // (target_idx, superseder_id) — mem_8035b002: superseded_by is computed
+    // (target_idx, superseder_id) — superseded_by is computed
     // from Supersedes edges, the same way contributed_by derives from
     // ContributesTo, so a hand-written `superseded_by:` can never dangle or
     // desync from the `supersedes:` edge that is its only source of truth.
@@ -7239,10 +7239,10 @@ mod tests {
         assert!(!is_ready_status("done", true), "done is not ready");
     }
 
-    // ── Anti-gaming regression tests (mem_b320cf42) ─────────────────────────
+    // ── Anti-gaming regression tests ─────────────────────────
     //
     // Close the three confirmed gaming bypasses in the adversarial review at
-    // mem_7b139fb6 (verdict: FAIL). Each test below reproduces the reviewer's
+    // an adversarial review (verdict: FAIL). Each test below reproduces the reviewer's
     // attack shape (1 subject node + 2 trivial downstream dependents, so
     // has_downstream_divergence is trivially satisfied and the only variable
     // under test is condition 1 / has_open_question).
@@ -7251,7 +7251,7 @@ mod tests {
     fn test_bypass1_heading_filler_and_settled_reorder_closed() {
         let root = Path::new("/tmp/test-bypass1");
 
-        // Attack A (mem_7b139fb6): a heading matching the open-question prefix
+        // Attack A: a heading matching the open-question prefix
         // set followed by a single filler word used to earn the full bonus with
         // zero real inquiry content.
         let mut filler_heading = make_doc(
@@ -7284,7 +7284,7 @@ mod tests {
             &["filler-heading"],
         );
 
-        // Attack F (mem_7b139fb6): the exact "question is settled" phrase typed
+        // Attack F: the exact "question is settled" phrase typed
         // *inside* a matched Open Questions section used to be dead code, because
         // the section-scan short-circuit returned true before the settled check
         // ever ran — even though the section content otherwise reads as genuine
@@ -7356,7 +7356,7 @@ mod tests {
     fn test_bypass3_frontmatter_open_question_flag_does_not_bypass_body_detection() {
         let root = Path::new("/tmp/test-bypass3");
 
-        // Attack J (mem_7b139fb6): a bare frontmatter `open_question: true` flag
+        // Attack J: a bare frontmatter `open_question: true` flag
         // with an empty body used to skip body detection entirely and earn the
         // full uncertainty bonus for zero body edits — the cheapest of the confirmed
         // gaming attacks.

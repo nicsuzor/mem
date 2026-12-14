@@ -162,7 +162,7 @@ fn test_get_task_no_op_when_cache_already_fresh() {
 /// nothing this process's incremental patching would have seen). AC2 says
 /// this must not be a *silent* short list: `list_tasks` must carry a signal
 /// the caller can branch on.
-/// Reproduces Repro A on aops_fb137646 and validates mem_3c018681:
+/// Reproduces an observed stale-read case:
 /// An untracked file lands on disk (external write from git-sync sidecar, CLI,
 /// or direct disk edit). A subsequent `list_tasks` must automatically self-invalidate
 /// and return the new file without requiring `refresh_graph`.
@@ -334,7 +334,7 @@ fn test_list_tasks_self_invalidates_on_same_count_node_swap() {
     );
 }
 
-/// Regression test for mem_65496f77:
+/// Regression test:
 /// PKB MCP writes (`update_body`, `update_task`) must flush synchronously to disk
 /// and update in-memory state so that an immediate read-after-write (`get_document`,
 /// `get_task`, `list_tasks`) observes the written data without delay.

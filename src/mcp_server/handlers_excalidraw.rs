@@ -1,5 +1,5 @@
 //! `list_excalidraw` / `get_excalidraw` / `write_excalidraw`: raw canvas files
-//! by PKB-relative path (`mem_24d027d4`). See [`crate::excalidraw::files`].
+//! by PKB-relative path. See [`crate::excalidraw::files`].
 
 use rmcp::model::*;
 use rmcp::ErrorData as McpError;

@@ -1,4 +1,4 @@
-//! Black-box tests for unblocking and readiness when dependencies are cancelled (task mem_f31cd4af).
+//! Black-box tests for unblocking and readiness when dependencies are cancelled.
 //!
 //! Acceptance criteria:
 //! AC2: A task whose only open dependency is cancelled is unblocked and ready

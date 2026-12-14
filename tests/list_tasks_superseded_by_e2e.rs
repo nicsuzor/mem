@@ -8,7 +8,7 @@ fn test_list_tasks_superseded_by_mcp_e2e() {
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
 
-    // mem_8035b002: `superseded_by` is a computed reverse index of
+    // `superseded_by` is a computed reverse index of
     // `supersedes` — it can no longer be hand-written in frontmatter, so
     // these fixtures express the relationship via `supersedes` on the
     // canonical (surviving) node instead.
@@ -84,7 +84,7 @@ fn test_list_tasks_superseded_by_mcp_e2e() {
     assert_eq!(parsed_json["total"], 1);
     assert_eq!(parsed_json["showing"], 1);
     assert_eq!(parsed_json["tasks"][0]["id"], "task-open-superseded");
-    // superseded_by is now a computed list (mem_8035b002), not a hand-written scalar.
+    // superseded_by is now a computed list, not a hand-written scalar.
     assert_eq!(
         parsed_json["tasks"][0]["superseded_by"],
         serde_json::json!(["task-canonical-target"])

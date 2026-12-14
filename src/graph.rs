@@ -838,7 +838,7 @@ pub fn validate_deadline_class_value(val: &serde_json::Value) -> Result<(), Stri
     }
 }
 
-/// Write-time validation for `contributes_to` entries (mem_07e63c6c).
+/// Write-time validation for `contributes_to` entries.
 pub fn validate_contributes_to_value(val: &serde_json::Value) -> Result<(), String> {
     if val.is_null() {
         return Ok(());
@@ -1264,7 +1264,7 @@ pub struct GraphNode {
     /// be named.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub supersedes: Vec<String>,
-    /// Computed reverse index — never read from frontmatter (mem_8035b002).
+    /// Computed reverse index — never read from frontmatter.
     /// Materialised from other nodes' `supersedes` edges in
     /// `compute_inverses`, the same way `contributed_by` derives from
     /// `contributes_to`.
@@ -1739,7 +1739,7 @@ pub const ACTIVE_STATUSES: &[&str] = &[
 /// the "evidence or a stated failure reason" contract's failure-path half.
 /// Canonical home for this list: both `release_task` (single-node MCP path,
 /// via `PkbSearchServer::FAILURE_HANDBACK_STATUSES`, aliased to this const)
-/// and `batch_update` (bulk path, `mem_84b21efc`) enforce against the same
+/// and `batch_update` (bulk path) enforce against the same
 /// list so a bulk write cannot silently produce a terminal node with no
 /// record of why when the single-node path would have refused it.
 pub const FAILURE_HANDBACK_STATUSES: &[&str] = &["cancelled", "review", "partial", "failed"];
@@ -2157,7 +2157,7 @@ pub fn detect_open_question(body: &str) -> bool {
 
     // Check if the whole text indicates the question is settled/closed with no open questions.
     //
-    // Anti-gaming (mem_b320cf42, bypass 1 — mem_7b139fb6 attack F): this MUST be
+    // Anti-gaming (bypass 1 — reviewer attack F): this MUST be
     // evaluated before the section scan below, not only in a post-loop fallback.
     // The section scan below returns early (`found_valid_open_section`) as soon as
     // it sees a plausible open-question heading with any content, which previously
@@ -2212,7 +2212,7 @@ pub fn detect_open_question(body: &str) -> bool {
                 }
             }
         } else if in_open_section {
-            // Anti-gaming (mem_b320cf42, bypass 1 — mem_7b139fb6 attack A): any
+            // Anti-gaming (bypass 1 — reviewer attack A): any
             // non-empty line used to count as section content, so a heading match
             // followed by a single filler word (e.g. "tbd") earned the full bonus.
             // Content must now plausibly read as an actual inquiry: a literal
@@ -2244,7 +2244,7 @@ pub fn detect_open_question(body: &str) -> bool {
     OPEN_PATTERNS.is_match(body)
 }
 
-/// Anti-gaming content gate for `detect_open_question` (mem_b320cf42, bypass 1).
+/// Anti-gaming content gate for `detect_open_question` (bypass 1).
 ///
 /// A line inside an "open question"-style section only counts as genuine section
 /// content if it plausibly reads as an actual inquiry — a literal question, or
@@ -2737,7 +2737,7 @@ impl GraphNode {
             .as_ref()
             .and_then(|f| f.get("confidence"))
             .and_then(parse_confidence);
-        // Anti-gaming (mem_b320cf42, bypass 3 — mem_7b139fb6 attack J): `has_open_question`
+        // Anti-gaming (bypass 3 — reviewer attack J): `has_open_question`
         // is derived exclusively from body content via `detect_open_question`. This
         // used to also accept a bare frontmatter `open_question` / `has_open_question`
         // boolean, or a non-empty `open_questions` array, as an alternate route that
@@ -2751,7 +2751,7 @@ impl GraphNode {
             .unwrap_or_default();
         // superseded_by is never read from frontmatter — it is a computed
         // reverse index of `supersedes` edges, materialised in
-        // `compute_inverses` (mem_8035b002).
+        // `compute_inverses`.
         let superseded_by: Vec<String> = Vec::new();
 
         let word_count = doc.body.split_whitespace().count() as i32;

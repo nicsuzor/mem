@@ -1210,10 +1210,10 @@ fn check_frontmatter(
         }
 
         // `supersedes` records nodes that were replaced or merged away.
-        // Merged duplicates are deleted outright per specs/pkb-rules.md §3.3 (mem_1e796e90,
-        // mem_316e3fbf), so supersedes targets are not required to exist in known_ids.
+        // Merged duplicates are deleted outright per specs/pkb-rules.md §3.3,
+        // so supersedes targets are not required to exist in known_ids.
         // `superseded_by` is a reserved computed keyword going forward
-        // (mem_8035b002) — a hand-written value in legacy data is itself a
+        // — a hand-written value in legacy data is itself a
         // lint issue, separate from whether it happens to resolve.
         if fm.contains_key("superseded_by") {
             diags.push(Diagnostic::simple(

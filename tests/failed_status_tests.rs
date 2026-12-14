@@ -1,4 +1,4 @@
-//! Tests for canonical task status `failed` (task mem_d1b403ee).
+//! Tests for canonical task status `failed`.
 //!
 //! Acceptance criteria:
 //! 1. `failed` is a canonical status everywhere the server defines, validates,

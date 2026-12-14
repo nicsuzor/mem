@@ -5,9 +5,7 @@ type: spec
 status: settled
 created: 2026-10-06
 settled_at: 2026-10-12
-task: aops_bed11e87
 epic: aops_ee1257cb
-brief: spec_866ee53d
 depends_on: flow-rule
 tags:
   - ranking
@@ -20,11 +18,11 @@ tags:
 
 **Home:** `specs/flow-migration.md` in the `nicsuzor/mem` repository, with its reference scripts in `specs/flow-migration/`. The migration tool it specifies belongs to the `pkb` binary in this repository. The data it changes lives in Nic's PKB repository (`nicsuzor/brain`, private).
 
-**Status: settled (points 1–30 of spec_866ee53d).** This canonical specification defines the migration of PKB data from the legacy fields to the settled flow rule and edge model (`flow-rule.md`). It governs the migration phases (R1–R8). The engine side is complete: flow is the only ranking engine, there is no ranking setting, and there is no switch back to the legacy ranking (`pkb-flow-engine.md` §4, §7.1). The data migration is non-destructive and reversible until final cleanup. Its numbers come from the reference dry run in [`flow-migration/dryrun.py`](flow-migration/dryrun.py).
+**Status: settled (points 1–30 of the requirements brief).** This canonical specification defines the migration of PKB data from the legacy fields to the settled flow rule and edge model (`flow-rule.md`). It governs the migration phases (R1–R8). The engine side is complete: flow is the only ranking engine, there is no ranking setting, and there is no switch back to the legacy ranking (`pkb-flow-engine.md` §4, §7.1). The data migration is non-destructive and reversible until final cleanup. Its numbers come from the reference dry run in [`flow-migration/dryrun.py`](flow-migration/dryrun.py).
 
 Traceability tags:
 
-- **S1–S30, I1–I17:** settled points and invariants in the brief (`spec_866ee53d`, Settled by Nic 2026-10-04 to 2026-10-12).
+- **S1–S30, I1–I17:** settled points and invariants in the requirements brief (settled 2026-10-04 to 2026-10-12).
 - **U1–U20:** user stories in `kb_weighting_user_stories_test_cases` (calibration cases U1–U6) and `pkb-arch-framework` (formal weighting user stories U1–U20).
 - **FR §n, FR-Qn:** sections and settled decisions of [`flow-rule.md`](flow-rule.md).
 - **T1–T6:** this task's own requirements (`epic_d1679d4b`, Acceptance): T1 every edge kind and field mapped; T2 the pricing step; T3 what is lost and how it is reversed; T4 a dry run on the live graph; T5 the order of release; T6 in-flight tasks.
@@ -448,7 +446,7 @@ The dry run applies §5 to every node of the fixture, reads the migrated graph a
 | 2 menu | `academic-b738bdc7` | ready | 307 | 200 | 0 | 0 | 308 | No route to a priced target; 0.15 if its targets are priced Moderate (§6, assumed) |
 | 2, 3, 6 | `task_model_ten_tasks_properly` | partial | 200 | 39 | 0 | 0 | 223 | No route to a priced target; proposed for cancellation (§10) |
 | 2, 5 | `admin-59965524` | done | — | — | — | — | — | Case no longer live |
-| 3 untangle | `mem_722b54d7` | queued | 413 | 4 | 0 | 0 | 413 | No route to a priced target; superseded by the flow rule itself (§10) |
+| 3 untangle | (internal task) | queued | 413 | 4 | 0 | 0 | 413 | No route to a priced target; superseded by the flow rule itself (§10) |
 | 3 untangle | the premise check the case names (its id carries personal names, so it is hashed in the fixture and not printed) | done | — | — | — | — | — | Case no longer live: the blocker it names is done |
 | 3 untangle | `task-11182949` | inbox | not ranked | 185 | 0 | 0 | — | Not ready at the snapshot; no route to a priced target |
 | 4 opportunity | `admin-3e02c20b` | ready | 289 | 2 | 0 | 0 | 291 | Route to decision option was via `parent`; with `part_of` at 0.0, worth requires direct `serves` / `alternative` |
@@ -532,9 +530,9 @@ The dispositions are **proposals**. This task's authority covers itself only, so
 
 | Task | Status | Work | Proposed | Reason |
 |---|---|---|---|---|
-| `task_model_ten_tasks_properly` | partial | elicit weights for ten tasks across every current channel | cancel | its channels (severity → urgency, value of information, stakeholder waiting, deadline multiplier) are removed. Brief S12 and S16 answer its questions on bad and good consequences. Cancelling it unblocks `mem_722b54d7` |
+| `task_model_ten_tasks_properly` | partial | elicit weights for ten tasks across every current channel | cancel | its channels (severity → urgency, value of information, stakeholder waiting, deadline multiplier) are removed. Brief S12 and S16 answer its questions on bad and good consequences. Cancelling it unblocks (internal task) |
 | `brain_743e8381` | inbox | repair escapes in the ranking-maths section of the taxonomy note | cancel | that section is rewritten. Any writer bug belongs in an issue |
-| `mem_722b54d7` | queued | carry value lineage across `depends_on` to unblockers | supersede by engine `epic_2de1b579` | the flow does it over `needs` (S4, I5) |
+| (internal task) | queued | carry value lineage across `depends_on` to unblockers | supersede by engine `epic_2de1b579` | the flow does it over `needs` (S4, I5) |
 | `overwhelm_dashboard_e0191453` | inbox | certainty discount on `contributes_to` | supersede by engine `epic_2de1b579` | an edge's strength is quantum × probability (S2) |
 | `task_116d1c7d` | inbox | rewrite one target's weight justification | supersede by this spec | `standing_weight` becomes `worth`, re-priced in §6 |
 | `brain_repair_extend_20260924` | ready | bulk repair of `contributes_to` with the seven-word scale | supersede by this spec | writing at scale in a vocabulary R5 retires. Its targets go into the densify queue |
@@ -547,12 +545,12 @@ The dispositions are **proposals**. This task's authority covers itself only, so
 | `od_effective_intent_border_size_conflict` | ready | intent border against propagated band | pause; cancel at R8 | `effective_intent` is removed |
 | `od_daily_treemap_strategic_review` | ready | daily review against the ranking doctrine | pause; the rubric moves to skills `epic_80ce44ae` | its rubric was the focus tuple, which is removed |
 | `ida_instr_daily_treemap_strategic_review` | ready | the standing ledger for the same review | pause with its twin | as above |
-| `mem_ac9a47ac` | ready | QA of restored weight notes | pause; likely cancel | the notes describe the engine that was replaced |
+| (internal task) | ready | QA of restored weight notes | pause; likely cancel | the notes describe the engine that was replaced |
 | `task_1760e611` | inbox | a direction decision, then pricing the academic targets | keep; re-scope its pricing goal into §6 | it supplies S14 |
 | `overwhelm_dashboard_02f5fa9b` | ready | weighting discussion | keep; its measure table is superseded by FR §9 | — |
 | `task_48255cdd` | inbox | force-view grouping | keep | affected only if the parent edge is removed (FR-Q1) |
-| `task_a8fa1f4b`, `od_container_tiles_uncoloured_legend_counts_them`, `mem_bffac995`, `overwhelm-dashboard-e993b43b`, `task-overwhelm-metro-design` | various | display and schema text | keep | not ranking maths |
-| `mem_c94f7303` | ready | move PKB rules into mem specs | keep; leave out ranking rules | the engine spec rewrites them |
+| `task_a8fa1f4b`, `od_container_tiles_uncoloured_legend_counts_them`, (internal task), `overwhelm-dashboard-e993b43b`, `task-overwhelm-metro-design` | various | display and schema text | keep | not ranking maths |
+| (internal task) | ready | move PKB rules into mem specs | keep; leave out ranking rules | the engine spec rewrites them |
 | `aops_288dcb95` | inbox | consolidate the strategic-conversation persona | keep; overlaps skills `epic_80ce44ae` on value of information | — |
 | `aops_6d5a74a7` | ready | track the redesign specs | keep | — |
 
@@ -637,7 +635,7 @@ The questions are ordered by consequence. Where a question repeats one in `flow-
 
 Questions from `flow-rule.md` that govern release steps here:
 
-- **Settled (points 1–30 of spec_866ee53d):** All FR-Q questions are settled: FR-Q1 (`part_of` default quantum 0.0, S19), FR-Q2 (default quantum 0.0, S7), FR-Q3 (plain sum of gain and loss averted for draw/ordering, S17, S29), FR-Q8 (decision children relabeled `alternative`, §6), FR-Q17 (targets priced for worth in itself, S18), FR-Q18 (unclassed dates treated as `fake`, S5). MQ questions are resolved accordingly for the R1–R8 migration.
+- **Settled (points 1–30 of the requirements brief):** All FR-Q questions are settled: FR-Q1 (`part_of` default quantum 0.0, S19), FR-Q2 (default quantum 0.0, S7), FR-Q3 (plain sum of gain and loss averted for draw/ordering, S17, S29), FR-Q8 (decision children relabeled `alternative`, §6), FR-Q17 (targets priced for worth in itself, S18), FR-Q18 (unclassed dates treated as `fake`, S5). MQ questions are resolved accordingly for the R1–R8 migration.
 
 ---
 

@@ -6,15 +6,13 @@ status: ready
 tags: [spec, vscode, lsp, hover, preview, wikilinks, quick-actions]
 created: 2026-11-03
 author: "Antigravity (agentic pairing with Nic)"
-task: mem_ac9e26c0
-parent: mem_1168579b
 ---
 
 # Specification: PKB VS Code Extension Hover Quick Actions & Markdown Preview Link Resolution
 
 ## Executive Summary & Context
 
-This specification addresses the mandate in task `mem_ac9e26c0` (parent epic `mem_1168579b`), originating from Nic's directive via Telegram:
+This specification addresses a request originating from Nic's directive via Telegram:
 
 > *"Nic asks for a worker to update the PKB language server so that (1) wikilinks / hover links work in the markdown preview view, not just in the editor, and (2), the more important part, the hover pop-up over a task shows quick-action buttons at the top: mark task done, cancel task, and the other most frequent changes made to tasks. Why: he wants to change a task's state straight from the hover card instead of editing files or going through agents. He wants this dispatched now."*
 
@@ -176,7 +174,7 @@ The actions must sit **at the TOP of the card**, immediately following the Title
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│  ### Design hover quick actions (mem_ac9e26c0)               │  <- Header
+│  ### Design hover quick actions (mem_xxxxxxxx)               │  <- Header
 ├──────────────────────────────────────────────────────────────┤
 │  [$(check) Done] [$(play) Ready] [$(inbox) Queue]            │  <- TOP QUICK ACTIONS
 │  [$(close) Cancel] [$(sync~spin) Start] [$(go-to-file) Open] │     (Primary row)
@@ -184,7 +182,7 @@ The actions must sit **at the TOP of the card**, immediately following the Title
 │  $(checklist) task  ·  $(play) ready  ·  $(flame) intent 1   │  <- Metadata bar
 │  $(tag) #lsp #vscode #hover                                  │
 ├──────────────────────────────────────────────────────────────┤
-│  Parent: Make task hover cards usable (mem_1168579b)         │  <- Hierarchy
+│  Parent: Make task hover cards usable (mem_yyyyyyyy)         │  <- Hierarchy
 ├──────────────────────────────────────────────────────────────┤
 │  Produce a reviewed design in nicsuzor/mem for two changes...│  <- Body excerpt
 │  (up to 12 lines formatted with micro-headers)               │     (Scrollable)

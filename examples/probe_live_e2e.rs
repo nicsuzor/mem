@@ -8,7 +8,7 @@
 //! transport, no live store, no background reindex worker, no lock
 //! contention). That number (22.84 ms) was never reconciled against the
 //! parent epic's transcript-derived `search` p50 of 14.4 s / p90 62 s
-//! ([[mem_d20dd7f3]]), and H3's opaque-ID half was printed as explicitly
+//! and H3's opaque-ID half was printed as explicitly
 //! UNTESTED because ranking is meaningless over uniform vectors.
 //!
 //! This probe closes both gaps by talking real MCP JSON-RPC, over a real
@@ -321,7 +321,7 @@ fn print_stage_table(label: &str, stats_by_stage: &[(&str, &Stats)]) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Realistic natural-language queries paraphrased from the epic's own body text
-/// ([[mem_d20dd7f3]]) — the kind of query real callers actually send, as opposed
+/// — the kind of query real callers actually send, as opposed
 /// to synthetic "Benchmark task N performance" strings.
 const REALISTIC_QUERIES: &[&str] = &[
     "PKB read latency and payload bulk ground truth probe",

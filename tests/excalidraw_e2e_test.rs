@@ -2379,7 +2379,7 @@ fn test_sync_warns_on_unsupported_arrow_types() {
 }
 
 /// Hand-drawn cards whose text contains a real PKB ID with underscore (e.g. `task_1a2b3c4d`,
-/// `kb_deadbeef`, `targ_8f16a7c2`, `mem_12345678`) link to their existing node rather than
+/// `kb_deadbeef`, `targ_8f16a7c2`) link to their existing node rather than
 /// creating a duplicate.
 #[test]
 fn test_typed_real_underscore_id_links_to_node() {
@@ -2430,7 +2430,7 @@ project: testproj\n\
 }
 
 // ===========================================================================
-// Test 27: Card Sizing by Flow Figures E14 (mem_2c956a49)
+// Test 27: Card Sizing by Flow Figures E14
 // ===========================================================================
 
 #[test]

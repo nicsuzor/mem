@@ -5,9 +5,7 @@ type: spec
 status: settled
 created: 2026-10-05
 settled_at: 2026-10-12
-task: aops_bed11e87
 epic: aops_ee1257cb
-brief: spec_866ee53d
 tags:
   - ranking
   - prioritisation
@@ -20,14 +18,14 @@ tags:
 
 **Home:** `specs/flow-rule.md` in the `nicsuzor/mem` repository, with its reference scripts in `specs/flow-rule/`.
 
-**Status: settled (points 1–30 of spec_866ee53d).** This canonical specification defines the flow rule, edge model, and mathematical physics of PKB ranking. Flow is the only ranking engine; [`ranking.md`](ranking.md) covers ordering, classification and graph diagnostics. It specifies the flow model across repositories and governs the engine build (`nicsuzor/mem`), dashboard display (`nicsuzor/overwhelm-dashboard`), and agent workflows (`nicsuzor/academicOps`). The numbers in it come from the reference calculator in [`flow-rule/`](flow-rule/), which is a checking aid and oracle for the engine.
+**Status: settled (points 1–30 of the requirements brief).** This canonical specification defines the flow rule, edge model, and mathematical physics of PKB ranking. Flow is the only ranking engine; [`ranking.md`](ranking.md) covers ordering, classification and graph diagnostics. It specifies the flow model across repositories and governs the engine build (`nicsuzor/mem`), dashboard display (`nicsuzor/overwhelm-dashboard`), and agent workflows (`nicsuzor/academicOps`). The numbers in it come from the reference calculator in [`flow-rule/`](flow-rule/), which is a checking aid and oracle for the engine.
 
 Traceability tags used throughout:
 
-- **S1–S30:** settled points in the brief (`spec_866ee53d`, "Settled by Nic (2026-10-04 to 2026-10-12)").
+- **S1–S30:** settled points in the requirements brief (settled 2026-10-04 to 2026-10-12).
 - **I1–I17:** the brief's invariants (section C).
 - **U1–U20:** user stories in `kb_weighting_user_stories_test_cases` (calibration cases U1–U6) and `pkb-arch-framework` (formal weighting stories U1–U20).
-- **Q1–Q31:** architectural decisions settled in `spec_866ee53d` and recorded in section 15.
+- **Q1–Q31:** architectural decisions settled in the requirements brief and recorded in section 15.
 
 
 ## 2. Architecture and data flow
@@ -799,7 +797,7 @@ Section 9 gives the reason for each.
 
 ## 15. Questions for Nic: Settled Architectural Decisions
 
-All 31 architectural decisions are settled under points 1–30 of `spec_866ee53d` (Nic, 2026-10-04 to 2026-10-12):
+All 31 architectural decisions are settled under points 1–30 of the requirements brief (2026-10-04 to 2026-10-12):
 
 1. **Q1. Parent links (gap 3). Settled (points 19–20):** `part_of` carries quantum 0.0 in the flow (S19; filing label; grouping/progress read it). Class-level worth comes from prototype nodes used as unpriced hubs (S20; instance→prototype 1.0, prototype serves priced targets; prototype stays unpriced and passes worth through). There is no tree, and a task may relate to several projects without diluting independent dependency chains.
 2. **Q2. Default quantum (gap 2). Settled (point 7):** Default quantum is exactly 0.0 (S7). Unvalued links carry zero quantum, keeping the graph sparse and stable. A recurring background job densifies the graph fifty tasks at a time.

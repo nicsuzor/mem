@@ -1,4 +1,4 @@
-//! Regression tests for project canonicalization on write and read paths (mem_55634ea4).
+//! Regression tests for project canonicalization on write and read paths.
 //!
 //! Acceptance criteria:
 //! 1. `create_task`/`update_task` canonicalize `project` on write.

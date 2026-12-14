@@ -1,4 +1,4 @@
-//! Tests for field format validation in `update_task` and `batch_update` (mem_07e63c6c).
+//! Tests for field format validation in `update_task` and `batch_update`.
 //!
 //! Rejects malformed field values (e.g. `contributes_to` as a string, list of bare IDs,
 //! non-integer intent, invalid status, malformed tags array) with an error naming the

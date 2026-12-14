@@ -670,7 +670,7 @@ impl PkbSearchServer {
     /// to work on regular task nodes before the template feature was added
     /// as a special case; a later change tightened the type gate to reject
     /// *all* non-template nodes instead of falling through to the original
-    /// in-place claim. See `mem_e8f3aa17` / `task_9d568b1b`.
+    /// in-place claim.
     pub(crate) fn handle_get_task(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         self.ensure_graph_fresh();
         if let Some(raw_detail) = args.get("detail") {
@@ -2598,7 +2598,7 @@ impl PkbSearchServer {
         //   3. Mixed:  {"id": "...", "status": "done", "updates": {"branch": null}}
         // In mixed calls, top-level and nested fields are merged. If a field is
         // specified at both levels with conflicting values, reject the call naming
-        // the conflicting fields (mem_33da554c).
+        // the conflicting fields.
         const ROUTING_KEYS: &[&str] = &[
             "id",
             "updates",
@@ -2886,7 +2886,7 @@ impl PkbSearchServer {
             }
         }
 
-        // mem_8035b002: reject a `supersedes:` value naming an id that does
+        // reject a `supersedes:` value naming an id that does
         // not resolve — the same referential-integrity gap already closed
         // for `parent:` above. Accepts a scalar, a comma-joined string, or a
         // YAML sequence (matching `depends_on`'s parsing convention); every

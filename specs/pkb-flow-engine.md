@@ -5,9 +5,7 @@ type: spec
 status: settled
 created: 2026-10-06
 settled_at: 2026-10-12
-task: aops_bed11e87
 epic: aops_ee1257cb
-brief: spec_866ee53d
 depends_on_spec: flow-rule
 tags:
   - ranking
@@ -21,7 +19,7 @@ tags:
 
 **Home:** `specs/pkb-flow-engine.md` in the `nicsuzor/mem` repository. Its checking scripts and the reference oracle are in `specs/pkb-flow-engine/`.
 
-**Status: settled (points 1–30 of spec_866ee53d).** This canonical specification defines what the PKB server stores, computes and returns under the settled flow rule and edge model ([`flow-rule.md`](flow-rule.md)), the server's only ranking engine. It specifies the engine architecture and tool interfaces. Classification, the canonical comparator's surfaces and the graph diagnostics are summarised in [`ranking.md`](ranking.md).
+**Status: settled (points 1–30 of the requirements brief).** This canonical specification defines what the PKB server stores, computes and returns under the settled flow rule and edge model ([`flow-rule.md`](flow-rule.md)), the server's only ranking engine. It specifies the engine architecture and tool interfaces. Classification, the canonical comparator's surfaces and the graph diagnostics are summarised in [`ranking.md`](ranking.md).
 
 **What this spec leaves to its sibling specs:**
 
@@ -36,7 +34,7 @@ tags:
 
 Traceability tags are as in `flow-rule.md`, plus two of this spec's own:
 
-- **S1–S30:** settled points in the brief (`spec_866ee53d`, "Settled by Nic").
+- **S1–S30:** settled points in the requirements brief.
 - **I1–I17:** the brief's invariants (section C).
 - **U1–U20:** user stories in `pkb-arch-framework`.
 - **Q1–Q31:** settled decisions in `flow-rule.md` §15.

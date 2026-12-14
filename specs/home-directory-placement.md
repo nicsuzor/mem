@@ -22,7 +22,7 @@ Nic, 2026-10-06: *"when we save notes that clearly belong to a subproject, they 
 
 ### 1.2 What happened
 
-On 2026-10-06 an agent created two notes, `note_0e1c112e` (Joel's PhD mindmap argument structure) and `note_6ca5834f` (popularity vs availability as Argdown), with `create`, `type: note`, `parent: hdr-982d610d`. Both landed in `notes/`.
+On 2026-10-06 an agent created two notes (both argument maps) with `create`, `type: note`, `parent: hdr-982d610d`. Both landed in `notes/`.
 
 Both notes were derived from `hdr/joel/Joel PhD Mindmap 261006.excalidraw`. Both bodies name that canvas as their source. Five other Joel canvases already live in `hdr/joel/`. These are live-PKB facts, observed on 2026-10-06 via `get_document` and `list_excalidraw dir=hdr` against server 0.3.97; the repo cannot show them. So Joel's material had a directory, and the notes were saved somewhere else.
 
