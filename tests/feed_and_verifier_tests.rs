@@ -2138,3 +2138,382 @@ fn test_release_task_adhoc_revise_writes_no_file_or_events() {
         "PASS ad-hoc release must emit task.released with verdict_id: {events_after_pass:?}"
     );
 }
+
+#[test]
+fn test_update_task_and_complete_task_verifier_gating() {
+    let (_temp_dir, pkb_root, db_path) = create_test_pkb();
+    let mock = MockVerifier::start();
+    let server = TestServer::start(
+        &pkb_root,
+        &db_path,
+        &[("MEM_VERIFIER_URL", Some(&mock.url))],
+    );
+    let port = server.port;
+
+    let task_body = "## Goal\nClose task only after verifier passes.\n\n## Acceptance\n- [x] Verified on branch\n";
+
+    // 1. update_task(status="done"): non-done update bypasses verifier; REVISE blocks closure
+    //    (including recursive open-child cascade); PASS stamps verdict_id and emits task.released.
+    let t_upd = call_tool_ok(
+        port,
+        1,
+        "create_task",
+        json!({
+            "title": "Update Task Verifier Parent",
+            "slug": "update-verifier-parent",
+            "project": "alpha",
+            "status": "ready",
+            "body": task_body
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let t_upd_child = call_tool_ok(
+        port,
+        2,
+        "create_task",
+        json!({
+            "title": "Update Task Verifier Child",
+            "slug": "update-verifier-child",
+            "project": "alpha",
+            "parent": t_upd,
+            "status": "ready",
+            "body": "Child task for recursive update_task test."
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call_tool_ok(
+        port,
+        3,
+        "claim_task",
+        json!({ "id": t_upd, "assignee": "builder-1" }),
+    );
+
+    call_tool_ok(
+        port,
+        4,
+        "update_task",
+        json!({
+            "id": t_upd,
+            "tags": ["precheck"]
+        }),
+    );
+    assert_eq!(
+        mock.request_count(),
+        0,
+        "non-done update_task must bypass MEM_VERIFIER_URL"
+    );
+
+    mock.push_response(
+        200,
+        json!({
+            "verdict": "REVISE",
+            "verdict_id": "verdict-upd-revise-1",
+            "findings": ["Missing test output in completion_evidence"]
+        }),
+    );
+    let upd_revise_err = call_tool_err_message(
+        port,
+        5,
+        "update_task",
+        json!({
+            "id": t_upd,
+            "status": "done",
+            "recursive": true,
+            "completion_evidence": "Initial update_task attempt",
+            "pr_url": "https://example.com/pr/50"
+        }),
+    );
+    assert!(
+        upd_revise_err.contains("REVISE")
+            && upd_revise_err.contains("Missing test output in completion_evidence"),
+        "update_task REVISE error must include verdict and findings: {upd_revise_err}"
+    );
+    assert_eq!(mock.request_count(), 1);
+    let upd_req = mock.last_request();
+    assert_eq!(upd_req["task_id"].as_str(), Some(t_upd.as_str()));
+    assert_eq!(
+        upd_req["summary"].as_str(),
+        Some("Initial update_task attempt")
+    );
+    assert_eq!(
+        upd_req["artifacts"],
+        json!(["https://example.com/pr/50"])
+    );
+
+    let fm_upd_after_revise = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
+    assert_eq!(fm_upd_after_revise["status"].as_str(), Some("in_progress"));
+    assert!(fm_upd_after_revise
+        .get("verdict_id")
+        .is_none_or(|v| v.is_null()));
+    let fm_upd_child_after_revise = read_task_frontmatter_on_disk(&pkb_root, &t_upd_child);
+    assert_eq!(
+        fm_upd_child_after_revise["status"].as_str(),
+        Some("ready"),
+        "REVISE on update_task must not cascade-close open children"
+    );
+
+    let feed_before_upd_pass = call_tool_ok(
+        port,
+        6,
+        "feed",
+        json!({ "project": "alpha", "since_seq": 0, "limit": 100 }),
+    );
+    assert!(
+        !feed_before_upd_pass["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_upd)),
+        "REVISE on update_task must emit zero task.released events"
+    );
+
+    mock.push_response(
+        200,
+        json!({
+            "verdict": "PASS",
+            "verdict_id": "verdict-upd-pass-1",
+            "findings": []
+        }),
+    );
+    let upd_pass_res = call_tool_ok(
+        port,
+        7,
+        "update_task",
+        json!({
+            "id": t_upd,
+            "status": "done",
+            "recursive": true,
+            "completion_evidence": "Verified update_task closure",
+            "pr_url": "https://example.com/pr/50"
+        }),
+    );
+    assert_eq!(
+        upd_pass_res["verdict_id"].as_str(),
+        Some("verdict-upd-pass-1")
+    );
+    let fm_upd_pass = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
+    assert_eq!(fm_upd_pass["status"].as_str(), Some("done"));
+    assert_eq!(
+        fm_upd_pass["verdict_id"].as_str(),
+        Some("verdict-upd-pass-1")
+    );
+    let fm_upd_child_pass = read_task_frontmatter_on_disk(&pkb_root, &t_upd_child);
+    assert_eq!(fm_upd_child_pass["status"].as_str(), Some("done"));
+
+    let feed_after_upd_pass = call_tool_ok(
+        port,
+        8,
+        "feed",
+        json!({ "project": "alpha", "since_seq": 0, "limit": 100 }),
+    );
+    let upd_released = feed_after_upd_pass["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_upd))
+        .expect("PASS update_task(status=\"done\") must emit task.released");
+    assert_eq!(
+        upd_released["verdict_id"].as_str(),
+        Some("verdict-upd-pass-1"),
+        "update_task task.released must carry verdict_id: {upd_released}"
+    );
+    assert!(
+        upd_released["artifacts"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v == "https://example.com/pr/50")),
+        "update_task task.released must include pr_url artifact: {upd_released}"
+    );
+
+    // Existing verdict_id immutability: reopen task (preserving verdict_id) then try re-closing
+    // via update_task with a conflicting verdict_id; must reject and leave status/verdict unchanged.
+    call_tool_ok(
+        port,
+        9,
+        "update_task",
+        json!({
+            "id": t_upd,
+            "status": "in_progress"
+        }),
+    );
+    assert_eq!(
+        read_task_frontmatter_on_disk(&pkb_root, &t_upd)["verdict_id"].as_str(),
+        Some("verdict-upd-pass-1")
+    );
+    mock.push_response(
+        200,
+        json!({
+            "verdict": "PASS",
+            "verdict_id": "verdict-upd-conflicting",
+            "findings": []
+        }),
+    );
+    let conflict_err = call_tool_err_message(
+        port,
+        10,
+        "update_task",
+        json!({
+            "id": t_upd,
+            "status": "done",
+            "completion_evidence": "Re-closing with conflicting verdict"
+        }),
+    );
+    assert!(
+        conflict_err.contains("immutable verdict_id"),
+        "conflicting verdict_id must be rejected cleanly: {conflict_err}"
+    );
+    let fm_upd_after_conflict = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
+    assert_eq!(fm_upd_after_conflict["status"].as_str(), Some("in_progress"));
+    assert_eq!(
+        fm_upd_after_conflict["verdict_id"].as_str(),
+        Some("verdict-upd-pass-1")
+    );
+
+    // 2. complete_task: REVISE blocks closure; PASS stamps verdict_id and emits task.released.
+    let t_cmp = call_tool_ok(
+        port,
+        11,
+        "create_task",
+        json!({
+            "title": "Complete Task Verifier Parent",
+            "slug": "complete-verifier-parent",
+            "project": "alpha",
+            "status": "ready",
+            "body": task_body
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let t_cmp_child = call_tool_ok(
+        port,
+        12,
+        "create_task",
+        json!({
+            "title": "Complete Task Verifier Child",
+            "slug": "complete-verifier-child",
+            "project": "alpha",
+            "parent": t_cmp,
+            "status": "ready",
+            "body": "Child task for recursive complete_task test."
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call_tool_ok(
+        port,
+        13,
+        "claim_task",
+        json!({ "id": t_cmp, "assignee": "builder-1" }),
+    );
+
+    mock.push_response(
+        200,
+        json!({
+            "verdict": "REVISE",
+            "verdict_id": "verdict-cmp-revise-1",
+            "findings": ["Artifact URL missing test log"]
+        }),
+    );
+    let cmp_revise_err = call_tool_err_message(
+        port,
+        14,
+        "complete_task",
+        json!({
+            "id": t_cmp,
+            "recursive": true,
+            "completion_evidence": "Initial complete_task attempt",
+            "pr_url": "https://example.com/pr/60"
+        }),
+    );
+    assert!(
+        cmp_revise_err.contains("REVISE")
+            && cmp_revise_err.contains("Artifact URL missing test log"),
+        "complete_task REVISE error must include verdict and findings: {cmp_revise_err}"
+    );
+    assert_eq!(
+        read_task_frontmatter_on_disk(&pkb_root, &t_cmp)["status"].as_str(),
+        Some("in_progress")
+    );
+    assert!(
+        read_task_frontmatter_on_disk(&pkb_root, &t_cmp)
+            .get("verdict_id")
+            .is_none_or(|v| v.is_null())
+    );
+    assert_eq!(
+        read_task_frontmatter_on_disk(&pkb_root, &t_cmp_child)["status"].as_str(),
+        Some("ready"),
+        "REVISE on complete_task must not cascade-close open children"
+    );
+
+    let feed_before_cmp_pass = call_tool_ok(
+        port,
+        15,
+        "feed",
+        json!({ "project": "alpha", "since_seq": 0, "limit": 100 }),
+    );
+    assert!(
+        !feed_before_cmp_pass["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_cmp)),
+        "REVISE on complete_task must emit zero task.released events"
+    );
+
+    mock.push_response(
+        200,
+        json!({
+            "verdict": "PASS",
+            "verdict_id": "verdict-cmp-pass-1",
+            "findings": []
+        }),
+    );
+    let cmp_pass_res = call_tool_ok(
+        port,
+        16,
+        "complete_task",
+        json!({
+            "id": t_cmp,
+            "recursive": true,
+            "completion_evidence": "Verified complete_task closure",
+            "pr_url": "https://example.com/pr/60"
+        }),
+    );
+    assert_eq!(
+        cmp_pass_res["verdict_id"].as_str(),
+        Some("verdict-cmp-pass-1")
+    );
+    let fm_cmp_pass = read_task_frontmatter_on_disk(&pkb_root, &t_cmp);
+    assert_eq!(fm_cmp_pass["status"].as_str(), Some("done"));
+    assert_eq!(
+        fm_cmp_pass["verdict_id"].as_str(),
+        Some("verdict-cmp-pass-1")
+    );
+    assert_eq!(
+        read_task_frontmatter_on_disk(&pkb_root, &t_cmp_child)["status"].as_str(),
+        Some("done")
+    );
+
+    let feed_after_cmp_pass = call_tool_ok(
+        port,
+        17,
+        "feed",
+        json!({ "project": "alpha", "since_seq": 0, "limit": 100 }),
+    );
+    let cmp_released = feed_after_cmp_pass["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_cmp))
+        .expect("PASS complete_task must emit task.released");
+    assert_eq!(
+        cmp_released["verdict_id"].as_str(),
+        Some("verdict-cmp-pass-1"),
+        "complete_task task.released must carry verdict_id: {cmp_released}"
+    );
+}

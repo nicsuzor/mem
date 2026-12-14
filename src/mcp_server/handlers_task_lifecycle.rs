@@ -550,6 +550,19 @@ impl PkbSearchServer {
             .map(String::from);
         drop(graph);
 
+        let (verified_verdict_id, existing_verdict_id, artifacts) = self
+            .verify_existing_task_closure(
+                &abs_path,
+                &node_id,
+                id,
+                &label,
+                evidence,
+                pr_url,
+                None,
+                None,
+                true,
+            )?;
+
         // Number of descendants this close cascades shut (0 unless recursive).
         let cascade_closed = if recursive { open_descs.len() } else { 0 };
 
@@ -593,8 +606,12 @@ impl PkbSearchServer {
         }
 
         let t = std::time::Instant::now();
-        crate::document_crud::update_document(&abs_path, updates)
-            .map_err(|e| Self::write_error_to_mcp("complete task", e))?;
+        crate::document_crud::update_document_with_verdict(
+            &abs_path,
+            updates,
+            verified_verdict_id.as_deref(),
+        )
+        .map_err(|e| Self::write_error_to_mcp("complete task", e))?;
 
         // Append completion evidence to the document body
         Self::append_evidence(&abs_path, evidence, pr_url)?;
@@ -605,11 +622,6 @@ impl PkbSearchServer {
         let parsed = crate::pkb::parse_file_relative(&abs_path, &self.pkb_root);
         let elapsed_parse = t.elapsed();
         tracing::debug!(target: "perf::complete_task", phase = "parse", elapsed_ms = elapsed_parse.as_secs_f64() * 1000.0);
-
-        let disk_fm = parsed
-            .as_ref()
-            .and_then(|d| d.frontmatter.clone())
-            .or_else(|| crate::pkb::parse_file(&abs_path).and_then(|d| d.frontmatter));
 
         if let Some(doc) = parsed {
             let t = std::time::Instant::now();
@@ -634,14 +646,7 @@ impl PkbSearchServer {
         }
 
         // Emit task.released before any unblocked task.ready events so causal seq holds.
-        let artifacts = crate::verifier::collect_artifacts(pr_url, None, None, disk_fm.as_ref());
-        let existing_verdict_id = disk_fm
-            .as_ref()
-            .and_then(|fm| fm.get("verdict_id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
+        let event_verdict_id = verified_verdict_id.clone().or(existing_verdict_id);
         let release_actor =
             crate::mcp_server::effective_session_id(args).or_else(|| self.current_actor_opt());
         self.emit_feed_event(crate::event_feed::NewEvent {
@@ -651,7 +656,7 @@ impl PkbSearchServer {
             actor: release_actor,
             task_id: Some(node_id.clone()),
             doc_id: None,
-            verdict_id: existing_verdict_id,
+            verdict_id: event_verdict_id,
             artifacts,
             summary: format!("Released {node_id} -> done: {}", evidence.trim()),
         });
@@ -675,7 +680,7 @@ impl PkbSearchServer {
         let new_modified = node_modified.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
         let title_to_use = node_title.as_deref().unwrap_or(&label);
 
-        let response = serde_json::json!({
+        let mut response = serde_json::json!({
             "ok": true,
             "id": id,
             "type": node_type,
@@ -685,6 +690,9 @@ impl PkbSearchServer {
             "message": format!("Completed {node_type}: {} (`{}`)", title_to_use, id),
             "neighborhood": neighborhood,
         });
+        if let Some(ref vid) = verified_verdict_id {
+            response["verdict_id"] = serde_json::json!(vid);
+        }
         let text = serde_json::to_string(&response).unwrap_or_default();
         Ok(Self::structured_result(text, response))
     }
@@ -1068,6 +1076,95 @@ impl PkbSearchServer {
                 data: None,
             }),
         }
+    }
+
+    pub(crate) fn run_verifier_for_doc(
+        url: &str,
+        doc: Option<&crate::pkb::PkbDocument>,
+        node_id: &str,
+        display_id: &str,
+        label: &str,
+        summary: &str,
+        artifacts: &[String],
+        existing_verdict_id: Option<&str>,
+    ) -> Result<Option<String>, McpError> {
+        let (doc_body, doc_fm) = if let Some(d) = doc {
+            (d.body.as_str(), d.frontmatter.as_ref())
+        } else {
+            ("", None)
+        };
+        let (ask, acceptance, standard_of_proof) =
+            crate::verifier::extract_task_fields(label, doc_body, doc_fm);
+        let req = crate::verifier::VerifierRequest {
+            task_id: node_id.to_string(),
+            ask,
+            acceptance,
+            standard_of_proof,
+            summary: summary.to_string(),
+            artifacts: artifacts.to_vec(),
+        };
+        if let Some(vid) = Self::run_release_verifier(url, &req, display_id)? {
+            if let Some(existing) = existing_verdict_id {
+                if existing != vid {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(format!(
+                            "Task \"{display_id}\" already has immutable verdict_id '{existing}' which conflicts with verifier verdict_id '{vid}'."
+                        )),
+                        data: None,
+                    });
+                }
+            }
+            return Ok(Some(vid));
+        }
+        Ok(None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn verify_existing_task_closure(
+        &self,
+        abs_path: &std::path::Path,
+        node_id: &str,
+        display_id: &str,
+        label: &str,
+        summary: &str,
+        arg_pr_url: Option<&str>,
+        arg_branch: Option<&str>,
+        arg_issue_url: Option<&str>,
+        run_verifier: bool,
+    ) -> Result<(Option<String>, Option<String>, Vec<String>), McpError> {
+        let doc = crate::pkb::parse_file_relative(abs_path, &self.pkb_root)
+            .or_else(|| crate::pkb::parse_file(abs_path));
+        let disk_fm = doc.as_ref().and_then(|d| d.frontmatter.as_ref());
+        let existing_verdict_id = disk_fm
+            .and_then(|fm| fm.get("verdict_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let artifacts =
+            crate::verifier::collect_artifacts(arg_pr_url, arg_branch, arg_issue_url, disk_fm);
+
+        let verified_verdict_id = if run_verifier {
+            if let Some(url) = crate::verifier::verifier_url() {
+                Self::run_verifier_for_doc(
+                    &url,
+                    doc.as_ref(),
+                    node_id,
+                    display_id,
+                    label,
+                    summary,
+                    &artifacts,
+                    existing_verdict_id.as_deref(),
+                )?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        Ok((verified_verdict_id, existing_verdict_id, artifacts))
     }
 
     /// Release a task to a handoff/terminal status with required summary.
@@ -1462,33 +1559,16 @@ impl PkbSearchServer {
         let mut release_verdict_id: Option<String> = preverified_verdict_id;
         if status == "done" && created_id.is_none() {
             if let Some(url) = crate::verifier::verifier_url() {
-                let (doc_body, doc_fm) = if let Some(ref d) = doc {
-                    (d.body.as_str(), d.frontmatter.as_ref())
-                } else {
-                    ("", None)
-                };
-                let (ask, acceptance, standard_of_proof) =
-                    crate::verifier::extract_task_fields(&label, doc_body, doc_fm);
-                let req = crate::verifier::VerifierRequest {
-                    task_id: node_id.clone(),
-                    ask,
-                    acceptance,
-                    standard_of_proof,
-                    summary: summary.to_string(),
-                    artifacts: artifacts.clone(),
-                };
-                if let Some(vid) = Self::run_release_verifier(&url, &req, id)? {
-                    if let Some(ref existing) = existing_verdict_id {
-                        if existing != &vid {
-                            return Err(McpError {
-                                code: ErrorCode::INVALID_PARAMS,
-                                message: Cow::from(format!(
-                                    "Task \"{id}\" already has immutable verdict_id '{existing}' which conflicts with verifier verdict_id '{vid}'."
-                                )),
-                                data: None,
-                            });
-                        }
-                    }
+                if let Some(vid) = Self::run_verifier_for_doc(
+                    &url,
+                    doc.as_ref(),
+                    &node_id,
+                    id,
+                    &label,
+                    summary,
+                    &artifacts,
+                    existing_verdict_id.as_deref(),
+                )? {
                     release_verdict_id = Some(vid);
                 }
             }
