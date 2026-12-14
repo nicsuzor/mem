@@ -4643,3 +4643,92 @@ fn test_adhoc_release_task_rejects_oversized_reason_or_branch_before_creating_ta
         "failed ad-hoc validation must not create orphan task files, found: {remaining_files:?}"
     );
 }
+
+#[test]
+fn test_commit_cascade_and_parent_rollback_on_append_failure_restores_parent_and_children() {
+    let (tmp, server) = build_disk_backed_server(&[
+        (
+            "tasks/parent-settling.md",
+            "---\nid: parent-settling\ntitle: Settling Parent\ntype: task\nstatus: settling\n---\n\nParent body.\n",
+        ),
+        (
+            "tasks/child-one.md",
+            "---\nid: child-one\ntitle: Child One\ntype: task\nparent: parent-settling\nstatus: ready\n---\n\nChild one body.\n",
+        ),
+        (
+            "tasks/child-two.md",
+            "---\nid: child-two\ntitle: Child Two\ntype: task\nparent: parent-settling\nstatus: ready\n---\n\nChild two body.\n",
+        ),
+    ]);
+
+    let parent_path = tmp.path().join("tasks/parent-settling.md");
+    let c1_path = tmp.path().join("tasks/child-one.md");
+    let c2_path = tmp.path().join("tasks/child-two.md");
+    let descs = vec![
+        ("child-one".to_string(), c1_path.clone()),
+        ("child-two".to_string(), c2_path.clone()),
+    ];
+
+    let mut done_updates = std::collections::HashMap::new();
+    done_updates.insert("status".to_string(), json!("done"));
+
+    let err = server
+        .commit_cascade_and_parent_with_rollback(
+            &parent_path,
+            &descs,
+            "done",
+            true,
+            || {
+                crate::document_crud::update_document_from_settling(
+                    &parent_path,
+                    done_updates,
+                    Some("verdict-transient-1"),
+                )
+                .map_err(|e| McpError {
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from(format!("update failed: {e}")),
+                    data: None,
+                })
+            },
+            || {
+                Err(McpError {
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from("simulated append failure"),
+                    data: None,
+                })
+            },
+        )
+        .expect_err("append failure must fail and roll back parent + descendants");
+
+    assert!(err.message.contains("simulated append failure"));
+
+    // Parent must be restored cleanly to its pre-settlement settling state (no verdict_id, no done)
+    let parent_raw = std::fs::read_to_string(&parent_path).unwrap();
+    assert!(
+        parent_raw.contains("status: settling"),
+        "parent must revert to pre-settlement settling snapshot on append failure: {parent_raw}"
+    );
+    assert!(
+        !parent_raw.contains("verdict-transient-1"),
+        "parent must not keep transient verdict_id after append rollback: {parent_raw}"
+    );
+    assert!(
+        !parent_raw.contains("## Release: done"),
+        "parent must contain zero Release: done blocks: {parent_raw}"
+    );
+
+    // Both cascaded descendants must be restored to ready on disk and in the graph
+    for (cid, cpath) in [("child-one", &c1_path), ("child-two", &c2_path)] {
+        let craw = std::fs::read_to_string(cpath).unwrap();
+        assert!(
+            craw.contains("status: ready"),
+            "descendant {cid} must roll back to ready on disk: {craw}"
+        );
+        let g = server.graph.read();
+        assert_eq!(
+            g.get_node(cid).and_then(|n| n.status.as_deref()),
+            Some("ready"),
+            "descendant {cid} must be ready in graph after rollback"
+        );
+    }
+}

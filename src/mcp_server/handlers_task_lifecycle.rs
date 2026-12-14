@@ -631,7 +631,7 @@ impl PkbSearchServer {
             .unwrap_or(false);
 
         // Collect open descendants before any writes.
-        let open_descs: Vec<(String, std::path::PathBuf)> = graph
+        let mut open_descs: Vec<(String, std::path::PathBuf)> = graph
             .open_descendants(&node.id)
             .into_iter()
             .filter_map(|desc_id| {
@@ -642,6 +642,7 @@ impl PkbSearchServer {
                 })
             })
             .collect();
+        open_descs.sort_by(|a, b| a.0.cmp(&b.0));
 
         if !open_descs.is_empty() && !recursive {
             let ids: Vec<&str> = open_descs.iter().map(|(id, _)| id.as_str()).collect();
@@ -691,74 +692,44 @@ impl PkbSearchServer {
 
         // Number of descendants this close cascades shut (0 unless recursive).
         let cascade_closed = if recursive { open_descs.len() } else { 0 };
+        let cascade_descs: &[(String, std::path::PathBuf)] = if recursive {
+            &open_descs
+        } else {
+            &[]
+        };
 
         let t_total = std::time::Instant::now();
 
-        let mut newly_ready: Vec<String> = Vec::new();
         let t = std::time::Instant::now();
-        crate::document_crud::with_path_lock(&abs_path, || -> Result<(), McpError> {
-            crate::document_crud::ensure_not_settling_on_disk(&abs_path)
-                .map_err(|e| Self::write_error_to_mcp("complete task", e))?;
-
-            // Cascade-close open descendants when recursive=true.
-            if recursive && !open_descs.is_empty() {
-                newly_ready.extend(self.cascade_close_descendants(&open_descs, "done")?);
-            }
-
-            let mut updates = std::collections::HashMap::new();
+        let mut updates = std::collections::HashMap::new();
+        updates.insert(
+            "status".to_string(),
+            serde_json::Value::String("done".to_string()),
+        );
+        if let Some(url) = pr_url {
             updates.insert(
-                "status".to_string(),
-                serde_json::Value::String("done".to_string()),
+                "pr_url".to_string(),
+                serde_json::Value::String(url.to_string()),
             );
-            if let Some(url) = pr_url {
-                updates.insert(
-                    "pr_url".to_string(),
-                    serde_json::Value::String(url.to_string()),
-                );
-            }
-
-            crate::document_crud::update_document_with_verdict(
-                &abs_path,
-                updates,
-                verified_verdict_id.as_deref(),
-            )
-            .map_err(|e| Self::write_error_to_mcp("complete task", e))?;
-
-            // Append completion evidence to the document body
-            let amendments = verified_amendments
-                .map(|o| (o.verdict_label, o.findings.as_slice()));
-            Self::append_evidence(&abs_path, evidence, pr_url, amendments)?;
-            Ok(())
-        })?;
-        let elapsed_write = t.elapsed();
-        tracing::debug!(target: "perf::complete_task", phase = "write_file", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
-
-        let t = std::time::Instant::now();
-        let parsed = crate::pkb::parse_file_relative(&abs_path, &self.pkb_root);
-        let elapsed_parse = t.elapsed();
-        tracing::debug!(target: "perf::complete_task", phase = "parse", elapsed_ms = elapsed_parse.as_secs_f64() * 1000.0);
-
-        if let Some(doc) = parsed {
-            let t = std::time::Instant::now();
-            newly_ready.extend(self.rebuild_graph_for_pkb_document_diff(&doc));
-            let elapsed_graph = t.elapsed();
-            tracing::debug!(target: "perf::complete_task", phase = "rebuild_graph_fast", elapsed_ms = elapsed_graph.as_secs_f64() * 1000.0);
-
-            let t = std::time::Instant::now();
-            self.try_upsert_document(&doc);
-            let elapsed_upsert = t.elapsed();
-            tracing::debug!(target: "perf::complete_task", phase = "vector_upsert_and_save", elapsed_ms = elapsed_upsert.as_secs_f64() * 1000.0);
-        } else {
-            tracing::warn!(
-                "Incremental parse failed for {:?}, doing full rebuild",
-                abs_path
-            );
-            let pre_ready = self.snapshot_ready_ids();
-            let t = std::time::Instant::now();
-            self.rebuild_graph();
-            tracing::debug!(target: "perf::complete_task", phase = "rebuild_graph_full", elapsed_ms = t.elapsed().as_secs_f64() * 1000.0);
-            newly_ready.extend(self.newly_ready_since(&pre_ready));
         }
+        let amendments = verified_amendments.map(|o| (o.verdict_label, o.findings.as_slice()));
+        let newly_ready = self.commit_cascade_and_parent_with_rollback(
+            &abs_path,
+            cascade_descs,
+            "done",
+            false,
+            || {
+                crate::document_crud::update_document_with_verdict(
+                    &abs_path,
+                    updates,
+                    verified_verdict_id.as_deref(),
+                )
+                .map_err(|e| Self::write_error_to_mcp("complete task", e))
+            },
+            || Self::append_evidence(&abs_path, evidence, pr_url, amendments),
+        )?;
+        let elapsed_write = t.elapsed();
+        tracing::debug!(target: "perf::complete_task", phase = "write_and_refresh", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
 
         // Emit task.released before any unblocked task.ready events so causal seq holds.
         let event_verdict_id = verified_verdict_id.clone().or(existing_verdict_id);
@@ -1333,16 +1304,74 @@ impl PkbSearchServer {
         self.create_adhoc_task_from_draft(args, draft)
     }
 
-    fn cascade_close_descendants(
+    fn snapshot_descendants_for_cascade(
+        descs: &[(String, PathBuf)],
+    ) -> Result<Vec<(PathBuf, Vec<u8>)>, McpError> {
+        let mut snapshots = Vec::with_capacity(descs.len());
+        for (desc_id, desc_path) in descs {
+            let bytes =
+                crate::document_crud::with_path_lock(desc_path, || std::fs::read(desc_path))
+                    .map_err(|e| McpError {
+                        code: ErrorCode::INTERNAL_ERROR,
+                        message: Cow::from(format!(
+                            "Failed: recursively close child task (snapshot failed: {e}) for '{desc_id}'"
+                        )),
+                        data: None,
+                    })?;
+            snapshots.push((desc_path.clone(), bytes));
+        }
+        Ok(snapshots)
+    }
+
+    fn restore_file_snapshots(&self, snapshots: &[(PathBuf, Vec<u8>)]) -> Vec<String> {
+        let mut failed_restores = Vec::new();
+        for (path, original_bytes) in snapshots {
+            let write_res = crate::document_crud::with_path_lock(path, || {
+                crate::document_crud::atomic_write_bytes(path, original_bytes, "cascade_rollback")
+            });
+            match write_res {
+                Ok(()) => {
+                    let _ = self.refresh_doc_in_graph(path);
+                }
+                Err(err) => {
+                    tracing::error!(
+                        path = %path.display(),
+                        error = %err,
+                        "Failed to restore file snapshot during cascade rollback"
+                    );
+                    failed_restores.push(format!("{}: {err}", path.display()));
+                }
+            }
+        }
+        failed_restores
+    }
+
+    fn append_rollback_errors_mcp(err: McpError, failed_restores: &[String]) -> McpError {
+        if failed_restores.is_empty() {
+            err
+        } else {
+            McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from(format!(
+                    "{} (rollback FAILED for: {})",
+                    err.message,
+                    failed_restores.join("; ")
+                )),
+                data: err.data,
+            }
+        }
+    }
+
+    fn cascade_close_descendants_disk(
         &self,
         recursive_close_descs: &[(String, PathBuf)],
         target_status: &str,
-    ) -> Result<Vec<String>, McpError> {
-        let mut newly_ready = Vec::new();
+    ) -> Result<(Vec<(PathBuf, Vec<u8>)>, Vec<crate::pkb::PkbDocument>), McpError> {
         if recursive_close_descs.is_empty() {
-            return Ok(newly_ready);
+            return Ok((Vec::new(), Vec::new()));
         }
 
+        let snapshots = Self::snapshot_descendants_for_cascade(recursive_close_descs)?;
         let desc_updates: HashMap<String, serde_json::Value> = [(
             "status".to_string(),
             serde_json::Value::String(target_status.to_string()),
@@ -1352,9 +1381,11 @@ impl PkbSearchServer {
 
         let mut parsed_descs: Vec<crate::pkb::PkbDocument> =
             Vec::with_capacity(recursive_close_descs.len());
-        for (desc_id, desc_path) in recursive_close_descs {
-            crate::document_crud::update_document(desc_path, desc_updates.clone()).map_err(|e| {
-                if e.downcast_ref::<crate::document_crud::ValidationError>()
+        for (idx, (desc_id, desc_path)) in recursive_close_descs.iter().enumerate() {
+            if let Err(e) = crate::document_crud::update_document(desc_path, desc_updates.clone())
+            {
+                let mcp_err = if e
+                    .downcast_ref::<crate::document_crud::ValidationError>()
                     .is_some()
                 {
                     Self::write_error_to_mcp(
@@ -1369,41 +1400,124 @@ impl PkbSearchServer {
                         )),
                         data: None,
                     }
-                }
-            })?;
+                };
+                let failed_restores = self.restore_file_snapshots(&snapshots[..idx]);
+                return Err(Self::append_rollback_errors_mcp(mcp_err, &failed_restores));
+            }
             if let Some(doc) = crate::pkb::parse_file_relative(desc_path, &self.pkb_root) {
                 parsed_descs.push(doc);
             }
         }
 
-        if !parsed_descs.is_empty() {
+        Ok((snapshots, parsed_descs))
+    }
+
+    fn apply_settled_docs_to_graph_and_store(
+        &self,
+        mut parsed_descs: Vec<crate::pkb::PkbDocument>,
+        parent_abs_path: &std::path::Path,
+        expected_desc_count: usize,
+    ) -> Vec<String> {
+        let parent_doc = crate::pkb::parse_file_relative(parent_abs_path, &self.pkb_root);
+        let all_parsed = parent_doc.is_some() && parsed_descs.len() == expected_desc_count;
+        if let Some(pdoc) = parent_doc {
+            parsed_descs.push(pdoc);
+        }
+        if all_parsed {
+            let newly_ready = self.batch_upsert_and_rebuild_diff(parsed_descs.clone());
+            for doc in &parsed_descs {
+                self.try_upsert_document(doc);
+            }
+            newly_ready
+        } else {
+            tracing::warn!(
+                "Incremental parse failed during closure for {:?}, doing full rebuild",
+                parent_abs_path
+            );
             for doc in &parsed_descs {
                 self.freshness
                     .record_internal_upsert(&doc.path, &doc.file_hash);
             }
-            {
-                let mut g = self.graph.write();
-                let pre_ready: HashSet<String> =
-                    g.ready_tasks().into_iter().map(|n| n.id.clone()).collect();
-                let mut patched = self.patched_during_rebuild.lock();
-                for doc in &parsed_descs {
-                    let node = crate::graph::GraphNode::from_pkb_document(doc);
-                    patched.insert(node.id.clone());
-                    g.upsert_node_in_place(node, &self.pkb_root);
-                }
-                g.reclassify();
-                for n in g.ready_tasks() {
-                    if !pre_ready.contains(&n.id) {
-                        newly_ready.push(n.id.clone());
-                    }
-                }
-            }
+            let pre_ready = self.snapshot_ready_ids();
+            self.rebuild_graph();
             for doc in &parsed_descs {
                 self.try_upsert_document(doc);
             }
-            self.schedule_graph_rebuild();
+            self.newly_ready_since(&pre_ready)
         }
-        Ok(newly_ready)
+    }
+
+    pub(crate) fn commit_cascade_and_parent_with_rollback<FUpdate, FAppend>(
+        &self,
+        abs_path: &std::path::Path,
+        descs: &[(String, PathBuf)],
+        desc_target_status: &str,
+        require_settling: bool,
+        update_parent: FUpdate,
+        append_parent: FAppend,
+    ) -> Result<Vec<String>, McpError>
+    where
+        FUpdate: FnOnce() -> Result<(), McpError>,
+        FAppend: FnOnce() -> Result<(), McpError>,
+    {
+        let parsed_descs = crate::document_crud::with_path_lock(
+            abs_path,
+            || -> Result<Vec<crate::pkb::PkbDocument>, McpError> {
+                if require_settling {
+                    let disk_status = crate::document_crud::read_status_from_file(abs_path)
+                        .map_err(|e| McpError {
+                            code: ErrorCode::INTERNAL_ERROR,
+                            message: Cow::from(format!(
+                                "Failed to inspect task status before settling: {e}"
+                            )),
+                            data: None,
+                        })?;
+                    if disk_status.as_deref() != Some("settling") {
+                        return Err(McpError {
+                            code: ErrorCode::INVALID_PARAMS,
+                            message: Cow::from(format!(
+                                "Task at {} is no longer in 'settling' status (found {:?}); aborting settlement.",
+                                abs_path.display(),
+                                disk_status
+                            )),
+                            data: None,
+                        });
+                    }
+                } else {
+                    crate::document_crud::ensure_not_settling_on_disk(abs_path)
+                        .map_err(|e| Self::write_error_to_mcp("close task", e))?;
+                }
+
+                let parent_snapshot = std::fs::read(abs_path).map_err(|e| McpError {
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from(format!(
+                        "Failed to snapshot task file {} before update: {e}",
+                        abs_path.display()
+                    )),
+                    data: None,
+                })?;
+
+                let (desc_snapshots, parsed_descs) =
+                    self.cascade_close_descendants_disk(descs, desc_target_status)?;
+
+                if let Err(err) = update_parent() {
+                    let failed_restores = self.restore_file_snapshots(&desc_snapshots);
+                    return Err(Self::append_rollback_errors_mcp(err, &failed_restores));
+                }
+
+                if let Err(err) = append_parent() {
+                    let mut to_restore = Vec::with_capacity(desc_snapshots.len() + 1);
+                    to_restore.push((abs_path.to_path_buf(), parent_snapshot));
+                    to_restore.extend(desc_snapshots);
+                    let failed_restores = self.restore_file_snapshots(&to_restore);
+                    return Err(Self::append_rollback_errors_mcp(err, &failed_restores));
+                }
+
+                Ok(parsed_descs)
+            },
+        )?;
+
+        Ok(self.apply_settled_docs_to_graph_and_store(parsed_descs, abs_path, descs.len()))
     }
 
     fn refresh_doc_in_graph(&self, abs_path: &std::path::Path) -> Vec<String> {
@@ -1434,10 +1548,6 @@ impl PkbSearchServer {
         findings: &[String],
         now: &str,
     ) -> Result<(), String> {
-        let mut newly_ready = self
-            .cascade_close_descendants(&pending.recursive_close_descs, "done")
-            .map_err(|e| format!("Failed to cascade-close descendants: {}", e.message))?;
-
         let mut done_updates = HashMap::new();
         done_updates.insert(
             "status".to_string(),
@@ -1469,24 +1579,39 @@ impl PkbSearchServer {
             ));
         }
 
-        crate::document_crud::with_path_lock(&pending.abs_path, || -> Result<(), String> {
-            crate::document_crud::append_raw_block_unchecked(
+        let newly_ready = self
+            .commit_cascade_and_parent_with_rollback(
                 &pending.abs_path,
-                &evidence_block,
-                "release_task_settled",
+                &pending.recursive_close_descs,
+                "done",
+                true,
+                || {
+                    crate::document_crud::update_document_from_settling(
+                        &pending.abs_path,
+                        done_updates,
+                        verdict_id,
+                    )
+                    .map_err(|e| McpError {
+                        code: ErrorCode::INTERNAL_ERROR,
+                        message: Cow::from(format!("Failed to settle task to done on disk: {e}")),
+                        data: None,
+                    })
+                },
+                || {
+                    crate::document_crud::append_raw_block_unchecked(
+                        &pending.abs_path,
+                        &evidence_block,
+                        "release_task_settled",
+                    )
+                    .map(|_| ())
+                    .map_err(|e| McpError {
+                        code: ErrorCode::INTERNAL_ERROR,
+                        message: Cow::from(format!("Failed to append settled done block: {e}")),
+                        data: None,
+                    })
+                },
             )
-            .map_err(|e| format!("Failed to append settled done block: {e}"))?;
-
-            crate::document_crud::update_document_from_settling(
-                &pending.abs_path,
-                done_updates,
-                verdict_id,
-            )
-            .map_err(|e| format!("Failed to settle task to done on disk: {e}"))?;
-            Ok(())
-        })?;
-
-        newly_ready.extend(self.refresh_doc_in_graph(&pending.abs_path));
+            .map_err(|e| e.message.into_owned())?;
 
         let single_summary = format_single_line_critique(&pending.summary, 200);
         self.emit_feed_event(crate::event_feed::NewEvent {
@@ -2049,7 +2174,7 @@ impl PkbSearchServer {
                         .get("recursive")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
-                    let open_descs: Vec<(String, PathBuf)> = graph
+                    let mut open_descs: Vec<(String, PathBuf)> = graph
                         .open_descendants(&node.id)
                         .into_iter()
                         .filter_map(|desc_id| {
@@ -2060,6 +2185,7 @@ impl PkbSearchServer {
                             })
                         })
                         .collect();
+                    open_descs.sort_by(|a, b| a.0.cmp(&b.0));
                     if !open_descs.is_empty() && !recursive {
                         let ids: Vec<&str> = open_descs.iter().map(|(id, _)| id.as_str()).collect();
                         return Err(McpError {
@@ -2682,33 +2808,31 @@ impl PkbSearchServer {
         }
 
         let t = std::time::Instant::now();
-        let mut newly_ready =
-            crate::document_crud::with_path_lock(&abs_path, || -> Result<Vec<String>, McpError> {
-                crate::document_crud::ensure_not_settling_on_disk(&abs_path)
-                    .map_err(|e| Self::write_error_to_mcp("release task", e))?;
-
-                let ready = self.cascade_close_descendants(&recursive_close_descs, status)?;
-
+        let newly_ready = self.commit_cascade_and_parent_with_rollback(
+            &abs_path,
+            &recursive_close_descs,
+            status,
+            false,
+            || {
                 crate::document_crud::update_document_with_verdict(
                     &abs_path,
                     updates,
                     release_verdict_id.as_deref(),
                 )
-                .map_err(|e| Self::write_error_to_mcp("update task", e))?;
-
+                .map_err(|e| Self::write_error_to_mcp("update task", e))
+            },
+            || {
                 crate::document_crud::append_raw_block_unchecked(
                     &abs_path,
                     &evidence_block,
                     "release_task",
                 )
-                .map_err(|e| Self::write_error_to_mcp("append release evidence", e))?;
-
-                Ok(ready)
-            })?;
+                .map(|_| ())
+                .map_err(|e| Self::write_error_to_mcp("append release evidence", e))
+            },
+        )?;
         let elapsed_write = t.elapsed();
-        tracing::debug!(target: "perf::release_task", phase = "write_file", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
-
-        newly_ready.extend(self.refresh_doc_in_graph(&abs_path));
+        tracing::debug!(target: "perf::release_task", phase = "write_and_refresh", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
 
         let release_actor = final_session_id.or_else(|| self.current_actor_opt());
         self.emit_feed_event(crate::event_feed::NewEvent {

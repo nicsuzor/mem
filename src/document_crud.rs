@@ -422,7 +422,7 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
         );
     }
     if let Some(ref status) = fields.status {
-        if status == "settling" {
+        if status.trim() == "settling" {
             return Err(anyhow::Error::new(ValidationError(
                 "'settling' is a server-managed lifecycle status and cannot be set manually."
                     .to_string(),
@@ -2156,6 +2156,13 @@ fn update_document_inner(
     if !allow_from_settling && frontmatter_status_is_settling(&fm) {
         return Err(settling_lock_error(path));
     }
+    if allow_from_settling && !frontmatter_status_is_settling(&fm) {
+        return Err(anyhow::Error::new(ValidationError(format!(
+            "Task at {} is not in 'settling' status (found '{}') and cannot be settled via update_document_from_settling.",
+            path.display(),
+            fm.get("status").and_then(|v| v.as_str()).unwrap_or("<unset>")
+        ))));
+    }
 
     // Preserve old `id` in `alias` when a node's `id` is renamed via update
     // (unless the caller explicitly sets `alias`/`aliases`).
@@ -2420,8 +2427,8 @@ impl std::fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-/// Helper to write a file atomically via temp file in the same directory, sync to storage, and rename.
-pub(crate) fn atomic_write_file(path: &Path, content: &str, op_name: &str) -> Result<()> {
+/// Helper to write bytes atomically via temp file in the same directory, sync to storage, and rename.
+pub(crate) fn atomic_write_bytes(path: &Path, content: &[u8], op_name: &str) -> Result<()> {
     use std::io::Write;
     let dir = path
         .parent()
@@ -2452,7 +2459,7 @@ pub(crate) fn atomic_write_file(path: &Path, content: &str, op_name: &str) -> Re
     {
         let mut file = std::fs::File::create(&tmp_path)
             .with_context(|| format!("Failed to create temp file {}", tmp_path.display()))?;
-        file.write_all(content.as_bytes())
+        file.write_all(content)
             .with_context(|| format!("Failed to write temp file {}", tmp_path.display()))?;
         file.sync_all()
             .with_context(|| format!("Failed to sync temp file {}", tmp_path.display()))?;
@@ -2465,6 +2472,11 @@ pub(crate) fn atomic_write_file(path: &Path, content: &str, op_name: &str) -> Re
         let _ = dir_file.sync_all();
     }
     Ok(())
+}
+
+/// Helper to write a file atomically via temp file in the same directory, sync to storage, and rename.
+pub(crate) fn atomic_write_file(path: &Path, content: &str, op_name: &str) -> Result<()> {
+    atomic_write_bytes(path, content.as_bytes(), op_name)
 }
 
 /// Helper to find the git repository root by walking up parent directories.
@@ -6799,6 +6811,21 @@ mod tests {
         )
         .unwrap_err();
         assert!(create_doc_err.downcast_ref::<ValidationError>().is_some());
+
+        let create_nontask_ws_err = create_document(
+            root,
+            DocumentFields {
+                title: "Manual Settling Knowledge".to_string(),
+                doc_type: "knowledge".to_string(),
+                project: Some("alpha".to_string()),
+                status: Some(" settling ".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(create_nontask_ws_err
+            .downcast_ref::<ValidationError>()
+            .is_some());
 
         let task_path = create_task(
             root,

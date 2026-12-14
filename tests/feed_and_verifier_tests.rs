@@ -3661,3 +3661,446 @@ fn test_release_task_wait_false_recursive_cascade_fail_open_and_unreachable_rema
     assert_eq!(fm_open["status"].as_str(), Some("done"));
     assert!(fm_open.get("verdict_id").is_none_or(|v| v.is_null()));
 }
+
+#[test]
+fn test_release_task_wait_false_atomic_cascade_and_parent_rollback() {
+    let (_temp_dir, pkb_root, db_path) = create_test_pkb();
+    let mock = MockVerifier::start();
+    let srv = TestServer::start(
+        &pkb_root,
+        &db_path,
+        &[("MEM_VERIFIER_URL", Some(&mock.url))],
+    );
+    let port = srv.port;
+    let mut sse = SseClient::connect(port, "/events?project=alpha&since_seq=0");
+
+    // 1. Multi-child (>= 2 descendants) partial cascade failure:
+    //    child 1 is updated on disk first, child 2 is read-only so update fails ->
+    //    child 1 MUST roll back to "ready" on disk & in the graph, and parent reverts settling -> in_progress + task.remanded.
+    let p1 = call_tool_ok(
+        port,
+        1,
+        "create_task",
+        json!({
+            "title": "Atomic Multi-Child Partial Fail Parent",
+            "slug": "atomic-multi-partial-parent",
+            "project": "alpha",
+            "status": "ready",
+            "body": "## Ask\nVerify atomic rollback on partial multi-child cascade.\n\n## Acceptance\n- [x] Verified\n"
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let c1_a = call_tool_ok(
+        port,
+        2,
+        "create_task",
+        json!({
+            "title": "Atomic Child A",
+            "slug": "atomic-child-a",
+            "project": "alpha",
+            "parent": p1,
+            "status": "ready",
+            "body": "Child A ready."
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let c1_b = call_tool_ok(
+        port,
+        3,
+        "create_task",
+        json!({
+            "title": "Atomic Child B",
+            "slug": "atomic-child-b",
+            "project": "alpha",
+            "parent": p1,
+            "status": "ready",
+            "body": "Child B ready."
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (first_child_id, second_child_id) = if c1_a < c1_b {
+        (c1_a.clone(), c1_b.clone())
+    } else {
+        (c1_b.clone(), c1_a.clone())
+    };
+    call_tool_ok(
+        port,
+        4,
+        "claim_task",
+        json!({ "id": p1, "assignee": "builder-1" }),
+    );
+
+    let gate_partial = mock.push_gated_response(
+        200,
+        json!({
+            "verdict": "PASS",
+            "verdict_id": "verdict-partial-cascade-1",
+            "findings": []
+        }),
+    );
+    let calls_before_1 = mock.request_count();
+    let settle_p1 = call_tool_ok(
+        port,
+        5,
+        "release_task",
+        json!({
+            "id": p1,
+            "status": "done",
+            "recursive": true,
+            "summary": "Partial cascade rollback test",
+            "handback": VALID_ARGDOWN_HANDBACK
+        }),
+    );
+    assert_eq!(settle_p1["status"].as_str(), Some("settling"));
+    mock.wait_for_requests(calls_before_1 + 1, IO_TIMEOUT);
+
+    // Make the lexicographically second child read-only while gated in settling so child 1 writes
+    // "done" on disk before child 2 fails, forcing rollback of child 1.
+    let second_child_path = find_task_path_on_disk(&pkb_root, &second_child_id);
+    let orig_perms = std::fs::metadata(&second_child_path).unwrap().permissions();
+    let mut readonly_perms = orig_perms.clone();
+    readonly_perms.set_readonly(true);
+    std::fs::set_permissions(&second_child_path, readonly_perms).unwrap();
+
+    gate_partial.send(()).unwrap();
+
+    let remand_p1 = loop {
+        let f = sse.next_frame(SSE_TIMEOUT);
+        if event_matches_id(&f.data, &p1) {
+            if f.event.as_deref() == Some("task.done") {
+                let _ = std::fs::set_permissions(&second_child_path, orig_perms);
+                panic!("parent '{p1}' must NOT emit task.done on partial cascade failure: {:?}", f.data);
+            }
+            if f.event.as_deref() == Some("task.remanded") {
+                break f;
+            }
+        }
+    };
+    assert!(
+        remand_p1.data["summary"]
+            .as_str()
+            .is_some_and(|s| s.contains("SETTLEMENT_ERROR") || s.contains("recursively close")),
+        "partial cascade remand summary must surface error: {:?}",
+        remand_p1.data
+    );
+
+    // Both children remain "ready" on disk AND in the live graph (never "done")
+    assert_eq!(
+        read_task_frontmatter_on_disk(&pkb_root, &first_child_id)["status"].as_str(),
+        Some("ready"),
+        "child 1 '{first_child_id}' must roll back to ready on disk after child 2 failure"
+    );
+    assert_eq!(
+        read_task_frontmatter_on_disk(&pkb_root, &second_child_id)["status"].as_str(),
+        Some("ready"),
+        "child 2 '{second_child_id}' must remain ready on disk"
+    );
+    for child_id in [&first_child_id, &second_child_id] {
+        let st = call_tool_ok(port, 6, "get_task_status", json!({ "id": child_id }));
+        assert_eq!(
+            st["status"].as_str(),
+            Some("ready"),
+            "child '{child_id}' must be ready in graph after rollback: {st}"
+        );
+        assert_eq!(
+            st["ready"].as_bool(),
+            Some(true),
+            "child '{child_id}' must report ready=true in graph after rollback: {st}"
+        );
+    }
+
+    // Restore write permission for cleanup
+    std::fs::set_permissions(&second_child_path, orig_perms).unwrap();
+
+    let fm_p1 = read_task_frontmatter_on_disk(&pkb_root, &p1);
+    assert_eq!(fm_p1["status"].as_str(), Some("in_progress"));
+    assert!(fm_p1.get("verdict_id").is_none_or(|v| v.is_null()));
+    let raw_p1 = read_task_raw_on_disk(&pkb_root, &p1);
+    assert!(
+        !raw_p1.contains("## Release: done"),
+        "remanded parent '{p1}' must not retain '## Release: done': {raw_p1}"
+    );
+    assert!(
+        raw_p1.contains("## Verifier Critique"),
+        "remanded parent '{p1}' must record critique: {raw_p1}"
+    );
+    let p1_graph = call_tool_ok(port, 7, "get_task_status", json!({ "id": p1 }));
+    assert_eq!(p1_graph["status"].as_str(), Some("in_progress"));
+
+    // 2. Multi-child partial failure when second child is deleted mid-flight ->
+    //    pre-flight snapshot aborts before child 1 is touched; child 1 stays ready on disk & graph.
+    let p2 = call_tool_ok(
+        port,
+        8,
+        "create_task",
+        json!({
+            "title": "Atomic Multi-Child Deleted Second Parent",
+            "slug": "atomic-multi-deleted-parent",
+            "project": "alpha",
+            "status": "ready",
+            "body": "## Ask\nVerify pre-flight snapshot abort when one of two children vanishes.\n\n## Acceptance\n- [x] Verified\n"
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let c2_a = call_tool_ok(
+        port,
+        9,
+        "create_task",
+        json!({
+            "title": "Deleted Test Child A",
+            "slug": "deleted-test-child-a",
+            "project": "alpha",
+            "parent": p2,
+            "status": "ready",
+            "body": "Child A."
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let c2_b = call_tool_ok(
+        port,
+        10,
+        "create_task",
+        json!({
+            "title": "Deleted Test Child B",
+            "slug": "deleted-test-child-b",
+            "project": "alpha",
+            "parent": p2,
+            "status": "ready",
+            "body": "Child B."
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (keep_id, drop_id) = if c2_a < c2_b {
+        (c2_a, c2_b)
+    } else {
+        (c2_b, c2_a)
+    };
+    call_tool_ok(
+        port,
+        11,
+        "claim_task",
+        json!({ "id": p2, "assignee": "builder-1" }),
+    );
+    let gate_deleted = mock.push_gated_response(
+        200,
+        json!({
+            "verdict": "PASS",
+            "verdict_id": "verdict-deleted-cascade-2",
+            "findings": []
+        }),
+    );
+    let calls_before_2 = mock.request_count();
+    let settle_p2 = call_tool_ok(
+        port,
+        12,
+        "release_task",
+        json!({
+            "id": p2,
+            "status": "done",
+            "recursive": true,
+            "summary": "Deleted second child cascade test",
+            "handback": VALID_ARGDOWN_HANDBACK
+        }),
+    );
+    assert_eq!(settle_p2["status"].as_str(), Some("settling"));
+    mock.wait_for_requests(calls_before_2 + 1, IO_TIMEOUT);
+
+    let drop_path = find_task_path_on_disk(&pkb_root, &drop_id);
+    std::fs::remove_file(&drop_path).expect("delete second child while settling");
+    gate_deleted.send(()).unwrap();
+
+    let remand_p2 = loop {
+        let f = sse.next_frame(SSE_TIMEOUT);
+        if event_matches_id(&f.data, &p2) {
+            if f.event.as_deref() == Some("task.done") {
+                panic!("parent '{p2}' must NOT emit task.done when child 2 vanished: {:?}", f.data);
+            }
+            if f.event.as_deref() == Some("task.remanded") {
+                break f;
+            }
+        }
+    };
+    assert!(
+        remand_p2.data["summary"]
+            .as_str()
+            .is_some_and(|s| s.contains("SETTLEMENT_ERROR") || s.contains("recursively close")),
+        "deleted child remand summary must surface error: {:?}",
+        remand_p2.data
+    );
+    assert_eq!(
+        read_task_frontmatter_on_disk(&pkb_root, &keep_id)["status"].as_str(),
+        Some("ready"),
+        "surviving child '{keep_id}' must stay ready on disk"
+    );
+    let keep_graph = call_tool_ok(port, 13, "get_task_status", json!({ "id": keep_id }));
+    assert_eq!(keep_graph["status"].as_str(), Some("ready"));
+    assert_eq!(keep_graph["ready"].as_bool(), Some(true));
+    assert_eq!(
+        read_task_frontmatter_on_disk(&pkb_root, &p2)["status"].as_str(),
+        Some("in_progress")
+    );
+    assert!(!read_task_raw_on_disk(&pkb_root, &p2).contains("## Release: done"));
+
+    // 3. Post-cascade parent failure (verdict_id conflict on parent after both descendants cascade) ->
+    //    rolls back BOTH closed descendants to "ready" on disk & in the graph,
+    //    leaves ZERO "## Release: done" block on parent, and reverts parent settling -> in_progress + task.remanded.
+    let p3 = call_tool_ok(
+        port,
+        14,
+        "create_task",
+        json!({
+            "title": "Post-Cascade Parent Verdict Conflict",
+            "slug": "post-cascade-verdict-conflict",
+            "project": "alpha",
+            "status": "ready",
+            "body": "## Ask\nVerify post-cascade descendant rollback on parent failure.\n\n## Acceptance\n- [x] Verified\n"
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let c3_a = call_tool_ok(
+        port,
+        15,
+        "create_task",
+        json!({
+            "title": "Post-Cascade Child A",
+            "slug": "post-cascade-child-a",
+            "project": "alpha",
+            "parent": p3,
+            "status": "ready",
+            "body": "Post-cascade child A."
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let c3_b = call_tool_ok(
+        port,
+        16,
+        "create_task",
+        json!({
+            "title": "Post-Cascade Child B",
+            "slug": "post-cascade-child-b",
+            "project": "alpha",
+            "parent": p3,
+            "status": "ready",
+            "body": "Post-cascade child B."
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call_tool_ok(
+        port,
+        17,
+        "claim_task",
+        json!({ "id": p3, "assignee": "builder-1" }),
+    );
+
+    let gate_conflict = mock.push_gated_response(
+        200,
+        json!({
+            "verdict": "PASS",
+            "verdict_id": "verdict-post-cascade-new",
+            "findings": []
+        }),
+    );
+    let calls_before_3 = mock.request_count();
+    let settle_p3 = call_tool_ok(
+        port,
+        18,
+        "release_task",
+        json!({
+            "id": p3,
+            "status": "done",
+            "recursive": true,
+            "summary": "Post-cascade parent failure test",
+            "handback": VALID_ARGDOWN_HANDBACK
+        }),
+    );
+    assert_eq!(settle_p3["status"].as_str(), Some("settling"));
+    mock.wait_for_requests(calls_before_3 + 1, IO_TIMEOUT);
+
+    // Inject conflicting verdict_id into parent frontmatter on disk while gated in settling.
+    // Descendants cascade to done, then parent update_document_from_settling fails before
+    // append_raw_block_unchecked -> all descendants roll back and parent has zero Release: done.
+    let p3_path = find_task_path_on_disk(&pkb_root, &p3);
+    let p3_raw_settling = std::fs::read_to_string(&p3_path).unwrap();
+    let p3_injected = p3_raw_settling.replacen(
+        "status: settling\n",
+        "status: settling\nverdict_id: verdict-existing-conflict\n",
+        1,
+    );
+    assert_ne!(
+        p3_raw_settling, p3_injected,
+        "failed to inject conflicting verdict_id into settling parent"
+    );
+    std::fs::write(&p3_path, p3_injected).unwrap();
+
+    gate_conflict.send(()).unwrap();
+
+    let remand_p3 = loop {
+        let f = sse.next_frame(SSE_TIMEOUT);
+        if event_matches_id(&f.data, &p3) {
+            if f.event.as_deref() == Some("task.done") {
+                panic!("parent '{p3}' must NOT emit task.done on verdict_id conflict: {:?}", f.data);
+            }
+            if f.event.as_deref() == Some("task.remanded") {
+                break f;
+            }
+        }
+    };
+    assert!(
+        remand_p3.data["summary"]
+            .as_str()
+            .is_some_and(|s| s.contains("SETTLEMENT_ERROR") || s.contains("verdict_id")),
+        "post-cascade conflict remand summary must surface error: {:?}",
+        remand_p3.data
+    );
+
+    for child_id in [&c3_a, &c3_b] {
+        assert_eq!(
+            read_task_frontmatter_on_disk(&pkb_root, child_id)["status"].as_str(),
+            Some("ready"),
+            "descendant '{child_id}' must roll back to ready on disk after parent failure"
+        );
+        let child_graph = call_tool_ok(port, 19, "get_task_status", json!({ "id": child_id }));
+        assert_eq!(
+            child_graph["status"].as_str(),
+            Some("ready"),
+            "descendant '{child_id}' must roll back to ready in graph after parent failure: {child_graph}"
+        );
+        assert_eq!(
+            child_graph["ready"].as_bool(),
+            Some(true),
+            "descendant '{child_id}' must report ready=true in graph after rollback: {child_graph}"
+        );
+    }
+
+    let fm_p3 = read_task_frontmatter_on_disk(&pkb_root, &p3);
+    assert_eq!(fm_p3["status"].as_str(), Some("in_progress"));
+    let raw_p3 = read_task_raw_on_disk(&pkb_root, &p3);
+    assert!(
+        !raw_p3.contains("## Release: done"),
+        "post-cascade remanded parent '{p3}' must contain ZERO '## Release: done' blocks: {raw_p3}"
+    );
+    assert!(
+        raw_p3.contains("## Verifier Critique"),
+        "post-cascade remanded parent '{p3}' must record '## Verifier Critique': {raw_p3}"
+    );
+    let p3_graph = call_tool_ok(port, 20, "get_task_status", json!({ "id": p3 }));
+    assert_eq!(p3_graph["status"].as_str(), Some("in_progress"));
+}

@@ -106,18 +106,27 @@ All frontmatter fields are optional. Files without frontmatter are indexed by fi
 
 ### Status values
 
+Canonical task and node statuses (`references/TAXONOMY.md`):
+
 | Status | Meaning |
 |--------|---------|
-| `active` | Open, ready to work on (default) |
-| `in_progress` | Currently being worked on |
-| `blocked` | Waiting on dependencies |
-| `review` | In review / awaiting feedback |
-| `paused` | Intentionally deferred |
-| `someday` | Low priority / maybe later |
-| `done` | Completed successfully |
-| `cancelled` | Abandoned / no longer relevant |
+| `inbox` | Untriaged intake capture (default initial state on creation) |
+| `ready` | Decomposed leaf task with all hard blockers (`depends_on`) resolved |
+| `queued` | Promoted and reified dispatch gate, awaiting immediate execution |
+| `in_progress` | Actively claimed and being executed |
+| `settling` | Server-managed asynchronous release verification lock (`release_task` Phase 2; cannot be set manually) |
+| `review` | Manual human hold for inspection, sign-off, or approval |
+| `done` | Completed deliverable meeting all acceptance criteria |
+| `partial` | Stopped at a scope seam or external blocker before all acceptance criteria were met (requires `reason`) |
+| `failed` | Terminal or verification failure that cannot be completed in this task (requires `reason`) |
+| `cancelled` | Explicitly dropped, withdrawn, or superseded (requires `reason`) |
+| `paused` | Intentionally suspended mid-flight with intent to resume later |
+| `someday` | Parked aspirational idea or backlog item |
+| `archived` | Retired historical record or knowledge document retained in place |
 
-**Aliases** (automatically normalized): `inbox`, `todo`, `open` → `active`; `in-progress` → `in_progress`; `in_review`, `in-review` → `review`; `complete`, `completed`, `closed`, `archived` → `done`; `dead` → `cancelled`.
+**Computed states:** `blocked` is a computed graph condition (`is_blocked: true` via unresolved `depends_on` edges), never a stored status.
+
+**Aliases** (automatically normalized): `active`, `in-progress` → `in_progress`; `todo`, `open`, `draft` → `inbox`; `in_review`, `in-review`, `waiting` → `review`; `complete`, `completed`, `closed`, `resolved` → `done`; `dead`, `superseded`, `canceled` → `cancelled`; `deferred`, `dormant` → `paused`.
 
 ### Node types
 
@@ -410,8 +419,11 @@ MCP Client <--stdio / HTTP/2 (/mcp, /events, /health)--> pkb (MCP server)
 | `AOPS_MODEL_PATH` | (auto) | Override model directory path |
 | `AOPS_MODEL_VARIANT` | `auto` | Embedding weights: `auto`, `quantized` (int8), `fp16`, or `fp32` (same as `--model`) |
 | `ORT_DYLIB_PATH` | (auto) | Override ONNX Runtime library path |
-| `MEM_VERIFIER_URL` | (unset) | Optional webhook URL (e.g. `http://127.0.0.1:8030/adjudicate`) for synchronous release verification on `release_task(status="done")` |
+| `MEM_VERIFIER_URL` | (unset) | Optional webhook URL (e.g. `http://127.0.0.1:8030/adjudicate`) enabling Phase 1 inline Argdown syntax gating (`422`) and Phase 2 release verification on `release_task(status="done")` (async `wait=false` default via `settling`/`202` + `task.done`/`task.remanded` SSE events, or synchronous `wait=true` + `task.released`) |
+| `MEM_VERIFIER_TIMEOUT_SECS` | `180` | Positive integer timeout in seconds for Phase 2 release verifier HTTP `POST` calls (zero or invalid values log a warning and fall back to `180s`) |
 | `MEM_VERIFIER_FAIL_OPEN` | `false` | When `"true"`, `release_task(status="done")` proceeds without `verdict_id` on verifier transport/HTTP/parse errors (never overrides `REVISE`/`FAIL`) |
+
+- **Release verification (`MEM_VERIFIER_URL`)**: When configured, `release_task(status="done")` first runs an inline Phase 1 Argdown syntax gate (`src/argdown.rs`) on `handback` (falling back to `summary`), rejecting malformed handbacks with `INVALID_PARAMS` (`http_status: 422`) before any HTTP call or disk write. In the default two-phase async mode (`wait=false`), the server transitions the task under `with_path_lock` into server-managed `settling`, persists the handback block, returns `{ ok: true, status: "settling", accepted: true, http_status: 202 }`, and runs webhook verification in the background — cascading `recursive` descendants, stamping immutable `verdict_id` + `done`, and emitting `task.done` on `PASS`/`AMENDED`, or reverting `settling -> in_progress` with critique and emitting `task.remanded` on `REVISE`/`FAIL` or closed errors. Passing `wait=true` (or calling `complete_task` / `update_task(status="done")`) runs verification synchronously before cascades or disk writes and emits `task.released`.
 
 - **Model variants (`--model` / `AOPS_MODEL_VARIANT`)**: On CPU (when CUDA is unavailable) with no ONNX file already cached on disk, `auto` downloads `model_quantized.onnx` (569 MB `int8` + `tokenizer.json`) rather than the 2.27 GB `fp32` bundle (`model.onnx` + `model.onnx_data`); existing cached models are reused, preferring `quantized (int8)` when present. Use `fp16` (`model_fp16.onnx` auto-downloaded from `Xenova/bge-m3`, half the weight footprint of `fp32`) or `fp32` for GPU reindexing (`quantized (int8)` runs ~10x slower under CUDA). All three variants emit compatible 1024-dim vectors in one shared index, and `--model` applies to local embedding commands (`search --local`, `reindex`, `bench-reindex`, `status`, `mcp`) because `pkb search` queries the PKB server by default.
 
