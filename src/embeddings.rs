@@ -253,11 +253,25 @@ impl EmbeddingConfig {
 
     /// Ensure model and tokenizer files exist in `self.model_path.parent()`,
     /// downloading missing artifacts for `variant` from `hf_base_url` unless `offline` is set.
-    fn ensure_files(
+    pub fn ensure_files(
         &mut self,
         variant: ModelVariant,
         offline: bool,
         hf_base_url: &str,
+    ) -> Result<()> {
+        self.ensure_files_with_gpu(variant, offline, hf_base_url, gpu_available())
+    }
+
+    /// Device-explicit variant of [`Self::ensure_files`] for deterministic CPU/CUDA routing.
+    ///
+    /// When `use_gpu` is `false` and no ONNX file is cached, `ModelVariant::Auto` selects the
+    /// 569 MB `model_quantized.onnx` (`int8`) instead of the 2.27 GB `fp32` weights.
+    pub fn ensure_files_with_gpu(
+        &mut self,
+        variant: ModelVariant,
+        offline: bool,
+        hf_base_url: &str,
+        use_gpu: bool,
     ) -> Result<()> {
         if self.model_path.exists() && self.tokenizer_path.exists() {
             return Ok(());
@@ -269,6 +283,9 @@ impl EmbeddingConfig {
             .filter(|p| !p.as_os_str().is_empty())
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(get_models_dir);
+
+        let cached_onnx_exists = Self::find_model_variant(&models_dir, variant).is_some();
+        let auto_wants_quantized = variant == ModelVariant::Auto && !use_gpu;
 
         if offline {
             let dir = models_dir.display();
@@ -282,7 +299,15 @@ impl EmbeddingConfig {
                 ),
                 ModelVariant::Quantized => bail!(
                     "Quantized model files not found and AOPS_OFFLINE=true.\n\
+                     Download manually from https://huggingface.co/{MODEL_REPO}/tree/main/onnx:\n  \
+                       model_quantized.onnx, tokenizer.json\n\
                      Place pre-cached model_quantized.onnx and tokenizer.json in: {dir}"
+                ),
+                ModelVariant::Auto if auto_wants_quantized => bail!(
+                    "Model files not found and AOPS_OFFLINE=true.\n\
+                     Download manually from https://huggingface.co/{MODEL_REPO}/tree/main/onnx:\n  \
+                       model_quantized.onnx, tokenizer.json\n\
+                     Place them in: {dir}"
                 ),
                 ModelVariant::Auto | ModelVariant::Fp32 => bail!(
                     "Model files not found and AOPS_OFFLINE=true.\n\
@@ -293,15 +318,13 @@ impl EmbeddingConfig {
             }
         }
 
-        if variant == ModelVariant::Quantized && !self.model_path.exists() {
-            bail!(
-                "Quantized model not found: model_quantized.onnx is missing from {}.\n\
-                 model_quantized.onnx cannot be auto-downloaded; place model_quantized.onnx and tokenizer.json there or select --model auto, fp16, or fp32.",
-                models_dir.display()
-            );
+        if cached_onnx_exists && !self.tokenizer_path.exists() {
+            // An ONNX model is already cached; only fetch the missing tokenizer without
+            // downloading another precision's weights.
+            download_tokenizer_only_into(&models_dir, variant, hf_base_url)?;
+        } else {
+            download_models_into_for_device(&models_dir, variant, hf_base_url, use_gpu)?;
         }
-
-        download_models_into(&models_dir, variant, hf_base_url)?;
         let model_file = Self::find_model_variant(&models_dir, variant).with_context(|| {
             format!(
                 "No {} model in {} (looked for {:?})",
@@ -354,13 +377,25 @@ fn get_models_dir() -> PathBuf {
 /// Existing destination files are never overwritten, and in-flight downloads stream to a
 /// unique `.{filename}.{pid}.{nonce}.part` file before atomic rename so concurrent processes
 /// or PID-1 containers sharing a cache directory never collide or unlink each other's temp files.
-fn download_models_into(
+fn download_tokenizer_only_into(
     models_dir: &std::path::Path,
     variant: ModelVariant,
     hf_base_url: &str,
 ) -> Result<()> {
-    std::fs::create_dir_all(models_dir)?;
+    let hf_base = hf_base_url.trim_end_matches('/');
+    let url = match variant {
+        ModelVariant::Fp16 => format!("{hf_base}/{FP16_MODEL_REPO}/resolve/main/tokenizer.json"),
+        _ => format!("{hf_base}/{MODEL_REPO}/resolve/main/onnx/tokenizer.json"),
+    };
+    download_artifact_list(models_dir, &[("tokenizer.json", url)])
+}
 
+fn download_models_into_for_device(
+    models_dir: &std::path::Path,
+    variant: ModelVariant,
+    hf_base_url: &str,
+    use_gpu: bool,
+) -> Result<()> {
     let hf_base = hf_base_url.trim_end_matches('/');
     let files: Vec<(&str, String)> = match variant {
         ModelVariant::Fp16 => {
@@ -375,7 +410,23 @@ fn download_models_into(
         }
         ModelVariant::Quantized => {
             let base_url = format!("{hf_base}/{MODEL_REPO}/resolve/main/onnx");
-            vec![("tokenizer.json", format!("{base_url}/tokenizer.json"))]
+            vec![
+                (
+                    "model_quantized.onnx",
+                    format!("{base_url}/model_quantized.onnx"),
+                ),
+                ("tokenizer.json", format!("{base_url}/tokenizer.json")),
+            ]
+        }
+        ModelVariant::Auto if !use_gpu => {
+            let base_url = format!("{hf_base}/{MODEL_REPO}/resolve/main/onnx");
+            vec![
+                (
+                    "model_quantized.onnx",
+                    format!("{base_url}/model_quantized.onnx"),
+                ),
+                ("tokenizer.json", format!("{base_url}/tokenizer.json")),
+            ]
         }
         ModelVariant::Auto | ModelVariant::Fp32 => {
             let base_url = format!("{hf_base}/{MODEL_REPO}/resolve/main/onnx");
@@ -391,9 +442,18 @@ fn download_models_into(
         }
     };
 
+    download_artifact_list(models_dir, &files)
+}
+
+fn download_artifact_list(
+    models_dir: &std::path::Path,
+    files: &[(&str, String)],
+) -> Result<()> {
+    std::fs::create_dir_all(models_dir)?;
+
     let pid = std::process::id();
     let nonce: u64 = rand::random();
-    for (filename, url) in &files {
+    for (filename, url) in files {
         let dest = models_dir.join(filename);
         if dest.exists() {
             continue;
@@ -2715,7 +2775,7 @@ mod tests {
 
     #[test]
     fn session_pool_is_capped_by_memory() {
-        // The 2026-11-05 nicwin crash loop: 12 cores want 6 sessions, but a 10 GiB
+        // Memory-bounded session pool: 12 cores want 6 sessions, but a 10 GiB
         // container holds only 2 copies of BGE-M3's 2.27 GB weights in half its limit.
         let bge_m3 = 2_267_545_531;
         assert_eq!(sessions_within_memory(6, 10 * GIB, bge_m3), 2);
@@ -3310,26 +3370,27 @@ After the code.";
             "Concurrent PID's .part file must remain untouched while current PID's .part is renamed"
         );
 
-        // 3. Fp32 / Auto downloads the 4 BAAI/bge-m3/resolve/main/onnx/* files and updates Auto model_path
-        let auto_dir = tempfile::tempdir().unwrap();
+        // 3. Fp32 / Auto-on-CUDA downloads the 4 BAAI/bge-m3/resolve/main/onnx/* files, while
+        // Auto-on-CPU downloads model_quantized.onnx + tokenizer.json only
+        let auto_gpu_dir = tempfile::tempdir().unwrap();
         let (base_url3, server3) = spawn_mock_hf_server(vec![
             (b"baai-graph", None),
             (b"baai-weights", None),
             (b"baai-const7", None),
             (b"baai-tokenizer", None),
         ]);
-        let mut auto_cfg = EmbeddingConfig::for_dir(auto_dir.path(), ModelVariant::Auto);
+        let mut auto_gpu_cfg = EmbeddingConfig::for_dir(auto_gpu_dir.path(), ModelVariant::Auto);
         assert_eq!(
-            auto_cfg.model_path,
-            auto_dir.path().join("model_quantized.onnx")
+            auto_gpu_cfg.model_path,
+            auto_gpu_dir.path().join("model_quantized.onnx")
         );
-        auto_cfg
-            .ensure_files(ModelVariant::Auto, false, &base_url3)
-            .expect("auto download should succeed");
-        let auto_paths = server3.join().expect("join mock server 3");
+        auto_gpu_cfg
+            .ensure_files_with_gpu(ModelVariant::Auto, false, &base_url3, true)
+            .expect("GPU auto download should succeed");
+        let auto_gpu_paths = server3.join().expect("join mock server 3");
 
         assert_eq!(
-            auto_paths,
+            auto_gpu_paths,
             vec![
                 "/BAAI/bge-m3/resolve/main/onnx/model.onnx",
                 "/BAAI/bge-m3/resolve/main/onnx/model.onnx_data",
@@ -3337,8 +3398,46 @@ After the code.";
                 "/BAAI/bge-m3/resolve/main/onnx/tokenizer.json",
             ]
         );
-        assert_eq!(auto_cfg.model_path, auto_dir.path().join("model.onnx"));
-        assert!(part_files_in(auto_dir.path()).is_empty());
+        assert_eq!(auto_gpu_cfg.model_path, auto_gpu_dir.path().join("model.onnx"));
+        assert!(part_files_in(auto_gpu_dir.path()).is_empty());
+
+        let auto_cpu_dir = tempfile::tempdir().unwrap();
+        let (base_url_cpu, server_cpu) = spawn_mock_hf_server(vec![
+            (b"baai-quantized", None),
+            (b"baai-tokenizer", None),
+        ]);
+        let mut auto_cpu_cfg = EmbeddingConfig::for_dir(auto_cpu_dir.path(), ModelVariant::Auto);
+        auto_cpu_cfg
+            .ensure_files_with_gpu(ModelVariant::Auto, false, &base_url_cpu, false)
+            .expect("CPU auto download should fetch int8");
+        let auto_cpu_paths = server_cpu.join().expect("join mock server cpu");
+        assert_eq!(
+            auto_cpu_paths,
+            vec![
+                "/BAAI/bge-m3/resolve/main/onnx/model_quantized.onnx",
+                "/BAAI/bge-m3/resolve/main/onnx/tokenizer.json",
+            ]
+        );
+        assert_eq!(
+            auto_cpu_cfg.model_path,
+            auto_cpu_dir.path().join("model_quantized.onnx")
+        );
+        assert!(!auto_cpu_dir.path().join("model.onnx").exists());
+
+        // Cached fp32 under Auto (even on CPU) must reuse cached ONNX with zero HTTP requests
+        let cached_fp32_dir = tempfile::tempdir().unwrap();
+        std::fs::write(cached_fp32_dir.path().join("model.onnx"), b"cached-fp32").unwrap();
+        std::fs::write(cached_fp32_dir.path().join("tokenizer.json"), b"cached-tok").unwrap();
+        let (base_url_cached, server_cached) = spawn_mock_hf_server(vec![]);
+        let mut cached_cfg = EmbeddingConfig::for_dir(cached_fp32_dir.path(), ModelVariant::Auto);
+        cached_cfg
+            .ensure_files_with_gpu(ModelVariant::Auto, false, &base_url_cached, false)
+            .expect("cached fp32 must short-circuit");
+        assert!(server_cached.join().unwrap().is_empty());
+        assert_eq!(
+            cached_cfg.model_path,
+            cached_fp32_dir.path().join("model.onnx")
+        );
 
         // 4. Truncated HTTP body cleans up current PID's .part file and leaves no destination file
         let err_dir = tempfile::tempdir().unwrap();
@@ -3403,22 +3502,29 @@ After the code.";
             "Unexpected quantized offline error: {msg_quantized}"
         );
 
-        // 6. Online Quantized with missing model_quantized.onnx fails fast with zero HTTP requests
-        let (base_url_q, server_q) = spawn_mock_hf_server(vec![]);
+        // 6. Online Quantized auto-downloads model_quantized.onnx + tokenizer.json (never fp32)
+        let quant_online_dir = tempfile::tempdir().unwrap();
+        let (base_url_q, server_q) = spawn_mock_hf_server(vec![
+            (b"q-int8", None),
+            (b"q-tok", None),
+        ]);
         let mut online_quantized =
-            EmbeddingConfig::for_dir(offline_dir.path(), ModelVariant::Quantized);
-        let err_quantized = online_quantized
+            EmbeddingConfig::for_dir(quant_online_dir.path(), ModelVariant::Quantized);
+        online_quantized
             .ensure_files(ModelVariant::Quantized, false, &base_url_q)
-            .expect_err("missing quantized model must fail fast without downloading fp32")
-            .to_string();
-        assert!(
-            err_quantized.contains("model_quantized.onnx"),
-            "Expected model_quantized.onnx error, got: {err_quantized}"
+            .expect("online quantized download should succeed");
+        assert_eq!(
+            server_q.join().expect("join mock server q"),
+            vec![
+                "/BAAI/bge-m3/resolve/main/onnx/model_quantized.onnx",
+                "/BAAI/bge-m3/resolve/main/onnx/tokenizer.json",
+            ]
         );
-        assert!(
-            server_q.join().expect("join mock server q").is_empty(),
-            "Missing quantized model must issue zero HTTP downloads"
+        assert_eq!(
+            online_quantized.model_path,
+            quant_online_dir.path().join("model_quantized.onnx")
         );
+        assert!(!quant_online_dir.path().join("model.onnx").exists());
 
         // 7. Reverse non-clobbering case: model_fp16.onnx pre-existing + tokenizer.json missing
         let reverse_dir = tempfile::tempdir().unwrap();
@@ -3439,6 +3545,46 @@ After the code.";
             std::fs::read(reverse_dir.path().join("tokenizer.json")).unwrap(),
             b"xenova-tokenizer-only"
         );
+    }
+
+    #[test]
+    fn test_auto_variant_downloads_quantized_int8_when_cuda_unavailable() {
+        // When CUDA is unavailable and no ONNX file is cached, --model auto must
+        // download model_quantized.onnx (569 MB int8) + tokenizer.json, NEVER
+        // the 2.27 GB fp32 files (model.onnx + model.onnx_data).
+        if gpu_available() {
+            // Covered under CPU-forced device helper in green phase; assert CPU env here.
+            return;
+        }
+        let cpu_auto_dir = tempfile::tempdir().unwrap();
+        let (base_url, server) = spawn_mock_hf_server(vec![
+            (b"quantized-int8-onnx", None),
+            (b"baai-tokenizer", None),
+        ]);
+        let mut cfg = EmbeddingConfig::for_dir(cpu_auto_dir.path(), ModelVariant::Auto);
+        cfg.ensure_files(ModelVariant::Auto, false, &base_url)
+            .expect("CPU Auto download should succeed");
+        let requested_paths = server.join().expect("join mock server");
+
+        assert_eq!(
+            requested_paths,
+            vec![
+                "/BAAI/bge-m3/resolve/main/onnx/model_quantized.onnx",
+                "/BAAI/bge-m3/resolve/main/onnx/tokenizer.json",
+            ],
+            "CPU Auto must download only int8 quantized ONNX + tokenizer, got: {requested_paths:?}"
+        );
+        assert_eq!(
+            cfg.model_path,
+            cpu_auto_dir.path().join("model_quantized.onnx")
+        );
+        assert!(!cpu_auto_dir.path().join("model.onnx").exists());
+        assert!(!cpu_auto_dir.path().join("model.onnx_data").exists());
+
+        // Pool sizing for 569 MB int8 under 6 GiB cgroup fits 5 sessions (floor(3 GiB / 569 MB))
+        let quantized_bytes = 568_765_709;
+        assert_eq!(sessions_within_memory(6, 6 * GIB, quantized_bytes), 5);
+        assert_eq!(sessions_within_memory(6, 2 * GIB, quantized_bytes), 1);
     }
 
     #[test]

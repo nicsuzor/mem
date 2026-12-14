@@ -337,12 +337,14 @@ pub fn document_recency_decay(
     now: DateTime<Utc>,
 ) -> f64 {
     if let Some(t) = doc_type {
-        if matches!(t.to_ascii_lowercase().as_str(), "task" | "epic" | "target" | "project") {
+        if matches!(crate::graph::normalize_node_type(t), "task" | "target") {
             return 1.0;
         }
     }
-    let is_daily = doc_type.map(|t| t.eq_ignore_ascii_case("daily")).unwrap_or(false);
-    if is_daily {
+    let is_daily_or_log = doc_type
+        .map(|t| t.eq_ignore_ascii_case("daily") || t.eq_ignore_ascii_case("log"))
+        .unwrap_or(false);
+    if is_daily_or_log {
         if let Some(d) = date {
             if let Some(decay) = daily_recency_decay(d, now) {
                 return decay;

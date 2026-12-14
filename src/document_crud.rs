@@ -113,6 +113,20 @@ pub struct DocumentFields {
     pub filename: Option<String>,
     /// Short filename slug (required on MCP create actions; max 30 chars)
     pub slug: Option<String>,
+    /// Optional genre for `work` (e.g. "manuscript", "grant", "review", "case", "spec") or `log`
+    pub genre: Option<String>,
+    /// Explicit immutability override (`true` on `work` nodes by default)
+    pub immutable: Option<bool>,
+    /// Structured person/organisation fields for `type: contact`
+    pub name: Option<String>,
+    pub kind: Option<String>,
+    pub email: Option<String>,
+    pub org: Option<String>,
+    pub role: Option<String>,
+    pub phone: Option<String>,
+    pub url: Option<String>,
+    pub handle: Option<String>,
+    pub orcid: Option<String>,
 }
 
 /// Fields for creating a new task.
@@ -198,18 +212,31 @@ fn type_prefix(doc_type: &str) -> &str {
         "memory" => "mem",
         "note" => "note",
         "knowledge" => "kb",
+        "index" => "idx",
+        "work" => "work",
+        "contact" => "cont",
+        "log" => "log",
         "insight" => "ins",
         "observation" => "obs",
         other => &other[..other.floor_char_boundary(4)],
     }
 }
 
+fn is_workflow_template(doc_type: &str, genre: Option<&str>) -> bool {
+    doc_type == TEMPLATE_TYPE
+        || (doc_type == "work"
+            && genre
+                .map(|g| g.trim().eq_ignore_ascii_case(TEMPLATE_TYPE))
+                .unwrap_or(false))
+}
+
 /// Preview the canonical `(id, target_abs_path)` for a `DocumentFields` create request without touching disk.
 pub fn preview_document_path(root: &Path, fields: &DocumentFields) -> Result<(String, PathBuf)> {
+    let is_template = is_workflow_template(&fields.doc_type, fields.genre.as_deref());
     let project = match fields
         .project
         .as_deref()
-        .filter(|_| fields.doc_type == TEMPLATE_TYPE)
+        .filter(|_| is_template)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
@@ -217,9 +244,12 @@ pub fn preview_document_path(root: &Path, fields: &DocumentFields) -> Result<(St
         None => None,
     };
     let tp = type_prefix(&fields.doc_type);
-    let is_template = fields.doc_type == TEMPLATE_TYPE;
-    let is_daily =
-        fields.doc_type == "daily" || fields.id.as_deref().map(is_daily_id).unwrap_or(false);
+    let is_daily = fields.doc_type == "daily"
+        || fields
+            .genre
+            .as_deref()
+            .is_some_and(|g| g.trim().eq_ignore_ascii_case("daily"))
+        || fields.id.as_deref().map(is_daily_id).unwrap_or(false);
     let id = match &fields.id {
         Some(explicit_id) => sanitize_explicit_id(explicit_id),
         None => generate_id(tp),
@@ -365,6 +395,22 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
     if let Some(ref s) = fields.consequence {
         validate_str_scalar("consequence", s, max_len)?;
     }
+    for (k, v) in [
+        ("genre", fields.genre.as_deref()),
+        ("name", fields.name.as_deref()),
+        ("kind", fields.kind.as_deref()),
+        ("email", fields.email.as_deref()),
+        ("org", fields.org.as_deref()),
+        ("role", fields.role.as_deref()),
+        ("phone", fields.phone.as_deref()),
+        ("url", fields.url.as_deref()),
+        ("handle", fields.handle.as_deref()),
+        ("orcid", fields.orcid.as_deref()),
+    ] {
+        if let Some(s) = v {
+            validate_str_scalar(k, s, max_len)?;
+        }
+    }
 
     // Validation
     if !crate::graph::is_valid_node_type(&fields.doc_type) {
@@ -408,10 +454,11 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
 
     // Workflows only: validate + canonicalize the project slug against
     // polecat.yaml, as create_task does. Other types ignore `project`.
+    let is_template = is_workflow_template(&fields.doc_type, fields.genre.as_deref());
     let project = match fields
         .project
         .as_deref()
-        .filter(|_| fields.doc_type == TEMPLATE_TYPE)
+        .filter(|_| is_template)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
@@ -420,10 +467,13 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
     };
 
     let type_prefix = type_prefix(&fields.doc_type);
-    let is_template = fields.doc_type == TEMPLATE_TYPE;
 
-    let is_daily =
-        fields.doc_type == "daily" || fields.id.as_deref().map(is_daily_id).unwrap_or(false);
+    let is_daily = fields.doc_type == "daily"
+        || fields
+            .genre
+            .as_deref()
+            .is_some_and(|g| g.trim().eq_ignore_ascii_case("daily"))
+        || fields.id.as_deref().map(is_daily_id).unwrap_or(false);
 
     let id = match fields.id {
         // Explicit ID: sanitize to prevent path traversal, preserving
@@ -621,11 +671,41 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
         fm.push_str(&format!("deadline_class: {}\n", dc));
     }
 
+    if let Some(ref genre) = fields.genre {
+        if !genre.trim().is_empty() {
+            fm.push_str(&format!(
+                "genre: \"{}\"\n",
+                yaml_escape_double_quoted(genre.trim())
+            ));
+        }
+    }
+    if let Some(imm) = fields.immutable {
+        fm.push_str(&format!("immutable: {}\n", imm));
+    } else if fields.doc_type == "work" {
+        fm.push_str("immutable: true\n");
+    }
+    for (k, v) in [
+        ("name", fields.name.as_deref()),
+        ("kind", fields.kind.as_deref()),
+        ("email", fields.email.as_deref()),
+        ("org", fields.org.as_deref()),
+        ("role", fields.role.as_deref()),
+        ("phone", fields.phone.as_deref()),
+        ("url", fields.url.as_deref()),
+        ("handle", fields.handle.as_deref()),
+        ("orcid", fields.orcid.as_deref()),
+    ] {
+        if let Some(s) = v.map(str::trim).filter(|s| !s.is_empty()) {
+            fm.push_str(&format!("{}: \"{}\"\n", k, yaml_escape_double_quoted(s)));
+        }
+    }
+
     fm.push_str("---\n\n");
 
     let body = fields
         .body
         .unwrap_or_else(|| format!("# {}\n", fields.title));
+    validate_primitive_body_size(&fields.doc_type, &body)?;
     fm.push_str(&body);
     fm.push('\n');
 
@@ -770,12 +850,19 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
             anyhow::bail!("Invalid project path: must be relative and cannot contain '..'");
         }
     }
-    // parent is optional for tasks — epic is collapsed into task, so tasks may be
-    // root-level containers or parented work items. Goals/targets live beside the work
+    if let Some(ref t) = fields.task_type {
+        if !matches!(t.as_str(), "task" | "target") {
+            return Err(anyhow::Error::new(ValidationError(format!(
+                "Invalid task type: {t}. Must be one of: task, target"
+            ))));
+        }
+    }
+    // parent is optional for tasks and targets — tasks may be
+    // root-level containers or parented work items; targets live beside the work
     // tree (never parented).
     let root_able = matches!(
         fields.task_type.as_deref().unwrap_or("task"),
-        "goal" | "target" | "epic" | "learn" | "task"
+        "target" | "task"
     );
     if !root_able && fields.parent.as_deref().map(str::is_empty).unwrap_or(true) {
         anyhow::bail!(
@@ -833,11 +920,6 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
         validate_str_scalar("soft_depends_on", dep, max_len)?;
     }
 
-    if let Some(ref t) = fields.task_type {
-        if !crate::graph::is_valid_node_type(t) {
-            anyhow::bail!("Invalid task type: {}", t);
-        }
-    }
     if let Some(ref status) = fields.status {
         if !crate::graph::is_valid_status(status) {
             anyhow::bail!("Invalid status: {}", status);
@@ -1399,15 +1481,14 @@ pub fn create_memory(root: &Path, fields: MemoryFields) -> Result<PathBuf> {
     }
 
     // Validation
-    let mem_type = fields.memory_type.as_deref().unwrap_or("memory");
-    if !crate::graph::is_valid_node_type(mem_type) {
-        let valid_types = crate::graph::VALID_NODE_TYPES.join(", ");
-        anyhow::bail!(
-            "Invalid memory type: {}. Must be one of: {}",
+    let mem_type = fields.memory_type.as_deref().unwrap_or("knowledge");
+    let canonical_mem_type = crate::graph::try_normalize_node_type(mem_type).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Invalid memory type '{}'; valid primitives: {}",
             mem_type,
-            valid_types
-        );
-    }
+            crate::graph::VALID_NODE_TYPES.join(", ")
+        )
+    })?;
 
     let id = match fields.id {
         Some(explicit_id) => sanitize_explicit_id(&explicit_id),
@@ -1455,7 +1536,7 @@ pub fn create_memory(root: &Path, fields: MemoryFields) -> Result<PathBuf> {
         "title: \"{}\"\n",
         yaml_escape_double_quoted(&fields.title)
     ));
-    fm.push_str(&format!("type: {}\n", mem_type));
+    fm.push_str(&format!("type: {}\n", canonical_mem_type));
     if let Some(ref p) = fields.project {
         fm.push_str(&format!("project: {}\n", p));
     }
@@ -1492,6 +1573,7 @@ pub fn create_memory(root: &Path, fields: MemoryFields) -> Result<PathBuf> {
     let body = fields
         .body
         .unwrap_or_else(|| format!("# {}\n", fields.title));
+    validate_primitive_body_size(canonical_mem_type, &body)?;
     fm.push_str(&body);
     fm.push('\n');
 
@@ -2069,6 +2151,12 @@ fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value
         .map(extract_body_content)
         .unwrap_or_else(|| result.content.trim());
 
+    if new_body_text.is_some() || updates.contains_key("type") {
+        if let Some(doc_type) = fm.get("type").and_then(|v| v.as_str()) {
+            validate_primitive_body_size(doc_type, body)?;
+        }
+    }
+
     let new_content = format!("---\n{}---\n\n{}\n", yaml, body);
     atomic_write_file(path, &new_content, "update_document")?;
 
@@ -2140,6 +2228,27 @@ impl std::fmt::Display for SelectorNotFound {
 }
 
 impl std::error::Error for SelectorNotFound {}
+
+/// Enforce canonical body byte ceilings on `index` (<= 4,000 B) and `knowledge` (<= 6,000 B).
+pub fn validate_primitive_body_size(doc_type: &str, body: &str) -> Result<()> {
+    let canonical = crate::graph::normalize_node_type(doc_type);
+    let body_bytes = body.trim().len();
+    if canonical == "index" && body_bytes > crate::graph::INDEX_MAX_BYTES {
+        return Err(anyhow::Error::new(ValidationError(format!(
+            "index node body exceeds {} bytes (got {} bytes); keep index routers concise",
+            crate::graph::INDEX_MAX_BYTES,
+            body_bytes
+        ))));
+    }
+    if canonical == "knowledge" && body_bytes > crate::graph::KNOWLEDGE_MAX_BYTES {
+        return Err(anyhow::Error::new(ValidationError(format!(
+            "knowledge node body exceeds {} bytes (got {} bytes); split or condense evergreen notes",
+            crate::graph::KNOWLEDGE_MAX_BYTES,
+            body_bytes
+        ))));
+    }
+    Ok(())
+}
 
 /// Error returned when caller-supplied frontmatter or update input fails validation
 /// (e.g. scalar length exceeded, invalid field shape or value).
@@ -3293,6 +3402,11 @@ where
 
     let trimmed_body = edited_body.trim_end_matches('\n');
     let body_chars_after = trimmed_body.len();
+    if !dry_run {
+        if let Some(doc_type) = fm.get("type").and_then(|v| v.as_str()) {
+            validate_primitive_body_size(doc_type, trimmed_body)?;
+        }
+    }
 
     let doc_id = fm
         .get("id")
@@ -3501,6 +3615,9 @@ fn rewrite_body_inner(
         }
 
         let new_modified = chrono::Utc::now().to_rfc3339();
+        if let Some(doc_type) = fm.get("type").and_then(|v| v.as_str()) {
+            validate_primitive_body_size(doc_type, trimmed_body)?;
+        }
         fm.insert(
             "modified".to_string(),
             serde_json::Value::String(new_modified.clone()),
@@ -3582,18 +3699,206 @@ fn rewrite_body_inner(
     })
 }
 
-/// Append timestamped content to an existing document.
+/// Result of [`upsert_section`].
+#[derive(Debug, Clone)]
+pub struct UpsertSectionResult {
+    pub modified: String,
+    pub created: bool,
+    pub heading: String,
+    pub body_bytes: usize,
+}
+
+/// Replace an existing markdown section matching `heading` (case-insensitive ATX title)
+/// or insert a new section at the end of the body when absent.
 ///
-/// - If `section` is provided, finds `## {section}` heading and appends before
-///   the next heading (or end of file).
-/// - If no section: appends to end of body.
-/// - Auto-updates `modified` timestamp in frontmatter.
-/// - Content is timestamped: `\n\n**{UTC datetime}** — {content}\n`
+/// Honors `expected_modified` CAS and enforces primitive body size ceilings (`index` <= 4,000 B,
+/// `knowledge` <= 6,000 B) before touching disk.
+pub fn upsert_section(
+    path: &Path,
+    heading: &str,
+    content: &str,
+    expected_modified: Option<&str>,
+) -> Result<UpsertSectionResult> {
+    with_path_lock(path, || {
+        upsert_section_inner(path, heading, content, expected_modified)
+    })
+}
+
+fn format_new_heading_line(heading: &str, clean_title: &str) -> String {
+    let trimmed = heading.trim_start();
+    if trimmed.starts_with('#') {
+        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+        let after = &trimmed[hashes..];
+        if (1..=6).contains(&hashes) && (after.starts_with(' ') || after.starts_with('\t')) {
+            return format!("{} {}", &trimmed[..hashes], clean_title);
+        }
+    }
+    format!("## {}", clean_title)
+}
+
+fn upsert_section_inner(
+    path: &Path,
+    heading: &str,
+    content: &str,
+    expected_modified: Option<&str>,
+) -> Result<UpsertSectionResult> {
+    use gray_matter::engine::YAML;
+    use gray_matter::Matter;
+
+    let clean_heading = heading.trim().trim_start_matches('#').trim();
+    if clean_heading.is_empty() {
+        return Err(anyhow::Error::new(ValidationError(
+            "heading cannot be empty".to_string(),
+        )));
+    }
+
+    let file_content = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read: {}", path.display()))?;
+
+    let matter = Matter::<YAML>::new();
+    let parsed = matter.parse(&file_content);
+
+    let mut fm: serde_json::Map<String, serde_json::Value> = parsed
+        .data
+        .as_ref()
+        .and_then(|d| d.deserialize::<serde_json::Value>().ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    if fm.is_empty() {
+        match extract_raw_frontmatter(&file_content) {
+            RawFrontmatter::Unterminated => {
+                anyhow::bail!(
+                    "Refusing to upsert section in {}: frontmatter opens with '---' but has no valid closing '---' delimiter.",
+                    path.display()
+                );
+            }
+            RawFrontmatter::Present(raw) if !raw.trim().is_empty() => {
+                if let Some(dup) = first_duplicate_top_level_key(&raw) {
+                    anyhow::bail!(
+                        "Refusing to upsert section in {}: frontmatter has a duplicate top-level key '{}'",
+                        path.display(),
+                        dup
+                    );
+                }
+                match serde_yaml::from_str::<serde_json::Value>(&raw) {
+                    Ok(serde_json::Value::Object(map)) if !map.is_empty() => {
+                        fm = map;
+                    }
+                    Ok(serde_json::Value::Null) | Ok(serde_json::Value::Object(_)) => {}
+                    _ => {
+                        anyhow::bail!(
+                            "Refusing to upsert section in {}: existing frontmatter could not be parsed.",
+                            path.display()
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(expected) = expected_modified {
+        let actual = fm.get("modified").and_then(|v| v.as_str()).unwrap_or("");
+        let actual_lm = fm.get("last_modified").and_then(|v| v.as_str());
+        if actual != expected && actual_lm != Some(expected) {
+            return Err(StaleWrite {
+                expected_modified: expected.to_string(),
+                actual_modified: actual.to_string(),
+            }
+            .into());
+        }
+    }
+
+    let (new_body, created) = if find_section_content_span(&parsed.content, clean_heading).is_ok() {
+        let edited = apply_exact_or_section_edit(
+            &parsed.content,
+            None,
+            content,
+            Some(clean_heading),
+        )?;
+        (edited, false)
+    } else {
+        let heading_line = format_new_heading_line(heading, clean_heading);
+        let base = parsed.content.trim_end();
+        let trimmed_sec = content.trim_matches('\n');
+        let built = if base.is_empty() {
+            if trimmed_sec.is_empty() {
+                heading_line
+            } else {
+                format!("{heading_line}\n\n{trimmed_sec}")
+            }
+        } else if trimmed_sec.is_empty() {
+            format!("{base}\n\n{heading_line}")
+        } else {
+            format!("{base}\n\n{heading_line}\n\n{trimmed_sec}")
+        };
+        (built, true)
+    };
+
+    let trimmed_body = new_body.trim();
+    if let Some(doc_type) = fm.get("type").and_then(|v| v.as_str()) {
+        validate_primitive_body_size(doc_type, trimmed_body)?;
+    }
+
+    let new_modified = chrono::Utc::now().to_rfc3339();
+    fm.insert(
+        "modified".to_string(),
+        serde_json::Value::String(new_modified.clone()),
+    );
+    fm.remove("last_modified");
+
+    let yaml = serde_yaml::to_string(&fm).context("Failed to serialize frontmatter")?;
+    let new_content = if trimmed_body.is_empty() {
+        format!("---\n{}---\n", yaml)
+    } else {
+        format!("---\n{}---\n\n{}\n", yaml, trimmed_body)
+    };
+
+    atomic_write_file(path, &new_content, "upsert_section")?;
+
+    let doc_id = fm
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("document")
+                .to_string()
+        });
+    let commit_msg = format!("upsert({}): {}", doc_id, clean_heading);
+    let _ = git_commit_file(path, &commit_msg);
+
+    Ok(UpsertSectionResult {
+        modified: new_modified,
+        created,
+        heading: clean_heading.to_string(),
+        body_bytes: trimmed_body.len(),
+    })
+}
+
+/// Internal append helper used by task completion (`complete_task` / `release_task`)
+/// to attach structured `## Completion Evidence` blocks on `task` nodes without bypassing
+/// the `log`-only restriction on the public `append` surface.
+pub(crate) fn append_raw_block_unchecked(
+    path: &Path,
+    content: &str,
+    commit_label: &str,
+) -> Result<String> {
+    with_path_lock(path, || {
+        append_to_document_inner(path, content, None, None, true, Some(commit_label))
+    })
+}
+
+/// Append timestamped content to an existing `type: log` document.
 ///
-/// `expected_modified`: optional compare-and-swap precondition, same contract
-/// as [`rewrite_body`] — when `Some`, rejects with [`StaleWrite`] (no write to
-/// disk) unless it matches the document's current `modified` value. `None`
-/// preserves unconditional-append behaviour.
+/// Restricted exclusively to `log` documents (including normalized legacy `daily`,
+/// `meeting`, `session-log`, `transcript`, `verbatim-log`). Non-`log` documents
+/// are rejected cleanly with [`ValidationError`].
+///
+/// `expected_modified`: optional compare-and-swap precondition — when `Some`, rejects
+/// with [`StaleWrite`] unless it matches the document's current `modified` value.
 ///
 /// Returns the new `modified` timestamp on success.
 pub fn append_to_document(
@@ -3603,7 +3908,7 @@ pub fn append_to_document(
     expected_modified: Option<&str>,
 ) -> Result<String> {
     with_path_lock(path, || {
-        append_to_document_inner(path, content, section, expected_modified)
+        append_to_document_inner(path, content, section, expected_modified, false, None)
     })
 }
 
@@ -3612,6 +3917,8 @@ fn append_to_document_inner(
     content: &str,
     section: Option<&str>,
     expected_modified: Option<&str>,
+    allow_non_log_internal: bool,
+    commit_label_override: Option<&str>,
 ) -> Result<String> {
     use gray_matter::engine::YAML;
     use gray_matter::Matter;
@@ -3662,6 +3969,21 @@ fn append_to_document_inner(
                 }
             }
             _ => {}
+        }
+    }
+
+    if !allow_non_log_internal {
+        let raw_type = fm.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let canonical_type = if raw_type.trim().is_empty() {
+            ""
+        } else {
+            crate::graph::normalize_node_type(raw_type)
+        };
+        if canonical_type != "log" {
+            return Err(anyhow::Error::new(ValidationError(format!(
+                "append is restricted exclusively to 'log' documents (got type '{}'); use upsert_section or edit_body instead",
+                if raw_type.trim().is_empty() { "untyped" } else { raw_type }
+            ))));
         }
     }
 
@@ -3749,7 +4071,11 @@ fn append_to_document_inner(
                 .unwrap_or("document")
                 .to_string()
         });
-    let commit_msg = format!("append({}): {}", doc_id, section.unwrap_or("body"));
+    let commit_msg = format!(
+        "append({}): {}",
+        doc_id,
+        commit_label_override.or(section).unwrap_or("body")
+    );
     let _ = git_commit_file(path, &commit_msg);
 
     Ok(new_modified)
@@ -3810,7 +4136,10 @@ pub fn default_subdir_for_type(doc_type: &str) -> &'static str {
         "task" | "epic" | "learn" => "tasks",
         "target" | "goal" | "capability" => "targets",
         "memory" => "memories",
+        "contact" | "person" | "org" | "organization" | "organisation" => "contacts",
+        "log" | "session-log" | "transcript" | "verbatim-log" | "meeting" => "logs",
         "daily" => "daily",
+        "work" | "review" | "case" | "spec" | "audit-report" => "works",
         _ => "notes",
     }
 }
@@ -3923,7 +4252,7 @@ pub fn convert_document(
             }
             t.to_string()
         }
-        None => old_type.as_deref().unwrap_or("note").to_string(),
+        None => old_type.as_deref().unwrap_or("knowledge").to_string(),
     };
 
     let effective_title = new_title.unwrap_or(&old_title).to_string();
@@ -3953,7 +4282,11 @@ pub fn convert_document(
         status.map(String::from).or(old_status.clone())
     };
 
-    let is_template = effective_type == TEMPLATE_TYPE;
+    let is_template = effective_type == TEMPLATE_TYPE
+        || (effective_type == "work"
+            && fm_str("genre")
+                .as_deref()
+                .is_some_and(|g| g.trim().eq_ignore_ascii_case(TEMPLATE_TYPE)));
     let subdir = match dir {
         Some(d) => d.to_string(),
         None if is_template => template_subdir(fm_str("project").as_deref())?,
@@ -5184,12 +5517,12 @@ mod tests {
         );
         assert!(content_after.contains("New body via last_modified pin."));
 
-        // 2. append_to_document on another document with legacy last_modified pin
-        let file_path2 = tmp.path().join("task_issue_648_append.md");
+        // 2. append_to_document on a log document with legacy last_modified pin
+        let file_path2 = tmp.path().join("log_issue_648_append.md");
         fs::write(
             &file_path2,
             format!(
-                "---\nid: task_648_append\ntitle: Test Issue 648 Append\ntype: task\ncreated: {utc_mod}\nmodified: {utc_mod}\nlast_modified: {local_last_mod}\n---\n\nInitial body.\n"
+                "---\nid: log_648_append\ntitle: Test Issue 648 Append\ntype: log\ncreated: {utc_mod}\nmodified: {utc_mod}\nlast_modified: {local_last_mod}\n---\n\nInitial body.\n"
             ),
         )
         .unwrap();
@@ -5612,7 +5945,7 @@ mod tests {
         let body = long_fenced_multisection_body();
         let fields = DocumentFields {
             title: "Long fenced body repro".to_string(),
-            doc_type: "note".to_string(),
+            doc_type: "work".to_string(),
             body: Some(body.clone()),
             ..Default::default()
         };
@@ -6372,16 +6705,15 @@ Clean new body without duplicates\n";
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         write_test_polecat_yaml(root, &["aops", "mem"]);
-        fs::create_dir_all(root.join("tasks")).unwrap();
+        fs::create_dir_all(root.join("logs")).unwrap();
 
-        let fields = TaskFields {
+        let fields = DocumentFields {
             title: "Append CAS race test".to_string(),
-            parent: Some("parent-001".to_string()),
-            project: Some("mem".to_string()),
+            doc_type: "log".to_string(),
             body: Some("## Log\n".to_string()),
             ..Default::default()
         };
-        let path = create_task(root, fields).unwrap();
+        let path = create_document(root, fields).unwrap();
         let snapshot = read_modified(&path);
 
         // Writer A's addendum lands first.
@@ -6418,16 +6750,15 @@ Clean new body without duplicates\n";
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         write_test_polecat_yaml(root, &["aops", "mem"]);
-        fs::create_dir_all(root.join("tasks")).unwrap();
+        fs::create_dir_all(root.join("logs")).unwrap();
 
-        let fields = TaskFields {
+        let fields = DocumentFields {
             title: "Append+update race test".to_string(),
-            parent: Some("parent-001".to_string()),
-            project: Some("mem".to_string()),
+            doc_type: "log".to_string(),
             body: Some("## Original\n\nBase content.\n".to_string()),
             ..Default::default()
         };
-        let path = create_task(root, fields).unwrap();
+        let path = create_document(root, fields).unwrap();
 
         // Both writers read the same starting snapshot.
         let snapshot = read_modified(&path);
@@ -7287,7 +7618,7 @@ Clean new body without duplicates\n";
         let file_path = tmp.path().join("test_node.md");
         std::fs::write(
             &file_path,
-            "---\nid: test-123\ntitle: Test Node\n---\n\n# Existing Heading\n\nSome body text.\n",
+            "---\nid: test-123\ntitle: Test Node\ntype: log\n---\n\n# Existing Heading\n\nSome body text.\n",
         )
         .unwrap();
 
@@ -7322,7 +7653,7 @@ Clean new body without duplicates\n";
         let file_path = tmp.path().join("test_list.md");
         std::fs::write(
             &file_path,
-            "---\nid: test-list\ntitle: Test List\n---\n\nInitial content.\n",
+            "---\nid: test-list\ntitle: Test List\ntype: log\n---\n\nInitial content.\n",
         )
         .unwrap();
 
@@ -7351,7 +7682,7 @@ Clean new body without duplicates\n";
         let file_path = tmp.path().join("test_prose.md");
         std::fs::write(
             &file_path,
-            "---\nid: test-prose\ntitle: Test Prose\n---\n\nInitial paragraph.\n",
+            "---\nid: test-prose\ntitle: Test Prose\ntype: log\n---\n\nInitial paragraph.\n",
         )
         .unwrap();
 
@@ -7380,7 +7711,7 @@ Clean new body without duplicates\n";
         let file_path = tmp.path().join("test_section.md");
         std::fs::write(
             &file_path,
-            "---\nid: test-sec\ntitle: Test Sec\n---\n\n# Doc Title\n\n## Log\n\n**2026-08-01 10:00 UTC**\n\nOld log\n\n## Next\n\nNext content\n",
+            "---\nid: test-sec\ntitle: Test Sec\ntype: log\n---\n\n# Doc Title\n\n## Log\n\n**2026-08-01 10:00 UTC**\n\nOld log\n\n## Next\n\nNext content\n",
         )
         .unwrap();
 
@@ -7621,8 +7952,8 @@ Clean new body without duplicates\n";
                 root,
                 DocumentFields {
                     title: (*title).to_string(),
-                    doc_type: "note".to_string(),
-                    id: Some(format!("note_tricky_{i}")),
+                    doc_type: "knowledge".to_string(),
+                    id: Some(format!("know_tricky_{i}")),
                     ..Default::default()
                 },
             )
@@ -8034,6 +8365,19 @@ pub struct MergeNodeSummary {
     pub modified_paths: Vec<PathBuf>,
 }
 
+fn is_immutable_frontmatter(fm: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let norm_type = fm
+        .get("type")
+        .and_then(|v| v.as_str())
+        .map(crate::graph::normalize_node_type);
+    crate::graph::is_immutable_node_type(norm_type)
+        || fm
+            .get("immutable")
+            .or_else(|| fm.get("gardening_immune"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+}
+
 /// Merge one or more source nodes into a canonical node.
 ///
 /// For each source ID this function:
@@ -8086,6 +8430,7 @@ pub fn merge_node(
     // written directly).
     let mut canonical_path: Option<PathBuf> = None;
     let mut canonical_supersedes: Vec<String> = Vec::new();
+    let mut pending_rewrites: Vec<(PathBuf, String)> = Vec::new();
 
     for file_path in &files {
         let content = match std::fs::read_to_string(file_path) {
@@ -8104,9 +8449,17 @@ pub fn merge_node(
             None => continue,
         };
 
+        let file_is_immutable = is_immutable_frontmatter(fm);
+
         // Track source file paths for later archiving
         if let Some(file_id) = fm.get("id").and_then(|v| v.as_str()) {
             if source_set.contains(file_id) {
+                if file_is_immutable {
+                    anyhow::bail!(
+                        "Cannot merge immutable or 'work' source node '{}'",
+                        file_id
+                    );
+                }
                 source_paths.insert(file_id.to_string(), file_path.clone());
                 // Don't update reference fields in source files —
                 // they'll be archived separately.
@@ -8157,42 +8510,43 @@ pub fn merge_node(
             }
         }
 
-        // Redirect wikilinks
-        for source_id in source_ids {
-            let wiki_plain = format!("[[{}]]", source_id);
-            let wiki_plain_new = format!("[[{}]]", canonical_id);
-            if new_content.contains(&wiki_plain) {
-                new_content = new_content.replace(&wiki_plain, &wiki_plain_new);
-                modified = true;
-                refs_redirected += 1;
-            }
-            let wiki_alias = format!("[[{}|", source_id);
-            let wiki_alias_new = format!("[[{}|", canonical_id);
-            if new_content.contains(&wiki_alias) {
-                new_content = new_content.replace(&wiki_alias, &wiki_alias_new);
-                modified = true;
-                refs_redirected += 1;
+        // Redirect wikilinks (skip immutable / `work` documents so authored artifacts are untouched)
+        if !file_is_immutable {
+            for source_id in source_ids {
+                let wiki_plain = format!("[[{}]]", source_id);
+                let wiki_plain_new = format!("[[{}]]", canonical_id);
+                if new_content.contains(&wiki_plain) {
+                    new_content = new_content.replace(&wiki_plain, &wiki_plain_new);
+                    modified = true;
+                    refs_redirected += 1;
+                }
+                let wiki_alias = format!("[[{}|", source_id);
+                let wiki_alias_new = format!("[[{}|", canonical_id);
+                if new_content.contains(&wiki_alias) {
+                    new_content = new_content.replace(&wiki_alias, &wiki_alias_new);
+                    modified = true;
+                    refs_redirected += 1;
+                }
             }
         }
 
         if modified {
             if !dry_run {
-                // Propagate, never discard. `let _ =` here swallowed every IO
-                // error and the counters below still ran, so a merge that wrote
-                // nothing reported files updated and references redirected. A
-                // caller cannot tell a refused write from a completed one, which
-                // is the same "asserts an outcome it never checked" failure this
-                // whole change is about.
-                atomic_write_file(file_path, &new_content, "merge_node").with_context(|| {
-                    format!(
-                        "merge_node: failed to redirect references in {}",
-                        file_path.display()
-                    )
-                })?;
-                modified_paths.push(file_path.clone());
+                pending_rewrites.push((file_path.clone(), new_content));
             }
             files_updated += 1;
         }
+    }
+
+    for (file_path, new_content) in pending_rewrites {
+        // Propagate, never discard: every reference rewrite error aborts loudly.
+        atomic_write_file(&file_path, &new_content, "merge_node").with_context(|| {
+            format!(
+                "merge_node: failed to redirect references in {}",
+                file_path.display()
+            )
+        })?;
+        modified_paths.push(file_path);
     }
 
     // Archive source nodes: status=done only. `superseded_by` is never
@@ -8447,12 +8801,32 @@ pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(),
         | "evidence"
         | "pr_url"
         | "classification"
+        | "genre"
+        | "name"
+        | "kind"
+        | "email"
+        | "org"
+        | "organization"
+        | "organisation"
+        | "affiliation"
+        | "role"
+        | "phone"
+        | "url"
+        | "handle"
+        | "orcid"
         | "branch"
         | "container" => {
             if value.is_string() {
                 Ok(())
             } else {
                 Err(format!("{key} must be a string; got {value}"))
+            }
+        }
+        "immutable" | "gardening_immune" => {
+            if value.is_boolean() {
+                Ok(())
+            } else {
+                Err(format!("{key} must be a boolean; got {value}"))
             }
         }
         "alias" => {
@@ -8898,8 +9272,8 @@ mod additional_tests {
         let doc_path = create_document(
             root,
             DocumentFields {
-                title: "My Note".to_string(),
-                doc_type: "note".to_string(),
+                title: "My Knowledge".to_string(),
+                doc_type: "knowledge".to_string(),
                 slug: Some("my_note".to_string()),
                 ..Default::default()
             },
@@ -8926,14 +9300,15 @@ mod additional_tests {
             root,
             DocumentFields {
                 title: "2026-12-07".to_string(),
-                doc_type: "daily".to_string(),
-                id: Some("2026-12-07".to_string()),
+                doc_type: "log".to_string(),
+                genre: Some("daily".to_string()),
+                id: Some("20261207-daily".to_string()),
                 ..Default::default()
             },
         )
         .unwrap();
         let daily_text = std::fs::read_to_string(&daily_path).unwrap();
-        assert!(daily_text.contains("\ndate: 2026-12-07\n"), "create_document(daily) must write date: {daily_text}");
+        assert!(daily_text.contains("\ndate: 2026-12-07\n"), "create_document(daily log) must write date: {daily_text}");
 
         let task_path = create_task(
             root,
@@ -9047,5 +9422,110 @@ mod additional_tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("id: new-node-id"), "{text}");
         assert!(text.contains("old-node-id"), "old id must be preserved in alias: {text}");
+    }
+
+    #[test]
+    fn create_memory_rejects_invalid_memory_type() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = create_memory(
+            tmp.path(),
+            MemoryFields {
+                title: "Invalid Type Test".to_string(),
+                memory_type: Some("not_a_valid_type".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Invalid memory type 'not_a_valid_type'"),
+            "expected invalid memory type error, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn merge_node_rejects_immutable_or_work_source_and_skips_work_wikilinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("tasks")).unwrap();
+        std::fs::create_dir_all(root.join("works")).unwrap();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+
+        std::fs::write(
+            root.join("tasks/canon-1.md"),
+            "---\nid: canon-1\ntitle: Canonical\ntype: task\nstatus: ready\n---\n\nBody.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tasks/src-task.md"),
+            "---\nid: src-task\ntitle: Source Task\ntype: task\nstatus: ready\n---\n\nBody.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("works/src-work.md"),
+            "---\nid: src-work\ntitle: Authored Work\ntype: work\n---\n\nAuthored prose.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("notes/src-imm.md"),
+            "---\nid: src-imm\ntitle: Pinned Note\ntype: knowledge\nimmutable: true\n---\n\nPinned.\n",
+        )
+        .unwrap();
+
+        let task_ref = root.join("tasks/ref-task.md");
+        std::fs::write(
+            &task_ref,
+            "---\nid: ref-task\ntitle: Task Referrer\ntype: task\nstatus: ready\n---\n\nSee [[src-task]] and [[src-work]].\n",
+        )
+        .unwrap();
+        let work_ref = root.join("works/ref-work.md");
+        let work_ref_orig =
+            "---\nid: ref-work\ntitle: Work Referrer\ntype: work\n---\n\nCites [[src-task]] and [[src-task|Source]].\n";
+        std::fs::write(&work_ref, work_ref_orig).unwrap();
+        let imm_ref = root.join("notes/ref-imm.md");
+        let imm_ref_orig =
+            "---\nid: ref-imm\ntitle: Immutable Note\ntype: knowledge\nimmutable: true\n---\n\nCites [[src-task]].\n";
+        std::fs::write(&imm_ref, imm_ref_orig).unwrap();
+
+        // Reject merging a `work` source node and leave task_ref untouched
+        let err_work = merge_node(root, &["src-work".to_string()], "canon-1", false).unwrap_err();
+        assert!(
+            err_work.to_string().contains("immutable or 'work'"),
+            "unexpected error for work source: {err_work}"
+        );
+        assert!(
+            std::fs::read_to_string(&task_ref)
+                .unwrap()
+                .contains("[[src-work]]"),
+            "failed merge must not mutate referrer files"
+        );
+
+        // Reject merging an `immutable: true` source node
+        let err_imm = merge_node(root, &["src-imm".to_string()], "canon-1", false).unwrap_err();
+        assert!(
+            err_imm.to_string().contains("immutable or 'work'"),
+            "unexpected error for immutable source: {err_imm}"
+        );
+
+        // Merging a mutable source redirects task_ref wikilinks while skipping work/immutable files
+        let summary = merge_node(root, &["src-task".to_string()], "canon-1", false).unwrap();
+        assert_eq!(summary.files_updated, 1);
+        assert_eq!(summary.refs_redirected, 1);
+        assert!(
+            std::fs::read_to_string(&task_ref)
+                .unwrap()
+                .contains("[[canon-1]]"),
+            "mutable referrer wikilink must redirect"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&work_ref).unwrap(),
+            work_ref_orig,
+            "work file wikilinks must not be rewritten"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&imm_ref).unwrap(),
+            imm_ref_orig,
+            "immutable file wikilinks must not be rewritten"
+        );
     }
 }

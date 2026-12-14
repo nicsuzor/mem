@@ -79,6 +79,28 @@ fn setup_fixture_pkb() -> (PkbSearchServer, TempDir) {
     )
     .unwrap();
 
+    fs::create_dir_all(root.join("logs")).unwrap();
+    fs::write(
+        root.join("logs/log-seed1.md"),
+        "---\n\
+         id: log-seed1\n\
+         title: \"Seed Log 1\"\n\
+         type: log\n\
+         ---\n\n# Seed Log 1\n",
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("notes")).unwrap();
+    fs::write(
+        root.join("notes/note-seed1.md"),
+        "---\n\
+         id: note-seed1\n\
+         title: \"Seed Knowledge 1\"\n\
+         type: knowledge\n\
+         ---\n\n# Seed Knowledge 1\n",
+    )
+    .unwrap();
+
     let docs = mem::pkb::scan_directory(root)
         .iter()
         .filter_map(|p| mem::pkb::parse_file_relative(p, root))
@@ -465,11 +487,16 @@ async fn test_every_tool_rejects_when_any_required_field_is_missing() {
     );
     valid_samples.insert(
         "create",
-        json!({ "title": "Test Doc", "type": "note", "slug": "test_doc" }),
+        json!({ "title": "Test Doc", "type": "knowledge", "slug": "test_doc" }),
     );
     valid_samples.insert(
         "append",
-        json!({ "id": "task-seed1", "content": "Log entry" }),
+        json!({ "id": "log-seed1", "content": "Log entry" }),
+    );
+    valid_samples.insert("locate", json!({ "query": "seed" }));
+    valid_samples.insert(
+        "upsert_section",
+        json!({ "id": "note-seed1", "heading": "Details", "content": "Updated details." }),
     );
     valid_samples.insert(
         "add_observations",

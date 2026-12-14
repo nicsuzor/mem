@@ -461,42 +461,99 @@ pub struct VectorStore {
     doc_inbound_anchors: parking_lot::RwLock<HashMap<String, Vec<String>>>,
 }
 
-/// Category 2 Reference types expanding under the `note` / `notes` family.
+/// Knowledge primitive & legacy aliases expanding under `knowledge` / `note` / `notes`.
 pub const NOTE_FAMILY: &[&str] = &[
-    "note",
     "knowledge",
+    "note",
     "memory",
     "observation",
     "insight",
     "exploration",
+    "reference",
+    "prototype",
 ];
 
-/// Category 1 Actionable types expanding under the `task` / `actionable` family.
+/// Task primitive & legacy actionable aliases expanding under `task` / `actionable`.
 pub const TASK_FAMILY: &[&str] = &[
-    "task", "epic", "learn", "pr", "bug", "feature", "action",
+    "task",
+    "epic",
+    "learn",
+    "pr",
+    "bug",
+    "feature",
+    "action",
+    "subproject",
+    "milestone",
+    "project",
+    "subtask",
 ];
 
-/// Expand taxonomic type family keyword to constituent types.
+/// Work primitive & authored document aliases expanding under `work` / `document`.
+pub const WORK_FAMILY: &[&str] = &[
+    "work",
+    "document",
+    "review",
+    "review-notes",
+    "peer-review",
+    "case",
+    "spec",
+    "design",
+    "audit-report",
+    "audit",
+    "template",
+    "instructions",
+    "role",
+    "agent",
+    "bundle",
+    "manuscript",
+    "grant",
+    "paper",
+];
+
+/// Log primitive & legacy chronological types expanding under `log`.
+pub const LOG_FAMILY: &[&str] = &[
+    "log",
+    "daily",
+    "meeting",
+    "meeting-note",
+    "meeting-notes",
+    "session",
+    "session-log",
+    "session_log",
+    "transcript",
+    "verbatim-log",
+    "verbatim_log",
+    "archive",
+];
+
+/// Target primitive & legacy goal types expanding under `target` / `goal`.
+pub const TARGET_FAMILY: &[&str] = &["target", "goal", "capability"];
+
+/// Contact primitive & legacy person/org aliases expanding under `contact`.
+pub const CONTACT_FAMILY: &[&str] = &["contact", "person", "org", "organization", "organisation"];
+
+/// Expand taxonomic primitive / type family keyword to constituent types.
 pub fn expand_type_family(token: &str) -> Vec<&'static str> {
     let t = token.trim().to_ascii_lowercase();
-    if t == "note" || t == "notes" {
-        NOTE_FAMILY.to_vec()
-    } else if t == "task" || t == "tasks" || t == "actionable" {
-        TASK_FAMILY.to_vec()
-    } else {
-        Vec::new()
+    match t.as_str() {
+        "note" | "notes" | "knowledge" => NOTE_FAMILY.to_vec(),
+        "task" | "tasks" | "actionable" => TASK_FAMILY.to_vec(),
+        "work" | "works" | "document" => WORK_FAMILY.to_vec(),
+        "target" | "targets" | "goal" | "goals" => TARGET_FAMILY.to_vec(),
+        "log" | "logs" => LOG_FAMILY.to_vec(),
+        "contact" | "contacts" => CONTACT_FAMILY.to_vec(),
+        _ => Vec::new(),
     }
 }
 
 /// Helper to check if a document's doc_type matches an optional type filter string.
 ///
 /// Supports:
-/// - Single type: e.g. `"task"`, `"template"`, `"note"`
-/// - Taxonomic family expansion: `"note"` expands to Category 2 reference types (`note`, `knowledge`, `memory`, etc.),
-///   and `"task"` expands to Category 1 actionable types (`task`, `epic`, `learn`, `pr`, etc.)
+/// - Single type: e.g. `"task"`, `"knowledge"`, `"work"`, `"log"`
+/// - Taxonomic family expansion: `"note"` / `"knowledge"`, `"task"`, `"work"`, `"target"`, `"log"`, `"contact"`
+/// - Legacy positive filter compatibility: e.g. `"daily"` matches normalized `"log"` or `"daily"`
 /// - Exact match syntax: `"=note"` restricts strictly to literal type `note` without family expansion
-/// - Exact negation syntax: `!=note` excludes only literal type `note` while allowing other family members
-/// - Family negation syntax: `!note` excludes the whole note family (`!note,!knowledge,!memory,...`)
+/// - Exact negation syntax: `"!=note"` / `"!note"`
 /// - Comma-separated composite expressions: e.g. `"note,task"`, `"note,!memory"`, `"=note,task"`
 /// - Case-insensitive matching
 pub fn matches_type_filter(doc_type: Option<&str>, filter: Option<&str>) -> bool {
@@ -509,9 +566,9 @@ pub fn matches_type_filter(doc_type: Option<&str>, filter: Option<&str>) -> bool
     }
 
     let mut pos_exact = Vec::new();
-    let mut pos_expanded = Vec::new();
+    let mut pos_expanded: Vec<&str> = Vec::new();
     let mut neg_exact = Vec::new();
-    let mut neg_expanded = Vec::new();
+    let mut neg_expanded: Vec<&str> = Vec::new();
 
     for part in filter.split(',') {
         let trimmed = part.trim();
@@ -549,6 +606,11 @@ pub fn matches_type_filter(doc_type: Option<&str>, filter: Option<&str>) -> bool
                 }
             } else {
                 pos_expanded.push(trimmed);
+                // When filtering positively by a retired legacy subtype (e.g. "daily", "template"),
+                // also match entries already normalized to their canonical primitive at load time.
+                if let Some(canonical) = crate::graph::try_normalize_node_type(trimmed) {
+                    pos_expanded.push(canonical);
+                }
             }
         }
     }
@@ -2483,8 +2545,8 @@ impl VectorStore {
     /// Scan every index entry and return those whose backing file is no
     /// longer a regular file on disk (deleted, or replaced by a directory).
     ///
-    /// This is the detection half of the ghost-search-hit defect class
-    /// (task_5f2c5fa6): a document can be deleted (or its file replaced)
+    /// This is the detection half of the ghost-search-hit defect class:
+    /// a document can be deleted (or its file replaced)
     /// without the vector store being told, because only a full reindex
     /// (`remove_deleted_by_ids`, driven by a directory scan) reconciles the
     /// store against disk — `refresh_graph`/`ensure_graph_fresh` rebuild the
@@ -2726,7 +2788,7 @@ mod tests {
         assert!(results.is_empty());
     }
 
-    // ── find_orphaned_entries (task_5f2c5fa6) ──
+    // ── find_orphaned_entries ──
 
     #[test]
     fn test_find_orphaned_entries_flags_entry_with_no_backing_file() {
@@ -2776,8 +2838,7 @@ mod tests {
     fn test_find_orphaned_entries_flags_path_replaced_by_directory() {
         // A path that now resolves to a directory (not merely "gone") must
         // also be flagged — is_file() is false either way, and there is
-        // nothing for a by-id read to open. Regression coverage for the
-        // aops_fdf19283 collision class (task_5f2c5fa6 checklist item 3).
+        // nothing for a by-id read to open (document/directory path collision).
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir_all(root.join("memories")).unwrap();

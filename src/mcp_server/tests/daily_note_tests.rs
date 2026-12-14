@@ -9,7 +9,8 @@ fn daily_note_create_and_rewrite_leaves_exactly_one_file() {
     let create_res = server
         .handle_create_document(&json!({
             "id": "20261009-daily",
-            "type": "daily",
+            "type": "log",
+            "genre": "daily",
             "slug": "daily",
             "title": "20261009-daily-Friday",
             "body": "# Friday 9 October 2026\n\nInitial daily note content."
@@ -22,7 +23,7 @@ fn daily_note_create_and_rewrite_leaves_exactly_one_file() {
         .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
         .collect();
     assert!(
-        create_text.contains("Daily created:"),
+        create_text.contains("Log created:"),
         "Expected creation success, got: {create_text}"
     );
 
@@ -103,7 +104,8 @@ fn daily_note_lands_at_daily_yyyymmdd_daily_whatever_title_it_carries() {
     server
         .handle_create_document(&json!({
             "id": "20261010-daily",
-            "type": "daily",
+            "type": "log",
+            "genre": "daily",
             "slug": "daily",
             "title": "20261010-daily-Saturday",
             "body": "Body 1"
@@ -121,7 +123,8 @@ fn daily_note_lands_at_daily_yyyymmdd_daily_whatever_title_it_carries() {
     server
         .handle_create_document(&json!({
             "id": "20261011-daily",
-            "type": "daily",
+            "type": "log",
+            "genre": "daily",
             "slug": "daily",
             "title": "Sunday 11 October 2026 - Sprint Planning & Strategy",
             "body": "Body 2"

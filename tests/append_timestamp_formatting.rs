@@ -24,38 +24,35 @@ fn pkb_binary() -> PathBuf {
     PathBuf::from("pkb")
 }
 
-fn seed_pkb_with_task() -> (tempfile::TempDir, PathBuf) {
+fn seed_pkb_with_log() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("polecat.yaml"), "projects:\n  aops: {}\n").unwrap();
-    let tasks_dir = tmp.path().join("tasks");
-    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let logs_dir = tmp.path().join("logs");
+    std::fs::create_dir_all(&logs_dir).unwrap();
 
-    let task_path = tasks_dir.join("task-append-probe.md");
+    let log_path = logs_dir.join("log-append-probe.md");
     std::fs::write(
-        &task_path,
+        &log_path,
         "---\n\
-         id: task-append-probe\n\
-         title: Append Probe Task\n\
-         type: task\n\
-         status: active\n\
-         priority: 2\n\
-         project: aops\n\
-         ---\n\n# Append Probe Task\n\nInitial body paragraph.\n",
+         id: log-append-probe\n\
+         title: Append Probe Log\n\
+         type: log\n\
+         ---\n\n# Append Probe Log\n\nInitial body paragraph.\n",
     )
     .unwrap();
 
-    (tmp, task_path)
+    (tmp, log_path)
 }
 
 #[test]
 fn test_cli_append_heading_preserves_column_0_and_blank_line() {
-    let (tmp, task_path) = seed_pkb_with_task();
+    let (tmp, log_path) = seed_pkb_with_log();
     let pkb = pkb_binary();
 
     let payload = "## X\n\nbody text";
     let out = Command::new(&pkb)
         .env("ACA_DATA", tmp.path())
-        .args(["append", "task-append-probe", payload])
+        .args(["append", "log-append-probe", payload])
         .output()
         .expect("Failed to execute pkb append");
 
@@ -67,7 +64,7 @@ fn test_cli_append_heading_preserves_column_0_and_blank_line() {
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("Appended to: Append Probe Task (task-append-probe)"),
+        stdout.contains("Appended to: Append Probe Log (log-append-probe)"),
         "stdout missing expected header: {}",
         stdout
     );
@@ -83,7 +80,7 @@ fn test_cli_append_heading_preserves_column_0_and_blank_line() {
     );
 
     // Read back file from disk
-    let file_content = std::fs::read_to_string(&task_path).unwrap();
+    let file_content = std::fs::read_to_string(&log_path).unwrap();
     assert!(
         file_content.contains("Initial body paragraph.\n\n**"),
         "Expected exactly one blank line before timestamp block. Got:\n{}",
@@ -103,14 +100,14 @@ fn test_cli_append_heading_preserves_column_0_and_blank_line() {
 
 #[test]
 fn test_cli_append_list_item_and_plain_prose_sequential() {
-    let (tmp, task_path) = seed_pkb_with_task();
+    let (tmp, log_path) = seed_pkb_with_log();
     let pkb = pkb_binary();
 
     // Append list item
     let list_payload = "- list item alpha\n- list item beta";
     let out1 = Command::new(&pkb)
         .env("ACA_DATA", tmp.path())
-        .args(["append", "task-append-probe", list_payload])
+        .args(["append", "log-append-probe", list_payload])
         .output()
         .expect("Failed to execute pkb append");
     assert!(out1.status.success());
@@ -121,7 +118,7 @@ fn test_cli_append_list_item_and_plain_prose_sequential() {
     let prose_payload = "Plain prose paragraph text.";
     let out2 = Command::new(&pkb)
         .env("ACA_DATA", tmp.path())
-        .args(["append", "task-append-probe", prose_payload])
+        .args(["append", "log-append-probe", prose_payload])
         .output()
         .expect("Failed to execute pkb append");
     assert!(out2.status.success());
@@ -129,7 +126,7 @@ fn test_cli_append_list_item_and_plain_prose_sequential() {
     assert!(stdout2.contains("Plain prose paragraph text."));
 
     // Read back file from disk
-    let file_content = std::fs::read_to_string(&task_path).unwrap();
+    let file_content = std::fs::read_to_string(&log_path).unwrap();
     assert!(
         file_content.contains("Initial body paragraph.\n\n**"),
         "Missing blank line before first append:\n{}",
@@ -159,18 +156,18 @@ fn test_cli_append_list_item_and_plain_prose_sequential() {
 
 #[test]
 fn test_cli_append_with_section() {
-    let (tmp, task_path) = seed_pkb_with_task();
+    let (tmp, log_path) = seed_pkb_with_log();
     let pkb = pkb_binary();
 
     let payload = "## Subheading In Log\n\nDetail line.";
     let out = Command::new(&pkb)
         .env("ACA_DATA", tmp.path())
-        .args(["append", "task-append-probe", "--section", "Log", payload])
+        .args(["append", "log-append-probe", "--section", "Log", payload])
         .output()
         .expect("Failed to execute pkb append");
     assert!(out.status.success());
 
-    let file_content = std::fs::read_to_string(&task_path).unwrap();
+    let file_content = std::fs::read_to_string(&log_path).unwrap();
     assert!(
         file_content.contains("## Log\n\n**"),
         "Log heading should be followed by blank line and timestamp:\n{}",

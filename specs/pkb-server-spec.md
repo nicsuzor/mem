@@ -13,12 +13,11 @@ created: 2026-02-22
 
 Combined CLI + MCP server for personal knowledge base operations.
 
-**Implementation**: [mem](https://github.com/nictsuzor/mem) (Rust, `aops` CLI + `pkb-search` MCP server)
+**Implementation**: [mem](https://github.com/nicsuzor/mem) (Rust, `pkb` CLI + `pkb mcp` MCP server)
 
 ## Giving Effect
 
-- `aops` CLI binary — direct terminal access
-- `pkb-search` MCP server binary — agent access via stdio transport
+- `pkb` CLI binary — direct terminal access and `pkb mcp` stdio/HTTP server mode
 - [[knowledge-management-philosophy]] — foundational design principles
 - [[work-management]] — task lifecycle and graph insertion
 - [[mcp-decomposition-tools]] — "Dumb Server, Smart Agent" principle
@@ -26,7 +25,7 @@ Combined CLI + MCP server for personal knowledge base operations.
 
 ## Users
 
-### User 1: Nic (CLI)
+### User 1: PKB Owner (CLI)
 
 Academic researcher with ADHD. Uses the CLI directly at terminal for:
 
@@ -40,7 +39,7 @@ Academic researcher with ADHD. Uses the CLI directly at terminal for:
 
 ### User 2: AI Agents (MCP)
 
-Claude Code and Gemini agents operating in aops framework sessions. Use MCP tools for:
+LLM agents operating in tool-use sessions. Use MCP tools for:
 
 - Gathering context before executing work (search, task state)
 - Managing work items (create, update, complete tasks)
@@ -79,7 +78,7 @@ All CRUD operations work reliably 100% of the time. Format consistency enforced.
 
 ### US5: Connected work graph
 
-> Every task must be connected to the hierarchy: task -> epic -> ... -> root epic; strategic priorities (goals/targets) link via `contributes_to` metadata. "Project" is not a hierarchy level — it is the polecat.yaml routing slug carried in the `project:` frontmatter field (own or inherited).
+> Every task connects into the work tree via `parent:` (optional for root containers); strategic destinations (`target`) link via `contributes_to` / `links` metadata. "Project" is not a hierarchy level — it is the project-registry routing slug carried in the `project:` frontmatter field (own or inherited).
 
 Disconnected tasks are invisible to prioritisation. The server exposes graph topology so agents and humans can identify orphans, understand dependencies, and maintain structural integrity.
 
@@ -118,8 +117,8 @@ The server computes deterministic metrics (counts, depths, degrees). It does NOT
 ### Graph & Connectivity
 
 - **Orphan Detection**: Disconnected nodes (orphans) can be identified by users and agents through specific graph traversal tools or dedicated commands. Orphan-ness is **type-aware**, reflecting the two structural models the PKB uses:
-  - **Actionable types** (epic, task, learn, pr) live in a *tree* whose backbone is the `parent` field. One is an orphan iff its `parent` is absent or dangling — dependency or link edges do not excuse a missing hierarchy parent. (Keeps `pkb_orphans`'s actionable default in step with `graph_stats.orphan_count`.)
-  - **All other types** — knowledge nodes (memory, note), out-of-tree strategic nodes (goal, target), and untyped documents — live in a *web* of associations. One is an orphan only if it has no valid parent **and** no deliberate structural edge to another node, in either direction (an inbound link rescues a node just as an outbound one does — connectivity, not authorship, is what is being measured). Body `[[wikilinks]]` are auto-extracted into `link` edges, so a memory carrying one wikilink to a related concept is *not* an orphan; likewise a parentless goal that work `contributes_to` is *not* an orphan. Auto-computed `similar_to` (similarity) edges are excluded — only deliberate links rescue a node. Note that “not an orphan” means *graph-reachable*; it does not certify compliance with the `/remember` curation contract (which requires an outbound wikilink on every note).
+  - **Actionable types** (`task`, via `ACTIONABLE_TYPES`) live in a *tree* whose backbone is the `parent` field. One is an orphan iff its `parent` is absent or dangling — dependency or link edges do not excuse a missing hierarchy parent. (Keeps `pkb_orphans`'s actionable default in step with `graph_stats.orphan_count`.)
+  - **All other primitives** — `knowledge`, `work`, `contact`, `index`, `log`, out-of-tree strategic `target` nodes, and untyped documents — live in a *web* of associations. One is an orphan only if it has no valid parent **and** no deliberate structural edge to another node, in either direction (an inbound link rescues a node just as an outbound one does — connectivity, not authorship, is what is being measured). Body `[[wikilinks]]` are auto-extracted into `link` edges, so a `knowledge` node carrying one wikilink to a related concept is *not* an orphan; likewise a parentless `target` that work `contributes_to` is *not* an orphan. Auto-computed `similar_to` (similarity) edges are excluded — only deliberate links rescue a node.
 - **Relationship Transparency**: Every task retrieval (`get_task`) includes its immediate neighborhood (parents, children, dependencies, blockers) by default.
 - **Deterministic Metrics**: Centrality metrics (PageRank, betweenness, degree) and flow figures are stable and reproducible.
 
@@ -128,49 +127,34 @@ The server computes deterministic metrics (counts, depths, degrees). It does NOT
 - **Zero-Friction Entry**: Creating a task or memory requires only a title. The server handles routing, ID generation, and timestamping automatically.
 - **Flexible Resolution**: The system resolves ambiguous identifiers (title fragments, stems) to unique IDs whenever possible, failing gracefully with a list of candidates if truly ambiguous.
 
-## MCP Tool Inventory (20 canonical published tools)
+## MCP Tool Inventory (22 canonical published tools)
 
-Target and shipped surface: 20 canonical tools published via `tools/list` across 4 groups (`PkbSearchServer::published_tools()`). Retired aliases and tools (including `task_search`, `get_network_metrics`, `create_memory`, `pkb_context`, `pkb_trace`, `pkb_orphans`, `reindex`, `export_graph`, `*_excalidraw`, `batch_*`, `find_duplicates`, `task_summary`, `get_stats`, and `refresh_graph`) resolve via internal `tools/call` backwards-compatibility shims without appearing in `tools/list`.
+Target and shipped surface: 22 canonical tools published via `tools/list` across 4 groups (`PkbSearchServer::get_published_tools()`). Retired aliases and tools (including `task_search`, `get_network_metrics`, `create_memory`, `pkb_context`, `pkb_trace`, `pkb_orphans`, `reindex`, `export_graph`, `*_excalidraw`, `batch_*`, `find_duplicates`, `task_summary`, `get_stats`, and `refresh_graph`) resolve via internal `tools/call` backwards-compatibility shims without appearing in `tools/list`.
 
 | #  | Tool               | Group               | Purpose                                                                                                                                                                                                    |
 | -- | ------------------ | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1  | `search`           | Search & Resolution | Hybrid dense + BM25 + graph-proximity search (with optional reranking and pagination; primary search tool)                                                                                                 |
 | 2  | `resolve`          | Search & Resolution | Deterministic identifier and inline mention resolution across IDs, aliases, prefixes, and exact titles                                                                                                     |
-| 3  | `hydrate`          | Search & Resolution | Budget-bounded `<pkb-context>` prompt hydration with pre-pool tier/privacy filtering and deadline degradation                                                                                              |
-| 4  | `get_document`     | Search & Resolution | Read document contents and/or frontmatter by ID or alias (single or batch)                                                                                                                                 |
-| 5  | `list_documents`   | Search & Resolution | Browse and filter documents by tag, type, status, project, and date range with pagination (`has_more`, `next_offset`)                                                                                      |
-| 6  | `get_task`         | Tasks               | Single or batch task detail + relationships (parent, children, depends_on, blocks) and flow context                                                                                                        |
-| 7  | `get_task_status`  | Tasks               | Lean task status, readiness/blocker flags, and active blockers without full body overhead                                                                                                                  |
-| 8  | `list_tasks`       | Tasks               | List and paginate tasks with filters (project, status, priority, assignee, release feed) and flow display ordering; `status` supports `ready` and `blocked` (computed, see `references/TAXONOMY.md`)        |
-| 9  | `create_task`      | Tasks               | Create a new task with frontmatter routing, parent/dependency linking, and Markdown body content                                                                                                           |
-| 10 | `update_task`      | Tasks               | Update frontmatter fields and/or append deduplicated completion evidence on existing tasks or documents                                                                                                    |
-| 11 | `claim_task`       | Tasks               | Transition a task to `in_progress`, clearing stale blockers and recording extracted caller session metadata                                                                                                |
-| 12 | `release_task`     | Tasks               | Hand back or close a task (`done`, `blocked`, `review`, `partial`, `cancelled`, `failed`), with task-scoped `recursive` cascades                                                                            |
-| 13 | `decompose_task`   | Tasks               | Batch-create subtask children under an existing parent task                                                                                                                                                |
-| 14 | `create`           | Document CRUD       | Create any document type with enforced frontmatter routing (supports `type: "memory"` and all note types)                                                                                                  |
-| 15 | `update_body`      | Document CRUD       | Replace a document body cleanly while validating single-frontmatter preservation                                                                                                                           |
-| 16 | `edit_body`        | Document CRUD       | Edit document body via exact `old_str`/`new_str`, optional `section` replacement, or unified diff                                                                                                          |
-| 17 | `append`           | Document CRUD       | Append content to an existing document, optionally under a target heading                                                                                                                                  |
-| 18 | `convert_document` | Document CRUD       | Retype, move, and rename a document in place while recording historical aliases                                                                                                                            |
-| 19 | `delete`           | Document CRUD       | Delete one or more documents by ID (`id` or `ids`) with index and graph cleanup                                                                                                                            |
-| 20 | `status`           | System              | Index operational counts, queue depth, write lock state, and freshness (`stale_documents`; path lists opt-in via `include_stale_paths`)                                                                    |
-
-### Changes from current (v0.1.4)
-
-| Change                                   | Rationale                                                         |
-| ---------------------------------------- | ----------------------------------------------------------------- |
-| `pkb_search` renamed to `search`         | Primary search tool, clearer name                                 |
-| `semantic_search` removed                | `search` subsumes it (hybrid is always better)                    |
-| `get_ready_tasks` removed                | `list_tasks(status="ready")` replaces it                          |
-| `get_blocked_tasks` removed              | `list_tasks(status="blocked")` replaces it, includes blocker info |
-| `get_task_network` removed               | `get_task` now always includes relationships                      |
-| `create_document` renamed to `create`    | Shorter, universal — creates any document type                    |
-| `append_to_document` renamed to `append` | Shorter                                                           |
-| `delete_document` renamed to `delete`    | Shorter                                                           |
-
-### Future research: episodic memories
-
-`create_memory` may evolve to handle **episodic memories** — short observations or facts stored as dot-point lists grouped within existing markdown files, rather than one-file-per-memory. Research needed into optimal PKB structures for this pattern.
+| 3  | `locate`           | Search & Resolution | Traverse `index` routers first (with optional `domain` filter) to locate canonical target ID, `modified` timestamp, and section headings before writing                                                     |
+| 4  | `hydrate`          | Search & Resolution | Budget-bounded `<pkb-context>` prompt hydration with pre-pool tier/privacy filtering and deadline degradation                                                                                              |
+| 5  | `get_document`     | Search & Resolution | Read document contents and/or frontmatter by ID or alias (single or batch)                                                                                                                                 |
+| 6  | `list_documents`   | Search & Resolution | Browse and filter documents by tag, type, status, project, and date range with pagination (`has_more`, `next_offset`)                                                                                      |
+| 7  | `get_task`         | Tasks               | Single or batch task detail + relationships (parent, children, depends_on, blocks) and flow context                                                                                                        |
+| 8  | `get_task_status`  | Tasks               | Lean task status, readiness/blocker flags, and active blockers without full body overhead                                                                                                                  |
+| 9  | `list_tasks`       | Tasks               | List and paginate tasks with filters (project, status, priority, assignee, release feed) and flow display ordering; `status` supports `ready` and `blocked` (computed, see `references/TAXONOMY.md`)        |
+| 10 | `create_task`      | Tasks               | Create a new task or target (`type: "task"` or `"target"`) with frontmatter routing, parent/dependency linking, and Markdown body content                                                                   |
+| 11 | `update_task`      | Tasks               | Update frontmatter fields and/or internal completion evidence on existing tasks or documents                                                                                                               |
+| 12 | `claim_task`       | Tasks               | Transition a task to `in_progress`, clearing stale blockers and recording extracted caller session metadata                                                                                                |
+| 13 | `release_task`     | Tasks               | Hand back or close a task (`done`, `review`, `partial`, `cancelled`, `failed`), with task-scoped `recursive` cascades                                                                                      |
+| 14 | `decompose_task`   | Tasks               | Batch-create child tasks under an existing parent task                                                                                                                                                     |
+| 15 | `create`           | Document CRUD       | Create a canonical document (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`) with size/schema validation                                                                                 |
+| 16 | `update_body`      | Document CRUD       | Replace a document body cleanly while validating single-frontmatter preservation and primitive byte caps                                                                                                   |
+| 17 | `edit_body`        | Document CRUD       | Edit document body via exact `old_str`/`new_str`, optional `section` replacement, or unified diff                                                                                                          |
+| 18 | `upsert_section`   | Document CRUD       | Insert or replace a markdown section by heading with `expected_modified` CAS, enforcing `<= 6,000` B on `knowledge` and `<= 4,000` B on `index`                                                            |
+| 19 | `append`           | Document CRUD       | Append timestamped content exclusively to `type: log` documents (rejecting non-`log` types), optionally under a target heading and guarded by `expected_modified` CAS                                         |
+| 20 | `convert_document` | Document CRUD       | Retype (to a canonical primitive), move, and rename a document in place while recording historical aliases                                                                                                 |
+| 21 | `delete`           | Document CRUD       | Delete one or more documents by ID (`id` or `ids`) with index and graph cleanup                                                                                                                            |
+| 22 | `status`           | System              | Index operational counts, queue depth, write lock state, and freshness (`stale_documents`; path lists opt-in via `include_stale_paths`)                                                                    |
 
 ## Core Functions
 
@@ -209,13 +193,13 @@ Search responses return a single `results` array (never duplicating entries unde
 Each returned result item contains:
 - `id` (string): Canonical document identifier.
 - `title` (string): Document title.
-- `type` (string): Node document type (e.g., `task`, `note`, `daily`).
+- `type` (string): Canonical primitive node type (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`).
 - `score` (number): Final composite score after RRF fusion, cross-encoder reranking, graph proximity, recency decay, and access boost under floor invariance.
 - `tags` (array of strings, omitted when `detail: "metadata"`): Tags defined in document frontmatter.
 - `status` (string, optional): Task status if applicable.
 - `project` (string, optional, omitted when `detail: "metadata"`): Canonical project routing slug if applicable.
 - `extract` (string, optional, omitted when `detail: "metadata"`): Best-matching contextual chunk text or snippet.
-- `recency_decay` (number, omitted when `detail: "metadata"`): Document recency factor in `[0.85, 1.0]`. Daily notes decay via `0.85 + 0.15 * exp(-age / 14)`; tasks, epics, projects, and targets are immune (`1.0`).
+- `recency_decay` (number, omitted when `detail: "metadata"`): Document recency factor in `[0.85, 1.0]`. Daily `log` notes decay via `0.85 + 0.15 * exp(-age / 14)`; `task` and `target` primitives are immune (`1.0`).
 - `recent_read_boost` (number, omitted when `detail: "metadata"`): Multiplicative access boost factor in `[1.0, 1.20]` derived from salience.
 - `salience` (number, omitted when `detail: "metadata"`): Decayed salience score (`[0.0, 100.0]`) tracking historical document access frequency and recency.
 - `as_at` / `maturity` / `confidence` / `superseded_by` / `conflict_warnings` (optional): Compact epistemic provenance and incoming `harms` / `alternative` conflict cues surfaced on `search` and `hydrate` results when present.
@@ -329,36 +313,38 @@ Track work across sessions. "What needs doing? What's blocked?"
 
 Create and maintain knowledge artifacts. Notes, memories, insights.
 
-| Function | CLI                     | MCP                       | Purpose                                      |
-| -------- | ----------------------- | ------------------------- | -------------------------------------------- |
-| Create   | `remember <title>`      | `create`, `create_memory` | New document of any type                     |
-| Append   | `append <id> <content>` | `append`                  | Add timestamped content to existing document |
-| Delete   | `delete <id>`           | `delete`                  | Remove document                              |
-| Convert  | —                       | `convert_document`        | Retype, move and rename a document in place  |
+| Function       | CLI                     | MCP                       | Purpose                                                      |
+| -------------- | ----------------------- | ------------------------- | ------------------------------------------------------------ |
+| Create         | `remember <title>`      | `create`, `create_memory` | New document using canonical primitives                      |
+| Locate         | —                       | `locate`                  | Router-first `index` discovery returning target ID + headings |
+| Upsert Section | —                       | `upsert_section`          | Heading-addressed insert/replace with CAS & size cap check   |
+| Append         | `append <id> <content>` | `append`                  | Append timestamped entry to a `type: log` document           |
+| Delete         | `delete <id>`           | `delete`                  | Remove document                                              |
+| Convert        | —                       | `convert_document`        | Retype, move and rename a document in place                  |
 
-**Document types**: `task`, `bug`, `epic`, `feature`, `goal`, `note`, `knowledge`, `memory`, `insight`, `observation`. (`project` is retired as a type — legacy `type: project` files read as epics; "project" is the routing-slug frontmatter field.)
+**Document types**: 7 canonical primitives (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`); legacy frontmatter types normalize deterministically at load time. (`project` is an operational routing slug, never a node type.)
 
-**Routing**: Documents auto-route to subdirectories by type (tasks/ projects/ goals/ notes/).
+**Routing**: Documents auto-route to subdirectories by type (`tasks/`, `targets/`, `works/`, `contacts/`, `logs/`, `daily/` when `genre: daily`, `[<project>/]workflows/` when `work` + `genre: template`, else `notes/`).
+
+**Size Bounds & Immutability**: `index` documents enforce `<= 4,000` B bodies and `knowledge` documents enforce `<= 6,000` B bodies across `create`, `create_memory`, `update_document`, `update_body`, `edit_body`, and `upsert_section`. `work` documents are uncapped and flagged `immutable: true` against automated consolidation/gardening.
 
 **Batch Deletion** (`delete`): Accepts either a single `id` or a list of `ids`. When passed a list of `ids`, one call attempts to delete all specified documents, updating the graph and vector index for each. Missing or invalid IDs are reported with individual failure outcomes without aborting the deletion of valid IDs in the list.
 
-**Convert and Rename in place** (`convert_document`): given an existing document ID, optionally a new `type`, new `title`, and/or filename `slug`, the server updates frontmatter `title` and/or `type`, moves and renames the *same* file to `<dir>/<id>_<title_or_slug>.md` (`<dir>/<snake_case id>.md` for workflows), and reindexes it (graph patch, vector entry re-keyed to the new path). The canonical `id` is retained in frontmatter; any differing previous filename stem or previous `id` (never the canonical `id` itself) is recorded under `alias` so the note remains continuously reachable by its historical identifiers. When `type` is omitted, the document preserves its existing type. `dir` defaults to the routing directory for the document type (task/learn → `tasks/`, target → `targets/`, memory → `memories/`, otherwise `notes/`). Converting to a task type always leaves a valid task status: the `status` argument, else the existing status, else `inbox`. An existing status that is not a valid task status is rejected unless `status` replaces it. Every check runs before any write. The retype and the move are separate git commits, so git records the move as a rename. Re-running with the same arguments is a no-op, and finishes a conversion whose move step failed. Parent, project and other fields are set afterwards with `update_task`.
+**Convert and Rename in place** (`convert_document`): given an existing document ID, optionally a new `type`, new `title`, and/or filename `slug`, the server updates frontmatter `title` and/or `type`, moves and renames the *same* file to `<dir>/<id>_<title_or_slug>.md` (`<dir>/<snake_case id>.md` for `work` with `genre: template`), and reindexes it (graph patch, vector entry re-keyed to the new path). The canonical `id` is retained in frontmatter; any differing previous filename stem or previous `id` (never the canonical `id` itself) is recorded under `alias` so the note remains continuously reachable by its historical identifiers. When `type` is omitted, the document preserves its existing type. `dir` defaults to the routing directory for the document type (`task` → `tasks/`, `target` → `targets/`, `work` → `works/`, `contact` → `contacts/`, `log` → `logs/`, `index`/`knowledge` → `notes/`). Converting to a task type always leaves a valid task status: the `status` argument, else the existing status, else `inbox`. An existing status that is not a valid task status is rejected unless `status` replaces it. Every check runs before any write. The retype and the move are separate git commits, so git records the move as a rename. Re-running with the same arguments is a no-op, and finishes a conversion whose move step failed. Parent, project and other fields are set afterwards with `update_task`.
 
 **Success criteria**:
 
 - Frontmatter always valid YAML with required fields (id, title, type, created, modified)
 - Files human-readable without tools (US1)
 - Flexible ID resolution (by ID, filename stem, or title)
-- **AC1: Non-Task Write Replies**: Write tools (`create`, `update_task`, `append`, `update_body`, `edit_body`, `delete`, `release_task`, `complete_task`) label their reply with the written node's own type (e.g. `Note`, `Template`, `Memory`, `Target`) rather than generic "Document" or "Task", include `"type": "<node_type>"` in structured payloads, and suppress task-specific hints on non-task nodes.
+- **AC1: Non-Task Write Replies**: Write tools (`create`, `update_task`, `upsert_section`, `append`, `update_body`, `edit_body`, `delete`, `release_task`, `complete_task`) label their reply with the written node's own canonical primitive (e.g. `Knowledge`, `Work`, `Log`, `Target`) rather than generic "Document" or "Task", include `"type": "<node_type>"` in structured payloads, and suppress task-specific hints on non-task nodes.
   - Mapped tests:
-    - `write_reply_type_tests::test_create_document_names_non_task_type`
-    - `write_reply_type_tests::test_update_task_on_non_task_names_node_type_and_suppresses_release_hint`
-    - `write_reply_type_tests::test_append_names_non_task_type`
-    - `write_reply_type_tests::test_update_body_names_non_task_type`
-    - `write_reply_type_tests::test_edit_body_names_non_task_type`
-    - `write_reply_type_tests::test_delete_names_non_task_type`
-    - `write_reply_type_tests::test_release_task_on_non_task_names_node_type`
-    - `write_reply_type_tests::test_complete_task_on_non_task_names_node_type`
+    - `write_reply_type_tests::test_ac1_create_non_task_replies_with_node_type`
+    - `write_reply_type_tests::test_ac1_update_non_task_replies_with_node_type`
+    - `write_reply_type_tests::test_ac1_append_non_task_replies_with_node_type`
+    - `write_reply_type_tests::test_ac1_edit_non_task_replies_with_node_type`
+    - `write_reply_type_tests::test_ac1_delete_non_task_replies_with_node_type`
+    - `write_reply_type_tests::test_ac1_release_non_task_replies_with_node_type`
 - **AC2: Task Write Replies**: Task writes continue to reply naming tasks (e.g. `Task updated`, `Task created`, `Deleted task`, `Released task`).
   - Mapped tests:
     - `write_reply_type_tests::test_create_task_names_task_type`
@@ -423,9 +409,9 @@ When the MCP server runs over Streamable HTTP (`pkb mcp --http`):
 ### Route Semantics (`/mcp`)
 
 - Requests negotiate MCP `2026-07-28`, `2025-11-25`, or `2025-06-18` via `MCP-Protocol-Version` (echoed on HTTP responses), with `2026-07-28` calls carrying `Mcp-Method`, `Mcp-Name` for `tools/call` and `prompts/get`, and `params._meta` protocol, capabilities, and `clientInfo` fields.
-- Clients discover server capabilities and instructions via `server/discover` (cached `ttl_ms = 300_000`, `cache_scope = "public"`) and tool definitions via `tools/list` (`ttl_ms = 86_400_000`, `cache_scope = "public"`). The published `tools/list` catalog exposes the 20 core primitives; retired tools (including `find_duplicates`, `task_summary`, `get_stats`, `refresh_graph`, and the `batch_*` tools) remain callable via `tools/call` compatibility shims (`get_retired_tools()`).
+- Clients discover server capabilities and instructions via `server/discover` (cached `ttl_ms = 300_000`, `cache_scope = "public"`) and tool definitions via `tools/list` (`ttl_ms = 86_400_000`, `cache_scope = "public"`). The published `tools/list` catalog exposes the 22 canonical tools; retired tools (including `find_duplicates`, `task_summary`, `get_stats`, `refresh_graph`, and the `batch_*` tools) remain callable via `tools/call` compatibility shims (`get_retired_tools()`).
 - Responses return directly as `application/json` with no SSE streaming or transport session headers.
-- Caller session attribution (`x-session-id` / `baggage["session.id"]` / `_meta.session_id`, `_session`, or deprecated `arguments["session_id"]`) is recorded per request; calls without a `session_id` succeed on reads and writes, emitting `aops.session.source = "none"` and `aops.session.missing = true` on the server span per [[caller-session]].
+- Caller session attribution (`x-session-id` / `baggage["session.id"]` / `_meta.session_id`, `_session`, or deprecated `arguments["session_id"]`) is recorded per request; calls without a `session_id` succeed on reads and writes, recording unattributed session metadata (`source = "none"`, `missing = true`) on the server span per [[caller-session]].
 - Trace context is parented under any supplied W3C `traceparent`, and `allowed_hosts` / HTTP/2 `Host` normalization guard against DNS rebinding.
 
 ## Data Format
@@ -439,17 +425,17 @@ All PKB files are markdown with YAML frontmatter. This is non-negotiable (US1).
 ---
 id: unique-identifier
 title: Human-readable title
-type: task|note|knowledge|memory|insight|...
+type: index|knowledge|work|contact|task|target|log
 created: 2026-02-22T10:00:00Z
 modified: 2026-02-22T10:00:00Z
 # Optional:
 alias: [former-id-or-name]  # only when renamed and external references may exist
 permalink: custom-slug      # only when distinct from id
-status: active
+status: ready
 priority: 0-4
-project: aops   # polecat.yaml-validated routing slug; inherited from nearest ancestor when omitted
+project: project-a   # registry-validated routing slug; inherited from nearest ancestor when omitted
 tags: [tag1, tag2]
-assignee: nic|bot
+assignee: user|bot
 depends_on: [other-id]
 parent: parent-id
 ---
@@ -461,7 +447,7 @@ Excalidraw canvases (`*.excalidraw`) may sit beside the markdown. They are files
 
 ### Vector Store
 
-Binary vector database at `$ACA_DATA/pkb_vectors.bin`. Contains BGE-M3 embeddings (1024 dimensions). This is a derived cache — can be rebuilt from files at any time.
+Binary vector database persisted at `--db-path` / `PKB_DB_PATH` (defaulting to `<pkb_root>/pkb_vectors.bin`). Contains BGE-M3 embeddings (1024 dimensions). This is a derived cache — can be rebuilt from files at any time.
 
 #### Index Integrity, Single-Writer Lock, and Freshness
 
@@ -488,14 +474,13 @@ In-memory graph built from frontmatter relationships and wikilinks on each start
 
 ## Environment
 
-| Variable              | Default   | Purpose                                             |
-| --------------------- | --------- | --------------------------------------------------- |
-| `ACA_DATA`            | `~/brain` | PKB root directory (the files)                      |
-| `RUST_LOG`            | `info,rmcp=warn` | Log filter (see Logging)                            |
-| `AOPS_OFFLINE`        | `false`   | Disable model auto-download                         |
-| `AOPS_DUMMY_EMBEDDER` | `false`   | Use zero-vector dummy embedder (for tests/offline)  |
-| `AOPS_POLECAT_CONFIG` | unset     | Explicit path to polecat.yaml (project registry)    |
-| `AOPS_SESSIONS`       | unset     | Sessions repo; fallback home of polecat.yaml        |
+| Variable      | Default                    | Purpose                                          |
+| ------------- | -------------------------- | ------------------------------------------------ |
+| `PKB_DB_PATH` | `<pkb_root>/pkb_vectors.bin` | Persistent vector store database file path       |
+| `PKB_MCP_URL` | unset                      | Remote PKB MCP server HTTP URL for CLI requests  |
+| `RUST_LOG`    | `info,rmcp=warn`           | Log filter (see Logging)                         |
+
+CLI flags (`--root`, `--db-path`, `--model`) override environment defaults; offline/dummy embedder modes and external project-registry paths are configurable via server flags and environment settings.
 
 ### Logging
 
@@ -515,28 +500,26 @@ Covered by `tests/server_log_levels.rs`.
 
 ### MCP Protocol and Schema Contract
 
-- **Published surface**: `tools/list` publishes 20 canonical tools (retired aliases resolve via internal dispatch only). Every published tool declares `"additionalProperties": false` in `inputSchema` and typed Draft 2020-12 properties in `outputSchema` (`structuredContent`).
+- **Published surface**: `tools/list` publishes 22 canonical tools (retired aliases resolve via internal dispatch only). Every published tool declares `"additionalProperties": false` in `inputSchema` and typed Draft 2020-12 properties in `outputSchema` (`structuredContent`).
 - **Centralized envelope handling**: `execute_tool_call` strips `_session`, `_meta`, `_client`, `_baggage_session_id`, and legacy top-level `session_id` before centralized unknown-parameter validation, emits `mcp.deprecated.session_id` telemetry when legacy `session_id` is used, preserves structured `McpError.data` (e.g. `machine_specific_path`) in error `CallToolResult` responses, and passes extracted `session_id` context cleanly to `claim_task`, `release_task`, and `create_task`.
-- **Body editing (`edit_body`, `update_body`)**: `edit_body` accepts exact `old_str`/`new_str` and optional `section` heading replacement alongside unified `diff`, while `update_body` accepts `body` as an alias for `new_body`, extracts frontmatter safely around unquoted YAML colons, and validates single-frontmatter output before writing.
-- **Task-scoped closure cascades**: `open_descendants` and `recursive=true` close cascades scope strictly to `type == "task"` descendants so `note`, `review`, and `knowledge` children neither block closure nor receive cascade-stamped `done`.
+- **Body editing & section upsert (`edit_body`, `update_body`, `upsert_section`)**: `edit_body` accepts exact `old_str`/`new_str` and optional `section` heading replacement alongside unified `diff`, `update_body` accepts `body` as an alias for `new_body`, and `upsert_section` inserts or replaces a heading-addressed section with `expected_modified` CAS while enforcing `index` (`<= 4,000` B) and `knowledge` (`<= 6,000` B) byte bounds. `append` is restricted exclusively to `type: log` documents.
+- **Task-scoped closure cascades**: `open_descendants` and `recursive=true` close cascades scope strictly to `type == "task"` descendants so `knowledge`, `work`, `index`, `contact`, and `log` children neither block closure nor receive cascade-stamped `done`.
 - **Stale blocker cleanup**: `claim_task` and `release_task(status="done")` clear stale `reason` and `blocker` fields.
 - **List pagination and field projection**: `list_tasks` and `list_documents` emit `has_more` and `next_offset`, and `list_tasks` `fields` projection preserves `pr_url`, `branch`, `type`, and `created`.
 - **Bounded graph exports (`export_graph`)**: `export_graph` preserves `serves` edges, `helps`/`harms` polarity, `quantum`, `probability`, typed weights, and `salience` in bounded subgraphs (`focus`/`project` with `max_depth: 2`), and requires `format: "file"` pointer output for large unbounded full-graph dumps.
 - **Tool safety hints and idempotency**: `claim_task` (`title: "Claim Task"`), `release_task`, and `update_task` mark `idempotentHint: false`; `update_task` deduplicates identical appended `## Completion Evidence` blocks; `update_body` marks `destructiveHint: true`.
 - **Stateless HTTP/2 and protocol negotiation**: `/mcp` negotiates `2026-07-28`, `2025-11-25`, and `2025-06-18` without sticky sessions (`NeverSessionManager`), handling stateless `initialize` + `notifications/initialized` (`202 Accepted`) alongside `2026-07-28` `server/discover` (`resultType: "complete"` on tool calls) and echoing `MCP-Protocol-Version` on HTTP responses. `ServerHandler::get_info()` instructions remain 100% byte-static, and `src/remote.rs` emits `Mcp-Param-Project` / `Mcp-Param-Id` routing headers without injecting `session_id`.
 
-### Project registry (polecat.yaml)
+### Project registry
 
 `project:` frontmatter values are operational routing slugs validated against
-the shared polecat.yaml registry (the same file the academicOps polecat
-launcher reads). mem parses only the `projects:` block (map key = canonical
-slug; optional `slug:` override; per-project `aliases:`) and the top-level
-`project_aliases:` shorthand map; all other keys are ignored. Lookup order:
-`$ACA_DATA/polecat.yaml`, then `$AOPS_POLECAT_CONFIG`, then
-`$AOPS_SESSIONS/polecat.yaml` — first match wins (root-local is checked first
-so isolated test roots are deterministic).
+the project-slug registry config (`projects:` map key = canonical slug, optional
+`slug:` override, per-project `aliases:`, plus top-level `project_aliases:`
+shorthand map; all other keys are ignored). Lookup checks the PKB root-local
+registry file first (so isolated test roots are deterministic), followed by
+configured external registry locations.
 
-Write paths (`create_task`, `update_task`, `batch_update`, `pkb update
+Write paths (`create`, `create_task`, `update_task`, `batch_update`, `pkb update
 --project`) hard-fail on values that do not resolve; matches are canonicalized
 to the registry slug before being written (and used as the ID/filename
 prefix). Builtin slugs `task` and `adhoc-sessions` are always valid with no
@@ -560,13 +543,13 @@ literal matching when the registry is missing or malformed.
 
 `pkb tasks` with `--project` filtering covers "what needs doing". Human scans `pkb search` results visually. Agent gets `task_search`. No CLI equivalent needed.
 
-### D2: MCP tool consolidation — 22 down to 18
+### D2: MCP tool consolidation — 22 canonical published tools
 
-Merged `get_ready_tasks` and `get_blocked_tasks` into `list_tasks` with status filters. Merged `get_task_network` into `get_task` (always include relationships). Consolidated `pkb_search`/`semantic_search` into single `search`. Shortened names (`create_document` -> `create`, etc.).
+Published `tools/list` exposes 22 canonical tools while retired shims remain callable via `tools/call`. `list_tasks` consolidates ready/blocked filters, `get_task` always includes relationships, `search` unifies dense + BM25 + graph-proximity retrieval, and CRUD names are concise (`create`, `append`, `delete`, `locate`, `upsert_section`, `convert_document`).
 
-### D3: Keep `create_memory` separate from `create`
+### D3: Keep `create_memory` as a retired compatibility shim
 
-`create` is the universal document creator. `create_memory` stays separate because it may evolve for episodic memory patterns (dot-point observations within existing files). See "Future research" section.
+`create` is the universal document creator across the 7 primitives; `create_memory` remains callable via `tools/call` for backwards compatibility while validating `memory_type` against `VALID_NODE_TYPES` (`try_normalize_node_type`).
 
 ### D4: No `--json` CLI output — not now
 
@@ -580,16 +563,6 @@ MCP serves the machine-readable need. `--json` for shell scripting is low priori
 
 When `list_tasks(status="blocked")`, each task includes a `blocked_by` array with blocker details (id, title, status). Consistent with how `get_task` returns relationships. Agent sees _why_ a task is blocked without a second lookup.
 
-## Relationship to Legacy Systems
+## Scope Boundaries
 
-This project replaces:
-
-- Python task scripts (`task_add.py`, `task_view.py`, `task_archive.py`, `task_update.py`)
-- Python task index regeneration (`regenerate_task_index.py`)
-- The `mcp__pkb__*` tools (Python FastMCP server)
-
-It does NOT replace:
-
-- Memory MCP server (`mcp__memory__*`) — separate semantic memory with HTTP transport
-- Zotero MCP server (`mcp__zot__*`) — academic reference management
-- Outlook MCP server (`mcp__outlook__*`) — email/calendar
+The `pkb` binary and MCP server own local markdown indexing, semantic/lexical search, graph computation, and PKB CRUD operations. External domain integrations (email, calendar, citation managers) remain separate services.

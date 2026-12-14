@@ -192,9 +192,9 @@ pub fn node_color_style(status: Option<&str>, node_type: Option<&str>) -> Elemen
         "target" | "goal" | "root" | "anchor" => {
             return ElementColorStyle::new("#ecdcab", "#f59f00", "solid", "solid", 100)
         }
-        "area" => return ElementColorStyle::new("#e3fafc", "#0c8599", "solid", "solid", 100),
-        "learn" => return ElementColorStyle::new("#e6fcf5", "#099268", "solid", "solid", 100),
-        "memory" | "note" | "insight" => {
+        "area" | "index" => return ElementColorStyle::new("#e3fafc", "#0c8599", "solid", "solid", 100),
+        "learn" | "work" => return ElementColorStyle::new("#e6fcf5", "#099268", "solid", "solid", 100),
+        "memory" | "note" | "insight" | "knowledge" => {
             return ElementColorStyle::new("#fff9db", "#f08c00", "solid", "solid", 100)
         }
         _ => {}

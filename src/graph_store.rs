@@ -133,13 +133,9 @@ pub struct GraphStore {
 }
 
 /// Document types considered actionable work items in task trees and dashboards.
-/// `project` and `epic` are retired as node types (epic collapsed into task;
-/// project = polecat.yaml routing slug in frontmatter). Legacy `type: project`
-/// and `type: epic` files read-coerce to `task`.
-pub const ACTIONABLE_TYPES: &[&str] = &["task", "learn", "pr"];
+pub const ACTIONABLE_TYPES: &[&str] = &["task"];
 
 /// Document types that represent claimable work items — leaf tasks a worker can actually do.
-/// Excludes containers (epic) and observational types (learn).
 pub const CLAIMABLE_TYPES: &[&str] = &["task"];
 
 /// Status-level ready predicate shared by the in-memory ready-gate and the MCP
@@ -468,7 +464,8 @@ impl GraphStore {
                 {
                     ghost.node_type = Some("target".to_string());
                 } else if ref_id.starts_with("pr-") {
-                    ghost.node_type = Some("pr".to_string());
+                    ghost.node_type = Some("task".to_string());
+                    ghost.raw_node_type = Some("pr".to_string());
                 }
 
                 let virtual_path = format!("/virtual/{}", ref_id);
@@ -3265,7 +3262,10 @@ fn compute_inverses(
     // Pre-build a set of subtask IDs (type == "subtask") for O(1) lookup
     let subtask_ids: HashSet<String> = nodes
         .iter()
-        .filter(|n| n.node_type.as_deref() == Some("subtask"))
+        .filter(|n| {
+            n.node_type.as_deref() == Some("subtask")
+                || n.raw_node_type.as_deref() == Some("subtask")
+        })
         .map(|n| n.id.clone())
         .collect();
 
@@ -5018,11 +5018,11 @@ mod tests {
                 &[],
             ),
             make_doc(
-                "tasks/learn-1.md",
-                "Learn One",
-                "learn",
+                "notes/know-1.md",
+                "Knowledge One",
+                "knowledge",
                 "ready",
-                "learn-1",
+                "know-1",
                 None,
                 &[],
             ),
@@ -5036,11 +5036,11 @@ mod tests {
         );
         assert!(
             !ready_ids.contains(&"proj-1"),
-            "projects must not appear in ready"
+            "container projects with children must not appear in ready"
         );
         assert!(
-            !ready_ids.contains(&"learn-1"),
-            "learn must not appear in ready"
+            !ready_ids.contains(&"know-1"),
+            "non-task knowledge primitive must not appear in ready"
         );
         assert!(ready_ids.contains(&"task-1"), "task must be in ready");
         assert!(ready_ids.contains(&"task-2"), "task must be in ready");

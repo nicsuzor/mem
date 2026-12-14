@@ -307,7 +307,11 @@ fn test_links_schema_mapping() {
     );
     let doc_w_invalid = make_doc(
         "targ_invalid",
-        json!({ "id": "targ_invalid", "worth": 1.5 }),
+        json!({ "id": "targ_invalid", "worth": "not-an-anchor" }),
+    );
+    let doc_w_open_float = make_doc(
+        "targ_open_float",
+        json!({ "id": "targ_open_float", "worth": 1.5 }),
     );
     let doc_w_sw_both = make_doc(
         "targ_both",
@@ -367,6 +371,7 @@ fn test_links_schema_mapping() {
         doc_w_anchor,
         doc_w_loss,
         doc_w_invalid,
+        doc_w_open_float,
         doc_w_sw_both,
         doc_w_sw_only,
         doc_due_unclassed,
@@ -566,8 +571,13 @@ fn test_links_schema_mapping() {
     // Verify 7: Worth
     assert_eq!(store.get_node("targ_anchor").unwrap().worth, Some(1.00));
     assert_eq!(store.get_node("targ_loss").unwrap().worth, Some(-1.00));
+    assert_eq!(
+        store.get_node("targ_open_float").unwrap().worth,
+        Some(1.5),
+        "open-ended finite float worth 1.5 must be accepted"
+    );
     let n_inv = store.get_node("targ_invalid").unwrap();
-    assert_eq!(n_inv.worth, None, "1.5 worth must be read as unpriced None");
+    assert_eq!(n_inv.worth, None, "unrecognized worth must be read as unpriced None");
     assert!(n_inv.parse_warnings.iter().any(|w| w.field == "worth"));
 
     let n_both = store.get_node("targ_both").unwrap();
@@ -712,20 +722,20 @@ fn test_write_tools_reject_invalid_links() {
         "Error message must describe out of range: {err2}"
     );
 
-    // 3. create_task with worth: 2
+    // 3. create_task with worth: "NaN" fails (non-finite) without writing any file; finite worth: 2 is tested below after empty-dir guard
     let res3 = create_task(
         root,
         TaskFields {
             title: "Bad Worth Task".to_string(),
-            worth: Some(json!(2)),
+            worth: Some(json!("NaN")),
             ..Default::default()
         },
     );
-    assert!(res3.is_err(), "create_task with worth: 2 must fail");
+    assert!(res3.is_err(), "create_task with non-finite worth: NaN must fail");
     let err3 = res3.unwrap_err().to_string();
     assert!(
-        err3.contains("out of range"),
-        "Error message must describe worth out of range: {err3}"
+        err3.contains("finite"),
+        "Error message must describe non-finite worth: {err3}"
     );
 
     // 4. create_task with deadline_class: maybe
@@ -761,6 +771,17 @@ fn test_write_tools_reject_invalid_links() {
             );
         }
     }
+
+    // Now verify finite worth > 1.0 succeeds and create a valid task for update rejections
+    let res3_ok = create_task(
+        root,
+        TaskFields {
+            title: "Open Finite Worth Task".to_string(),
+            worth: Some(json!(2)),
+            ..Default::default()
+        },
+    );
+    assert!(res3_ok.is_ok(), "create_task with finite worth: 2 must succeed");
 
     // Now create a valid task so we can test update_document / update_task rejections
     let valid_path = create_task(
@@ -810,11 +831,11 @@ fn test_write_tools_reject_invalid_links() {
         "File content must not change on error"
     );
 
-    // 7. update_document with worth: 2
+    // 7. update_document with worth: "inf" fails non-finite validation without modifying file
     let mut updates_bad_w = HashMap::new();
-    updates_bad_w.insert("worth".to_string(), json!(2));
+    updates_bad_w.insert("worth".to_string(), json!("inf"));
     let res7 = update_document(&valid_path, updates_bad_w);
-    assert!(res7.is_err(), "update_document with worth 2 must fail");
+    assert!(res7.is_err(), "update_document with non-finite worth 'inf' must fail");
     assert_eq!(
         fs::read_to_string(&valid_path).unwrap(),
         initial_content,

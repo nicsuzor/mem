@@ -2599,7 +2599,7 @@ fn test_mcp_endpoints_never_disclose_server_paths() {
         .handle_create_document(&json!({
             "title": "Doc Without Path Leak",
             "slug": "doc-no-leak",
-            "type": "note",
+            "type": "knowledge",
             "body": "Body content"
         }))
         .unwrap();
@@ -2608,7 +2608,7 @@ fn test_mcp_endpoints_never_disclose_server_paths() {
         .iter()
         .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
         .collect();
-    assert!(doc_text.starts_with("Note created: "));
+    assert!(doc_text.starts_with("Knowledge created: "));
     assert!(!doc_text.contains(root_str), "Must not leak root path");
     assert!(
         !doc_text.contains(".md"),
@@ -2641,7 +2641,7 @@ fn test_mcp_endpoints_never_disclose_server_paths() {
         .handle_create_document(&json!({
             "title": "Doc To Delete",
             "slug": "doc-to-delete",
-            "type": "note",
+            "type": "knowledge",
             "id": "note-todelete"
         }))
         .unwrap();
@@ -2655,7 +2655,7 @@ fn test_mcp_endpoints_never_disclose_server_paths() {
         .iter()
         .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
         .collect();
-    assert_eq!(del_text, "Deleted note: Doc To Delete (`note-todelete`)");
+    assert_eq!(del_text, "Deleted knowledge: Doc To Delete (`note-todelete`)");
     assert!(!del_text.contains(root_str), "Must not leak root path");
 
     // 4. handle_decompose_task
@@ -3173,7 +3173,7 @@ fn test_claim_task_wrong_type_leads_with_reason() {
         "error must lead with operation and reason, got: {msg}"
     );
     assert!(
-        msg.contains("got type 'note' for 'note-123'"),
+        msg.contains("got type 'knowledge' for 'note-123'"),
         "error must report actual type and id, got: {msg}"
     );
 }

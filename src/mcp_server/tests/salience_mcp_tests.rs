@@ -99,9 +99,10 @@ fn test_mcp_search_exposes_recency_decay_and_salience_priors() {
     server.handle_get_document(&json!({"id": "task-widget"})).unwrap();
     server.handle_get_document(&json!({"id": "task-widget"})).unwrap();
 
-    // Perform search
+    // Perform search across knowledge + log tiers (daily notes normalize to CorpusTier::Log)
     let search_res = server.handle_pkb_search(&json!({
         "query": "widget query retrieval test",
+        "tiers": ["knowledge", "log"],
         "format": "json"
     })).unwrap();
 

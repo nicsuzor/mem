@@ -98,7 +98,8 @@ pub fn is_task_node(node: &GraphNode) -> bool {
         }
     }
     node.id.starts_with("task-")
-        || (node.status.is_some() && node.node_type.as_deref() != Some("note"))
+        || (node.status.is_some()
+            && matches!(node.node_type.as_deref(), None | Some("task") | Some("target")))
 }
 
 pub struct LspServer {
@@ -884,20 +885,37 @@ impl LspServer {
 
                 if let Some((node, _abs_path)) = self.resolve_node(target) {
                     let ntype = node.node_type.as_deref().unwrap_or("task");
+                    let raw_type = node.raw_node_type.as_deref().unwrap_or(ntype);
                     let status = node.status.as_deref();
 
                     let (token_type, token_modifiers_bitset) = match ntype {
-                        "task" | "subtask" | "epic" | "project" => match status {
+                        "task" => match status {
                             Some("ready") => (0, 1 | 16),
                             Some("done") => (1, 2 | 16),
                             Some("blocked") => (2, 4 | 16),
                             Some("in_progress") => (3, 8 | 16),
                             _ => (3, 16),
                         },
-                        "info" | "knowledge" | "reference" => (4, 32),
-                        "index" | "topic" => (5, 64),
-                        "chapter" | "spec" => (6, 128),
-                        _ => (7, 0),
+                        "knowledge" => (4, 32),
+                        "index" => (5, 64),
+                        "work" => match raw_type {
+                            "chapter" | "spec" => (6, 128),
+                            "info" | "reference" => (4, 32),
+                            _ => (6, 128),
+                        },
+                        _ => match raw_type {
+                            "subtask" | "epic" | "project" => match status {
+                                Some("ready") => (0, 1 | 16),
+                                Some("done") => (1, 2 | 16),
+                                Some("blocked") => (2, 4 | 16),
+                                Some("in_progress") => (3, 8 | 16),
+                                _ => (3, 16),
+                            },
+                            "info" | "knowledge" | "reference" => (4, 32),
+                            "index" | "topic" => (5, 64),
+                            "chapter" | "spec" => (6, 128),
+                            _ => (7, 0),
+                        },
                     };
 
                     raw_tokens.push((line_u32, start, length, token_type, token_modifiers_bitset));

@@ -6,6 +6,18 @@ use std::path::{Path, PathBuf};
 
 use super::{PkbSearchServer, MAX_RESULTS};
 
+fn type_guard_matches(node_type: &str, guard: &str) -> bool {
+    !node_type.is_empty()
+        && (node_type.eq_ignore_ascii_case(guard)
+            || matches!(
+                (
+                    crate::graph::try_normalize_node_type(guard),
+                    crate::graph::try_normalize_node_type(node_type),
+                ),
+                (Some(g), Some(n)) if g == n
+            ))
+}
+
 impl PkbSearchServer {
     pub(crate) fn handle_get_document(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         self.ensure_graph_fresh();
@@ -104,11 +116,19 @@ impl PkbSearchServer {
             })?;
 
         // Try ID/flexible resolution first (covers IDs, filename stems, titles, permalinks)
-        let (path, label, node_id) = {
+        let (path, label, node_id, node_type, node_genre, node_immutable, node_contact) = {
             let graph = self.graph.read();
             if let Some(node) = graph.resolve(query) {
                 let abs_path = self.abs_path_for_node(node, Some(&graph))?;
-                (abs_path, node.label.clone(), node.id.clone())
+                (
+                    abs_path,
+                    node.label.clone(),
+                    node.id.clone(),
+                    node.node_type.clone(),
+                    node.genre.clone(),
+                    node.immutable,
+                    node.contact.clone(),
+                )
             } else {
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
@@ -126,9 +146,9 @@ impl PkbSearchServer {
             });
         }
 
-        // task_5f2c5fa6 (aops_fdf19283): a resolved path that exists but is a
-        // directory (a document/directory name collision) must not fall
-        // through to a bare EISDIR from read_to_string below.
+        // A resolved path that exists but is a directory (a document/directory
+        // name collision) must not fall through to a bare EISDIR from
+        // read_to_string below.
         if path.is_dir() {
             let rel = path.strip_prefix(&self.pkb_root).unwrap_or(&path).display();
             return Err(McpError {
@@ -253,6 +273,18 @@ impl PkbSearchServer {
             "body_bytes": total_bytes,
             "salience": salience_score,
         });
+        if let Some(ref nt) = node_type {
+            structured["type"] = serde_json::json!(nt);
+        }
+        if let Some(ref g) = node_genre {
+            structured["genre"] = serde_json::json!(g);
+        }
+        if node_immutable {
+            structured["immutable"] = serde_json::json!(true);
+        }
+        if let Some(ref cf) = node_contact {
+            structured["contact"] = serde_json::json!(cf);
+        }
 
         if wants_links_in {
             let links_in = {
@@ -686,7 +718,13 @@ impl PkbSearchServer {
         let t = std::time::Instant::now();
         let path = crate::document_crud::create_memory(&self.pkb_root, fields).map_err(|e| {
             let msg = e.to_string();
-            let code = if msg.contains("is too long") {
+            let code = if e
+                .downcast_ref::<crate::document_crud::ValidationError>()
+                .is_some()
+                || msg.contains("is too long")
+                || msg.contains("exceeds")
+                || msg.contains("Invalid memory type")
+            {
                 ErrorCode::INVALID_PARAMS
             } else {
                 ErrorCode::INTERNAL_ERROR
@@ -920,20 +958,52 @@ impl PkbSearchServer {
                 .get("deadline_class")
                 .and_then(|v| v.as_str())
                 .map(String::from),
+            genre: args
+                .get("genre")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            immutable: args.get("immutable").and_then(|v| v.as_bool()),
+            name: args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            kind: args
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            email: args
+                .get("email")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            org: args
+                .get("org")
+                .or_else(|| args.get("organization"))
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            role: args
+                .get("role")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            phone: args
+                .get("phone")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            url: args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            handle: args
+                .get("handle")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            orcid: args
+                .get("orcid")
+                .and_then(|v| v.as_str())
+                .map(String::from),
         };
 
-        // Hierarchy validation: tasks/learn/target can be root-level.
-        let mut warnings = Vec::new();
-        let root_allowed = ["learn", "target", "task"];
-        let task_like = ["pr"];
-        if task_like.contains(&doc_type) && fields.parent.is_none() {
-            warnings.push(format!(
-                "Hierarchy warning: Type '{doc_type}' should have a parent. \
-                 Only {} types can be root-level. \
-                 Consider assigning a parent to maintain graph hierarchy.",
-                root_allowed.join(", "),
-            ));
-        }
+        // Hierarchy validation: task and target can be root-level.
+        let warnings: Vec<String> = Vec::new();
         if let Some(ref parent_id) = fields.parent {
             if !parent_id.trim().is_empty() {
                 let graph = self.graph.read();
@@ -971,7 +1041,16 @@ impl PkbSearchServer {
         let t = std::time::Instant::now();
         let path = crate::document_crud::create_document(&self.pkb_root, fields).map_err(|e| {
             let msg = e.to_string();
-            let code = if msg.contains("is too long") {
+            let code = if e
+                .downcast_ref::<crate::document_crud::ValidationError>()
+                .is_some()
+                || msg.contains("is too long")
+                || msg.contains("exceeds")
+                || msg.contains("Invalid node type")
+                || msg.contains("Invalid status")
+                || msg.contains("Invalid intent")
+                || msg.contains("Invalid effort")
+            {
                 ErrorCode::INVALID_PARAMS
             } else {
                 ErrorCode::INTERNAL_ERROR
@@ -1152,8 +1231,20 @@ impl PkbSearchServer {
 
         let abs_path = self.abs_path_for_node(node, Some(&graph))?;
         let label = node.label.clone();
-        let node_type = node.node_type.as_deref().unwrap_or("document").to_string();
+        let node_type = node.node_type.as_deref().unwrap_or("untyped").to_string();
         drop(graph);
+
+        if node_type != "log" {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "append is restricted exclusively to 'log' documents (got type '{node_type}' for '{id}'); use upsert_section or edit_body instead."
+                )),
+                data: Some(serde_json::json!({
+                    "error_type": "validation_error",
+                })),
+            });
+        }
 
         let t_total = std::time::Instant::now();
 
@@ -1710,15 +1801,7 @@ impl PkbSearchServer {
 
                 if let Some(guard) = type_guard {
                     let node_type = node.node_type.as_deref().unwrap_or("");
-                    let matches = if guard.eq_ignore_ascii_case("memory") {
-                        let memory_types = ["memory", "note", "insight", "observation"];
-                        memory_types
-                            .iter()
-                            .any(|mt| node_type.eq_ignore_ascii_case(mt))
-                    } else {
-                        node_type.eq_ignore_ascii_case(guard)
-                    };
-                    if !matches {
+                    if !type_guard_matches(node_type, guard) {
                         results.push(serde_json::json!({
                             "id": id,
                             "deleted": false,
@@ -1796,21 +1879,11 @@ impl PkbSearchServer {
             data: None,
         })?;
 
-        // Optional type guard (folded in from the former `delete_memory` tool):
-        // pass type="memory" to restrict deletion to memory-type nodes (memory,
-        // note, insight, observation), or any other type string to require an
-        // exact (case-insensitive) node_type match.
+        // Optional type guard: matches canonical primitive or normalized legacy alias
+        // without coercing unrecognized guard names to `"work"`.
         if let Some(guard) = args.get("type").and_then(|v| v.as_str()) {
             let node_type = node.node_type.as_deref().unwrap_or("");
-            let matches = if guard.eq_ignore_ascii_case("memory") {
-                let memory_types = ["memory", "note", "insight", "observation"];
-                memory_types
-                    .iter()
-                    .any(|mt| node_type.eq_ignore_ascii_case(mt))
-            } else {
-                node_type.eq_ignore_ascii_case(guard)
-            };
-            if !matches {
+            if !type_guard_matches(node_type, guard) {
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
                     message: Cow::from(format!(
@@ -2201,5 +2274,656 @@ impl PkbSearchServer {
         }
 
         Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
+    }
+
+    pub(crate) fn handle_upsert_section(
+        &self,
+        args: &JsonValue,
+    ) -> Result<CallToolResult, McpError> {
+        let id = args
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from("Missing required parameter: id"),
+                data: None,
+            })?;
+
+        let heading = args
+            .get("heading")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().trim_start_matches('#').trim().is_empty())
+            .ok_or_else(|| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from("Missing or empty required parameter: heading"),
+                data: None,
+            })?;
+
+        let content = args
+            .get("content")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from("Missing or empty required parameter: content"),
+                data: None,
+            })?;
+
+        let expected_modified = args.get("expected_modified").and_then(|v| v.as_str());
+
+        let (abs_path, canonical_id, label, node_type) = {
+            let graph = self.graph.read();
+            let node = graph.resolve(id).ok_or_else(|| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!("Document not found: {id}")),
+                data: None,
+            })?;
+            (
+                self.abs_path_for_node(node, Some(&graph))?,
+                node.id.clone(),
+                node.label.clone(),
+                node.node_type.as_deref().unwrap_or("knowledge").to_string(),
+            )
+        };
+
+        let existing_body = std::fs::read_to_string(&abs_path)
+            .map(|s| crate::document_crud::extract_body_content(&s).to_string())
+            .unwrap_or_default();
+        self.reject_machine_paths(content, Some(&existing_body))?;
+
+        let res =
+            crate::document_crud::upsert_section(&abs_path, heading, content, expected_modified)
+                .map_err(|e| Self::write_error_to_mcp("upsert_section", e))?;
+
+        if let Some(doc) = crate::pkb::parse_file_relative(&abs_path, &self.pkb_root) {
+            self.rebuild_graph_for_pkb_document(&doc);
+            self.try_upsert_document(&doc);
+        } else {
+            tracing::warn!(
+                "Incremental parse failed for {:?}, doing full rebuild",
+                abs_path
+            );
+            self.rebuild_graph();
+        }
+
+        let verb = if res.created { "Inserted" } else { "Updated" };
+        let msg = format!(
+            "{verb} section `## {}` in {node_type}: {} (`{canonical_id}`)\nmodified: {} ({} B)",
+            res.heading, label, res.modified, res.body_bytes
+        );
+        let payload = serde_json::json!({
+            "ok": true,
+            "id": canonical_id,
+            "type": node_type,
+            "heading": res.heading,
+            "created": res.created,
+            "body_bytes": res.body_bytes,
+            "modified": res.modified,
+            "message": msg,
+        });
+        Ok(Self::structured_result(msg, payload))
+    }
+
+    pub(crate) fn handle_locate(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
+        self.ensure_graph_fresh();
+        let query = args
+            .get("query")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from("Missing required parameter: query"),
+                data: None,
+            })?;
+        let domain = args
+            .get("domain")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let query_lower = query.to_ascii_lowercase();
+        let tokens: Vec<String> = query_lower
+            .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+            .filter(|t| t.len() >= 2)
+            .map(String::from)
+            .collect();
+
+        // Precompute query embedding outside `graph` / `store` locks so ONNX
+        // inference never runs while holding any read lock.
+        let store_has_entries = {
+            let store = self.acquire_store_read();
+            !store.is_empty()
+        };
+        let query_embedding = if store_has_entries {
+            self.embedder.encode_query(query).ok()
+        } else {
+            None
+        };
+
+        // Lock ordering: always acquire `graph.read()` BEFORE `acquire_store_read()`.
+        let graph = self.graph.read();
+
+        #[derive(Clone)]
+        struct LocateCand {
+            id: String,
+            title: String,
+            node_type: Option<String>,
+            domain: Option<String>,
+            modified: Option<String>,
+            headings: Vec<String>,
+            via_index: bool,
+            routed_through: Vec<String>,
+            score: f64,
+        }
+
+        let mut cand_map: std::collections::HashMap<String, LocateCand> =
+            std::collections::HashMap::new();
+
+        struct CachedLocateFile {
+            raw: String,
+            body: String,
+            headings: Vec<String>,
+        }
+        let mut file_cache: std::collections::HashMap<PathBuf, Option<CachedLocateFile>> =
+            std::collections::HashMap::new();
+
+        fn parse_atx_headings_from_body(body: &str) -> Vec<String> {
+            let mut headings = Vec::new();
+            let mut in_fence = false;
+            for line in body.lines() {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                    in_fence = !in_fence;
+                    continue;
+                }
+                if !in_fence {
+                    if let Some((_lvl, title)) = crate::chunker::parse_atx_heading(line) {
+                        headings.push(title);
+                    }
+                }
+            }
+            headings
+        }
+
+        fn get_file_data<'a>(
+            cache: &'a mut std::collections::HashMap<PathBuf, Option<CachedLocateFile>>,
+            abs_path: &Path,
+        ) -> Option<&'a CachedLocateFile> {
+            if !cache.contains_key(abs_path) {
+                let entry = std::fs::read_to_string(abs_path).ok().map(|raw| {
+                    let body = crate::document_crud::extract_body_content(&raw).to_string();
+                    let headings = parse_atx_headings_from_body(&body);
+                    CachedLocateFile {
+                        raw,
+                        body,
+                        headings,
+                    }
+                });
+                cache.insert(abs_path.to_path_buf(), entry);
+            }
+            cache.get(abs_path).and_then(|o| o.as_ref())
+        }
+
+        let extract_index_refs_from_body =
+            |body: &str, node: &crate::graph::GraphNode| -> Vec<(String, String)> {
+                let mut refs: Vec<(String, String)> = Vec::new();
+                let mut seen_refs: std::collections::HashSet<(String, String)> =
+                    std::collections::HashSet::new();
+                let mut current_heading = String::new();
+                let mut in_fence = false;
+                for line in body.lines() {
+                    let trimmed = line.trim_start();
+                    if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                        in_fence = !in_fence;
+                        continue;
+                    }
+                    if !in_fence {
+                        if let Some((_lvl, title)) = crate::chunker::parse_atx_heading(line) {
+                            current_heading = title;
+                        }
+                        let mut rest = line;
+                        while let Some(open) = rest.find("[[") {
+                            let after_open = &rest[open + 2..];
+                            if let Some(close) = after_open.find("]]") {
+                                let inner = &after_open[..close];
+                                let target_ref = inner
+                                    .split(['|', '#'])
+                                    .next()
+                                    .unwrap_or("")
+                                    .trim();
+                                if !target_ref.is_empty() {
+                                    let ctx = format!("{} {}", current_heading, line);
+                                    if seen_refs.insert((target_ref.to_string(), ctx.clone())) {
+                                        refs.push((target_ref.to_string(), ctx));
+                                    }
+                                }
+                                rest = &after_open[close + 2..];
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+                for child in &node.children {
+                    if seen_refs.insert((child.clone(), node.label.clone())) {
+                        refs.push((child.clone(), node.label.clone()));
+                    }
+                }
+                for link in &node.links {
+                    if let Some(ref target) = link.to {
+                        if seen_refs.insert((target.clone(), node.label.clone())) {
+                            refs.push((target.clone(), node.label.clone()));
+                        }
+                    }
+                }
+                for ct in &node.contributes_to {
+                    if seen_refs.insert((ct.to.clone(), node.label.clone())) {
+                        refs.push((ct.to.clone(), node.label.clone()));
+                    }
+                }
+                refs
+            };
+
+        let is_eligible_node = |node: &crate::graph::GraphNode| -> bool {
+            !node.path.as_os_str().is_empty()
+                && crate::graph::effective_tier(node.tier, &node.path, &self.pkb_root)
+                    != crate::graph::CorpusTier::Archive
+                && !crate::graph::is_private_doc(&node.tags, &node.path, &self.pkb_root)
+        };
+
+        let node_domain = |node: &crate::graph::GraphNode| -> Option<String> {
+            node.project.clone().or_else(|| {
+                let rel = node
+                    .path
+                    .strip_prefix(&self.pkb_root)
+                    .unwrap_or(&node.path);
+                let mut comps = rel.components();
+                match (comps.next(), comps.next()) {
+                    (Some(std::path::Component::Normal(first)), Some(_)) => {
+                        Some(first.to_string_lossy().to_string())
+                    }
+                    _ => None,
+                }
+            })
+        };
+
+        let matches_domain = |node: &crate::graph::GraphNode| -> bool {
+            let Some(dom) = domain else {
+                return true;
+            };
+            let dom_l = dom.to_ascii_lowercase();
+            if node
+                .project
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(&dom_l))
+            {
+                return true;
+            }
+            if node.tags.iter().any(|t| t.eq_ignore_ascii_case(&dom_l)) {
+                return true;
+            }
+            let rel_l = node
+                .path
+                .strip_prefix(&self.pkb_root)
+                .unwrap_or(&node.path)
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            if rel_l.starts_with(&format!("{dom_l}/"))
+                || rel_l.contains(&format!("/{dom_l}/"))
+            {
+                return true;
+            }
+            node.id.eq_ignore_ascii_case(&dom_l)
+                || node.id.to_ascii_lowercase().starts_with(&format!("{dom_l}-"))
+        };
+
+        let keyword_match_score = |text: &str| -> f64 {
+            if tokens.is_empty() && query_lower.is_empty() {
+                return 0.0;
+            }
+            let lower = text.to_ascii_lowercase();
+            let exact_sub = if lower.contains(&query_lower) {
+                0.5
+            } else {
+                0.0
+            };
+            if tokens.is_empty() {
+                return exact_sub;
+            }
+            let hits = tokens.iter().filter(|t| lower.contains(t.as_str())).count();
+            (hits as f64 / tokens.len() as f64) + exact_sub
+        };
+
+        let abs_for = |node: &crate::graph::GraphNode| -> Option<PathBuf> {
+            let p = if node.path.is_absolute() {
+                node.path.clone()
+            } else {
+                self.pkb_root.join(&node.path)
+            };
+            p.is_file().then_some(p)
+        };
+
+        // Phase A: Traverse `index` routers first (depth <= 3, cycle-safe).
+        let mut index_nodes: Vec<&crate::graph::GraphNode> = graph
+            .nodes()
+            .filter(|n| {
+                n.node_type.as_deref() == Some("index")
+                    && is_eligible_node(n)
+                    && (domain.is_none() || matches_domain(n) || n.project.is_none())
+            })
+            .collect();
+        index_nodes.sort_by(|a, b| a.id.cmp(&b.id));
+
+        for root_idx in index_nodes {
+            let root_matches_dom = domain.is_some() && matches_domain(root_idx);
+            let mut stack: Vec<(String, Vec<String>, bool)> =
+                vec![(root_idx.id.clone(), vec![root_idx.id.clone()], root_matches_dom)];
+            let mut visited_routers: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+
+            while let Some((router_id, chain, chain_matches_dom)) = stack.pop() {
+                if !visited_routers.insert(router_id.clone()) || chain.len() > 3 {
+                    continue;
+                }
+                let Some(router_node) = graph.get_node(&router_id) else {
+                    continue;
+                };
+                let Some(router_abs) = abs_for(router_node) else {
+                    continue;
+                };
+                let (router_raw, router_body, router_headings) =
+                    match get_file_data(&mut file_cache, &router_abs) {
+                        Some(d) => (d.raw.as_str(), d.body.as_str(), d.headings.clone()),
+                        None => ("", "", Vec::new()),
+                    };
+                let router_base_text = format!(
+                    "{} {} {} {}",
+                    router_node.id,
+                    router_node.label,
+                    router_node.tags.join(" "),
+                    router_raw
+                );
+                let router_score = keyword_match_score(&router_base_text);
+                let index_refs = extract_index_refs_from_body(router_body, router_node);
+
+                // Include matched index router itself (scored below specific targets unless exact ID match)
+                if domain.is_none() || matches_domain(router_node) {
+                    let id_exact = router_node.id.eq_ignore_ascii_case(query);
+                    if id_exact || router_score > 0.0 {
+                        let headings = router_headings;
+                        let sc = if id_exact { 50.0 } else { 2.0 + router_score };
+                        let entry = cand_map.entry(router_node.id.clone()).or_insert_with(|| LocateCand {
+                            id: router_node.id.clone(),
+                            title: router_node.label.clone(),
+                            node_type: router_node.node_type.clone(),
+                            domain: node_domain(router_node),
+                            modified: router_node.modified.clone(),
+                            headings: headings.clone(),
+                            via_index: false,
+                            routed_through: Vec::new(),
+                            score: sc,
+                        });
+                        if sc > entry.score {
+                            entry.score = sc;
+                        }
+                    }
+                }
+
+                for (ref_target, line_ctx) in index_refs {
+                    let Some(target) = graph.resolve(&ref_target) else {
+                        continue;
+                    };
+                    if !is_eligible_node(target) {
+                        continue;
+                    }
+                    let target_matches_dom = matches_domain(target);
+                    if target.node_type.as_deref() == Some("index") {
+                        let mut next_chain = chain.clone();
+                        next_chain.push(target.id.clone());
+                        stack.push((
+                            target.id.clone(),
+                            next_chain,
+                            chain_matches_dom || target_matches_dom,
+                        ));
+                        continue;
+                    }
+
+                    if domain.is_some()
+                        && !target_matches_dom
+                        && !(chain_matches_dom && target.project.is_none())
+                    {
+                        continue;
+                    }
+                    let Some(target_abs) = abs_for(target) else {
+                        continue;
+                    };
+                    let (target_headings, target_body) =
+                        match get_file_data(&mut file_cache, &target_abs) {
+                            Some(d) => (d.headings.clone(), d.body.as_str()),
+                            None => (Vec::new(), ""),
+                        };
+                    let target_text = format!(
+                        "{} {} {} {} {}",
+                        target.id,
+                        target.label,
+                        target.tags.join(" "),
+                        target_headings.join(" "),
+                        target_body
+                    );
+                    let ctx_score = keyword_match_score(&format!(
+                        "{} {} {}",
+                        router_node.label,
+                        router_node.tags.join(" "),
+                        line_ctx
+                    ));
+                    let target_score = keyword_match_score(&target_text);
+                    let id_exact = target.id.eq_ignore_ascii_case(query);
+                    if !id_exact && ctx_score == 0.0 && target_score == 0.0 {
+                        continue;
+                    }
+                    let total_score = if id_exact {
+                        100.0
+                    } else {
+                        10.0 + ctx_score * 3.0 + target_score * 2.0 + router_score * 0.5
+                    };
+
+                    let replace = cand_map.get(&target.id).is_none_or(|prev| {
+                        (!prev.via_index) || (total_score > prev.score)
+                    });
+                    if replace {
+                        cand_map.insert(
+                            target.id.clone(),
+                            LocateCand {
+                                id: target.id.clone(),
+                                title: target.label.clone(),
+                                node_type: target.node_type.clone(),
+                                domain: node_domain(target),
+                                modified: target.modified.clone(),
+                                headings: target_headings,
+                                via_index: true,
+                                routed_through: chain.clone(),
+                                score: total_score,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        // Phase B: Acquire VectorStore read lock AFTER GraphStore read lock for exact/hybrid fallback.
+        let store = self.acquire_store_read();
+        if let Some(exact) = graph.resolve(query) {
+            if is_eligible_node(exact) && matches_domain(exact) {
+                if let Some(abs) = abs_for(exact) {
+                    let headings = get_file_data(&mut file_cache, &abs)
+                        .map(|d| d.headings.clone())
+                        .unwrap_or_default();
+                    let entry = cand_map.entry(exact.id.clone()).or_insert_with(|| LocateCand {
+                        id: exact.id.clone(),
+                        title: exact.label.clone(),
+                        node_type: exact.node_type.clone(),
+                        domain: node_domain(exact),
+                        modified: exact.modified.clone(),
+                        headings,
+                        via_index: false,
+                        routed_through: Vec::new(),
+                        score: 90.0,
+                    });
+                    if entry.score < 90.0 {
+                        entry.score = 90.0;
+                    }
+                }
+            }
+        }
+
+        if !store.is_empty() {
+            if let Some(ref q_emb) = query_embedding {
+                let mut rank_cfg = crate::ranking::RankingConfig::default();
+                rank_cfg.rerank_top_n = 0;
+                if let Ok(outcome) = store.try_search_hybrid_with_config_outcome(
+                    query,
+                    q_emb,
+                    20,
+                    &self.pkb_root,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &*graph,
+                    None,
+                    &rank_cfg,
+                ) {
+                    for hit in outcome.results {
+                        let Some(node) = graph.get_node(&hit.id) else {
+                            continue;
+                        };
+                        if !is_eligible_node(node) || !matches_domain(node) {
+                            continue;
+                        }
+                        if cand_map.contains_key(&node.id) {
+                            continue;
+                        }
+                        if let Some(abs) = abs_for(node) {
+                            let (headings, hit_body) = match get_file_data(&mut file_cache, &abs) {
+                                Some(d) => (d.headings.clone(), d.body.as_str()),
+                                None => (Vec::new(), ""),
+                            };
+                            let kw = keyword_match_score(&format!(
+                                "{} {} {} {}",
+                                node.id,
+                                node.label,
+                                headings.join(" "),
+                                hit_body
+                            ));
+                            if kw == 0.0 && hit.score < 0.6 {
+                                continue;
+                            }
+                            cand_map.insert(
+                                node.id.clone(),
+                                LocateCand {
+                                    id: node.id.clone(),
+                                    title: node.label.clone(),
+                                    node_type: node.node_type.clone(),
+                                    domain: node_domain(node),
+                                    modified: node.modified.clone(),
+                                    headings,
+                                    via_index: false,
+                                    routed_through: Vec::new(),
+                                    score: (hit.score as f64) + kw,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        drop(store);
+        drop(graph);
+
+        let mut candidates: Vec<LocateCand> = cand_map.into_values().collect();
+        candidates.sort_by(|a, b| {
+            b.via_index
+                .cmp(&a.via_index)
+                .then_with(|| {
+                    b.score
+                        .partial_cmp(&a.score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        candidates.truncate(10);
+
+        let top = candidates.first().cloned();
+        let canonical_id = top.as_ref().map(|c| c.id.clone());
+        let top_title = top.as_ref().map(|c| c.title.clone());
+        let top_type = top.as_ref().and_then(|c| c.node_type.clone());
+        let top_modified = top.as_ref().and_then(|c| c.modified.clone());
+        let top_headings = top.as_ref().map(|c| c.headings.clone()).unwrap_or_default();
+        let top_routed = top
+            .as_ref()
+            .map(|c| c.routed_through.clone())
+            .unwrap_or_default();
+
+        let cand_json: Vec<JsonValue> = candidates
+            .iter()
+            .map(|c| {
+                serde_json::json!({
+                    "id": c.id,
+                    "canonical_id": c.id,
+                    "title": c.title,
+                    "type": c.node_type,
+                    "domain": c.domain,
+                    "modified": c.modified,
+                    "headings": c.headings,
+                    "via_index": c.via_index,
+                    "routed_through": c.routed_through,
+                    "score": c.score,
+                })
+            })
+            .collect();
+
+        let payload = serde_json::json!({
+            "query": query,
+            "domain": domain,
+            "canonical_id": canonical_id,
+            "id": canonical_id,
+            "title": top_title,
+            "type": top_type,
+            "modified": top_modified,
+            "headings": top_headings,
+            "routed_through": top_routed,
+            "candidates": cand_json,
+        });
+
+        let msg = if let Some(ref cid) = top {
+            let h_list = if cid.headings.is_empty() {
+                "(no headings)".to_string()
+            } else {
+                cid.headings.join(", ")
+            };
+            let route_str = if cid.routed_through.is_empty() {
+                "direct".to_string()
+            } else {
+                format!("via index [{}]", cid.routed_through.join(" -> "))
+            };
+            format!(
+                "Located canonical target `{}` — \"{}\" ({}) [{}]\nHeadings: {}\nModified: {}",
+                cid.id,
+                cid.title,
+                cid.node_type.as_deref().unwrap_or("unknown"),
+                route_str,
+                h_list,
+                cid.modified.as_deref().unwrap_or("unknown"),
+            )
+        } else {
+            format!("No canonical target located for query: \"{query}\"")
+        };
+
+        Ok(Self::structured_result(msg, payload))
     }
 }

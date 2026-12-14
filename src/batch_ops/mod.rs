@@ -217,7 +217,7 @@ impl<'a> BatchContext<'a> {
         }
 
         let abs_path = self.abs_path(&node.path);
-        document_crud::append_to_document(&abs_path, content, None, None)?;
+        document_crud::append_raw_block_unchecked(&abs_path, content, "batch_update")?;
         self.modified_paths.push(abs_path);
         Ok(())
     }

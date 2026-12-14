@@ -1099,7 +1099,7 @@ impl PkbSearchServer {
     /// from disk and never touches the vector index, so a stale embedding
     /// for a deleted document survives it and keeps resurfacing in search
     /// with no `get_task`/`get_document`/`update_task` path that can ever
-    /// reach it again (task_5f2c5fa6).
+    /// reach it again.
     ///
     /// `dry_run` (default true) only reports; `dry_run: false` purges each
     /// orphan via the same WAL-logged `Remove` + `store.remove` sequence
@@ -1626,7 +1626,7 @@ mod batch_finalize_tests {
             (
                 "batch_reclassify",
                 PkbSearchServer::handle_batch_reclassify,
-                json!({ "ids": ["t2"], "new_type": "note" }),
+                json!({ "ids": ["t2"], "new_type": "knowledge" }),
                 "\"dry_run\": true",
             ),
             (

@@ -46,7 +46,7 @@ fn test_create_document_rejects_non_task_child_of_task() {
     seed_pkb(dir.path());
     let server = make_server(dir.path());
 
-    for doc_type in ["note", "knowledge", "memory", "document", "spec"] {
+    for doc_type in ["index", "knowledge", "work", "contact", "log"] {
         let err = server
             .handle_create_document(&json!({
                 "title": format!("Child {doc_type}"),
@@ -91,7 +91,7 @@ fn test_create_document_allows_note_under_note() {
         .handle_create_document(&json!({
             "title": "Subnote",
             "slug": "subnote",
-            "type": "note",
+            "type": "knowledge",
             "parent": "note-existing",
         }))
         .expect("creating a note under another note should succeed");
@@ -104,14 +104,26 @@ fn test_create_task_rejects_non_task_type_under_task() {
     seed_pkb(dir.path());
     let server = make_server(dir.path());
 
-    let err = server
+    // Non-canonical type is rejected cleanly
+    let err_noncanonical = server
         .handle_create_task(&json!({
             "title": "Note via create_task",
             "slug": "note-via-create-task",
             "type": "note",
             "parent": "task-parent",
         }))
-        .expect_err("create_task with type=note under a task must be refused");
+        .expect_err("create_task with non-canonical type=note must be refused");
+    assert_eq!(err_noncanonical.code, ErrorCode::INVALID_PARAMS);
+
+    // Canonical non-task target under a task parent is rejected by parent-child type check
+    let err = server
+        .handle_create_task(&json!({
+            "title": "Target via create_task",
+            "slug": "target-via-create-task",
+            "type": "target",
+            "parent": "task-parent",
+        }))
+        .expect_err("create_task with type=target under a task must be refused");
     assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
     assert!(
         err.message.contains("a task's children must be tasks"),
@@ -165,9 +177,9 @@ fn test_update_task_rejects_retyping_task_child_to_note() {
     let err = server
         .handle_update_task(&json!({
             "id": "task-child",
-            "type": "note",
+            "type": "knowledge",
         }))
-        .expect_err("retyping a child of a task to note must be refused");
+        .expect_err("retyping a child of a task to knowledge must be refused");
     assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
     assert!(
         err.message.contains("a task's children must be tasks"),
@@ -185,9 +197,9 @@ fn test_convert_document_rejects_converting_task_child_to_note() {
     let err = server
         .handle_convert_document(&json!({
             "id": "task-child",
-            "type": "note",
+            "type": "knowledge",
         }))
-        .expect_err("converting a child of a task to note must be refused");
+        .expect_err("converting a child of a task to knowledge must be refused");
     assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
     assert!(
         err.message.contains("a task's children must be tasks"),
@@ -225,7 +237,7 @@ fn test_batch_reparent_and_update_reject_non_task_child_of_task() {
         &graph,
         dir.path(),
         &child_filters,
-        &json!({ "type": "note" }),
+        &json!({ "type": "knowledge" }),
         false,
     );
     assert_eq!(update_summary.changed, 0);

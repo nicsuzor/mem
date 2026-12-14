@@ -409,22 +409,42 @@ impl CorpusTier {
     }
 }
 
+/// Body byte ceiling for `index` router nodes (4,000 B).
+pub const INDEX_MAX_BYTES: usize = 4_000;
+
+/// Body byte ceiling for `knowledge` evergreen truth nodes (6,000 B).
+pub const KNOWLEDGE_MAX_BYTES: usize = 6_000;
+
 /// Derive the canonical corpus tier from document `type` and `status`.
 ///
-/// - `status == "archived"` (case-insensitive) -> `CorpusTier::Archive` (overrides log).
-/// - `type` in `{"session-log", "transcript", "verbatim-log"}`
-///   (case-insensitive; never `"template"`) -> `CorpusTier::Log`.
-/// - Otherwise -> `CorpusTier::Knowledge` (daily notes remain `Knowledge`).
+/// - `status == "archived"` (case-insensitive) or raw type `"archive"` -> `CorpusTier::Archive`.
+/// - Canonical `type: log` (including normalized `daily`, `meeting`, `session-log`, `transcript`, `verbatim-log`)
+///   -> `CorpusTier::Log`.
+/// - Otherwise (`index`, `knowledge`, `work`, `contact`, `task`, `target`) -> `CorpusTier::Knowledge`.
 pub fn derive_tier(doc_type: Option<&str>, status: Option<&str>) -> CorpusTier {
     if status.is_some_and(|s| s.trim().eq_ignore_ascii_case("archived")) {
         return CorpusTier::Archive;
     }
     if let Some(dt) = doc_type {
-        match dt.trim().to_ascii_lowercase().as_str() {
-            "session-log" | "transcript" | "verbatim-log" => {
-                return CorpusTier::Log;
-            }
-            _ => {}
+        let lower = dt.trim().to_ascii_lowercase();
+        if lower == "archive" {
+            return CorpusTier::Archive;
+        }
+        if matches!(
+            lower.as_str(),
+            "log"
+                | "daily"
+                | "meeting"
+                | "meeting-note"
+                | "meeting-notes"
+                | "session"
+                | "session-log"
+                | "session_log"
+                | "transcript"
+                | "verbatim-log"
+                | "verbatim_log"
+        ) {
+            return CorpusTier::Log;
         }
     }
     CorpusTier::Knowledge
@@ -665,18 +685,16 @@ pub fn parse_probability_word_or_float(val: &serde_json::Value) -> Result<Option
     }
 }
 
-/// Parse target worth: either a float in -1.0..=1.0 or an anchor word (§5.6, R9).
+/// Parse target worth: either any finite float or an anchor word (§5.6, R9).
 pub fn parse_worth(val: &serde_json::Value) -> Result<Option<f64>, String> {
     if val.is_null() {
         return Ok(None);
     }
     if let Some(n) = val.as_f64() {
-        if n.is_finite() && (-1.0..=1.0).contains(&n) {
+        if n.is_finite() {
             return Ok(Some(n));
         } else {
-            return Err(format!(
-                "worth {n} out of range; expected float in -1.0..=1.0"
-            ));
+            return Err(format!("worth {n} is not finite; expected finite float"));
         }
     }
     if let Some(s) = val.as_str() {
@@ -697,12 +715,10 @@ pub fn parse_worth(val: &serde_json::Value) -> Result<Option<f64>, String> {
             "minor loss" => Ok(Some(-0.05)),
             other => {
                 if let Ok(n) = other.parse::<f64>() {
-                    if n.is_finite() && (-1.0..=1.0).contains(&n) {
+                    if n.is_finite() {
                         Ok(Some(n))
                     } else {
-                        Err(format!(
-                            "worth {n} out of range; expected float in -1.0..=1.0"
-                        ))
+                        Err(format!("worth {n} is not finite; expected finite float"))
                     }
                 } else {
                     Err(format!("unrecognized worth anchor word \"{s}\""))
@@ -1329,7 +1345,16 @@ pub struct GraphNode {
     /// Raw `links:` entries as stored in YAML frontmatter (excluding mapped old keys).
     #[serde(skip)]
     pub links_raw: Vec<serde_json::Value>,
-    /// Target worth in [-1.0, 1.0] (spec pkb-flow-engine §3.2).
+    /// Optional genre for authored `work` nodes (e.g. `manuscript`, `grant`, `review`, `case`, `spec`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
+    /// True for nodes immune to automated curation / gardening (always `true` for `type: work`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub immutable: bool,
+    /// Structured person/organisation fields for `type: contact` nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<ContactFields>,
+    /// Open-ended finite target worth (spec pkb-flow-engine §3.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worth: Option<f64>,
     /// Deadline class for dated nodes: fake | soft | hard (spec pkb-flow-engine §3.3).
@@ -1345,6 +1370,29 @@ pub struct GraphNode {
     /// Surfaced by the linter and `/maintain`; non-fatal at parse time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parse_warnings: Vec<ParseWarning>,
+}
+
+/// Structured person/organisation metadata attached to `type: contact` nodes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContactFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orcid: Option<String>,
 }
 
 /// An assumption attached to a planning node.
@@ -1428,7 +1476,7 @@ pub fn create_id_verbatim(prefix: &str) -> String {
 }
 
 /// Normalize legacy/alternate status values to the canonical set defined in
-/// `aops-core/TAXONOMY.md`. Canonical statuses pass through unchanged.
+/// `references/TAXONOMY.md`. Canonical statuses pass through unchanged.
 ///
 /// Canonical set (11 values): `inbox, ready, queued, in_progress,
 /// review, done, blocked, paused, someday, cancelled, partial`.
@@ -1438,7 +1486,7 @@ pub fn resolve_status_alias(status: &str) -> &str {
         "inbox" | "ready" | "queued" | "in_progress" | "review" | "done" | "paused" | "someday"
         | "cancelled" | "partial" | "failed" => status,
 
-        // Legacy "active" = in-flight / claimed work (per Nic 2026-06-27). The old
+        // Legacy "active" = in-flight / claimed work. The old
         // taxonomy collapsed ready/queued/in_progress into one "active" label, but
         // the load-bearing meaning of a node someone marked "active" is that work is
         // underway — so map it to "in_progress", not "ready". Computed graduation
@@ -1538,9 +1586,9 @@ pub fn parse_canonical_statuses_from_taxonomy(md: &str) -> Vec<String> {
 mod taxonomy_sync_tests {
     use super::*;
 
-    /// The vendored snapshot of the canonical taxonomy. Re-sync from
-    /// `aops-core/skills/remember/references/TAXONOMY.md` whenever the spec
-    /// changes — this test will fail until `VALID_STATUSES` is updated to match.
+    /// The vendored snapshot of the canonical taxonomy. Re-sync from the
+    /// canonical taxonomy specification whenever the spec changes — this test
+    /// will fail until `VALID_STATUSES` is updated to match.
     const VENDORED_TAXONOMY: &str = include_str!("../references/TAXONOMY.md");
 
     #[test]
@@ -1569,7 +1617,7 @@ mod taxonomy_sync_tests {
 
     #[test]
     fn active_alias_resolves_to_in_progress() {
-        // Legacy "active" means in-flight / claimed work, not "ready" (Nic 2026-06-27).
+        // Legacy "active" means in-flight / claimed work, not "ready".
         assert_eq!(resolve_status_alias("active"), "in_progress");
         // Canonical values still pass through untouched.
         assert_eq!(resolve_status_alias("ready"), "ready");
@@ -1726,56 +1774,80 @@ pub fn status_group(status: Option<&str>) -> &'static str {
 }
 
 /// Node types that represent actionable work items (shown in dashboards).
-/// `template` is intentionally excluded — templates are meta-artifacts that spawn
-/// task instances via `claim_task`; they are not themselves actionable work items.
-pub const TASK_TYPES: &[&str] = &["task", "learn", "pr"];
+pub const TASK_TYPES: &[&str] = &["task"];
 
-/// Strategic priority node types ("targets" and "goals") that must never serve as a structural
-/// parent. Work links to targets via `contributes_to` metadata, and targets connect to goals.
-/// Both are treated as the non-parentable strategic class.
-pub const STRATEGIC_TARGET_TYPES: &[&str] = &["target", "goal"];
+/// Strategic priority node types ("targets") that must never serve as a structural
+/// parent. Work links to targets via `contributes_to` metadata.
+pub const STRATEGIC_TARGET_TYPES: &[&str] = &["target"];
 
-/// Returns true when a `node_type` is a strategic target/goal that cannot be a
+/// Returns true when a `node_type` is a strategic target that cannot be a
 /// structural parent (linked to via `contributes_to`, never `parent`).
 pub fn is_strategic_target(node_type: Option<&str>) -> bool {
     matches!(node_type, Some(t) if STRATEGIC_TARGET_TYPES.contains(&t))
 }
 
-/// All recognized canonical node type values.
+/// All 7 canonical primitive node types.
 ///
-/// `project` and `epic` are retired as node types (epic collapsed into task;
-/// project = polecat.yaml routing slug). Legacy `type: project` and `type: epic`
-/// files are read-coerced to `task`.
-/// `goal` and `capability` are collapsed into `target`.
+/// Legacy frontmatter types collapse deterministically at load time via [`normalize_node_type`].
 pub const VALID_NODE_TYPES: &[&str] = &[
-    // Actionable work items (subset also in TASK_TYPES)
-    "task",
-    "learn",
-    "pr",
-    // Recurring workflow templates — not actionable; claim_task() instantiates these
-    "template",
-    // Reference
-    "target",
-    "note",
-    "knowledge",
-    "memory",
-    "insight",
-    "observation",
-    "contact",
-    "document",
-    "reference",
-    "review",
-    "case",
-    "spec",
-    "prototype",
-    // Structural / log
     "index",
-    "daily",
-    "session-log",
-    "transcript",
-    "verbatim-log",
-    "audit-report",
+    "knowledge",
+    "work",
+    "contact",
+    "task",
+    "target",
+    "log",
 ];
+
+/// Map a canonical primitive or recognized legacy/alias frontmatter type to one of the 7
+/// mechanical primitives (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`).
+///
+/// Returns `None` for unrecognized type names.
+pub fn try_normalize_node_type(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "index" => Some("index"),
+        "knowledge" | "note" | "notes" | "memory" | "insight" | "observation" | "exploration"
+        | "reference" | "article" | "reading-guide" | "talk" | "prototype" => Some("knowledge"),
+        "work" | "document" | "review" | "review-notes" | "peer-review" | "case" | "spec"
+        | "design" | "audit-report" | "audit" | "template" | "instructions" | "role"
+        | "agent" | "bundle" | "manuscript" | "grant" | "paper" => Some("work"),
+        "contact" | "person" | "org" | "organization" | "organisation" => Some("contact"),
+        "task" | "pr" | "learn" | "epic" | "bug" | "feature" | "action" | "subproject"
+        | "milestone" | "project" | "subtask" => Some("task"),
+        "target" | "goal" | "capability" => Some("target"),
+        "log" | "daily" | "meeting" | "meeting-note" | "meeting-notes" | "session"
+        | "session-log" | "session_log" | "transcript" | "verbatim-log" | "verbatim_log"
+        | "archive" => Some("log"),
+        _ => None,
+    }
+}
+
+/// Deterministically normalize any frontmatter `type` string into one of the 7 canonical
+/// mechanical primitives, defaulting unrecognized strings to `"work"` (uncapped,
+/// gardening-immune) so legacy corpus files never fail load or falsely hit size caps.
+pub fn normalize_node_type(raw: &str) -> &'static str {
+    try_normalize_node_type(raw).unwrap_or("work")
+}
+
+/// Infer an optional `genre` when a legacy type collapses into `"work"`.
+pub fn infer_work_genre(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "review" | "review-notes" | "peer-review" => Some("review"),
+        "case" => Some("case"),
+        "spec" | "design" => Some("spec"),
+        "audit-report" | "audit" => Some("audit-report"),
+        "template" => Some("template"),
+        "manuscript" => Some("manuscript"),
+        "grant" => Some("grant"),
+        "paper" => Some("paper"),
+        _ => None,
+    }
+}
+
+/// Returns `true` when nodes of `node_type` are immutable to automated curation / gardening.
+pub fn is_immutable_node_type(node_type: Option<&str>) -> bool {
+    matches!(node_type, Some("work"))
+}
 
 /// Parse a string array from a JSON frontmatter value.
 ///
@@ -2206,22 +2278,23 @@ impl GraphNode {
 
         let mut parse_warnings: Vec<ParseWarning> = Vec::new();
 
-        // Raw frontmatter type, before legacy coercion. Needed below for the
-        // permalink fallback that only ever applied to old project containers.
+        // Raw frontmatter type before clean-break 7-primitive normalization.
         let raw_node_type = fm
             .as_ref()
             .and_then(|f| f.get("type").and_then(|v| v.as_str()).map(String::from));
-        // `type: project` and `type: epic` are collapsed into `task`. Legacy
-        // files keep parsing but are treated as tasks for all structural purposes;
-        // `pkb lint` nags toward reclassification.
-        // `type: goal` and `type: capability` are collapsed into `target`.
-        // If an `id:` is present on an untyped node, default to "task" and emit
-        // a parse warning so it is indexed into list_tasks/ranking rather than
-        // silently vanishing (mem_ef704bd4).
         let node_type = match raw_node_type.as_deref() {
-            Some("project") | Some("epic") => Some("task".to_string()),
-            Some("goal") | Some("capability") => Some("target".to_string()),
-            Some(t) => Some(t.to_string()),
+            Some(t) => {
+                let canonical = normalize_node_type(t);
+                if try_normalize_node_type(t).is_none() {
+                    parse_warnings.push(ParseWarning {
+                        field: "type".to_string(),
+                        message: format!(
+                            "unrecognized type '{t}'; normalized to '{canonical}'"
+                        ),
+                    });
+                }
+                Some(canonical.to_string())
+            }
             None => {
                 if task_id.is_some() {
                     parse_warnings.push(ParseWarning {
@@ -2369,7 +2442,7 @@ impl GraphNode {
             None => None,
         };
 
-        // worth: float in -1.0..=1.0 or anchor word (pkb-flow-engine §3.2, R9).
+        // worth: any finite float or anchor word (pkb-flow-engine §3.2, R9).
         // Out-of-range or unknown words emit a ParseWarning and are read as unpriced.
         // standing_weight is read as worth until retired. If both are present, worth wins with a warning.
         let parsed_worth = match fm.as_ref().and_then(|f| f.get("worth")) {
@@ -3360,7 +3433,63 @@ impl GraphNode {
 
         let sg = status.as_deref().map(|s| status_group(Some(s)).to_string());
         let date = fm_nonempty_str("date");
-        let tier = derive_tier(node_type.as_deref(), status.as_deref());
+        let tier = derive_tier(
+            raw_node_type.as_deref().or(node_type.as_deref()),
+            status.as_deref(),
+        );
+
+        let genre = fm_nonempty_str("genre").or_else(|| {
+            if node_type.as_deref() == Some("work") {
+                raw_node_type
+                    .as_deref()
+                    .and_then(infer_work_genre)
+                    .map(String::from)
+            } else {
+                None
+            }
+        });
+        let immutable = is_immutable_node_type(node_type.as_deref())
+            || fm
+                .as_ref()
+                .and_then(|f| f.get("immutable").or_else(|| f.get("gardening_immune")))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+        let contact = {
+            let contact_obj = fm.as_ref().and_then(|f| f.get("contact")).and_then(|v| v.as_object());
+            let read_contact_str = |keys: &[&str]| -> Option<String> {
+                for k in keys {
+                    if let Some(s) = fm_nonempty_str(k) {
+                        return Some(s);
+                    }
+                    if let Some(s) = contact_obj
+                        .and_then(|m| m.get(*k))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        return Some(s.to_string());
+                    }
+                }
+                None
+            };
+            let cf = ContactFields {
+                name: read_contact_str(&["name"]),
+                kind: read_contact_str(&["kind"]),
+                email: read_contact_str(&["email"]),
+                org: read_contact_str(&["org", "organization", "organisation", "affiliation"]),
+                role: read_contact_str(&["role"]),
+                phone: read_contact_str(&["phone"]),
+                url: read_contact_str(&["url"]),
+                handle: read_contact_str(&["handle"]),
+                orcid: read_contact_str(&["orcid"]),
+            };
+            if cf == ContactFields::default() {
+                None
+            } else {
+                Some(cf)
+            }
+        };
 
         GraphNode {
             id,
@@ -3446,11 +3575,27 @@ impl GraphNode {
             edge_template,
             links,
             links_raw,
+            genre,
+            immutable,
+            contact,
             worth,
             deadline_class,
             flow: None,
             parse_warnings,
         }
+    }
+
+    /// True if this node represents a daily log (canonical `log` with `daily` genre/raw type, or
+    /// `YYYYMMDD-daily` ID convention).
+    pub fn is_daily_log(&self) -> bool {
+        self.raw_node_type
+            .as_deref()
+            .is_some_and(|r| r.trim().eq_ignore_ascii_case("daily"))
+            || self
+                .genre
+                .as_deref()
+                .is_some_and(|g| g.trim().eq_ignore_ascii_case("daily"))
+            || crate::document_crud::is_daily_id(&self.id)
     }
 
     /// Flow state of this node (open | done | gone) mapped from status (§2, C8).
@@ -3549,7 +3694,8 @@ mod target_prototype_tests {
             },
         });
         let n = GraphNode::from_pkb_document(&doc_with_fm(fm));
-        assert_eq!(n.node_type.as_deref(), Some("prototype"));
+        assert_eq!(n.node_type.as_deref(), Some("knowledge"));
+        assert_eq!(n.raw_node_type.as_deref(), Some("prototype"));
         let tmpl = n.edge_template.expect("edge_template should parse");
         assert_eq!(tmpl.severity, Some(3));
         assert_eq!(tmpl.goal_type.as_deref(), Some("committed"));
@@ -3848,8 +3994,9 @@ mod flow_schema_tests {
         );
         assert_eq!(parse_worth(&serde_json::json!(0.8)).unwrap(), Some(0.8));
         assert_eq!(parse_worth(&serde_json::json!(-0.5)).unwrap(), Some(-0.5));
-        assert!(parse_worth(&serde_json::json!(1.5)).is_err());
-        assert!(parse_worth(&serde_json::json!(-1.5)).is_err());
+        assert_eq!(parse_worth(&serde_json::json!(1.5)).unwrap(), Some(1.5));
+        assert_eq!(parse_worth(&serde_json::json!(-1.5)).unwrap(), Some(-1.5));
+        assert_eq!(parse_worth(&serde_json::json!(50.0)).unwrap(), Some(50.0));
         assert!(parse_worth(&serde_json::json!("unknown")).is_err());
     }
 
@@ -3951,11 +4098,15 @@ Just prose and notes.
     #[test]
     fn test_derive_tier_rules() {
         assert_eq!(derive_tier(Some("note"), None), CorpusTier::Knowledge);
+        assert_eq!(derive_tier(Some("knowledge"), None), CorpusTier::Knowledge);
+        assert_eq!(derive_tier(Some("work"), None), CorpusTier::Knowledge);
+        assert_eq!(derive_tier(Some("index"), None), CorpusTier::Knowledge);
         assert_eq!(derive_tier(Some("task"), Some("ready")), CorpusTier::Knowledge);
-        assert_eq!(derive_tier(Some("daily"), None), CorpusTier::Knowledge);
+        assert_eq!(derive_tier(Some("daily"), None), CorpusTier::Log);
         assert_eq!(derive_tier(Some("template"), None), CorpusTier::Knowledge);
         assert_eq!(derive_tier(None, None), CorpusTier::Knowledge);
 
+        assert_eq!(derive_tier(Some("log"), None), CorpusTier::Log);
         assert_eq!(derive_tier(Some("session-log"), None), CorpusTier::Log);
         assert_eq!(derive_tier(Some("Transcript"), None), CorpusTier::Log);
         assert_eq!(derive_tier(Some("verbatim-log"), None), CorpusTier::Log);

@@ -2,8 +2,12 @@
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
   "release-type": "rust",
   "include-v-in-tag": true,
-  "bump-minor-pre-major": true,
+  "versioning": "prerelease",
+  "prerelease": true,
+  "prerelease-type": "pre",
+  "bump-minor-pre-major": false,
   "bump-patch-for-minor-pre-major": true,
+  "release-as": "2.0.0-pre.1",
   "changelog-sections": [
     { "type": "feat", "section": "Features" },
     { "type": "fix", "section": "Bug Fixes" },

@@ -93,7 +93,8 @@ pub(crate) fn daily_within_14_days(
 }
 
 fn node_passes_hydrate_policy(node: &GraphNode, pkb_root: &Path, now: DateTime<Utc>) -> bool {
-    if effective_tier(node.tier, &node.path, pkb_root) != CorpusTier::Knowledge {
+    let eff = effective_tier(node.tier, &node.path, pkb_root);
+    if eff == CorpusTier::Archive {
         return false;
     }
     if is_private_doc(&node.tags, &node.path, pkb_root) {
@@ -102,12 +103,9 @@ fn node_passes_hydrate_policy(node: &GraphNode, pkb_root: &Path, now: DateTime<U
     if is_superseded_status(node.status.as_deref()) || !node.superseded_by.is_empty() {
         return false;
     }
-    if node
-        .node_type
-        .as_deref()
-        .is_some_and(|t| t.eq_ignore_ascii_case("daily"))
-    {
-        return daily_within_14_days(node.date.as_deref(), node.modified.as_deref(), now);
+    if eff == CorpusTier::Log {
+        return node.is_daily_log()
+            && daily_within_14_days(node.date.as_deref(), node.modified.as_deref(), now);
     }
     true
 }
@@ -523,27 +521,27 @@ impl PkbSearchServer {
         });
 
         let hydrate_gate = |cand: &GateCandidate| -> bool {
-            if effective_tier(cand.tier, cand.path, &self.pkb_root) != CorpusTier::Knowledge {
+            let eff = effective_tier(cand.tier, cand.path, &self.pkb_root);
+            if eff == CorpusTier::Archive {
                 return false;
             }
             if is_private_doc(cand.tags, cand.path, &self.pkb_root) {
                 return false;
             }
-            if cand.superseded
-                || graph
-                    .get_node(cand.id)
-                    .is_some_and(|n| !n.superseded_by.is_empty())
-            {
+            let node = graph.get_node(cand.id);
+            if cand.superseded || node.is_some_and(|n| !n.superseded_by.is_empty()) {
                 return false;
             }
-            if cand
-                .doc_type
-                .is_some_and(|t| t.eq_ignore_ascii_case("daily"))
-            {
-                let mod_str = graph.get_node(cand.id).and_then(|n| n.modified.as_deref());
-                if !daily_within_14_days(cand.date, mod_str, now) {
+            if eff == CorpusTier::Log {
+                let is_daily = cand
+                    .doc_type
+                    .is_some_and(|t| t.eq_ignore_ascii_case("daily"))
+                    || node.is_some_and(|n| n.is_daily_log());
+                if !is_daily {
                     return false;
                 }
+                let mod_str = node.and_then(|n| n.modified.as_deref());
+                return daily_within_14_days(cand.date, mod_str, now);
             }
             true
         };
