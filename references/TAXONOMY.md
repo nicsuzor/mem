@@ -227,7 +227,7 @@ In `mem`, "complete" means no longer actionable and not waiting on anything, not
 
 Framework reporting distinguishes between the **broad view** of all open work and the **narrow view** of what can be started right now:
 
-- **Actionable**: Any task that is not in a terminal state (`done`, `cancelled`, `failed`, `someday`). This encompasses the entire working set: `inbox`, `ready`, `queued`, `in_progress`, `review`, and `paused`. Most high-level dashboards (like the `/daily` note) report actionable counts.
+- **Actionable**: Any task that is not in a terminal state (`done`, `cancelled`, `failed`, `someday`). This encompasses the entire working set: `inbox`, `ready`, `queued`, `in_progress`, `settling`, `review`, and `paused`. Most high-level dashboards (like the `/daily` note) report actionable counts.
 - **Ready**: A subset of actionable work. Strictly limited to leaf tasks that are fully decomposed and have zero unmet dependencies. Tasks in `in_progress` or `review` are actionable but are **not** ready (as they are already claimed or awaiting feedback). Execution-oriented views (like `pkb tasks ready`) focus on this narrow subset.
 
 ---

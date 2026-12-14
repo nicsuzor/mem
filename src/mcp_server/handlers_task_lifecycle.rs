@@ -33,6 +33,35 @@ struct PendingSettlement {
     reason: Option<String>,
 }
 
+#[derive(Clone)]
+struct SettlementFallback {
+    abs_path: PathBuf,
+    node_id: String,
+    task_project: Option<String>,
+    task_role: Option<String>,
+    release_actor: Option<String>,
+    artifacts: Vec<String>,
+}
+
+impl From<&PendingSettlement> for SettlementFallback {
+    fn from(pending: &PendingSettlement) -> Self {
+        Self {
+            abs_path: pending.abs_path.clone(),
+            node_id: pending.node_id.clone(),
+            task_project: pending.task_project.clone(),
+            task_role: pending.task_role.clone(),
+            release_actor: pending.release_actor.clone(),
+            artifacts: pending.verifier_request.artifacts.clone(),
+        }
+    }
+}
+
+pub(crate) struct VerifiedOutcome {
+    pub(crate) verdict_id: String,
+    pub(crate) verdict_label: &'static str,
+    pub(crate) findings: Vec<String>,
+}
+
 fn format_single_line_critique(raw: &str, max_bytes: usize) -> String {
     let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if compact.len() <= max_bytes {
@@ -643,7 +672,7 @@ impl PkbSearchServer {
             .map(String::from);
         drop(graph);
 
-        let (verified_verdict_id, existing_verdict_id, artifacts) = self
+        let (verified_outcome, existing_verdict_id, artifacts) = self
             .verify_existing_task_closure(
                 &abs_path,
                 &node_id,
@@ -655,59 +684,52 @@ impl PkbSearchServer {
                 None,
                 true,
             )?;
+        let verified_verdict_id = verified_outcome.as_ref().map(|o| o.verdict_id.clone());
+        let verified_amendments = verified_outcome
+            .as_ref()
+            .filter(|o| o.verdict_label == "AMENDED" && !o.findings.is_empty());
 
         // Number of descendants this close cascades shut (0 unless recursive).
         let cascade_closed = if recursive { open_descs.len() } else { 0 };
 
         let t_total = std::time::Instant::now();
 
-        // Cascade-close open descendants when recursive=true.
         let mut newly_ready: Vec<String> = Vec::new();
-        if recursive && !open_descs.is_empty() {
-            let mut desc_updates = std::collections::HashMap::new();
-            desc_updates.insert(
+        let t = std::time::Instant::now();
+        crate::document_crud::with_path_lock(&abs_path, || -> Result<(), McpError> {
+            crate::document_crud::ensure_not_settling_on_disk(&abs_path)
+                .map_err(|e| Self::write_error_to_mcp("complete task", e))?;
+
+            // Cascade-close open descendants when recursive=true.
+            if recursive && !open_descs.is_empty() {
+                newly_ready.extend(self.cascade_close_descendants(&open_descs, "done")?);
+            }
+
+            let mut updates = std::collections::HashMap::new();
+            updates.insert(
                 "status".to_string(),
                 serde_json::Value::String("done".to_string()),
             );
-            for (desc_id, desc_path) in &open_descs {
-                crate::document_crud::update_document(desc_path, desc_updates.clone()).map_err(
-                    |e| McpError {
-                        code: ErrorCode::INTERNAL_ERROR,
-                        message: Cow::from(format!(
-                            "Failed: recursively close child task {e} for '{desc_id}'"
-                        )),
-                        data: None,
-                    },
-                )?;
-                if let Some(doc) = crate::pkb::parse_file_relative(desc_path, &self.pkb_root) {
-                    newly_ready.extend(self.rebuild_graph_for_pkb_document_diff(&doc));
-                    self.try_upsert_document(&doc);
-                }
+            if let Some(url) = pr_url {
+                updates.insert(
+                    "pr_url".to_string(),
+                    serde_json::Value::String(url.to_string()),
+                );
             }
-        }
 
-        let mut updates = std::collections::HashMap::new();
-        updates.insert(
-            "status".to_string(),
-            serde_json::Value::String("done".to_string()),
-        );
-        if let Some(url) = pr_url {
-            updates.insert(
-                "pr_url".to_string(),
-                serde_json::Value::String(url.to_string()),
-            );
-        }
+            crate::document_crud::update_document_with_verdict(
+                &abs_path,
+                updates,
+                verified_verdict_id.as_deref(),
+            )
+            .map_err(|e| Self::write_error_to_mcp("complete task", e))?;
 
-        let t = std::time::Instant::now();
-        crate::document_crud::update_document_with_verdict(
-            &abs_path,
-            updates,
-            verified_verdict_id.as_deref(),
-        )
-        .map_err(|e| Self::write_error_to_mcp("complete task", e))?;
-
-        // Append completion evidence to the document body
-        Self::append_evidence(&abs_path, evidence, pr_url)?;
+            // Append completion evidence to the document body
+            let amendments = verified_amendments
+                .map(|o| (o.verdict_label, o.findings.as_slice()));
+            Self::append_evidence(&abs_path, evidence, pr_url, amendments)?;
+            Ok(())
+        })?;
         let elapsed_write = t.elapsed();
         tracing::debug!(target: "perf::complete_task", phase = "write_file", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
 
@@ -1152,9 +1174,37 @@ impl PkbSearchServer {
         url: &str,
         req: &crate::verifier::VerifierRequest,
         display_id: &str,
-    ) -> Result<Option<String>, McpError> {
-        match crate::verifier::verify_release(url, req, crate::verifier::fail_open_enabled()) {
-            Ok(vid) => Ok(vid),
+    ) -> Result<Option<VerifiedOutcome>, McpError> {
+        match crate::verifier::verify_release_with_verdict(
+            url,
+            req,
+            crate::verifier::fail_open_enabled(),
+        ) {
+            Ok(Some(crate::verifier::VerifierVerdict::Pass {
+                verdict_id,
+                findings,
+                ..
+            })) => Ok(Some(VerifiedOutcome {
+                verdict_id,
+                verdict_label: "PASS",
+                findings,
+            })),
+            Ok(Some(crate::verifier::VerifierVerdict::Amended {
+                verdict_id,
+                findings,
+                ..
+            })) => Ok(Some(VerifiedOutcome {
+                verdict_id,
+                verdict_label: "AMENDED",
+                findings,
+            })),
+            Ok(Some(
+                crate::verifier::VerifierVerdict::Revise { .. }
+                | crate::verifier::VerifierVerdict::Fail { .. },
+            )) => {
+                unreachable!("verify_release_with_verdict maps Revise/Fail to Err")
+            }
+            Ok(None) => Ok(None),
             Err(crate::verifier::VerifierError::Rejected {
                 verdict, findings, ..
             }) => {
@@ -1190,7 +1240,7 @@ impl PkbSearchServer {
         summary: &str,
         artifacts: &[String],
         existing_verdict_id: Option<&str>,
-    ) -> Result<Option<String>, McpError> {
+    ) -> Result<Option<VerifiedOutcome>, McpError> {
         let (doc_body, doc_fm) = if let Some(d) = doc {
             (d.body.as_str(), d.frontmatter.as_ref())
         } else {
@@ -1208,19 +1258,20 @@ impl PkbSearchServer {
             claims: summary.to_string(),
             provider_override: Some("headless_cli".to_string()),
         };
-        if let Some(vid) = Self::run_release_verifier(url, &req, display_id)? {
+        if let Some(outcome) = Self::run_release_verifier(url, &req, display_id)? {
             if let Some(existing) = existing_verdict_id {
-                if existing != vid {
+                if existing != outcome.verdict_id {
                     return Err(McpError {
                         code: ErrorCode::INVALID_PARAMS,
                         message: Cow::from(format!(
-                            "Task \"{display_id}\" already has immutable verdict_id '{existing}' which conflicts with verifier verdict_id '{vid}'."
+                            "Task \"{display_id}\" already has immutable verdict_id '{existing}' which conflicts with verifier verdict_id '{}'.",
+                            outcome.verdict_id
                         )),
                         data: None,
                     });
                 }
             }
-            return Ok(Some(vid));
+            return Ok(Some(outcome));
         }
         Ok(None)
     }
@@ -1237,7 +1288,9 @@ impl PkbSearchServer {
         arg_branch: Option<&str>,
         arg_issue_url: Option<&str>,
         run_verifier: bool,
-    ) -> Result<(Option<String>, Option<String>, Vec<String>), McpError> {
+    ) -> Result<(Option<VerifiedOutcome>, Option<String>, Vec<String>), McpError> {
+        crate::document_crud::ensure_not_settling_on_disk(abs_path)
+            .map_err(|e| Self::write_error_to_mcp("verify task closure", e))?;
         let doc = crate::pkb::parse_file_relative(abs_path, &self.pkb_root)
             .or_else(|| crate::pkb::parse_file(abs_path));
         let disk_fm = doc.as_ref().and_then(|d| d.frontmatter.as_ref());
@@ -1250,7 +1303,7 @@ impl PkbSearchServer {
         let artifacts =
             crate::verifier::collect_artifacts(arg_pr_url, arg_branch, arg_issue_url, disk_fm);
 
-        let verified_verdict_id = if run_verifier {
+        let verified_outcome = if run_verifier {
             if let Some(url) = crate::verifier::verifier_url() {
                 Self::run_verifier_for_doc(
                     &url,
@@ -1269,7 +1322,7 @@ impl PkbSearchServer {
             None
         };
 
-        Ok((verified_verdict_id, existing_verdict_id, artifacts))
+        Ok((verified_outcome, existing_verdict_id, artifacts))
     }
 
     /// Release a task to a handoff/terminal status with required summary.
@@ -1371,6 +1424,182 @@ impl PkbSearchServer {
             newly_ready.extend(self.newly_ready_since(&pre_ready));
         }
         newly_ready
+    }
+
+    fn try_settle_done(
+        &self,
+        pending: &PendingSettlement,
+        verdict_label: &'static str,
+        verdict_id: Option<&str>,
+        findings: &[String],
+        now: &str,
+    ) -> Result<(), String> {
+        let mut newly_ready = self
+            .cascade_close_descendants(&pending.recursive_close_descs, "done")
+            .map_err(|e| format!("Failed to cascade-close descendants: {}", e.message))?;
+
+        let mut done_updates = HashMap::new();
+        done_updates.insert(
+            "status".to_string(),
+            serde_json::Value::String("done".to_string()),
+        );
+        done_updates.insert(
+            "released_at".to_string(),
+            serde_json::Value::String(now.to_string()),
+        );
+        done_updates.insert("handled_at".to_string(), serde_json::Value::Null);
+        done_updates.insert("handled_by".to_string(), serde_json::Value::Null);
+        done_updates.insert("reason".to_string(), serde_json::Value::Null);
+        done_updates.insert("blocker".to_string(), serde_json::Value::Null);
+
+        let mut evidence_block = build_release_evidence_block(
+            "done",
+            now,
+            &pending.summary,
+            None,
+            pending.pr_url.as_deref(),
+            pending.branch.as_deref(),
+            pending.blocker.as_deref(),
+            pending.reason.as_deref(),
+        );
+        if verdict_label == "AMENDED" && !findings.is_empty() {
+            evidence_block.push_str(&format!(
+                "\nVerifier Amendments ({verdict_label}): {}\n",
+                findings.join("; ")
+            ));
+        }
+
+        crate::document_crud::with_path_lock(&pending.abs_path, || -> Result<(), String> {
+            crate::document_crud::append_raw_block_unchecked(
+                &pending.abs_path,
+                &evidence_block,
+                "release_task_settled",
+            )
+            .map_err(|e| format!("Failed to append settled done block: {e}"))?;
+
+            crate::document_crud::update_document_from_settling(
+                &pending.abs_path,
+                done_updates,
+                verdict_id,
+            )
+            .map_err(|e| format!("Failed to settle task to done on disk: {e}"))?;
+            Ok(())
+        })?;
+
+        newly_ready.extend(self.refresh_doc_in_graph(&pending.abs_path));
+
+        let single_summary = format_single_line_critique(&pending.summary, 200);
+        self.emit_feed_event(crate::event_feed::NewEvent {
+            event_type: "task.done".to_string(),
+            project: pending.task_project.clone(),
+            role: pending.task_role.clone(),
+            actor: pending.release_actor.clone(),
+            task_id: Some(pending.node_id.clone()),
+            doc_id: None,
+            verdict_id: verdict_id.map(String::from),
+            artifacts: pending.verifier_request.artifacts.clone(),
+            summary: format!(
+                "Settled {} -> done ({verdict_label}): {single_summary}",
+                pending.node_id
+            ),
+        });
+        self.emit_task_ready_events(&newly_ready);
+        Ok(())
+    }
+
+    fn persist_remand_files(
+        &self,
+        ctx: &SettlementFallback,
+        verdict_label: &str,
+        critique_lines: &[String],
+        now: &str,
+    ) -> Result<(), String> {
+        let raw_joined = critique_lines.join("; ");
+        let max_scalar = crate::document_crud::max_frontmatter_scalar_len();
+        let single_line_critique = format_single_line_critique(&raw_joined, max_scalar);
+
+        let mut remand_updates = HashMap::new();
+        remand_updates.insert(
+            "status".to_string(),
+            serde_json::Value::String("in_progress".to_string()),
+        );
+        remand_updates.insert(
+            "reason".to_string(),
+            serde_json::Value::String(single_line_critique),
+        );
+        remand_updates.insert("blocker".to_string(), serde_json::Value::Null);
+        remand_updates.insert("handled_at".to_string(), serde_json::Value::Null);
+        remand_updates.insert("handled_by".to_string(), serde_json::Value::Null);
+
+        let full_critique = critique_lines.join("\n\n");
+        let critique_block = format!(
+            "\n\n## Verifier Critique\n\n**{now}** — `{verdict_label}`\n\n{full_critique}\n"
+        );
+
+        crate::document_crud::with_path_lock(&ctx.abs_path, || -> Result<(), String> {
+            // Leave verdict_id unstamped on remand so subsequent re-release can succeed.
+            crate::document_crud::update_document_from_settling(
+                &ctx.abs_path,
+                remand_updates,
+                None,
+            )
+            .map_err(|e| format!("Failed to revert task from settling to in_progress: {e}"))?;
+
+            crate::document_crud::append_raw_block_unchecked(
+                &ctx.abs_path,
+                &critique_block,
+                "release_task_remanded",
+            )
+            .map_err(|e| format!("Failed to append verifier critique block: {e}"))?;
+            Ok(())
+        })?;
+
+        let _ = self.refresh_doc_in_graph(&ctx.abs_path);
+        Ok(())
+    }
+
+    fn remand_from_settlement_fallback(
+        &self,
+        ctx: &SettlementFallback,
+        verdict_label: &str,
+        critique_lines: &[String],
+    ) {
+        let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let raw_joined = critique_lines.join("; ");
+        let event_critique = format_single_line_critique(&raw_joined, 200);
+
+        let summary = match self.persist_remand_files(ctx, verdict_label, critique_lines, &now) {
+            Ok(()) => format!(
+                "Remanded {} ({verdict_label}): {event_critique}",
+                ctx.node_id
+            ),
+            Err(persist_err) => {
+                tracing::error!(
+                    task_id = %ctx.node_id,
+                    verdict_label,
+                    error = %persist_err,
+                    "Background settlement remand failed to persist on disk; emitting fallback task.remanded event"
+                );
+                let _ = self.refresh_doc_in_graph(&ctx.abs_path);
+                let err_snippet = format_single_line_critique(&persist_err, 100);
+                format!(
+                    "Remanded {} ({verdict_label}) [persist error: {err_snippet}]: {event_critique}",
+                    ctx.node_id
+                )
+            }
+        };
+
+        self.emit_feed_event(crate::event_feed::NewEvent {
+            event_type: "task.remanded".to_string(),
+            project: ctx.task_project.clone(),
+            role: ctx.task_role.clone(),
+            actor: ctx.release_actor.clone(),
+            task_id: Some(ctx.node_id.clone()),
+            doc_id: None,
+            verdict_id: None,
+            artifacts: ctx.artifacts.clone(),
+            summary,
+        });
     }
 
     fn execute_background_settlement(&self, pending: PendingSettlement) {
@@ -1480,164 +1709,37 @@ impl PkbSearchServer {
             }
         };
 
+        let fallback = SettlementFallback::from(&pending);
         match decision {
             SettlementDecision::Done {
                 verdict_label,
                 verdict_id,
                 findings,
             } => {
-                let mut newly_ready = match self
-                    .cascade_close_descendants(&pending.recursive_close_descs, "done")
-                {
-                    Ok(r) => r,
-                    Err(e) => {
-                        tracing::error!(
-                            task_id = %pending.node_id,
-                            "Background settlement cascade close failed: {}",
-                            e.message
-                        );
-                        Vec::new()
-                    }
-                };
-
-                let mut done_updates = HashMap::new();
-                done_updates.insert(
-                    "status".to_string(),
-                    serde_json::Value::String("done".to_string()),
-                );
-                done_updates.insert(
-                    "released_at".to_string(),
-                    serde_json::Value::String(now.clone()),
-                );
-                done_updates.insert("handled_at".to_string(), serde_json::Value::Null);
-                done_updates.insert("handled_by".to_string(), serde_json::Value::Null);
-                done_updates.insert("reason".to_string(), serde_json::Value::Null);
-                done_updates.insert("blocker".to_string(), serde_json::Value::Null);
-
-                if let Err(e) = crate::document_crud::update_document_with_verdict(
-                    &pending.abs_path,
-                    done_updates,
+                if let Err(err_msg) = self.try_settle_done(
+                    &pending,
+                    verdict_label,
                     verdict_id.as_deref(),
-                ) {
-                    tracing::error!(
-                        task_id = %pending.node_id,
-                        "Failed to settle task to done on disk: {e}"
-                    );
-                    return;
-                }
-
-                let mut evidence_block = build_release_evidence_block(
-                    "done",
+                    &findings,
                     &now,
-                    &pending.summary,
-                    None,
-                    pending.pr_url.as_deref(),
-                    pending.branch.as_deref(),
-                    pending.blocker.as_deref(),
-                    pending.reason.as_deref(),
-                );
-                if verdict_label == "AMENDED" && !findings.is_empty() {
-                    evidence_block.push_str(&format!(
-                        "\nVerifier Amendments ({verdict_label}): {}\n",
-                        findings.join("; ")
-                    ));
-                }
-                if let Err(e) = crate::document_crud::append_raw_block_unchecked(
-                    &pending.abs_path,
-                    &evidence_block,
-                    "release_task_settled",
                 ) {
                     tracing::error!(
                         task_id = %pending.node_id,
-                        "Failed to append settled done block: {e}"
+                        error = %err_msg,
+                        "Background settlement Done failed; reverting parent from settling to in_progress"
+                    );
+                    self.remand_from_settlement_fallback(
+                        &fallback,
+                        "SETTLEMENT_ERROR",
+                        &[err_msg],
                     );
                 }
-
-                newly_ready.extend(self.refresh_doc_in_graph(&pending.abs_path));
-
-                let single_summary = format_single_line_critique(&pending.summary, 200);
-                self.emit_feed_event(crate::event_feed::NewEvent {
-                    event_type: "task.done".to_string(),
-                    project: pending.task_project,
-                    role: pending.task_role,
-                    actor: pending.release_actor,
-                    task_id: Some(pending.node_id.clone()),
-                    doc_id: None,
-                    verdict_id,
-                    artifacts: pending.verifier_request.artifacts,
-                    summary: format!(
-                        "Settled {} -> done ({verdict_label}): {single_summary}",
-                        pending.node_id
-                    ),
-                });
-                self.emit_task_ready_events(&newly_ready);
             }
             SettlementDecision::Remand {
                 verdict_label,
                 critique_lines,
             } => {
-                let raw_joined = critique_lines.join("; ");
-                let max_scalar = crate::document_crud::max_frontmatter_scalar_len();
-                let single_line_critique = format_single_line_critique(&raw_joined, max_scalar);
-
-                let mut remand_updates = HashMap::new();
-                remand_updates.insert(
-                    "status".to_string(),
-                    serde_json::Value::String("in_progress".to_string()),
-                );
-                remand_updates.insert(
-                    "reason".to_string(),
-                    serde_json::Value::String(single_line_critique.clone()),
-                );
-                remand_updates.insert("blocker".to_string(), serde_json::Value::Null);
-                remand_updates.insert("handled_at".to_string(), serde_json::Value::Null);
-                remand_updates.insert("handled_by".to_string(), serde_json::Value::Null);
-
-                // Leave verdict_id unstamped on remand so subsequent re-release can succeed.
-                if let Err(e) = crate::document_crud::update_document_with_verdict(
-                    &pending.abs_path,
-                    remand_updates,
-                    None,
-                ) {
-                    tracing::error!(
-                        task_id = %pending.node_id,
-                        "Failed to revert task from settling to in_progress: {e}"
-                    );
-                    return;
-                }
-
-                let full_critique = critique_lines.join("\n\n");
-                let critique_block = format!(
-                    "\n\n## Verifier Critique\n\n**{now}** — `{verdict_label}`\n\n{full_critique}\n"
-                );
-                if let Err(e) = crate::document_crud::append_raw_block_unchecked(
-                    &pending.abs_path,
-                    &critique_block,
-                    "release_task_remanded",
-                ) {
-                    tracing::error!(
-                        task_id = %pending.node_id,
-                        "Failed to append verifier critique block: {e}"
-                    );
-                }
-
-                let _ = self.refresh_doc_in_graph(&pending.abs_path);
-
-                let event_critique = format_single_line_critique(&raw_joined, 200);
-                self.emit_feed_event(crate::event_feed::NewEvent {
-                    event_type: "task.remanded".to_string(),
-                    project: pending.task_project,
-                    role: pending.task_role,
-                    actor: pending.release_actor,
-                    task_id: Some(pending.node_id.clone()),
-                    doc_id: None,
-                    verdict_id: None,
-                    artifacts: pending.verifier_request.artifacts,
-                    summary: format!(
-                        "Remanded {} ({verdict_label}): {event_critique}",
-                        pending.node_id
-                    ),
-                });
+                self.remand_from_settlement_fallback(&fallback, &verdict_label, &critique_lines);
             }
         }
     }
@@ -2070,18 +2172,29 @@ impl PkbSearchServer {
 
         // Phase 1: sub-millisecond inline Argdown structural format gate before any HTTP call or disk write.
         let validated_claims = if verifier_url_opt.is_some() {
-            let claims_src = handback.unwrap_or(summary);
+            let claims_src = handback
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(summary);
             let validated = crate::argdown::validate_technical_argdown(
                 claims_src,
                 crate::argdown::DEFAULT_MAX_ARGDOWN_BYTES,
             )
-            .map_err(|rejection| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(format!(
-                    "{rejection} Remediation: {}",
-                    rejection.remediation
-                )),
-                data: serde_json::to_value(&rejection).ok(),
+            .map_err(|rejection| {
+                let mut data =
+                    serde_json::to_value(&rejection).unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(obj) = data.as_object_mut() {
+                    obj.insert("http_status".to_string(), serde_json::json!(422));
+                    obj.insert("status".to_string(), serde_json::json!(422));
+                }
+                McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "{rejection} Remediation: {}",
+                        rejection.remediation
+                    )),
+                    data: Some(data),
+                }
             })?;
             Some(validated.normalized_block)
         } else {
@@ -2089,7 +2202,7 @@ impl PkbSearchServer {
         };
 
         let mut created_id: Option<String> = None;
-        let mut preverified_verdict_id: Option<String> = None;
+        let mut preverified_outcome: Option<VerifiedOutcome> = None;
 
         if let Some(verifier_url) = verifier_url_opt {
             let (task_id_for_req, ask, acceptance, sop, artifacts, existing_vid, display_id) =
@@ -2141,21 +2254,26 @@ impl PkbSearchServer {
             };
 
             if wait {
-                if let Some(vid) =
+                if let ReleaseTarget::Existing { ref abs_path, .. } = target {
+                    crate::document_crud::ensure_not_settling_on_disk(abs_path)
+                        .map_err(|e| Self::write_error_to_mcp("release task", e))?;
+                }
+                if let Some(outcome) =
                     Self::run_release_verifier(&verifier_url, &verifier_req, &display_id)?
                 {
                     if let Some(ref existing) = existing_vid {
-                        if existing != &vid {
+                        if existing != &outcome.verdict_id {
                             return Err(McpError {
                                 code: ErrorCode::INVALID_PARAMS,
                                 message: Cow::from(format!(
-                                    "Task \"{display_id}\" already has immutable verdict_id '{existing}' which conflicts with verifier verdict_id '{vid}'."
+                                    "Task \"{display_id}\" already has immutable verdict_id '{existing}' which conflicts with verifier verdict_id '{}'.",
+                                    outcome.verdict_id
                                 )),
                                 data: None,
                             });
                         }
                     }
-                    preverified_verdict_id = Some(vid);
+                    preverified_outcome = Some(outcome);
                 }
             } else {
                 let (
@@ -2173,7 +2291,7 @@ impl PkbSearchServer {
                         let nid = self.create_adhoc_task_from_draft_with_status(
                             args,
                             draft,
-                            Some("settling"),
+                            Some("in_progress"),
                         )?;
                         created_id = Some(nid.clone());
                         let graph = self.graph.read();
@@ -2240,13 +2358,6 @@ impl PkbSearchServer {
                 settling_updates.insert("reason".to_string(), serde_json::Value::Null);
                 settling_updates.insert("blocker".to_string(), serde_json::Value::Null);
 
-                crate::document_crud::update_document_with_verdict(
-                    &abs_path,
-                    settling_updates,
-                    None,
-                )
-                .map_err(|e| Self::write_error_to_mcp("transition task to settling", e))?;
-
                 let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
                 let handback_block = build_release_evidence_block(
                     "settling",
@@ -2258,12 +2369,65 @@ impl PkbSearchServer {
                     blocker,
                     reason,
                 );
-                crate::document_crud::append_raw_block_unchecked(
-                    &abs_path,
-                    &handback_block,
-                    "release_task_settling",
-                )
-                .map_err(|e| Self::write_error_to_mcp("persist release handback", e))?;
+
+                crate::document_crud::with_path_lock(&abs_path, || -> Result<(), McpError> {
+                    let disk_status = crate::document_crud::read_status_from_file(&abs_path)
+                        .map_err(|e| Self::write_error_to_mcp("inspect task status", e))?;
+                    if let Some(ref cur) = disk_status {
+                        if cur == "settling" {
+                            return Err(McpError {
+                                code: ErrorCode::INVALID_PARAMS,
+                                message: Cow::from(format!(
+                                    "Failed: task \"{id_str}\" is currently settling (release verification in flight) and cannot be released again until verification resolves."
+                                )),
+                                data: None,
+                            });
+                        }
+                        if matches!(cur.as_str(), "done" | "cancelled" | "failed") {
+                            return Err(McpError {
+                                code: ErrorCode::INVALID_PARAMS,
+                                message: Cow::from(format!(
+                                    "Failed: cannot release completed task \"{id_str}\" (already \"{cur}\").\n\
+                                     To update a completed task's fields, use update_task."
+                                )),
+                                data: None,
+                            });
+                        }
+                    }
+
+                    crate::document_crud::update_document_with_verdict_allow_internal(
+                        &abs_path,
+                        settling_updates,
+                        None,
+                    )
+                    .map_err(|e| Self::write_error_to_mcp("transition task to settling", e))?;
+
+                    if let Err(append_err) = crate::document_crud::append_raw_block_unchecked(
+                        &abs_path,
+                        &handback_block,
+                        "release_task_settling",
+                    ) {
+                        let rollback_status = disk_status.unwrap_or_else(|| "in_progress".to_string());
+                        let mut rollback_updates = HashMap::new();
+                        rollback_updates.insert(
+                            "status".to_string(),
+                            serde_json::Value::String(rollback_status),
+                        );
+                        if let Err(rb_err) = crate::document_crud::update_document_from_settling(
+                            &abs_path,
+                            rollback_updates,
+                            None,
+                        ) {
+                            tracing::error!(
+                                task_id = %node_id,
+                                error = %rb_err,
+                                "Failed to roll back settling status after handback append failure"
+                            );
+                        }
+                        return Err(Self::write_error_to_mcp("persist release handback", append_err));
+                    }
+                    Ok(())
+                })?;
 
                 let _ = self.refresh_doc_in_graph(&abs_path);
 
@@ -2296,19 +2460,96 @@ impl PkbSearchServer {
                     blocker: blocker.map(String::from),
                     reason: reason.map(String::from),
                 };
+                let fallback = SettlementFallback::from(&pending);
 
                 let server_bg = self.clone();
+                let server_fallback = self.clone();
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
                     handle.spawn(async move {
-                        let _ = PkbSearchServer::spawn_blocking_with_trace(move || {
+                        let join_res = PkbSearchServer::spawn_blocking_with_trace(move || {
                             server_bg.execute_background_settlement(pending);
                         })
                         .await;
+                        if let Err(join_err) = join_res {
+                            tracing::error!(
+                                task_id = %fallback.node_id,
+                                error = %join_err,
+                                "Background settlement blocking task panicked or was cancelled; remanding task from settling"
+                            );
+                            let msg = format!("Background settlement worker failed: {join_err}");
+                            let srv_remand = server_fallback.clone();
+                            let fb_remand = fallback.clone();
+                            let msg_clone = msg.clone();
+                            let remand_res = PkbSearchServer::spawn_blocking_with_trace(move || {
+                                srv_remand.remand_from_settlement_fallback(
+                                    &fb_remand,
+                                    "WORKER_FAILURE",
+                                    &[msg_clone],
+                                );
+                            })
+                            .await;
+                            if remand_res.is_err() {
+                                server_fallback.remand_from_settlement_fallback(
+                                    &fallback,
+                                    "WORKER_FAILURE",
+                                    &[msg],
+                                );
+                            }
+                        }
                     });
                 } else {
-                    std::thread::spawn(move || {
-                        server_bg.execute_background_settlement(pending);
-                    });
+                    let fb_spawn = fallback.clone();
+                    let srv_fb_spawn = server_fallback.clone();
+                    if let Err(spawn_err) = std::thread::Builder::new()
+                        .name(format!("release-settle-{}", fallback.node_id))
+                        .spawn(move || {
+                            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                server_bg.execute_background_settlement(pending);
+                            }));
+                            if let Err(panic_payload) = res {
+                                let panic_msg =
+                                    if let Some(s) = panic_payload.downcast_ref::<&str>() {
+                                        (*s).to_string()
+                                    } else if let Some(s) = panic_payload.downcast_ref::<String>() {
+                                        s.clone()
+                                    } else {
+                                        "unknown panic".to_string()
+                                    };
+                                tracing::error!(
+                                    task_id = %fb_spawn.node_id,
+                                    panic = %panic_msg,
+                                    "Background settlement thread panicked; remanding task from settling"
+                                );
+                                srv_fb_spawn.remand_from_settlement_fallback(
+                                    &fb_spawn,
+                                    "WORKER_PANIC",
+                                    &[format!(
+                                        "Background settlement worker panicked: {panic_msg}"
+                                    )],
+                                );
+                            }
+                        })
+                    {
+                        tracing::error!(
+                            task_id = %fallback.node_id,
+                            error = %spawn_err,
+                            "Failed to spawn background settlement thread; remanding task from settling"
+                        );
+                        server_fallback.remand_from_settlement_fallback(
+                            &fallback,
+                            "SPAWN_FAILURE",
+                            &[format!(
+                                "Failed to spawn background release verification thread: {spawn_err}"
+                            )],
+                        );
+                        return Err(McpError {
+                            code: ErrorCode::INTERNAL_ERROR,
+                            message: Cow::from(format!(
+                                "Failed to start background release verification worker: {spawn_err}"
+                            )),
+                            data: None,
+                        });
+                    }
                 }
 
                 let response_text =
@@ -2403,11 +2644,13 @@ impl PkbSearchServer {
             ),
         };
         let id = id_str.as_str();
-        let release_verdict_id: Option<String> = preverified_verdict_id;
+        let release_verdict_id: Option<String> =
+            preverified_outcome.as_ref().map(|o| o.verdict_id.clone());
+        let preverified_amendments = preverified_outcome
+            .as_ref()
+            .filter(|o| o.verdict_label == "AMENDED" && !o.findings.is_empty());
 
         let t_total = std::time::Instant::now();
-        let mut newly_ready = self.cascade_close_descendants(&recursive_close_descs, status)?;
-
         let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
         updates.insert(
             "released_at".to_string(),
@@ -2420,15 +2663,7 @@ impl PkbSearchServer {
             updates.insert("blocker".to_string(), serde_json::Value::Null);
         }
 
-        let t = std::time::Instant::now();
-        crate::document_crud::update_document_with_verdict(
-            &abs_path,
-            updates,
-            release_verdict_id.as_deref(),
-        )
-        .map_err(|e| Self::write_error_to_mcp("update task", e))?;
-
-        let evidence_block = build_release_evidence_block(
+        let mut evidence_block = build_release_evidence_block(
             status,
             &now,
             summary,
@@ -2438,9 +2673,38 @@ impl PkbSearchServer {
             blocker,
             reason,
         );
+        if let Some(outcome) = preverified_amendments {
+            evidence_block.push_str(&format!(
+                "\nVerifier Amendments ({}): {}\n",
+                outcome.verdict_label,
+                outcome.findings.join("; ")
+            ));
+        }
 
-        crate::document_crud::append_raw_block_unchecked(&abs_path, &evidence_block, "release_task")
-            .map_err(|e| Self::write_error_to_mcp("append release evidence", e))?;
+        let t = std::time::Instant::now();
+        let mut newly_ready =
+            crate::document_crud::with_path_lock(&abs_path, || -> Result<Vec<String>, McpError> {
+                crate::document_crud::ensure_not_settling_on_disk(&abs_path)
+                    .map_err(|e| Self::write_error_to_mcp("release task", e))?;
+
+                let ready = self.cascade_close_descendants(&recursive_close_descs, status)?;
+
+                crate::document_crud::update_document_with_verdict(
+                    &abs_path,
+                    updates,
+                    release_verdict_id.as_deref(),
+                )
+                .map_err(|e| Self::write_error_to_mcp("update task", e))?;
+
+                crate::document_crud::append_raw_block_unchecked(
+                    &abs_path,
+                    &evidence_block,
+                    "release_task",
+                )
+                .map_err(|e| Self::write_error_to_mcp("append release evidence", e))?;
+
+                Ok(ready)
+            })?;
         let elapsed_write = t.elapsed();
         tracing::debug!(target: "perf::release_task", phase = "write_file", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
 
@@ -2866,8 +3130,16 @@ impl PkbSearchServer {
             };
 
             let path = crate::document_crud::create_task(&self.pkb_root, fields).map_err(|e| {
+                let code = if e
+                    .downcast_ref::<crate::document_crud::ValidationError>()
+                    .is_some()
+                {
+                    ErrorCode::INVALID_PARAMS
+                } else {
+                    ErrorCode::INTERNAL_ERROR
+                };
                 McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
+                    code,
                     message: Cow::from(format!(
                         "Failed: subtask {e} for '{}'",
                         Self::brief_subject(title)

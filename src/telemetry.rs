@@ -415,4 +415,29 @@ mod tests {
         assert_eq!(stats.get("hydrate").map(|s| s.count), Some(1));
         assert_eq!(stats.get("get_task").map(|s| s.count), Some(20));
     }
+
+    #[test]
+    fn direct_record_call_and_get_stats_roundtrip_under_env_lock() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let direct_path = dir.path().join("direct-telemetry.jsonl");
+        let env_guard = EnvVarGuard::set("MEM_TELEMETRY_PATH", &direct_path);
+
+        const SYNTHETIC_TOOL: &str = "__telemetry_direct_get_stats_test__";
+        record_call(SYNTHETIC_TOOL, 128, 12, false);
+        record_call(SYNTHETIC_TOOL, 256, 8, true);
+
+        let stats = get_stats();
+        drop(env_guard);
+        flush();
+
+        let entry = stats
+            .get(SYNTHETIC_TOOL)
+            .expect("direct get_stats must return synthetic tool recorded via record_call");
+        assert_eq!(entry.count, 2);
+        assert_eq!(entry.total_bytes, 384);
+        assert_eq!(entry.total_latency_ms, 20);
+        assert_eq!(entry.error_count, 1);
+        assert_eq!(entry.total_estimated_tokens, 128 / 4 + 256 / 4);
+    }
 }

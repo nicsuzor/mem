@@ -175,6 +175,18 @@ pub fn batch_update(
             .map(crate::graph::GraphNode::from_pkb_document);
         let node_ref = disk_node.as_ref().unwrap_or(node);
 
+        if node.status.as_deref() == Some("settling")
+            || disk_node.as_ref().and_then(|n| n.status.as_deref()) == Some("settling")
+        {
+            summary.errors.push(TaskError {
+                id: id.clone(),
+                error: format!(
+                    "Task \"{id}\" is currently settling (release verification in flight) and cannot be updated until settlement completes."
+                ),
+            });
+            continue;
+        }
+
         // Build the effective updates for this node
         let effective =
             match crate::document_crud::expand_special_update_keys(node_ref, updates_map) {
@@ -282,6 +294,26 @@ pub fn batch_archive(
                 detail: Some("already archived".to_string()),
                 old_value: None,
                 new_value: None,
+            });
+            continue;
+        }
+
+        let file_path = if node.path.is_absolute() {
+            node.path.clone()
+        } else {
+            pkb_root.join(&node.path)
+        };
+        let disk_status = crate::pkb::parse_file_relative(&file_path, pkb_root)
+            .map(|d| crate::graph::GraphNode::from_pkb_document(&d))
+            .and_then(|n| n.status);
+        if node.status.as_deref() == Some("settling")
+            || disk_status.as_deref() == Some("settling")
+        {
+            summary.errors.push(TaskError {
+                id: id.clone(),
+                error: format!(
+                    "Task \"{id}\" is currently settling (release verification in flight) and cannot be archived until settlement completes."
+                ),
             });
             continue;
         }

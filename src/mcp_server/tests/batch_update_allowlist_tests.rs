@@ -334,3 +334,74 @@ fn batch_update_to_cancelled_requires_a_reason() {
         "status must have been written once a reason was supplied"
     );
 }
+
+#[test]
+fn batch_update_and_batch_archive_enforce_settling_lock_and_reject_manual_settling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let server = make_server(root);
+    let id = create_task(&server, "Batch settling guard fixture");
+
+    // 1. batch_update(status="settling") must be rejected
+    let manual_res = server
+        .handle_batch_update(&json!({
+            "ids": [id],
+            "updates": { "status": "settling" },
+            "dry_run": false,
+        }))
+        .unwrap();
+    assert_eq!(batch_changed(&manual_res), 0);
+    let manual_errors = batch_errors(&manual_res);
+    assert!(
+        manual_errors.iter().any(|e| e.contains("settling")),
+        "expected manual status=settling error in batch_update: {manual_errors:?}"
+    );
+
+    // 2. Put task into settling internally and rebuild graph
+    let abs_path = {
+        let g = server.graph.read();
+        let node = g.resolve(&id).unwrap();
+        server.abs_path_for_node(node, Some(&g)).unwrap()
+    };
+    let mut to_settling = std::collections::HashMap::new();
+    to_settling.insert("status".to_string(), json!("settling"));
+    crate::document_crud::update_document_with_verdict_allow_internal(&abs_path, to_settling, None)
+        .unwrap();
+    server.rebuild_graph();
+
+    // 3. batch_update must refuse to modify a settling task
+    let upd_settling = server
+        .handle_batch_update(&json!({
+            "ids": [id],
+            "updates": { "title": "Tampered Title" },
+            "dry_run": false,
+        }))
+        .unwrap();
+    assert_eq!(batch_changed(&upd_settling), 0);
+    let upd_errors = batch_errors(&upd_settling);
+    assert!(
+        upd_errors.iter().any(|e| e.contains("settling")),
+        "batch_update must reject settling task: {upd_errors:?}"
+    );
+
+    // 4. batch_archive must refuse to archive a settling task
+    let arch_settling = server
+        .handle_batch_archive(&json!({
+            "ids": [id],
+            "reason": "Trying to archive while settling",
+            "dry_run": false,
+        }))
+        .unwrap();
+    assert_eq!(batch_changed(&arch_settling), 0);
+    let arch_errors = batch_errors(&arch_settling);
+    assert!(
+        arch_errors.iter().any(|e| e.contains("settling")),
+        "batch_archive must reject settling task: {arch_errors:?}"
+    );
+
+    let after = server.handle_get_task(&json!({ "id": id })).unwrap();
+    assert_eq!(
+        json_of(&after).get("status").and_then(|v| v.as_str()),
+        Some("settling")
+    );
+}

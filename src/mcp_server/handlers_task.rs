@@ -534,7 +534,11 @@ impl PkbSearchServer {
         let t = std::time::Instant::now();
         let path = crate::document_crud::create_task(&self.pkb_root, fields).map_err(|e| {
             let msg = e.to_string();
-            let code = if msg.contains("is too long") {
+            let code = if e
+                .downcast_ref::<crate::document_crud::ValidationError>()
+                .is_some()
+                || msg.contains("is too long")
+            {
                 ErrorCode::INVALID_PARAMS
             } else {
                 ErrorCode::INTERNAL_ERROR
@@ -2712,6 +2716,16 @@ impl PkbSearchServer {
             });
         }
 
+        if initial_status.as_deref() == Some("settling") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Failed: task \"{id}\" is currently settling (release verification in flight); task cannot be mutated until settlement completes."
+                )),
+                data: None,
+            });
+        }
+
         // Shim for converting non-task notes into tasks when `type: "task"` is provided
         if let Some(new_type) = updates.get("type").and_then(|v| v.as_str()) {
             let current_type = node_type.as_deref().unwrap_or("");
@@ -2924,11 +2938,11 @@ impl PkbSearchServer {
         // Validate status, open-children constraints, and completion_evidence before any writes.
         let mut newly_ready: Vec<String> = Vec::new();
         let new_status = updates.get("status").and_then(|v| v.as_str()).map(str::to_string);
-        if new_status.is_some() && initial_status.as_deref() == Some("settling") {
+        if initial_status.as_deref() == Some("settling") {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(format!(
-                    "Failed: task \"{id}\" is currently settling (release verification in flight); status cannot be mutated until settlement completes."
+                    "Failed: task \"{id}\" is currently settling (release verification in flight); task cannot be mutated until settlement completes."
                 )),
                 data: None,
             });
@@ -3030,7 +3044,7 @@ impl PkbSearchServer {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
-        let (update_map, was_already_done) = {
+        let (update_map, was_already_done) = crate::document_crud::with_path_lock(&path, || {
             let doc =
                 crate::pkb::parse_file_relative(&path, &self.pkb_root).ok_or_else(|| McpError {
                     code: ErrorCode::INTERNAL_ERROR,
@@ -3038,11 +3052,11 @@ impl PkbSearchServer {
                     data: None,
                 })?;
             let disk_node = crate::graph::GraphNode::from_pkb_document(&doc);
-            if new_status.is_some() && disk_node.status.as_deref() == Some("settling") {
+            if disk_node.status.as_deref() == Some("settling") {
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
                     message: Cow::from(format!(
-                        "Failed: task \"{id}\" is currently settling (release verification in flight); status cannot be mutated until settlement completes."
+                        "Failed: task \"{id}\" is currently settling (release verification in flight); task cannot be mutated until settlement completes."
                     )),
                     data: None,
                 });
@@ -3063,8 +3077,8 @@ impl PkbSearchServer {
                     message: std::borrow::Cow::from(format!("Invalid updates: {e}")),
                     data: None,
                 })?;
-            (map, already_done)
-        };
+            Ok((map, already_done))
+        })?;
 
         if update_map.is_empty() {
             let (node_title, node_type, node_status, node_modified) = {
@@ -3111,7 +3125,7 @@ impl PkbSearchServer {
 
         let closing_as_done = setting_done && !was_already_done;
         let verifier_configured = closing_as_done && crate::verifier::verifier_url().is_some();
-        let (verified_verdict_id, existing_verdict_id, release_artifacts) = if verifier_configured {
+        let (verified_outcome, existing_verdict_id, release_artifacts) = if verifier_configured {
             let pre_label = {
                 let graph = self.graph.read();
                 graph
@@ -3133,48 +3147,77 @@ impl PkbSearchServer {
         } else {
             (None, None, Vec::new())
         };
+        let verified_verdict_id = verified_outcome.as_ref().map(|o| o.verdict_id.clone());
+        let verified_amendments = verified_outcome
+            .as_ref()
+            .filter(|o| o.verdict_label == "AMENDED" && !o.findings.is_empty());
 
-        // Cascade-close open descendants only after all validations and verifier checks pass.
-        if let Some(ref closed_status) = closed_desc_status {
-            if !recursive_close_descs.is_empty() {
-                let mut desc_updates = std::collections::HashMap::new();
-                desc_updates.insert(
-                    "status".to_string(),
-                    serde_json::Value::String(closed_status.clone()),
-                );
-                for (desc_id, desc_path) in &recursive_close_descs {
-                    crate::document_crud::update_document(desc_path, desc_updates.clone())
-                        .map_err(|e| McpError {
-                            code: ErrorCode::INTERNAL_ERROR,
-                            message: Cow::from(format!(
-                                "Failed: recursively close child task {e} for '{desc_id}'"
-                            )),
-                            data: None,
-                        })?;
-                    if let Some(doc) = crate::pkb::parse_file_relative(desc_path, &self.pkb_root) {
-                        newly_ready.extend(self.rebuild_graph_for_pkb_document_diff(&doc));
-                        self.try_upsert_document(&doc);
+        let t = std::time::Instant::now();
+        crate::document_crud::with_path_lock(&path, || -> Result<(), McpError> {
+            crate::document_crud::ensure_not_settling_on_disk(&path)
+                .map_err(|e| Self::write_error_to_mcp("update task", e))?;
+
+            // Cascade-close open descendants only after all validations and verifier checks pass.
+            if let Some(ref closed_status) = closed_desc_status {
+                if !recursive_close_descs.is_empty() {
+                    let mut desc_updates = std::collections::HashMap::new();
+                    desc_updates.insert(
+                        "status".to_string(),
+                        serde_json::Value::String(closed_status.clone()),
+                    );
+                    for (desc_id, desc_path) in &recursive_close_descs {
+                        crate::document_crud::update_document(desc_path, desc_updates.clone())
+                            .map_err(|e| {
+                                if e.downcast_ref::<crate::document_crud::ValidationError>()
+                                    .is_some()
+                                {
+                                    Self::write_error_to_mcp(
+                                        &format!("recursively close child task '{desc_id}'"),
+                                        e,
+                                    )
+                                } else {
+                                    McpError {
+                                        code: ErrorCode::INTERNAL_ERROR,
+                                        message: Cow::from(format!(
+                                            "Failed: recursively close child task {e} for '{desc_id}'"
+                                        )),
+                                        data: None,
+                                    }
+                                }
+                            })?;
+                        if let Some(doc) = crate::pkb::parse_file_relative(desc_path, &self.pkb_root)
+                        {
+                            newly_ready.extend(self.rebuild_graph_for_pkb_document_diff(&doc));
+                            self.try_upsert_document(&doc);
+                        }
                     }
                 }
             }
-        }
 
-        let t = std::time::Instant::now();
-        crate::document_crud::update_document_with_verdict(
-            &path,
-            update_map,
-            verified_verdict_id.as_deref(),
-        )
-        .map_err(|e| Self::write_error_to_mcp("update task", e))?;
+            crate::document_crud::update_document_with_verdict(
+                &path,
+                update_map,
+                verified_verdict_id.as_deref(),
+            )
+            .map_err(|e| Self::write_error_to_mcp("update task", e))?;
+
+            // Append completion evidence to body when completing via update_task
+            if let Some(ref evidence) = evidence_text {
+                if setting_done && !evidence.trim().is_empty() {
+                    let amendments = verified_amendments
+                        .map(|o| (o.verdict_label, o.findings.as_slice()));
+                    Self::append_evidence(
+                        &path,
+                        evidence,
+                        pr_url_text.as_deref(),
+                        amendments,
+                    )?;
+                }
+            }
+            Ok(())
+        })?;
         let elapsed_write = t.elapsed();
         tracing::debug!(target: "perf::update_task", phase = "write_file", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
-
-        // Append completion evidence to body when completing via update_task
-        if let Some(ref evidence) = evidence_text {
-            if setting_done && !evidence.trim().is_empty() {
-                Self::append_evidence(&path, evidence, pr_url_text.as_deref())?;
-            }
-        }
 
         let t = std::time::Instant::now();
         let parsed = crate::pkb::parse_file_relative(&path, &self.pkb_root);

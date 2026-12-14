@@ -1280,6 +1280,15 @@ impl PkbSearchServer {
             message: Cow::from(format!("Document not found: {id}")),
             data: None,
         })?;
+        if node.status.as_deref() == Some("settling") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be appended to until settlement completes."
+                )),
+                data: None,
+            });
+        }
 
         let abs_path = self.abs_path_for_node(node, Some(&graph))?;
         let canonical_id = node.id.clone();
@@ -1421,6 +1430,15 @@ impl PkbSearchServer {
                 message: Cow::from(format!("Document not found: {id}")),
                 data: None,
             })?;
+            if node.status.as_deref() == Some("settling") {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Failed: task \"{id}\" is currently settling (release verification in flight); body cannot be updated until settlement completes."
+                    )),
+                    data: None,
+                });
+            }
             (
                 self.abs_path_for_node(node, Some(&graph))?,
                 node.id.clone(),
@@ -1560,6 +1578,15 @@ impl PkbSearchServer {
                 message: Cow::from(format!("Document not found: {id}")),
                 data: None,
             })?;
+            if node.status.as_deref() == Some("settling") {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Failed: task \"{id}\" is currently settling (release verification in flight); body cannot be edited until settlement completes."
+                    )),
+                    data: None,
+                });
+            }
             (
                 self.abs_path_for_node(node, Some(&graph))?,
                 node.id.clone(),
@@ -1909,6 +1936,18 @@ impl PkbSearchServer {
                     }
                 }
 
+                if node.status.as_deref() == Some("settling") {
+                    results.push(serde_json::json!({
+                        "id": id,
+                        "deleted": false,
+                        "error": format!(
+                            "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be deleted until settlement completes."
+                        ),
+                    }));
+                    failed_count += 1;
+                    continue;
+                }
+
                 let abs_path = match self.abs_path_for_node(&node, Some(&graph)) {
                     Ok(p) => p,
                     Err(e) => {
@@ -1983,6 +2022,15 @@ impl PkbSearchServer {
             message: Cow::from(format!("Document not found: {id}")),
             data: None,
         })?;
+        if node.status.as_deref() == Some("settling") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be deleted until settlement completes."
+                )),
+                data: None,
+            });
+        }
 
         // Optional type guard: matches canonical primitive or normalized legacy alias
         // without coercing unrecognized guard names to `"work"`.
@@ -2010,11 +2058,8 @@ impl PkbSearchServer {
         let t_total = std::time::Instant::now();
 
         let t = std::time::Instant::now();
-        crate::document_crud::delete_document(&abs_path).map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Failed to delete: {e}")),
-            data: None,
-        })?;
+        crate::document_crud::delete_document(&abs_path)
+            .map_err(|e| Self::write_error_to_mcp("delete", e))?;
         let elapsed_delete = t.elapsed();
         tracing::debug!(target: "perf::delete_document", phase = "delete_file", elapsed_ms = elapsed_delete.as_secs_f64() * 1000.0);
 
@@ -2085,6 +2130,15 @@ impl PkbSearchServer {
                 message: Cow::from(format!("Document not found: {id}")),
                 data: None,
             })?;
+            if node.status.as_deref() == Some("settling") {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be converted until settlement completes."
+                    )),
+                    data: None,
+                });
+            }
             if let (Some(t), Some(ref parent_id)) = (new_type, &node.parent) {
                 if let Err(msg) = graph.reject_non_task_child_of_task(parent_id, t) {
                     return Err(McpError {
@@ -2448,6 +2502,15 @@ impl PkbSearchServer {
                 message: Cow::from(format!("Document not found: {id}")),
                 data: None,
             })?;
+            if node.status.as_deref() == Some("settling") {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Failed: task \"{id}\" is currently settling (release verification in flight); section cannot be updated until settlement completes."
+                    )),
+                    data: None,
+                });
+            }
             (
                 self.abs_path_for_node(node, Some(&graph))?,
                 node.id.clone(),

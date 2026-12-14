@@ -14,12 +14,35 @@ const DEFAULT_VERIFIER_TIMEOUT_SECS: u64 = 180;
 
 /// Effective HTTP timeout for release verifier calls (`MEM_VERIFIER_TIMEOUT_SECS`, default 180s).
 pub fn verifier_timeout() -> Duration {
-    std::env::var("MEM_VERIFIER_TIMEOUT_SECS")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|&secs| secs > 0)
-        .map(Duration::from_secs)
-        .unwrap_or_else(|| Duration::from_secs(DEFAULT_VERIFIER_TIMEOUT_SECS))
+    match std::env::var("MEM_VERIFIER_TIMEOUT_SECS") {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Duration::from_secs(DEFAULT_VERIFIER_TIMEOUT_SECS);
+            }
+            match trimmed.parse::<u64>() {
+                Ok(secs) if secs > 0 => Duration::from_secs(secs),
+                Ok(_) => {
+                    tracing::warn!(
+                        value = %raw,
+                        default_secs = DEFAULT_VERIFIER_TIMEOUT_SECS,
+                        "Invalid MEM_VERIFIER_TIMEOUT_SECS (must be > 0); falling back to default timeout"
+                    );
+                    Duration::from_secs(DEFAULT_VERIFIER_TIMEOUT_SECS)
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        value = %raw,
+                        error = %err,
+                        default_secs = DEFAULT_VERIFIER_TIMEOUT_SECS,
+                        "Invalid MEM_VERIFIER_TIMEOUT_SECS; falling back to default timeout"
+                    );
+                    Duration::from_secs(DEFAULT_VERIFIER_TIMEOUT_SECS)
+                }
+            }
+        }
+        Err(_) => Duration::from_secs(DEFAULT_VERIFIER_TIMEOUT_SECS),
+    }
 }
 
 /// JSON request payload posted to `MEM_VERIFIER_URL`.
@@ -577,5 +600,34 @@ Deliver clean feature.
             extracted.iter().any(|f| f.contains("Add unit test for empty case.")),
             "expected critique in extracted findings: {extracted:?}"
         );
+    }
+
+    #[test]
+    fn test_verifier_timeout_parses_positive_and_falls_back_on_zero_or_invalid() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct TimeoutEnvGuard(Option<std::ffi::OsString>);
+        impl Drop for TimeoutEnvGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => std::env::set_var("MEM_VERIFIER_TIMEOUT_SECS", v),
+                    None => std::env::remove_var("MEM_VERIFIER_TIMEOUT_SECS"),
+                }
+            }
+        }
+
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = TimeoutEnvGuard(std::env::var_os("MEM_VERIFIER_TIMEOUT_SECS"));
+
+        std::env::remove_var("MEM_VERIFIER_TIMEOUT_SECS");
+        assert_eq!(verifier_timeout(), Duration::from_secs(180));
+
+        std::env::set_var("MEM_VERIFIER_TIMEOUT_SECS", "45");
+        assert_eq!(verifier_timeout(), Duration::from_secs(45));
+
+        std::env::set_var("MEM_VERIFIER_TIMEOUT_SECS", "0");
+        assert_eq!(verifier_timeout(), Duration::from_secs(180));
+
+        std::env::set_var("MEM_VERIFIER_TIMEOUT_SECS", "not-a-number");
+        assert_eq!(verifier_timeout(), Duration::from_secs(180));
     }
 }
