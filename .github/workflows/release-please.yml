@@ -28,6 +28,7 @@ jobs:
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
@@ -43,3 +44,4 @@ jobs:
     uses: ./.github/workflows/build-release.yml
     with:
       tag: ${{ needs.release-please.outputs.tag_name }}
+      prerelease: ${{ contains(needs.release-please.outputs.version, '-') }}

@@ -9,18 +9,23 @@ if (!fs.existsSync(pkgPath)) {
 
 const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 const currentVersion = pkg.version || '0.1.0';
-const parts = currentVersion.split('.').map(n => parseInt(n, 10) || 0);
+const parts = currentVersion
+  .replace(/[-+].*$/, '')
+  .split('.')
+  .slice(0, 3)
+  .map(n => parseInt(n, 10) || 0);
 
 while (parts.length < 3) {
   parts.push(0);
 }
 
-// If an explicit SemVer version is provided as argv[2], use it; otherwise bump
+// If an explicit SemVer version is provided as argv[2], strip pre-release suffixes
+// so Marketplace package.json stays numeric X.Y.Z; otherwise bump
 let newVersion;
 const arg = process.argv[2];
 
-if (arg && /^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(arg)) {
-  newVersion = arg;
+if (arg && /^\d+\.\d+\.\d+(?:-[\w.]+)?(?:\+[\w.]+)?$/.test(arg)) {
+  newVersion = arg.replace(/[-+].*$/, '');
 } else {
   const bumpType = arg || 'patch';
   if (bumpType === 'major') {
