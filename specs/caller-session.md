@@ -16,7 +16,7 @@ tags: [spec, mcp, otel, observability, sessions]
 
 ## Purpose
 
-Every PKB read and write is attributed to the originating caller session or client identity on stateless MCP requests (`2026-07-28`, `2025-11-25`, and `2025-06-18`), so the PKB owner can answer which workflow session or client surface initiated every operation in the trace store. The server never carries sticky transport sessions across requests (`NeverSessionManager`).
+Every PKB read and write is attributed to the originating caller session or client identity on stateless MCP requests (`2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`), so the PKB owner can answer which workflow session or client surface initiated every operation in the trace store. The server never carries sticky transport sessions across requests (`NeverSessionManager`).
 
 ## Requirements
 
@@ -39,7 +39,7 @@ As a PKB owner reviewing task history and trace logs, I want every MCP read and 
 As a PKB operator querying or updating notes over stateless MCP without an active session envelope, I can call PKB read and write tools directly on `/mcp` while missing attribution is recorded explicitly in telemetry:
 
 - **AC-2.1** Calls without a `session_id` succeed on reads and writes, while emitting `aops.session.source = "none"` and `aops.session.missing = true` on the server span.
-- **AC-2.2** `ServerHandler::supported_protocol_versions()` advertises `2026-07-28`, `2025-11-25`, and `2025-06-18` (supporting stateless `initialize` + `notifications/initialized` returning `202 Accepted` alongside `2026-07-28` `server/discover`), echoes `MCP-Protocol-Version` on HTTP responses, and keeps `get_info()` instructions 100% byte-static.
+- **AC-2.2** `ServerHandler::supported_protocol_versions()` advertises `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05` (supporting stateless `initialize` + `notifications/initialized` returning `202 Accepted` alongside `2026-07-28` `server/discover`), echoes `MCP-Protocol-Version` on HTTP responses, and keeps `get_info()` instructions 100% byte-static.
 - **AC-2.3** `src/remote.rs` emits `Mcp-Param-Project` / `Mcp-Param-Id` HTTP routing headers and does not inject deprecated `session_id` into tool `arguments`.
 
 ### US-3 Attributed human dashboard edits over stateless transport
