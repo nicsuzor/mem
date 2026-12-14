@@ -218,7 +218,7 @@ pub fn tokenize_v1(text: &str) -> Vec<String> {
             continue;
         }
 
-        // Add the whole token (e.g. "mem_7cc72ed8", "#520", "task-parent", "aops_gpu", "1.4s")
+        // Add the whole token (e.g. "mem_xxxxxxxx", "#520", "task-parent", "aops_gpu", "1.4s")
         tokens.push(trimmed.to_string());
 
         // Also add without leading '#' if present (e.g. "#520" -> "520")

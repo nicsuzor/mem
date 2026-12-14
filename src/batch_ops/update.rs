@@ -37,7 +37,7 @@ pub fn batch_update(
             // `reason` (or `blocker`, for `blocked`). `batch_update` writes
             // `status` directly with no equivalent check, so a bulk call
             // could silently cancel/block N nodes with no record of why —
-            // see `mem_84b21efc` (survey: 72/114 cancelled nodes carry no
+            // (an earlier survey found 72/114 cancelled nodes carry no
             // reason anywhere in frontmatter or body). Enforced once here
             // (not per-node) since `updates_map`'s `status` is the same for
             // every matched node in a single batch call.
@@ -63,7 +63,7 @@ pub fn batch_update(
                 }
             }
 
-            // Early validation of update fields (mem_07e63c6c)
+            // Early validation of update fields
             for (key, value) in m {
                 if let Err(e) = crate::document_crud::validate_update_field(key, value) {
                     summary.errors.push(TaskError {

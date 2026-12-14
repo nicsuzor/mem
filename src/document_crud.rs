@@ -1864,7 +1864,7 @@ pub(crate) enum RawFrontmatter {
 ///
 /// Used by `update_document` and other writers to tell the difference between
 /// "genuinely no frontmatter" and "frontmatter that failed to parse / has malformed terminator"
-/// so the latter fails loud instead of being silently clobbered (Bug 1, task-d802855c & mem_00e9a699).
+/// so the latter fails loud instead of being silently clobbered (Bug 1).
 fn extract_raw_frontmatter(content: &str) -> RawFrontmatter {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     let mut lines = content.lines();
@@ -2076,7 +2076,7 @@ fn update_document_inner(
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
 
-    // Bug 1 (task-d802855c) & mem_00e9a699: refuse to clobber unparseable or unterminated frontmatter.
+    // Bug 1: refuse to clobber unparseable or unterminated frontmatter.
     //
     // gray_matter silently yields `data: None` when the frontmatter block is
     // invalid YAML — most commonly duplicate keys produced by a line-based
@@ -2195,7 +2195,7 @@ fn update_document_inner(
             validate_scalar_lengths(key, value, max_frontmatter_scalar_len())?;
         }
 
-        // Validation for updated fields (mem_07e63c6c)
+        // Validation for updated fields
         validate_update_field_with_options(key, value, allow_new_settling)
             .map_err(|e| anyhow::Error::new(ValidationError(e)))?;
 
@@ -2377,7 +2377,7 @@ impl std::fmt::Display for StaleWrite {
 impl std::error::Error for StaleWrite {}
 
 /// Error returned when an observation selector does not match any line in the document.
-/// Fails loud to prevent silent success (cf. mem_39360d7e).
+/// Fails loud to prevent silent success.
 #[derive(Debug)]
 pub struct SelectorNotFound(pub String);
 
@@ -3245,7 +3245,7 @@ fn delete_observations_inner(
         }
     }
 
-    // Fail loud if any selector matched 0 lines (no silent success per mem_39360d7e)
+    // Fail loud if any selector matched 0 lines (no silent success)
     for (sel_idx, sel) in selectors.iter().enumerate() {
         if match_counts[sel_idx] == 0 {
             return Err(SelectorNotFound(sel.clone()).into());
@@ -6228,7 +6228,7 @@ mod tests {
         );
     }
 
-    /// A long, multi-section, code-fenced body — the regime AC3 of mem_73d7e134
+    /// A long, multi-section, code-fenced body — the regime the acceptance test
     /// requires: a short-body smoke test is not acceptable evidence for the
     /// silent-body-loss defect, since a 77-char body was independently observed
     /// to land correctly while longer bodies were reportedly discarded.
@@ -6253,7 +6253,7 @@ mod tests {
 
     #[test]
     fn create_document_writes_long_fenced_body_verbatim() {
-        // Regression for mem_73d7e134 manifestation A: `create` (backed by
+        // Regression, manifestation A: `create` (backed by
         // create_document) was reported to return `ok` with correct frontmatter
         // but silently discard a long, multi-section, code-fenced body, leaving
         // an empty node. No test previously exercised create_document's body
@@ -6288,7 +6288,7 @@ mod tests {
 
     #[test]
     fn create_task_writes_long_fenced_body_verbatim_no_consequence_absorption() {
-        // Regression for mem_73d7e134 manifestation B: a long, fenced
+        // Regression, manifestation B: a long, fenced
         // create_task body was reported to be absorbed into `consequence`,
         // with a literal `<parameter name="body">` tag visible in the stored
         // value, while the real body defaulted to just the title.
@@ -6944,7 +6944,7 @@ mod tests {
     }
 
     // =====================================================================
-    // Frontmatter duplication regression tests (mem_a1a743a2)
+    // Frontmatter duplication regression tests
     // =====================================================================
 
     #[test]
@@ -7081,7 +7081,7 @@ Clean new body without duplicates\n";
     }
 
     // =====================================================================
-    // Compare-and-swap / stale-write tests (mem_189264cc, mem_45c5d3c9)
+    // Compare-and-swap / stale-write tests
     //
     // Reproduces the 2026-08-15 and 2026-08-19 incidents: a writer holding an
     // earlier read of a node overwrites everything a second writer wrote in
@@ -7187,7 +7187,7 @@ Clean new body without duplicates\n";
         );
     }
 
-    /// Non-regression (mem_45c5d3c9 AC5): when the caller's snapshot DOES
+    /// Non-regression: when the caller's snapshot DOES
     /// match current state, the CAS-guarded write must succeed exactly like
     /// today's unconditional write.
     #[test]
@@ -7217,7 +7217,7 @@ Clean new body without duplicates\n";
         assert!(on_disk.contains("## Updated"));
     }
 
-    /// Non-regression (mem_45c5d3c9 AC5): existing single-writer callers that
+    /// Non-regression: existing single-writer callers that
     /// never pass `expected_modified` must be completely unaffected — the
     /// precondition is opt-in.
     #[test]
@@ -7245,7 +7245,7 @@ Clean new body without duplicates\n";
         assert!(on_disk.contains("## Second rewrite"));
     }
 
-    /// The `update_task` append channel (mem_189264cc's second incident,
+    /// The `update_task` append channel (the second incident,
     /// 2026-07-21 on `task_d2b581fb`): an addendum verified stored by
     /// read-back was silently gone after a later, non-overlapping write.
     /// `append_to_document` backs both the generic `append` tool and task
@@ -7289,7 +7289,7 @@ Clean new body without duplicates\n";
         );
     }
 
-    /// mem_189264cc acceptance criterion: "Concurrent append + update to the
+    /// Acceptance criterion: "Concurrent append + update to the
     /// same node preserves both mutations, or fails loudly." One writer
     /// appends (bumping `modified`); a second writer, holding a pre-append
     /// snapshot, then tries a full-body `update_body`. The append's mutation
@@ -7783,7 +7783,7 @@ Clean new body without duplicates\n";
         );
     }
 
-    /// Regression for mem_39360d7e Instance 4: `update_task` silently dropped
+    /// Regression, instance 4: `update_task` silently dropped
     /// `parent` whenever the stored reference already *resolved* to the requested
     /// node — which is exactly the case a repair call is trying to fix.
     ///
@@ -7961,10 +7961,10 @@ Clean new body without duplicates\n";
         );
     }
 
-    // ── mem_00e9a699: malformed / unterminated frontmatter must fail closed ──
+    // ── malformed / unterminated frontmatter must fail closed ──
 
     /// A file whose frontmatter terminator is malformed (e.g. `---# Title` from
-    /// mem_b620ad30 or manual edit) must NOT be rewritten from an empty frontmatter map.
+    /// an earlier bug or manual edit) must NOT be rewritten from an empty frontmatter map.
     /// update_document must fail loud and leave disk bytes completely untouched.
     #[test]
     fn update_document_refuses_to_clobber_glued_frontmatter_terminator() {
@@ -8937,7 +8937,7 @@ fn is_immutable_frontmatter(fm: &serde_json::Map<String, serde_json::Value>) -> 
 ///    leaves the source file's own `id:` field untouched.
 /// 2. Archives the source node by setting `status: done`.
 /// 3. Appends each source id to the canonical node's own `supersedes` list.
-///    `superseded_by` is never written directly (mem_8035b002) — it is a
+///    `superseded_by` is never written directly — it is a
 ///    computed reverse index of `supersedes` edges, materialised at
 ///    graph-build time, so every source node picks it up automatically.
 ///
@@ -8975,7 +8975,7 @@ pub fn merge_node(
     let mut source_paths: HashMap<String, PathBuf> = HashMap::new();
     // Track the canonical node's own path + its already-stored `supersedes`
     // list, so the archive step below can append to it instead of writing a
-    // hand-written `superseded_by` on each source (mem_8035b002:
+    // hand-written `superseded_by` on each source (note:
     // `superseded_by` is a computed reverse index of `supersedes`, never
     // written directly).
     let mut canonical_path: Option<PathBuf> = None;
@@ -9100,7 +9100,7 @@ pub fn merge_node(
     }
 
     // Archive source nodes: status=done only. `superseded_by` is never
-    // written directly (mem_8035b002) — it is a computed reverse index of
+    // written directly — it is a computed reverse index of
     // the canonical node's `supersedes` edges, updated below.
     let mut nodes_archived = 0usize;
     for (src_id, src_path) in &source_paths {
@@ -9163,7 +9163,7 @@ pub fn merge_node(
 // ── Special Keys Expansion ──────────────────────────────────────────────────────────
 
 /// Validate the format of a single field update. Shared by `update_task`, `batch_update`,
-/// and `update_document` (mem_07e63c6c). Unrecognised keys pass through untouched (`_ => Ok(())`).
+/// and `update_document`. Unrecognised keys pass through untouched (`_ => Ok(())`).
 pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(), String> {
     validate_update_field_with_options(key, value, false)
 }
@@ -9772,7 +9772,7 @@ pub fn expand_special_update_keys(
         }
     }
 
-    // mem_8035b002: `superseded_by` is no longer a hand-writable field — it
+    // `superseded_by` is no longer a hand-writable field — it
     // is passed through unchanged into `effective` so `update_document`'s
     // reserved-keyword guard rejects it loudly, instead of silently
     // swallowing it (as the old special-case here did) or writing a second,

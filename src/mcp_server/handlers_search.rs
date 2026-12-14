@@ -1643,11 +1643,11 @@ mod title_match_ranking_tests {
     /// The motivating case from task_1542e818, reconstructed from real production
     /// evidence gathered 2026-07-17 against the live PKB MCP server (pkb 0.3.73):
     /// for the query "write reference for Jo Gray promotion university of sydney",
-    /// `search` ranked a memory node (mem_353bbbe6, boosted by `type_boost`) at
+    /// `search` ranked a memory node (boosted by `type_boost`) at
     /// #1 and the actionable task (task_764ea48c) at #4, behind a second,
     /// less-precisely-titled task (task_102e721f). Raw (pre-`title_boost`) scores
     /// below are back-solved from the live displayed scores assuming the default
-    /// confidence of 0.5: mem_353bbbe6 raw≈0.620 (displayed 0.738 incl. its 0.15
+    /// confidence of 0.5: the memory node raw≈0.620 (displayed 0.738 incl. its 0.15
     /// type_boost), task_764ea48c raw≈0.644 (displayed 0.669), task_102e721f
     /// raw≈0.667 (displayed 0.692). Without `title_boost` this test fails exactly
     /// as production did (task_764ea48c is neither #1 nor even #2).

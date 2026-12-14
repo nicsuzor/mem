@@ -394,7 +394,7 @@ tags:
         );
     }
 
-    /// Regression test for mem_e8f3aa17: `claim_task` on a regular `type:
+    /// Regression test: `claim_task` on a regular `type:
     /// task` node must claim it IN PLACE (status -> in_progress, no new
     /// node) instead of rejecting it with "not 'template'". This is the
     /// pre-template-feature claim_task behavior; a later change collapsed

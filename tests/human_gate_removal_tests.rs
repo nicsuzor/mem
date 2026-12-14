@@ -1,6 +1,6 @@
 //! Tests proving that focus picks no longer depend on status `review`, gate
 //! tags, or title prefixes, and that a `review` task is still never claimable
-//! as ready work (task mem_7f20951e).
+//! as ready work.
 //!
 //! Acceptance criteria:
 //! 1. Human gate paths and every caller's dependence on them are gone.

@@ -1,4 +1,4 @@
-//! Tests for `mem_c9bbddaf` / `mem_84b21efc`: `update_task` and `batch_update`
+//! Tests that `update_task` and `batch_update`
 //! accept unrecognised frontmatter keys without checking or refusing them,
 //! leaving unmentioned keys untouched while still enforcing known-key field
 //! format validation (`validate_update_field`) and handback status rules.
@@ -94,7 +94,7 @@ fn create_task(server: &PkbSearchServer, title: &str) -> String {
         .to_string()
 }
 
-/// Acceptance criterion (mem_c9bbddaf): `pkb_update_task` (and `pkb_batch_update`)
+/// Acceptance criterion: `pkb_update_task` (and `pkb_batch_update`)
 /// writes a key it does not recognise without refusing it, and leaves unrecognised
 /// keys alone when they are not mentioned.
 #[test]
@@ -173,7 +173,7 @@ fn update_task_and_batch_update_write_unrecognised_keys_and_leave_unmentioned_ke
     );
 }
 
-/// Acceptance criterion (mem_c9bbddaf): `branch`, `container`, and `alias` still write
+/// Acceptance criterion: `branch`, `container`, and `alias` still write
 /// (and `alias` can be updated as string or array and cleared with null).
 #[test]
 fn update_task_still_writes_branch_container_and_alias() {
@@ -218,7 +218,7 @@ fn update_task_still_writes_branch_container_and_alias() {
     assert_eq!(alias_arr[1].as_str(), Some("custom_alias_2"));
 }
 
-/// `released_at` decision (mem_84b21efc): the field is not permanently
+/// `released_at` decision: the field is not permanently
 /// sticky — GitHub #574 documents a legitimate need to clear it when a
 /// release was wrong, and `release_task`'s sibling fields (`release_summary`,
 /// `pr_url`, `session_id`) were already freely settable via `update_task`

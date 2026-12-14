@@ -632,7 +632,7 @@ fn test_get_task_carries_flow_and_display_not_retired_fields() {
     }
 }
 
-// ── has_superseded_by filter on list_tasks (mem_6cda18bf) ──────────────
+// ── has_superseded_by filter on list_tasks ──────────────
 
 #[test]
 fn test_list_tasks_schema_includes_has_superseded_by_parameter() {
@@ -727,7 +727,7 @@ fn test_list_tasks_has_superseded_by_filter() {
         file_hash: "h3".to_string(),
     };
 
-    // mem_8035b002: superseded_by is a computed reverse index of
+    // superseded_by is a computed reverse index of
     // `supersedes` — express the relationship on the surviving/canonical
     // nodes instead of hand-writing `superseded_by` on the retired ones.
     let mut fm_canon1 = serde_json::Map::new();

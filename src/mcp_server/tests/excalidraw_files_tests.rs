@@ -1,4 +1,4 @@
-//! `mem_24d027d4`: `.excalidraw` canvases in the PKB are listed, read and
+//! `.excalidraw` canvases in the PKB are listed, read and
 //! written over MCP by PKB-relative path, and never enter the markdown scan
 //! that feeds the graph, BM25 and vector index. Exercised through the real
 //! MCP handlers.

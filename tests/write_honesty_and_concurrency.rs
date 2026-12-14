@@ -1,6 +1,6 @@
 //! Acceptance tests for AC2 (write-result honesty) and AC7 (concurrency non-regression).
 //!
-//! Ref: task `mem_7f2a91c4`
+//! Ref: internal task.
 //! AC2: Fault-injection harness across 3 failure modes with contingency table assertions.
 //! AC7: Two-writer concurrency test on same node.
 //! AC6: Format integrity and WAL persistence recovery without data loss.
@@ -305,7 +305,7 @@ fn test_ac7_concurrent_two_writers_on_same_node() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// AC1 & AC2 Concurrency Acceptance Tests (mem_7451158a)
+// AC1 & AC2 Concurrency Acceptance Tests
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn init_git_repo(path: &std::path::Path) {

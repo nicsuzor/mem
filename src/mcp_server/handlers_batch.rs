@@ -1382,7 +1382,7 @@ mod batch_finalize_tests {
             "expected 3 ready task entries; got {pre:?}"
         );
 
-        // Run a batch update that flips status to "blocked". mem_2ecf862b:
+        // Run a batch update that flips status to "blocked". Note:
         // a bare status="review" write is rejected — carry a blocker so
         // this exercises the batch-update path, not the guard.
         let args = json!({
@@ -1704,7 +1704,7 @@ mod batch_finalize_tests {
         }
     }
 
-    // ── mem_8035b002: batch_merge must record the merge via the canonical
+    // ── batch_merge must record the merge via the canonical
     // node's own `supersedes` list, not a hand-written `superseded_by` on
     // the merged-away source (superseded_by is a computed reverse index).
 
@@ -1743,7 +1743,7 @@ mod batch_finalize_tests {
             "canonical must record the merge via its own supersedes list, got:\n{canon_disk}"
         );
 
-        // mem_316e3fbf: merged source must be deleted outright (specs/pkb-rules.md §3.3)
+        // merged source must be deleted outright (specs/pkb-rules.md §3.3)
         assert!(
             !pkb_root.join("task-dup.md").exists(),
             "merged-away source must be deleted outright, got file still on disk"

@@ -1050,7 +1050,7 @@ fn test_complete_task_rejects_with_open_children() {
     );
 }
 
-// ── mem_a1668542: release_task failure-reason-mandatory gate
+// ── release_task failure-reason-mandatory gate
 //  specs/enforcement/evidence-contract.md. Releasing to
 // a handback status (blocked/cancelled/review/partial) requires a
 // non-empty `reason` (or `blocker`, for `blocked`).
@@ -1700,7 +1700,7 @@ fn test_edit_body_mcp_flow() {
     assert!(nomatch_err.message.contains("diff_application_failed"));
 }
 
-// ── mem_2ecf862b: `status: "blocked"` is a stored-vs-computed collision
+// ── `status: "blocked"` is a stored-vs-computed collision
 // unless it carries new information (a blocker/reason). A bare hand-write
 // (no blocker, no reason) duplicates what `depends_on` + the computed
 // `blocked` boolean already say and goes stale silently — reject it at
@@ -1710,7 +1710,7 @@ fn test_edit_body_mcp_flow() {
 #[test]
 fn test_update_document_rejects_manual_blocked_boolean() {
     // Pre-existing guard (mem-74b6165e) — reconfirmed still active after
-    // the mem_2ecf862b status=blocked gate was added alongside it.
+    // the status=blocked gate was added alongside it.
     let (_tmp, server) = build_disk_backed_server(&[(
             "tasks/task-new.md",
             "---\nid: task-new\ntitle: New task\ntype: task\nstatus: ready\ncreated: 2026-07-23T10:00:00+00:00\n---\n\n# New task\n",
@@ -1724,7 +1724,7 @@ fn test_update_document_rejects_manual_blocked_boolean() {
         .contains("reserved computed keyword"));
 }
 
-// ── mem_8a8aeb2a: release_task must persist the exact status it reports,
+// ── release_task must persist the exact status it reports,
 // and must persist `reason`/`blocker` to frontmatter (not just prose).
 
 #[test]
@@ -1883,7 +1883,7 @@ fn test_release_task_persists_reason_and_blocker_to_frontmatter() {
     );
 }
 
-// ── mem_e6245fc2: list_tasks(status=<S>) must filter strictly on the
+// ── list_tasks(status=<S>) must filter strictly on the
 // node's stored frontmatter status, never a computed set.
 
 #[test]
@@ -1920,7 +1920,7 @@ fn test_list_tasks_status_ready_excludes_stored_inbox_and_queued() {
     );
 }
 
-// ── mem_bc1ed756: a node with stored status: ready, at least one child,
+// ── a node with stored status: ready, at least one child,
 // and all depends_on targets closed (non-leaf unblocked stored-ready)
 // is reachable by status="ready" (and has blocked: false in JSON output).
 
@@ -2029,7 +2029,7 @@ fn test_list_tasks_per_status_totals_disjoint_and_sum_correctly() {
     );
 }
 
-// ── mem_8035b002: supersedes/superseded_by referential integrity ──
+// ── supersedes/superseded_by referential integrity ──
 
 #[test]
 fn test_update_task_rejects_dangling_supersedes_target() {
@@ -2077,7 +2077,7 @@ fn test_update_task_accepts_supersedes_with_existing_target() {
 #[test]
 fn test_update_task_rejects_manual_superseded_by_write() {
     // superseded_by is a computed reverse index of supersedes — never a
-    // second hand-written field (mem_8035b002, mirrors mem-74b6165e's
+    // second hand-written field (mirrors mem-74b6165e's
     // pre-existing 'blocked' guard).
     let (_tmp, server) = build_disk_backed_server(&[(
             "tasks/task-new.md",
@@ -2191,7 +2191,7 @@ fn test_merge_node_records_supersedes_on_canonical_not_superseded_by_on_source()
     assert_eq!(arr, vec!["task-canon"]);
 }
 
-// ── mem_45c5d3c9: `update_body` is a read-modify-write with no CAS by
+// ── `update_body` is a read-modify-write with no CAS by
 // default; PR #492 added an *optional* `expected_modified` precondition.
 // Reproduce both the fixed path (CAS supplied → stale write rejected,
 // content preserved) and the still-reachable gap (CAS omitted → silent
@@ -2280,7 +2280,7 @@ fn test_update_body_without_expected_modified_still_last_write_wins() {
     );
 }
 
-// ── mem_12ca511b: concurrent field write and body write to same node ──
+// ── concurrent field write and body write to same node ──
 
 #[test]
 fn test_concurrent_field_and_body_writes_to_same_node_both_survive() {
@@ -3672,7 +3672,7 @@ fn test_schemas_do_not_expose_follow_up_tasks() {
     );
 }
 
-// ── mem_bca03c3d: Include diff in PKB write responses for edit_body and update_body ──
+// ── Include diff in PKB write responses for edit_body and update_body ──
 
 #[test]
 fn test_update_body_response_includes_diff() {

@@ -1,6 +1,6 @@
 //! Tests for update_task mixed calls (top-level fields + updates map).
 //!
-//! Acceptance criteria (task mem_33da554c):
+//! Acceptance criteria:
 //! - AC1: A test red on main and green on the PR shows a mixed call (top-level fields
 //!   plus `updates`) leaving no sent field silently unapplied, for at least `title`,
 //!   `status` and one other field; red trace and green run recorded.
