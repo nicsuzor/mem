@@ -56,7 +56,7 @@ The flow figures on each node (`GraphNode.flow`, a `FlowOutput`) come only from 
 
 ## 2. Task classification
 
-`display_rank::classify_graph_nodes` adapts each `GraphNode` to a `DisplayTask` and partitions tasks into `ready`, `blocked` and `roots` (`pkb-flow-engine.md` R20). Classification is restricted to `ACTIONABLE_TYPES` (`["task", "learn", "pr"]`; `epic` and `project` read-coerce to `task`). `GraphStore::reclassify` reruns it after an in-place patch.
+`display_rank::classify_graph_nodes` adapts each `GraphNode` to a `DisplayTask` and partitions tasks into `ready`, `blocked` and `roots` (`pkb-flow-engine.md` R20). Classification is restricted to `ACTIONABLE_TYPES` (`["task"]`; legacy aliases such as `epic`, `project`, `learn`, and `pr` normalize to `task`). `GraphStore::reclassify` reruns it after an in-place patch.
 
 ### 2.1. Ready predicate
 

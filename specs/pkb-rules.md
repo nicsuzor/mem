@@ -67,8 +67,8 @@ Session prompts are log tier permanently. What the user typed at a given moment 
 Every document's corpus tier (`knowledge | log | archive`) is strictly derived from existing canonical metadata and file location — there is no `tier:` frontmatter field:
 
 - `archive`: any document with `status: archived` (case-insensitive), and, at query time, any document inside a folder named `archive` or `archived` (case-insensitive, at any depth below the PKB root; the file name never counts); `archive` overrides `log` types.
-- `log`: any non-archived document whose `type` is `session-log`, `transcript`, or `verbatim-log` (`template` is never `log`).
-- `knowledge`: all remaining documents, including active and closed tasks and `type: daily` notes.
+- `log`: any non-archived document whose canonical type is `log` (including normalized types `daily`, `meeting`, `session-log`, `transcript`, and `verbatim-log`; `template` is never `log`).
+- `knowledge`: all remaining documents (`index`, `knowledge`, `work`, `contact`, `task`, and `target`), including active and closed tasks.
 
 `pkb lint --fix tier` enforces this invariant idempotently without altering markdown body bytes or `content_hash`: `doc-tier-legacy-marker` migrates retired marker tags (`archived`, `onenote-import`, `transcript`, `verbatim-log`) into canonical `status: archived` / `type: transcript` / `type: verbatim-log` and strips any redundant `tier:` key, and `doc-daily-no-date` populates missing frontmatter `date: YYYY-MM-DD` on `type: daily` notes from the filename stem, `id`, or `title`.
 
@@ -165,7 +165,7 @@ Resolution registers lookup keys in strict tiers: claimed identity (frontmatter 
 
 Every frontmatter edge field is parsed with no node-type gate; a `note`, `memory` or `knowledge` node uses `parent`, `depends_on` and `contributes_to` exactly as a `task` does. Which field means what is specified in `references/TAXONOMY.md` ("Edge Semantics and Cycle Policy"). The authoring rules:
 
-- **Actionable nodes** (`epic`, `task`, `learn`, `pr`) carry a `parent`. Missing or dangling `parent` is an orphan, whatever other edges exist.
+- **Actionable nodes** (`task`, including legacy aliases that normalize to `task`) carry a `parent` when nested under a parent task. Dangling `parent` references are orphans, whatever other edges exist.
 - **Goals and targets are never parents.** Work attaches to them with `contributes_to`. A goal or target carrying a `parent:` of its own is a filing choice, not a defect.
 - **`parent` says where a node lives; `contributes_to` says what it is for.** Both belong on a task that serves a target.
 - **Load-bearing relations go in frontmatter**: sequencing (`depends_on`, `soft_depends_on`), strategic attribution (`contributes_to`), replacement (`supersedes`).
@@ -173,7 +173,7 @@ Every frontmatter edge field is parsed with no node-type gate; a `note`, `memory
 - **Context goes in body wikilinks.** A wikilink is a real graph edge on every node type and the only "see also" mechanism; one is enough to keep a reference-tier node off the orphan list. Cite prior nodes with wikilinks instead of re-explaining them.
 - **Refer to PKB documents by id or wikilink, never by filesystem path.** Where a path is unavoidable, express it relative to the PKB root (`<pkb_root>`); never write a machine-specific absolute path.
 - **Never author inert relations**: a `related:` field, a `goals:` field, or a `## Related` / `## See also` / `## References` heading. None builds an edge.
-- **`contributes_to` points at a goal or target.** The engine does not enforce the destination type; the scoring model assumes it.
+- **`contributes_to` points at a `target`** (including normalized legacy `goal` nodes). The engine does not enforce the destination type; the scoring model assumes `target`.
 - **Wire at the highest node where the answer is the same for everything beneath it.** If every member of a group would take the same `stated_weight` and a near-identical justification, they are one obligation: put them under a shared container and wire the container once. Fungible members carry no per-instance signal, so per-leaf edges invent a discrimination that does not exist. Differentiated members, each with its own contribution and ship risk, carry their own edges. When in doubt, prefer the container: one edge is cheaper to revise than N.
 - **A deliverable that is one instance of a recurring class** (a release, a report, a publication, a dashboard) wires via `contributes_to` to a class-level production target for that deliverable type, not directly to a goal (over-aggregates), a project epic (couples the output to one application) or a vague container (no severity to propagate). The class-level target contributes upward. Applications of this convention to a specific domain belong in domain notes, not here.
 

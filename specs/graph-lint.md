@@ -276,11 +276,11 @@ Double counting occurs when an ancestor task and one or more of its descendants 
      - Each descendant's node ID, title, depth/path from ancestor, and edge to the target (label, quantum, probability, strength, and `set_by`).
 
 4. **Worked example:**
-   - **Scenario:** Ancestor `project-a-container` ("Deliverable Container") has an edge `project-a-container -> target-001` with `label: serves`, `quantum: 0.85`, `probability: 1.00`, `set_by: user`. Its child task `task-001` ("Draft empirical analysis section", child via `part_of`) has an edge `task-001 -> target-001` with `label: serves`, `quantum: 0.75`, `probability: 0.85`, `set_by: agent-proposed`.
+   - **Scenario:** Ancestor `project-a-container` ("Deliverable Container") has an edge `project-a-container -> target-001` with `label: serves`, `quantum: 0.85`, `probability: 1.00`, `set_by: agent-proposed`. Its child task `task-001` ("Draft empirical analysis section", child via `part_of`) has an edge `task-001 -> target-001` with `label: serves`, `quantum: 0.75`, `probability: 0.85`, `set_by: agent-proposed`.
    - **Text output:**
      ```text
      WARNING: flow-double-counting: Ancestor project-a-container ("Deliverable Container") and descendant task-001 ("Draft empirical analysis section") both hold value edges to target target-001 ("Core Research Deliverable"):
-       Ancestor edge: project-a-container -> target-001 (serves, quantum: 0.85, probability: 1.00, strength: 0.85, set_by: user)
+       Ancestor edge: project-a-container -> target-001 (serves, quantum: 0.85, probability: 1.00, strength: 0.85, set_by: agent-proposed)
        Descendant edge: task-001 -> target-001 (serves, quantum: 0.75, probability: 0.85, strength: 0.64, set_by: agent-proposed) [depth 1 via part_of]
      ```
    - **JSON diagnostic:**
@@ -299,7 +299,7 @@ Double counting occurs when an ancestor task and one or more of its descendants 
            "quantum": 0.85,
            "probability": 1.0,
            "strength": 0.85,
-           "set_by": "user"
+           "set_by": "agent-proposed"
          },
          "descendants": [
            {
