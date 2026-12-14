@@ -1912,3 +1912,229 @@ Integration test passes.
         "fail-open release must not stamp verdict_id: {fm_open}"
     );
 }
+
+#[test]
+fn test_create_target_emits_knowledge_updated_not_task_created_and_decompose_accepts_role() {
+    let (_temp_dir, pkb_root, db_path) = create_test_pkb();
+    let server = TestServer::start(&pkb_root, &db_path, &[]);
+    let port = server.port;
+
+    let target = call_tool_ok(
+        port,
+        1,
+        "create",
+        json!({
+            "title": "Alpha Strategic Target",
+            "type": "target",
+            "slug": "alpha-strategic-target",
+            "project": "alpha",
+            "worth": 5.0,
+            "body": "Target destination."
+        }),
+    );
+    let target_id = target["id"].as_str().unwrap().to_string();
+
+    let parent_task = call_tool_ok(
+        port,
+        2,
+        "create_task",
+        json!({
+            "title": "Alpha Parent For Decompose",
+            "slug": "alpha-parent-decompose",
+            "project": "alpha",
+            "status": "inbox",
+            "body": "Parent container."
+        }),
+    );
+    let parent_id = parent_task["id"].as_str().unwrap().to_string();
+
+    let decomposed = call_tool_ok(
+        port,
+        3,
+        "decompose_task",
+        json!({
+            "parent_id": parent_id,
+            "subtasks": [
+                {
+                    "title": "Reviewer Subtask",
+                    "role": "reviewer",
+                    "body": "## Acceptance\n- [ ] Check work\n"
+                }
+            ]
+        }),
+    );
+    let sub_id = decomposed["created_ids"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let sub_fm = read_task_frontmatter_on_disk(&pkb_root, &sub_id);
+    assert_eq!(sub_fm["role"].as_str(), Some("reviewer"));
+
+    let feed = call_tool_ok(
+        port,
+        4,
+        "feed",
+        json!({ "project": "alpha", "since_seq": 0, "limit": 50 }),
+    );
+    let events = feed["events"].as_array().unwrap();
+
+    assert!(
+        !events
+            .iter()
+            .any(|ev| event_type_of(ev) == "task.created" && event_matches_id(ev, &target_id)),
+        "create(type='target') must NOT emit task.created: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|ev| event_type_of(ev) == "task.ready" && event_matches_id(ev, &target_id)),
+        "create(type='target') must NOT emit task.ready: {events:?}"
+    );
+    assert!(
+        events.iter().any(|ev| {
+            event_type_of(ev) == "knowledge.updated"
+                && ev["doc_id"].as_str() == Some(target_id.as_str())
+                && ev["project"].as_str() == Some("alpha")
+        }),
+        "create(type='target') must emit knowledge.updated: {events:?}"
+    );
+    assert!(
+        events.iter().any(|ev| {
+            event_type_of(ev) == "task.created"
+                && ev["task_id"].as_str() == Some(sub_id.as_str())
+                && ev["role"].as_str() == Some("reviewer")
+        }),
+        "decompose_task subtask must emit task.created with role='reviewer': {events:?}"
+    );
+}
+
+#[test]
+fn test_release_task_adhoc_revise_writes_no_file_or_events() {
+    let (_temp_dir, pkb_root, db_path) = create_test_pkb();
+    let mock = MockVerifier::start();
+    let server = TestServer::start(
+        &pkb_root,
+        &db_path,
+        &[("MEM_VERIFIER_URL", Some(&mock.url))],
+    );
+    let port = server.port;
+
+    let mut files_before = Vec::new();
+    collect_md_files(&pkb_root, &mut files_before);
+    files_before.sort();
+
+    // REVISE on ad-hoc release_task(status="done") must create zero files and emit zero events
+    mock.push_response(
+        200,
+        json!({
+            "verdict": "REVISE",
+            "verdict_id": "verdict-adhoc-revise-1",
+            "findings": ["Missing verification proof"]
+        }),
+    );
+    let err = call_tool_err_message(
+        port,
+        1,
+        "release_task",
+        json!({
+            "project": "alpha",
+            "status": "done",
+            "summary": "Ad-hoc release attempt 1",
+            "pr_url": "https://example.com/pr/44",
+            "body": "## Ask\nShip ad-hoc change.\n\n## Acceptance\n- [x] Verified\n"
+        }),
+    );
+    assert!(
+        err.contains("REVISE") && err.contains("Missing verification proof"),
+        "expected REVISE error with findings, got: {err}"
+    );
+    let revise_req = mock.last_request();
+    let req_task_id = revise_req["task_id"]
+        .as_str()
+        .expect("verifier request must include pre-generated task_id");
+    assert!(
+        req_task_id.starts_with("alpha_"),
+        "expected canonical project-prefixed task_id, got: {req_task_id}"
+    );
+
+    let mut files_after_revise = Vec::new();
+    collect_md_files(&pkb_root, &mut files_after_revise);
+    files_after_revise.sort();
+    assert_eq!(
+        files_after_revise, files_before,
+        "REVISE on ad-hoc release_task must create zero markdown files on disk"
+    );
+
+    let feed_after_revise = call_tool_ok(
+        port,
+        2,
+        "feed",
+        json!({ "project": "alpha", "since_seq": 0, "limit": 50 }),
+    );
+    let events_after_revise = feed_after_revise["events"].as_array().unwrap();
+    assert!(
+        events_after_revise.is_empty(),
+        "REVISE on ad-hoc release_task must emit zero feed events, got: {events_after_revise:?}"
+    );
+
+    // Subsequent PASS persists the ad-hoc task, stamps verdict_id, and emits task.created + task.released
+    mock.push_response(
+        200,
+        json!({
+            "verdict": "PASS",
+            "verdict_id": "verdict-adhoc-pass-1",
+            "findings": []
+        }),
+    );
+    let pass_res = call_tool_ok(
+        port,
+        3,
+        "release_task",
+        json!({
+            "project": "alpha",
+            "status": "done",
+            "summary": "Ad-hoc release attempt 2",
+            "pr_url": "https://example.com/pr/44",
+            "body": "## Ask\nShip ad-hoc change.\n\n## Acceptance\n- [x] Verified\n"
+        }),
+    );
+    let created_id = pass_res["created_id"]
+        .as_str()
+        .expect("PASS ad-hoc release must return created_id");
+    assert_eq!(
+        pass_res["verdict_id"].as_str(),
+        Some("verdict-adhoc-pass-1")
+    );
+    let pass_req = mock.last_request();
+    assert_eq!(
+        pass_req["task_id"].as_str(),
+        Some(created_id),
+        "VerifierRequest.task_id must match persisted ad-hoc task id"
+    );
+
+    let fm_pass = read_task_frontmatter_on_disk(&pkb_root, created_id);
+    assert_eq!(fm_pass["status"].as_str(), Some("done"));
+    assert_eq!(fm_pass["verdict_id"].as_str(), Some("verdict-adhoc-pass-1"));
+
+    let feed_after_pass = call_tool_ok(
+        port,
+        4,
+        "feed",
+        json!({ "project": "alpha", "since_seq": 0, "limit": 50 }),
+    );
+    let events_after_pass = feed_after_pass["events"].as_array().unwrap();
+    assert!(
+        events_after_pass
+            .iter()
+            .any(|ev| event_type_of(ev) == "task.created" && event_matches_id(ev, created_id)),
+        "PASS ad-hoc release must emit task.created: {events_after_pass:?}"
+    );
+    assert!(
+        events_after_pass.iter().any(|ev| {
+            event_type_of(ev) == "task.released"
+                && event_matches_id(ev, created_id)
+                && ev["verdict_id"].as_str() == Some("verdict-adhoc-pass-1")
+        }),
+        "PASS ad-hoc release must emit task.released with verdict_id: {events_after_pass:?}"
+    );
+}

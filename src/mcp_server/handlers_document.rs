@@ -1048,7 +1048,7 @@ impl PkbSearchServer {
         let doc_project = fields.project.clone();
         let doc_role = fields.role.clone();
         let created_type = crate::graph::normalize_node_type(doc_type);
-        let is_task_or_target = matches!(created_type, "task" | "target");
+        let is_task = created_type == "task";
         let t_total = std::time::Instant::now();
 
         let t = std::time::Instant::now();
@@ -1107,7 +1107,7 @@ impl PkbSearchServer {
                 "Incremental parse failed for {:?}, doing full rebuild",
                 path
             );
-            let pre_ready = is_task_or_target.then(|| self.snapshot_ready_ids());
+            let pre_ready = is_task.then(|| self.snapshot_ready_ids());
             let t = std::time::Instant::now();
             self.rebuild_graph();
             tracing::debug!(target: "perf::create_document", phase = "rebuild_graph_full", elapsed_ms = t.elapsed().as_secs_f64() * 1000.0);
@@ -1118,7 +1118,7 @@ impl PkbSearchServer {
 
         tracing::debug!(target: "perf::create_document", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
 
-        if is_task_or_target {
+        if is_task {
             let (ev_project, ev_role) = {
                 let g = self.graph.read();
                 let proj = self

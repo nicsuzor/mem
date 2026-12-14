@@ -4607,7 +4607,7 @@ fn append_goal_type_field(fm: &mut String, gt: &str) {
 }
 
 /// Generate a new random document ID: `{prefix}-{8 random hex chars}`.
-fn generate_id(prefix: &str) -> String {
+pub(crate) fn generate_id(prefix: &str) -> String {
     crate::graph::create_id(&sanitize_prefix(prefix))
 }
 

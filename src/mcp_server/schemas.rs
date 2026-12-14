@@ -870,7 +870,8 @@ impl PkbSearchServer {
                                     "consequence": { "type": "string" },
                                     "severity": { "type": "integer" },
                                     "goal_type": { "type": "string" },
-                                    "project": { "type": "string" }
+                                    "project": { "type": "string" },
+                                    "role": { "type": "string" }
                                 },
                                 "required": ["title"]
                             }

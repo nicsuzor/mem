@@ -8,6 +8,13 @@ use std::path::PathBuf;
 
 use super::PkbSearchServer;
 
+struct AdhocTaskDraft {
+    task_id: String,
+    title: String,
+    project: String,
+    body: Option<String>,
+}
+
 impl PkbSearchServer {
     pub(crate) fn handle_claim_task(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         self.ensure_graph_fresh();
@@ -834,10 +841,12 @@ impl PkbSearchServer {
         Ok(epic_id)
     }
 
-    /// Release a task to a handoff/terminal status with required summary.
-    /// Create an ad-hoc task for a session release when no ID is provided.
-    pub(crate) fn create_adhoc_task(&self, args: &JsonValue) -> Result<String, McpError> {
-        let project = args
+    /// Validate and prepare an ad-hoc task in memory without writing to disk or emitting events.
+    fn prepare_adhoc_task_draft(
+        &self,
+        args: &JsonValue,
+    ) -> Result<AdhocTaskDraft, McpError> {
+        let raw_project = args
             .get("project")
             .and_then(|v| v.as_str())
             .map(str::trim)
@@ -845,7 +854,7 @@ impl PkbSearchServer {
             .ok_or_else(|| McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(
-                    "Missing required parameter: project. Ad-hoc tasks created via release_task require a project parameter for filing (e.g. project=\"aops\").",
+                    "Missing required parameter: project. Ad-hoc tasks created via release_task require a project parameter for filing (e.g. project=\"project-a\").",
                 ),
                 data: None,
             })?;
@@ -854,6 +863,14 @@ impl PkbSearchServer {
         if let Some(b) = body {
             self.reject_machine_paths(b, None)?;
         }
+
+        let project = crate::polecat_config::resolve_project(&self.pkb_root, raw_project).map_err(
+            |e| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!("Failed to create ad-hoc task: {e}")),
+                data: None,
+            },
+        )?;
 
         let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
 
@@ -876,6 +893,23 @@ impl PkbSearchServer {
         } else {
             title_clean.to_string()
         };
+
+        let task_id = crate::document_crud::generate_id(&project);
+
+        Ok(AdhocTaskDraft {
+            task_id,
+            title,
+            project,
+            body: body.map(String::from),
+        })
+    }
+
+    fn create_adhoc_task_from_draft(
+        &self,
+        args: &JsonValue,
+        draft: AdhocTaskDraft,
+    ) -> Result<String, McpError> {
+        let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
 
         // Ensure adhoc-sessions root exists
         crate::document_crud::ensure_adhoc_sessions_root(&self.pkb_root).map_err(|e| McpError {
@@ -929,9 +963,10 @@ impl PkbSearchServer {
         };
 
         let fields = crate::document_crud::TaskFields {
-            title,
+            title: draft.title,
+            id: Some(draft.task_id),
             parent: Some(parent_id),
-            project: Some(project.to_string()),
+            project: Some(draft.project),
             tags: vec!["adhoc".to_string(), "session-release".to_string()],
             session_id: session_id_opt.map(String::from),
             origin_agent: args
@@ -948,7 +983,7 @@ impl PkbSearchServer {
                 .get("release_summary")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            body: body.map(String::from),
+            body: draft.body,
             ..Default::default()
         };
 
@@ -1000,6 +1035,47 @@ impl PkbSearchServer {
         self.emit_task_ready_events(&newly_ready);
 
         Ok(id)
+    }
+
+    fn run_release_verifier(
+        url: &str,
+        req: &crate::verifier::VerifierRequest,
+        display_id: &str,
+    ) -> Result<Option<String>, McpError> {
+        match crate::verifier::verify_release(url, req, crate::verifier::fail_open_enabled()) {
+            Ok(vid) => Ok(vid),
+            Err(crate::verifier::VerifierError::Rejected {
+                verdict, findings, ..
+            }) => {
+                let detail = if findings.is_empty() {
+                    "no findings provided".to_string()
+                } else {
+                    findings.join("; ")
+                };
+                Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Release verification rejected task \"{display_id}\" ({verdict}): {detail}"
+                    )),
+                    data: None,
+                })
+            }
+            Err(crate::verifier::VerifierError::TransportOrParse(msg)) => Err(McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from(format!(
+                    "Release verification failed for task \"{display_id}\": {msg}"
+                )),
+                data: None,
+            }),
+        }
+    }
+
+    /// Release a task to a handoff/terminal status with required summary.
+    /// Create an ad-hoc task for a session release when no ID is provided.
+    #[allow(dead_code)]
+    pub(crate) fn create_adhoc_task(&self, args: &JsonValue) -> Result<String, McpError> {
+        let draft = self.prepare_adhoc_task_draft(args)?;
+        self.create_adhoc_task_from_draft(args, draft)
     }
 
     pub(crate) fn handle_release_task(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
@@ -1176,10 +1252,73 @@ impl PkbSearchServer {
         }
 
         let mut created_id = None;
-        let id_val = match args.get("id").and_then(|v| v.as_str()) {
-            Some(id) if !id.is_empty() => id.to_string(),
-            _ => {
-                let nid = self.create_adhoc_task(args)?;
+        let mut preverified_verdict_id: Option<String> = None;
+        let id_val = match args
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            Some(id) => id.to_string(),
+            None => {
+                if Self::FAILURE_HANDBACK_STATUSES.contains(&status)
+                    && reason.is_none_or(|r| r.trim().is_empty())
+                {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(format!(
+                            "Releasing an ad-hoc task as \"{status}\" requires a non-empty reason. Describe why before releasing.\n\
+                             Example: release_task(project=\"project-a\", status=\"{status}\", summary=\"...\", reason=\"...\")"
+                        )),
+                        data: None,
+                    });
+                }
+
+                let draft = self.prepare_adhoc_task_draft(args)?;
+                if status == "done" {
+                    if let Some(ref draft_body) = draft.body {
+                        let unticked = crate::graph::find_unticked_acceptance_items(draft_body);
+                        if !unticked.is_empty() {
+                            let items_list: Vec<String> = unticked
+                                .iter()
+                                .map(|item| format!("  - [ ] {item}"))
+                                .collect();
+                            return Err(McpError {
+                                code: ErrorCode::INVALID_PARAMS,
+                                message: Cow::from(format!(
+                                    "Cannot release task \"{}\" as \"done\": {} unticked acceptance item(s) remain:\n{}\n\n\
+                                     All acceptance items must be verified and checked (- [x]) before releasing as done.",
+                                    draft.task_id,
+                                    unticked.len(),
+                                    items_list.join("\n")
+                                )),
+                                data: None,
+                            });
+                        }
+                    }
+
+                    if let Some(url) = crate::verifier::verifier_url() {
+                        let (ask, acceptance, standard_of_proof) =
+                            crate::verifier::extract_task_fields(
+                                &draft.title,
+                                draft.body.as_deref().unwrap_or(""),
+                                None,
+                            );
+                        let artifacts =
+                            crate::verifier::collect_artifacts(pr_url, branch, issue_url, None);
+                        let req = crate::verifier::VerifierRequest {
+                            task_id: draft.task_id.clone(),
+                            ask,
+                            acceptance,
+                            standard_of_proof,
+                            summary: summary.to_string(),
+                            artifacts,
+                        };
+                        preverified_verdict_id =
+                            Self::run_release_verifier(&url, &req, &draft.task_id)?;
+                    }
+                }
+
+                let nid = self.create_adhoc_task_from_draft(args, draft)?;
                 created_id = Some(nid.clone());
                 nid
             }
@@ -1294,7 +1433,7 @@ impl PkbSearchServer {
             .map(String::from);
         let artifacts = crate::verifier::collect_artifacts(pr_url, branch, issue_url, disk_fm);
 
-        // academicOps#2747: release to done requires all acceptance criteria checkboxes to be ticked.
+        // Release to done requires all acceptance criteria checkboxes to be ticked.
         if status == "done" {
             if let Some(ref doc) = doc {
                 let unticked = crate::graph::find_unticked_acceptance_items(&doc.body);
@@ -1319,8 +1458,9 @@ impl PkbSearchServer {
 
         // External release verifier webhook: runs strictly for status == "done"
         // AFTER all local validation checks and BEFORE cascade closes or writes.
-        let mut release_verdict_id: Option<String> = None;
-        if status == "done" {
+        // Ad-hoc releases already verified pre-creation; only existing tasks run here.
+        let mut release_verdict_id: Option<String> = preverified_verdict_id;
+        if status == "done" && created_id.is_none() {
             if let Some(url) = crate::verifier::verifier_url() {
                 let (doc_body, doc_fm) = if let Some(ref d) = doc {
                     (d.body.as_str(), d.frontmatter.as_ref())
@@ -1337,53 +1477,19 @@ impl PkbSearchServer {
                     summary: summary.to_string(),
                     artifacts: artifacts.clone(),
                 };
-                match crate::verifier::verify_release(
-                    &url,
-                    &req,
-                    crate::verifier::fail_open_enabled(),
-                ) {
-                    Ok(Some(vid)) => {
-                        if let Some(ref existing) = existing_verdict_id {
-                            if existing != &vid {
-                                return Err(McpError {
-                                    code: ErrorCode::INVALID_PARAMS,
-                                    message: Cow::from(format!(
-                                        "Task \"{id}\" already has immutable verdict_id '{existing}' which conflicts with verifier verdict_id '{vid}'."
-                                    )),
-                                    data: None,
-                                });
-                            }
+                if let Some(vid) = Self::run_release_verifier(&url, &req, id)? {
+                    if let Some(ref existing) = existing_verdict_id {
+                        if existing != &vid {
+                            return Err(McpError {
+                                code: ErrorCode::INVALID_PARAMS,
+                                message: Cow::from(format!(
+                                    "Task \"{id}\" already has immutable verdict_id '{existing}' which conflicts with verifier verdict_id '{vid}'."
+                                )),
+                                data: None,
+                            });
                         }
-                        release_verdict_id = Some(vid);
                     }
-                    Ok(None) => {}
-                    Err(crate::verifier::VerifierError::Rejected {
-                        verdict,
-                        findings,
-                        ..
-                    }) => {
-                        let detail = if findings.is_empty() {
-                            "no findings provided".to_string()
-                        } else {
-                            findings.join("; ")
-                        };
-                        return Err(McpError {
-                            code: ErrorCode::INVALID_PARAMS,
-                            message: Cow::from(format!(
-                                "Release verification rejected task \"{id}\" ({verdict}): {detail}"
-                            )),
-                            data: None,
-                        });
-                    }
-                    Err(crate::verifier::VerifierError::TransportOrParse(msg)) => {
-                        return Err(McpError {
-                            code: ErrorCode::INTERNAL_ERROR,
-                            message: Cow::from(format!(
-                                "Release verification failed for task \"{id}\": {msg}"
-                            )),
-                            data: None,
-                        });
-                    }
+                    release_verdict_id = Some(vid);
                 }
             }
         }
