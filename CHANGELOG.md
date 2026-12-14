@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.1](https://github.com/nicsuzor/mem/compare/mem-v0.5.17...mem-v2.0.0-pre.1) (2026-12-14)
+
+
+### Features
+
+* **feed,verifier:** add SQLite WAL event feed, inline Argdown gate, and two-phase settling verifier ([#900](https://github.com/nicsuzor/mem/issues/900)) ([cff23cf](https://github.com/nicsuzor/mem/commit/cff23cfe401316dcd88070732e8517f907593e1b))
+
 ## [0.5.17](https://github.com/nicsuzor/mem/compare/mem-v0.5.16...mem-v0.5.17) (2026-12-13)
 
 
