@@ -6,6 +6,18 @@ use std::path::{Path, PathBuf};
 
 use super::{PkbSearchServer, MAX_RESULTS};
 
+fn type_guard_matches(node_type: &str, guard: &str) -> bool {
+    !node_type.is_empty()
+        && (node_type.eq_ignore_ascii_case(guard)
+            || matches!(
+                (
+                    crate::graph::try_normalize_node_type(guard),
+                    crate::graph::try_normalize_node_type(node_type),
+                ),
+                (Some(g), Some(n)) if g == n
+            ))
+}
+
 impl PkbSearchServer {
     pub(crate) fn handle_get_document(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         self.ensure_graph_fresh();
@@ -134,9 +146,9 @@ impl PkbSearchServer {
             });
         }
 
-        // task_5f2c5fa6 (aops_fdf19283): a resolved path that exists but is a
-        // directory (a document/directory name collision) must not fall
-        // through to a bare EISDIR from read_to_string below.
+        // A resolved path that exists but is a directory (a document/directory
+        // name collision) must not fall through to a bare EISDIR from
+        // read_to_string below.
         if path.is_dir() {
             let rel = path.strip_prefix(&self.pkb_root).unwrap_or(&path).display();
             return Err(McpError {
@@ -1789,11 +1801,7 @@ impl PkbSearchServer {
 
                 if let Some(guard) = type_guard {
                     let node_type = node.node_type.as_deref().unwrap_or("");
-                    let matches = !node_type.is_empty()
-                        && (node_type.eq_ignore_ascii_case(guard)
-                            || crate::graph::normalize_node_type(guard)
-                                == crate::graph::normalize_node_type(node_type));
-                    if !matches {
+                    if !type_guard_matches(node_type, guard) {
                         results.push(serde_json::json!({
                             "id": id,
                             "deleted": false,
@@ -1871,21 +1879,11 @@ impl PkbSearchServer {
             data: None,
         })?;
 
-        // Optional type guard (folded in from the former `delete_memory` tool):
-        // pass type="memory" to restrict deletion to memory-type nodes (memory,
-        // note, insight, observation), or any other type string to require an
-        // exact (case-insensitive) node_type match.
+        // Optional type guard: matches canonical primitive or normalized legacy alias
+        // without coercing unrecognized guard names to `"work"`.
         if let Some(guard) = args.get("type").and_then(|v| v.as_str()) {
             let node_type = node.node_type.as_deref().unwrap_or("");
-            let matches = if guard.eq_ignore_ascii_case("memory") {
-                let memory_types = ["memory", "note", "insight", "observation"];
-                memory_types
-                    .iter()
-                    .any(|mt| node_type.eq_ignore_ascii_case(mt))
-            } else {
-                node_type.eq_ignore_ascii_case(guard)
-            };
-            if !matches {
+            if !type_guard_matches(node_type, guard) {
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
                     message: Cow::from(format!(
@@ -2393,6 +2391,18 @@ impl PkbSearchServer {
             .map(String::from)
             .collect();
 
+        // Precompute query embedding outside `graph` / `store` locks so ONNX
+        // inference never runs while holding any read lock.
+        let store_has_entries = {
+            let store = self.acquire_store_read();
+            !store.is_empty()
+        };
+        let query_embedding = if store_has_entries {
+            self.embedder.encode_query(query).ok()
+        } else {
+            None
+        };
+
         // Lock ordering: always acquire `graph.read()` BEFORE `acquire_store_read()`.
         let graph = self.graph.read();
 
@@ -2412,12 +2422,15 @@ impl PkbSearchServer {
         let mut cand_map: std::collections::HashMap<String, LocateCand> =
             std::collections::HashMap::new();
 
-        // Read headings outside fenced code blocks using chunker::parse_atx_heading.
-        let extract_headings = |abs_path: &Path| -> Vec<String> {
-            let Ok(raw) = std::fs::read_to_string(abs_path) else {
-                return Vec::new();
-            };
-            let body = crate::document_crud::extract_body_content(&raw);
+        struct CachedLocateFile {
+            raw: String,
+            body: String,
+            headings: Vec<String>,
+        }
+        let mut file_cache: std::collections::HashMap<PathBuf, Option<CachedLocateFile>> =
+            std::collections::HashMap::new();
+
+        fn parse_atx_headings_from_body(body: &str) -> Vec<String> {
             let mut headings = Vec::new();
             let mut in_fence = false;
             for line in body.lines() {
@@ -2433,14 +2446,32 @@ impl PkbSearchServer {
                 }
             }
             headings
-        };
+        }
 
-        let extract_index_refs = |abs_path: &Path, node: &crate::graph::GraphNode| -> Vec<(String, String)> {
-            let mut refs: Vec<(String, String)> = Vec::new();
-            let mut seen_refs: std::collections::HashSet<(String, String)> =
-                std::collections::HashSet::new();
-            if let Ok(raw) = std::fs::read_to_string(abs_path) {
-                let body = crate::document_crud::extract_body_content(&raw);
+        fn get_file_data<'a>(
+            cache: &'a mut std::collections::HashMap<PathBuf, Option<CachedLocateFile>>,
+            abs_path: &Path,
+        ) -> Option<&'a CachedLocateFile> {
+            if !cache.contains_key(abs_path) {
+                let entry = std::fs::read_to_string(abs_path).ok().map(|raw| {
+                    let body = crate::document_crud::extract_body_content(&raw).to_string();
+                    let headings = parse_atx_headings_from_body(&body);
+                    CachedLocateFile {
+                        raw,
+                        body,
+                        headings,
+                    }
+                });
+                cache.insert(abs_path.to_path_buf(), entry);
+            }
+            cache.get(abs_path).and_then(|o| o.as_ref())
+        }
+
+        let extract_index_refs_from_body =
+            |body: &str, node: &crate::graph::GraphNode| -> Vec<(String, String)> {
+                let mut refs: Vec<(String, String)> = Vec::new();
+                let mut seen_refs: std::collections::HashSet<(String, String)> =
+                    std::collections::HashSet::new();
                 let mut current_heading = String::new();
                 let mut in_fence = false;
                 for line in body.lines() {
@@ -2476,26 +2507,25 @@ impl PkbSearchServer {
                         }
                     }
                 }
-            }
-            for child in &node.children {
-                if seen_refs.insert((child.clone(), node.label.clone())) {
-                    refs.push((child.clone(), node.label.clone()));
-                }
-            }
-            for link in &node.links {
-                if let Some(ref target) = link.to {
-                    if seen_refs.insert((target.clone(), node.label.clone())) {
-                        refs.push((target.clone(), node.label.clone()));
+                for child in &node.children {
+                    if seen_refs.insert((child.clone(), node.label.clone())) {
+                        refs.push((child.clone(), node.label.clone()));
                     }
                 }
-            }
-            for ct in &node.contributes_to {
-                if seen_refs.insert((ct.to.clone(), node.label.clone())) {
-                    refs.push((ct.to.clone(), node.label.clone()));
+                for link in &node.links {
+                    if let Some(ref target) = link.to {
+                        if seen_refs.insert((target.clone(), node.label.clone())) {
+                            refs.push((target.clone(), node.label.clone()));
+                        }
+                    }
                 }
-            }
-            refs
-        };
+                for ct in &node.contributes_to {
+                    if seen_refs.insert((ct.to.clone(), node.label.clone())) {
+                        refs.push((ct.to.clone(), node.label.clone()));
+                    }
+                }
+                refs
+            };
 
         let is_eligible_node = |node: &crate::graph::GraphNode| -> bool {
             !node.path.as_os_str().is_empty()
@@ -2605,20 +2635,26 @@ impl PkbSearchServer {
                 let Some(router_abs) = abs_for(router_node) else {
                     continue;
                 };
+                let (router_raw, router_body, router_headings) =
+                    match get_file_data(&mut file_cache, &router_abs) {
+                        Some(d) => (d.raw.as_str(), d.body.as_str(), d.headings.clone()),
+                        None => ("", "", Vec::new()),
+                    };
                 let router_base_text = format!(
                     "{} {} {} {}",
                     router_node.id,
                     router_node.label,
                     router_node.tags.join(" "),
-                    std::fs::read_to_string(&router_abs).unwrap_or_default()
+                    router_raw
                 );
                 let router_score = keyword_match_score(&router_base_text);
+                let index_refs = extract_index_refs_from_body(router_body, router_node);
 
                 // Include matched index router itself (scored below specific targets unless exact ID match)
                 if domain.is_none() || matches_domain(router_node) {
                     let id_exact = router_node.id.eq_ignore_ascii_case(query);
                     if id_exact || router_score > 0.0 {
-                        let headings = extract_headings(&router_abs);
+                        let headings = router_headings;
                         let sc = if id_exact { 50.0 } else { 2.0 + router_score };
                         let entry = cand_map.entry(router_node.id.clone()).or_insert_with(|| LocateCand {
                             id: router_node.id.clone(),
@@ -2637,7 +2673,7 @@ impl PkbSearchServer {
                     }
                 }
 
-                for (ref_target, line_ctx) in extract_index_refs(&router_abs, router_node) {
+                for (ref_target, line_ctx) in index_refs {
                     let Some(target) = graph.resolve(&ref_target) else {
                         continue;
                     };
@@ -2665,15 +2701,18 @@ impl PkbSearchServer {
                     let Some(target_abs) = abs_for(target) else {
                         continue;
                     };
-                    let target_headings = extract_headings(&target_abs);
-                    let target_raw = std::fs::read_to_string(&target_abs).unwrap_or_default();
+                    let (target_headings, target_body) =
+                        match get_file_data(&mut file_cache, &target_abs) {
+                            Some(d) => (d.headings.clone(), d.body.as_str()),
+                            None => (Vec::new(), ""),
+                        };
                     let target_text = format!(
                         "{} {} {} {} {}",
                         target.id,
                         target.label,
                         target.tags.join(" "),
                         target_headings.join(" "),
-                        crate::document_crud::extract_body_content(&target_raw)
+                        target_body
                     );
                     let ctx_score = keyword_match_score(&format!(
                         "{} {} {}",
@@ -2720,7 +2759,9 @@ impl PkbSearchServer {
         if let Some(exact) = graph.resolve(query) {
             if is_eligible_node(exact) && matches_domain(exact) {
                 if let Some(abs) = abs_for(exact) {
-                    let headings = extract_headings(&abs);
+                    let headings = get_file_data(&mut file_cache, &abs)
+                        .map(|d| d.headings.clone())
+                        .unwrap_or_default();
                     let entry = cand_map.entry(exact.id.clone()).or_insert_with(|| LocateCand {
                         id: exact.id.clone(),
                         title: exact.label.clone(),
@@ -2740,12 +2781,12 @@ impl PkbSearchServer {
         }
 
         if !store.is_empty() {
-            if let Ok(q_emb) = self.embedder.encode_query(query) {
+            if let Some(ref q_emb) = query_embedding {
                 let mut rank_cfg = crate::ranking::RankingConfig::default();
                 rank_cfg.rerank_top_n = 0;
                 if let Ok(outcome) = store.try_search_hybrid_with_config_outcome(
                     query,
-                    &q_emb,
+                    q_emb,
                     20,
                     &self.pkb_root,
                     None,
@@ -2768,14 +2809,16 @@ impl PkbSearchServer {
                             continue;
                         }
                         if let Some(abs) = abs_for(node) {
-                            let headings = extract_headings(&abs);
-                            let target_raw = std::fs::read_to_string(&abs).unwrap_or_default();
+                            let (headings, hit_body) = match get_file_data(&mut file_cache, &abs) {
+                                Some(d) => (d.headings.clone(), d.body.as_str()),
+                                None => (Vec::new(), ""),
+                            };
                             let kw = keyword_match_score(&format!(
                                 "{} {} {} {}",
                                 node.id,
                                 node.label,
                                 headings.join(" "),
-                                crate::document_crud::extract_body_content(&target_raw)
+                                hit_body
                             ));
                             if kw == 0.0 && hit.score < 0.6 {
                                 continue;

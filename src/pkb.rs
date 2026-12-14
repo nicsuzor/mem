@@ -349,7 +349,7 @@ pub fn scan_directory_with_extension(root: &Path, ext: &str) -> Vec<PathBuf> {
 
 /// Generation stamp representing the on-disk state of markdown files in the PKB.
 ///
-/// Used for validate-on-read cache invalidation (mem_65c8e8fe / mem_3c018681).
+/// Used for validate-on-read cache invalidation.
 /// Detects additions, deletions, renames, and modifications without requiring
 /// a background watcher or full graph rebuild.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

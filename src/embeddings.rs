@@ -2775,7 +2775,7 @@ mod tests {
 
     #[test]
     fn session_pool_is_capped_by_memory() {
-        // The 2026-11-05 nicwin crash loop: 12 cores want 6 sessions, but a 10 GiB
+        // Memory-bounded session pool: 12 cores want 6 sessions, but a 10 GiB
         // container holds only 2 copies of BGE-M3's 2.27 GB weights in half its limit.
         let bge_m3 = 2_267_545_531;
         assert_eq!(sessions_within_memory(6, 10 * GIB, bge_m3), 2);

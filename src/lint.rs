@@ -387,8 +387,8 @@ fn extract_id_prefix(id: &str) -> String {
 /// Returns the `prefix-hexhash` portion, or None.
 fn extract_id_from_filename(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_string_lossy();
-    // Match patterns like "academic-8c6h05e2-cite-her-work" or "aops-core-6a4f03c0-fix-something"
-    // or new formats like "academic_8c6h05e2-cite-her-work" or "aops_core_6a4f03c0-fix-something"
+    // Match patterns like "proj-8c6h05e2-example-slug" or "proj-core-6a4f03c0-fix-something"
+    // or new formats like "proj_8c6h05e2-example-slug" or "proj_core_6a4f03c0-fix-something"
     // The hash portion is alphanumeric (may contain letters beyond a-f)
     let re = {
         static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
