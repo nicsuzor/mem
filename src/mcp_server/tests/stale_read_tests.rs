@@ -250,6 +250,30 @@ fn test_list_tasks_self_invalidates_and_returns_untracked_file() {
     );
 }
 
+/// Lists tasks as JSON, retrying until `accept` holds or five seconds pass.
+///
+/// Files written straight to disk reach the server through the file watcher,
+/// which delivers events asynchronously. On a busy machine the event can
+/// arrive after the next call, so tests that write to disk and then list
+/// must wait for delivery instead of assuming a fixed delay is long enough.
+fn list_tasks_text_until(server: &PkbSearchServer, accept: impl Fn(&str) -> bool) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let listed = server
+            .handle_list_tasks(&json!({"format": "json", "include_done": true}))
+            .unwrap();
+        let text = listed
+            .content
+            .iter()
+            .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
+            .collect::<String>();
+        if accept(&text) || std::time::Instant::now() >= deadline {
+            return text;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 /// Tests same-count node swap (delete 1 file, add 1 file) with self-invalidation.
 #[test]
 fn test_list_tasks_self_invalidates_on_same_count_node_swap() {
@@ -277,15 +301,11 @@ fn test_list_tasks_self_invalidates_on_same_count_node_swap() {
     )
     .unwrap();
 
-    let list1 = server
-        .handle_list_tasks(&json!({"format": "json", "include_done": true}))
-        .unwrap();
-    let list1_text = list1
-        .content
-        .iter()
-        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-        .collect::<String>();
-    assert!(list1_text.contains("task-one"));
+    let list1_text = list_tasks_text_until(&server, |text| text.contains("task-one"));
+    assert!(
+        list1_text.contains("task-one"),
+        "list_tasks must find the file written to disk: {list1_text}"
+    );
 
     // Sleep so mtime advances
     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -300,14 +320,9 @@ fn test_list_tasks_self_invalidates_on_same_count_node_swap() {
     .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(25));
 
-    let list2 = server
-        .handle_list_tasks(&json!({"format": "json", "include_done": true}))
-        .unwrap();
-    let list2_text = list2
-        .content
-        .iter()
-        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-        .collect::<String>();
+    let list2_text = list_tasks_text_until(&server, |text| {
+        text.contains("task-two") && !text.contains("task-one")
+    });
 
     assert!(
         list2_text.contains("task-two"),
