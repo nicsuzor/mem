@@ -10,7 +10,17 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::time::Duration;
 
-const VERIFIER_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_VERIFIER_TIMEOUT_SECS: u64 = 180;
+
+/// Effective HTTP timeout for release verifier calls (`MEM_VERIFIER_TIMEOUT_SECS`, default 180s).
+pub fn verifier_timeout() -> Duration {
+    std::env::var("MEM_VERIFIER_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&secs| secs > 0)
+        .map(Duration::from_secs)
+        .unwrap_or_else(|| Duration::from_secs(DEFAULT_VERIFIER_TIMEOUT_SECS))
+}
 
 /// JSON request payload posted to `MEM_VERIFIER_URL`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -21,6 +31,10 @@ pub struct VerifierRequest {
     pub standard_of_proof: String,
     pub summary: String,
     pub artifacts: Vec<String>,
+    #[serde(default)]
+    pub claims: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_override: Option<String>,
 }
 
 /// Parsed verifier verdict outcome.
@@ -138,17 +152,19 @@ pub fn extract_task_fields(
     body: &str,
     frontmatter: Option<&Value>,
 ) -> (String, String, String) {
-    let ask = extract_section(body, "Goal").unwrap_or_else(|| {
-        let t = title.trim();
-        let b = body.trim();
-        if b.is_empty() {
-            t.to_string()
-        } else if t.is_empty() {
-            b.to_string()
-        } else {
-            format!("{t}\n\n{b}")
-        }
-    });
+    let ask = extract_section(body, "Goal")
+        .or_else(|| extract_section(body, "Ask"))
+        .unwrap_or_else(|| {
+            let t = title.trim();
+            let b = body.trim();
+            if b.is_empty() {
+                t.to_string()
+            } else if t.is_empty() {
+                b.to_string()
+            } else {
+                format!("{t}\n\n{b}")
+            }
+        });
 
     let acceptance = extract_section(body, "Acceptance")
         .or_else(|| extract_section(body, "Acceptance Criteria"))
@@ -159,41 +175,70 @@ pub fn extract_task_fields(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("operational")
-        .to_string();
+        .map(String::from)
+        .or_else(|| extract_section(body, "Standard of Proof"))
+        .unwrap_or_else(|| "operational".to_string());
 
     (ask, acceptance, standard_of_proof)
 }
 
+fn push_unique_finding(out: &mut Vec<String>, seen: &mut HashSet<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+        out.push(trimmed.to_string());
+    }
+}
+
+fn extract_finding_item(item: &Value) -> Option<String> {
+    match item {
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        Value::Object(map) => map
+            .get("findings_argdown")
+            .or_else(|| map.get("message"))
+            .or_else(|| map.get("summary"))
+            .or_else(|| map.get("description"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| Some(item.to_string())),
+        Value::Null => None,
+        other => Some(other.to_string()),
+    }
+}
+
 fn extract_findings(val: &Value) -> Vec<String> {
-    match val.get("findings") {
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .filter_map(|item| match item {
-                Value::String(s) => {
-                    let t = s.trim();
-                    if t.is_empty() {
-                        None
-                    } else {
-                        Some(t.to_string())
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for array_key in ["findings", "module_findings"] {
+        match val.get(array_key) {
+            Some(Value::Array(arr)) => {
+                for item in arr {
+                    if let Some(text) = extract_finding_item(item) {
+                        push_unique_finding(&mut out, &mut seen, &text);
                     }
                 }
-                Value::Object(map) => map
-                    .get("message")
-                    .or_else(|| map.get("summary"))
-                    .or_else(|| map.get("description"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .or_else(|| Some(item.to_string())),
-                Value::Null => None,
-                other => Some(other.to_string()),
-            })
-            .collect(),
-        Some(Value::String(s)) if !s.trim().is_empty() => vec![s.trim().to_string()],
-        _ => Vec::new(),
+            }
+            Some(Value::String(s)) => push_unique_finding(&mut out, &mut seen, s),
+            _ => {}
+        }
     }
+
+    for text_key in ["consolidated_argdown", "critique"] {
+        if let Some(s) = val.get(text_key).and_then(|v| v.as_str()) {
+            push_unique_finding(&mut out, &mut seen, s);
+        }
+    }
+
+    out
 }
 
 /// Parse raw verifier JSON (supporting direct object or JSON-RPC `result` envelope).
@@ -263,22 +308,22 @@ pub fn parse_verifier_response(resp_val: &Value) -> Result<VerifierVerdict, Stri
     }
 }
 
-/// Synchronously POST a verification request to `url` and evaluate the verdict.
+/// Synchronously POST a verification request to `url` and return the parsed verdict outcome.
 ///
-/// Returns `Ok(Some(verdict_id))` for `PASS`/`AMENDED`, `Ok(None)` only when a
+/// Returns `Ok(Some(verdict))` for `PASS`/`AMENDED`, `Ok(None)` only when a
 /// transport/HTTP/parse error occurs AND `fail_open` is `true`, and `Err` on
 /// `REVISE`/`FAIL` (always) or transport/HTTP/parse errors when closed.
-pub fn verify_release(
+pub fn verify_release_with_verdict(
     url: &str,
     request: &VerifierRequest,
     fail_open: bool,
-) -> Result<Option<String>, VerifierError> {
+) -> Result<Option<VerifierVerdict>, VerifierError> {
     let payload = serde_json::to_value(request).map_err(|e| {
         VerifierError::TransportOrParse(format!("failed to serialize verifier request: {e}"))
     })?;
 
     let post_res = ureq::post(url)
-        .timeout(VERIFIER_TIMEOUT)
+        .timeout(verifier_timeout())
         .send_json(payload);
 
     let resp_val: Value = match post_res {
@@ -313,23 +358,19 @@ pub fn verify_release(
     };
 
     match parse_verifier_response(&resp_val) {
-        Ok(VerifierVerdict::Pass {
-            verdict_id,
-            latency_ms,
-            ..
-        })
-        | Ok(VerifierVerdict::Amended {
-            verdict_id,
-            latency_ms,
-            ..
-        }) => {
+        Ok(verdict @ VerifierVerdict::Pass { .. })
+        | Ok(verdict @ VerifierVerdict::Amended { .. }) => {
+            let verdict_id = match &verdict {
+                VerifierVerdict::Pass { verdict_id, .. }
+                | VerifierVerdict::Amended { verdict_id, .. } => verdict_id,
+                _ => unreachable!(),
+            };
             tracing::debug!(
                 task_id = %request.task_id,
                 verdict_id = %verdict_id,
-                latency_ms = ?latency_ms,
                 "release_task verifier accepted"
             );
-            Ok(Some(verdict_id))
+            Ok(Some(verdict))
         }
         Ok(VerifierVerdict::Revise {
             verdict_id,
@@ -357,6 +398,26 @@ pub fn verify_release(
                 Err(VerifierError::TransportOrParse(msg))
             }
         }
+    }
+}
+
+/// Synchronously POST a verification request to `url` and evaluate the verdict.
+///
+/// Returns `Ok(Some(verdict_id))` for `PASS`/`AMENDED`, `Ok(None)` only when a
+/// transport/HTTP/parse error occurs AND `fail_open` is `true`, and `Err` on
+/// `REVISE`/`FAIL` (always) or transport/HTTP/parse errors when closed.
+pub fn verify_release(
+    url: &str,
+    request: &VerifierRequest,
+    fail_open: bool,
+) -> Result<Option<String>, VerifierError> {
+    match verify_release_with_verdict(url, request, fail_open)? {
+        Some(VerifierVerdict::Pass { verdict_id, .. })
+        | Some(VerifierVerdict::Amended { verdict_id, .. }) => Ok(Some(verdict_id)),
+        Some(VerifierVerdict::Revise { .. } | VerifierVerdict::Fail { .. }) => {
+            unreachable!("verify_release_with_verdict maps Revise/Fail to Err")
+        }
+        None => Ok(None),
     }
 }
 
@@ -456,5 +517,65 @@ Deliver clean feature.
             parse_verifier_response(&revise),
             Ok(VerifierVerdict::Revise { ref findings, .. }) if findings == &vec!["Missing assertion".to_string()]
         ));
+    }
+
+    #[test]
+    fn test_verifier_request_serializes_claims_and_provider_override() {
+        let req = VerifierRequest {
+            task_id: "alpha_1".to_string(),
+            ask: "Implement check".to_string(),
+            acceptance: "- [x] Verified".to_string(),
+            standard_of_proof: "cargo test passes".to_string(),
+            summary: "Completed feature".to_string(),
+            artifacts: vec!["https://example.com/pr/1".to_string()],
+            claims: "(1) [Done]: Passed.\n-- Warrant --\n(2) [Ready]".to_string(),
+            provider_override: Some("headless_cli".to_string()),
+        };
+        let serialized = serde_json::to_value(&req).expect("serialize VerifierRequest");
+        assert_eq!(serialized["task_id"], "alpha_1");
+        assert_eq!(serialized["ask"], "Implement check");
+        assert_eq!(serialized["acceptance"], "- [x] Verified");
+        assert_eq!(serialized["standard_of_proof"], "cargo test passes");
+        assert_eq!(serialized["summary"], "Completed feature");
+        assert_eq!(serialized["artifacts"], json!(["https://example.com/pr/1"]));
+        assert_eq!(
+            serialized["claims"],
+            "(1) [Done]: Passed.\n-- Warrant --\n(2) [Ready]"
+        );
+        assert_eq!(serialized["provider_override"], "headless_cli");
+    }
+
+    #[test]
+    fn test_extract_findings_handles_module_findings_argdown_and_critique() {
+        let from_findings_obj = json!({
+            "findings": [
+                { "module": "substance", "findings_argdown": "[Gap]: Missing edge proof." }
+            ]
+        });
+        assert_eq!(
+            extract_findings(&from_findings_obj),
+            vec!["[Gap]: Missing edge proof.".to_string()]
+        );
+
+        let from_module_findings = json!({
+            "module_findings": [
+                { "module": "completeness", "findings_argdown": "[Unverified]: Check empty case." }
+            ],
+            "consolidated_argdown": "(1) [Defect]: Unverified case.\n-- Needs test --\n(2) [Revise]",
+            "critique": "Add unit test for empty case."
+        });
+        let extracted = extract_findings(&from_module_findings);
+        assert!(
+            extracted.iter().any(|f| f.contains("[Unverified]: Check empty case.")),
+            "expected module_findings.findings_argdown in extracted findings: {extracted:?}"
+        );
+        assert!(
+            extracted.iter().any(|f| f.contains("[Defect]: Unverified case.")),
+            "expected consolidated_argdown in extracted findings: {extracted:?}"
+        );
+        assert!(
+            extracted.iter().any(|f| f.contains("Add unit test for empty case.")),
+            "expected critique in extracted findings: {extracted:?}"
+        );
     }
 }

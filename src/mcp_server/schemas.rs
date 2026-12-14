@@ -818,7 +818,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(false)),
             Tool::new(
                 "release_task",
-                "Release task to terminal/handoff status: `summary` (or `completion_evidence`) required; releasing to done requires all acceptance checklist items in the task body to be ticked (- [x]); blocked/cancelled/review/partial/failed require `reason`/`blocker`.",
+                "Release task to terminal/handoff status: `summary` (or `completion_evidence`) required; releasing to done requires all acceptance checklist items in the task body to be ticked (- [x]); with verifier active, Phase 1 checks Argdown structure (`handback` or `summary`) and defaults `wait: false` to two-phase async `settling`; blocked/cancelled/review/partial/failed require `reason`/`blocker`.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -830,6 +830,8 @@ impl PkbSearchServer {
                         },
                         "summary": { "type": "string" },
                         "completion_evidence": { "type": "string", "description": "Releasing as done requires all acceptance checklist items to be checked (- [x])." },
+                        "handback": { "type": "string", "description": "Chained Argdown proof block checked inline by Phase 1 when verifier is configured (falls back to summary)." },
+                        "wait": { "type": "boolean", "default": false, "description": "If true, wait synchronously for verifier verdict; default false returns status=settling (202)." },
                         "pr_url": { "type": "string" },
                         "branch": { "type": "string" },
                         "blocker": { "type": "string" },
@@ -1704,8 +1706,11 @@ impl PkbSearchServer {
                 "properties": {
                     "ok": { "type": "boolean" },
                     "id": { "type": "string" },
+                    "type": { "type": "string" },
                     "title": { "type": "string" },
                     "status": { "type": "string" },
+                    "accepted": { "type": "boolean" },
+                    "http_status": { "type": "integer" },
                     "modified": { "type": "string" },
                     "message": { "type": "string" },
                     "created_id": { "type": "string" },

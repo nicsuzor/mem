@@ -6,6 +6,7 @@
 #![deny(clippy::print_stdout)]
 pub mod otel;
 
+pub mod argdown;
 pub mod batch_ops;
 pub mod bm25;
 pub mod chunker;

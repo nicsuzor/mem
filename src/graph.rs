@@ -1483,8 +1483,8 @@ pub fn create_id_verbatim(prefix: &str) -> String {
 pub fn resolve_status_alias(status: &str) -> &str {
     match status {
         // Passthrough — canonical values
-        "inbox" | "ready" | "queued" | "in_progress" | "review" | "done" | "paused" | "someday"
-        | "cancelled" | "partial" | "failed" => status,
+        "inbox" | "ready" | "queued" | "in_progress" | "settling" | "review" | "done"
+        | "paused" | "someday" | "cancelled" | "partial" | "failed" => status,
 
         // Legacy "active" = in-flight / claimed work. The old
         // taxonomy collapsed ready/queued/in_progress into one "active" label, but
@@ -1653,7 +1653,7 @@ pub fn status_rank(status: &str) -> i32 {
         "ready" => 1,
         "queued" => 2,
         "in_progress" => 3,
-        "review" => 4,
+        "settling" | "review" => 4,
         "done" => 5,
         // Side states are generally ranked low but high enough to not flag everything.
         // `partial` is a stop-gate shape (worker paused at a seam with a live child),
@@ -1706,6 +1706,7 @@ pub const VALID_STATUSES: &[&str] = &[
     "ready",
     "queued",
     "in_progress",
+    "settling",
     "review",
     "done",
     "paused",
@@ -1726,6 +1727,7 @@ pub const ACTIVE_STATUSES: &[&str] = &[
     "ready",
     "queued",
     "in_progress",
+    "settling",
     "review",
     "paused",
     "someday",
@@ -4130,5 +4132,77 @@ Just prose and notes.
         assert!(is_superseded_status(Some(" Superseded ")));
         assert!(!is_superseded_status(Some("cancelled")));
         assert!(!is_superseded_status(None));
+    }
+
+    #[test]
+    fn test_settling_status_semantics_and_blocking() {
+        use crate::display_rank::{classify_tasks, DisplayTask};
+        use chrono::NaiveDate;
+
+        assert!(
+            VALID_STATUSES.contains(&"settling"),
+            "settling must be present in VALID_STATUSES"
+        );
+        assert!(
+            ACTIVE_STATUSES.contains(&"settling"),
+            "settling must be present in ACTIVE_STATUSES"
+        );
+        assert!(
+            !COMPLETED_STATUSES.contains(&"settling"),
+            "settling must not be treated as a completed status"
+        );
+        assert_eq!(resolve_status_alias("settling"), "settling");
+        assert_eq!(status_rank("settling"), 4);
+        assert!(!is_completed(Some("settling")));
+        assert!(!crate::graph_store::is_ready_status("settling", true));
+
+        let mut tasks = HashMap::new();
+        tasks.insert(
+            "t-up".to_string(),
+            DisplayTask {
+                id: "t-up".to_string(),
+                node_type: Some("task".to_string()),
+                status: Some("settling".to_string()),
+                is_leaf: true,
+                has_acceptance_criteria: true,
+                depends_on: Vec::new(),
+                blocks: vec!["t-down".to_string()],
+                parent: None,
+                due: None,
+                deadline_class: None,
+                effort_days: 1,
+                flow: None,
+                uncertainty: 0.0,
+            },
+        );
+        tasks.insert(
+            "t-down".to_string(),
+            DisplayTask {
+                id: "t-down".to_string(),
+                node_type: Some("task".to_string()),
+                status: Some("ready".to_string()),
+                is_leaf: true,
+                has_acceptance_criteria: true,
+                depends_on: vec!["t-up".to_string()],
+                blocks: Vec::new(),
+                parent: None,
+                due: None,
+                deadline_class: None,
+                effort_days: 1,
+                flow: None,
+                uncertainty: 0.0,
+            },
+        );
+
+        let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let (ready_ids, blocked_ids, _) = classify_tasks(&tasks, today, 7);
+        assert!(
+            !ready_ids.contains(&"t-down".to_string()),
+            "downstream depends_on task must not be ready while upstream is settling: ready={ready_ids:?}"
+        );
+        assert!(
+            blocked_ids.contains(&"t-down".to_string()),
+            "downstream depends_on task must stay blocked while upstream is settling: blocked={blocked_ids:?}"
+        );
     }
 }

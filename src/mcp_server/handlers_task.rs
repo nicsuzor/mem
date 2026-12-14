@@ -2573,7 +2573,7 @@ impl PkbSearchServer {
                 data: None,
             })?;
 
-        let (mut path, mut canonical_id, node_type) = {
+        let (mut path, mut canonical_id, node_type, initial_status) = {
             let graph = self.graph.read();
             let node = graph.resolve(id).ok_or_else(|| McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -2584,6 +2584,7 @@ impl PkbSearchServer {
                 self.abs_path_for_node(node, Some(&graph))?,
                 node.id.clone(),
                 node.node_type.clone(),
+                node.status.clone(),
             )
         };
 
@@ -2923,6 +2924,15 @@ impl PkbSearchServer {
         // Validate status, open-children constraints, and completion_evidence before any writes.
         let mut newly_ready: Vec<String> = Vec::new();
         let new_status = updates.get("status").and_then(|v| v.as_str()).map(str::to_string);
+        if new_status.is_some() && initial_status.as_deref() == Some("settling") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Failed: task \"{id}\" is currently settling (release verification in flight); status cannot be mutated until settlement completes."
+                )),
+                data: None,
+            });
+        }
         let setting_done = new_status
             .as_deref()
             .map(|s| s.eq_ignore_ascii_case("done"))
@@ -3028,6 +3038,15 @@ impl PkbSearchServer {
                     data: None,
                 })?;
             let disk_node = crate::graph::GraphNode::from_pkb_document(&doc);
+            if new_status.is_some() && disk_node.status.as_deref() == Some("settling") {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Failed: task \"{id}\" is currently settling (release verification in flight); status cannot be mutated until settlement completes."
+                    )),
+                    data: None,
+                });
+            }
             let already_done = disk_node
                 .status
                 .as_deref()
