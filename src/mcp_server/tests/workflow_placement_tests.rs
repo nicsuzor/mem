@@ -171,7 +171,7 @@ fn create_non_template_filename_unchanged() {
 }
 
 #[test]
-fn create_non_template_ignores_project() {
+fn create_non_template_persists_canonical_project_and_rejects_unregistered() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let server = make_server(root);
@@ -182,13 +182,25 @@ fn create_non_template_ignores_project() {
             "slug": "some_note",
             "type": "knowledge",
             "id": "note-proj",
-            "project": "not-a-registered-project",
+            "project": "ProjectAlpha",
         }))
         .unwrap();
 
     let path = root.join("notes/note-proj_some_note.md");
-    let content = std::fs::read_to_string(&path).unwrap();
-    assert!(!content.contains("project:"));
+    assert!(path.exists(), "knowledge doc should still land in notes/");
+    assert_eq!(frontmatter(&path)["project"].as_str(), Some("proj-alpha"));
+
+    let err = server
+        .handle_create_document(&json!({
+            "title": "Bad note",
+            "slug": "bad_note",
+            "type": "knowledge",
+            "id": "note-bad-proj",
+            "project": "not-a-registered-project",
+        }))
+        .unwrap_err();
+    assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert!(!root.join("notes/note-bad-proj_bad_note.md").exists());
 }
 
 fn write_note(root: &Path, rel: &str, extra: &str) -> PathBuf {

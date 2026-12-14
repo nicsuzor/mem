@@ -4643,3 +4643,284 @@ fn test_adhoc_release_task_rejects_oversized_reason_or_branch_before_creating_ta
         "failed ad-hoc validation must not create orphan task files, found: {remaining_files:?}"
     );
 }
+
+#[test]
+fn test_commit_cascade_and_parent_rollback_on_append_failure_restores_parent_and_children() {
+    let (tmp, server) = build_disk_backed_server(&[
+        (
+            "tasks/parent-settling.md",
+            "---\nid: parent-settling\ntitle: Settling Parent\ntype: task\nstatus: settling\n---\n\nParent body.\n",
+        ),
+        (
+            "tasks/child-one.md",
+            "---\nid: child-one\ntitle: Child One\ntype: task\nparent: parent-settling\nstatus: ready\n---\n\nChild one body.\n",
+        ),
+        (
+            "tasks/child-two.md",
+            "---\nid: child-two\ntitle: Child Two\ntype: task\nparent: parent-settling\nstatus: ready\n---\n\nChild two body.\n",
+        ),
+    ]);
+
+    let parent_path = tmp.path().join("tasks/parent-settling.md");
+    let c1_path = tmp.path().join("tasks/child-one.md");
+    let c2_path = tmp.path().join("tasks/child-two.md");
+    let descs = vec![
+        ("child-one".to_string(), c1_path.clone()),
+        ("child-two".to_string(), c2_path.clone()),
+    ];
+
+    let mut done_updates = std::collections::HashMap::new();
+    done_updates.insert("status".to_string(), json!("done"));
+
+    let err = server
+        .commit_cascade_and_parent_with_rollback(
+            &parent_path,
+            &descs,
+            "done",
+            true,
+            || {
+                crate::document_crud::update_document_from_settling(
+                    &parent_path,
+                    done_updates,
+                    Some("verdict-transient-1"),
+                )
+                .map_err(|e| McpError {
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from(format!("update failed: {e}")),
+                    data: None,
+                })
+            },
+            || {
+                Err(McpError {
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from("simulated append failure"),
+                    data: None,
+                })
+            },
+        )
+        .expect_err("append failure must fail and roll back parent + descendants");
+
+    assert!(err.message.contains("simulated append failure"));
+
+    // Parent must be restored cleanly to its pre-settlement settling state (no verdict_id, no done)
+    let parent_raw = std::fs::read_to_string(&parent_path).unwrap();
+    assert!(
+        parent_raw.contains("status: settling"),
+        "parent must revert to pre-settlement settling snapshot on append failure: {parent_raw}"
+    );
+    assert!(
+        !parent_raw.contains("verdict-transient-1"),
+        "parent must not keep transient verdict_id after append rollback: {parent_raw}"
+    );
+    assert!(
+        !parent_raw.contains("## Release: done"),
+        "parent must contain zero Release: done blocks: {parent_raw}"
+    );
+
+    // Both cascaded descendants must be restored to ready on disk and in the graph
+    for (cid, cpath) in [("child-one", &c1_path), ("child-two", &c2_path)] {
+        let craw = std::fs::read_to_string(cpath).unwrap();
+        assert!(
+            craw.contains("status: ready"),
+            "descendant {cid} must roll back to ready on disk: {craw}"
+        );
+        let g = server.graph.read();
+        assert_eq!(
+            g.get_node(cid).and_then(|n| n.status.as_deref()),
+            Some("ready"),
+            "descendant {cid} must be ready in graph after rollback"
+        );
+    }
+}
+
+#[test]
+fn test_update_task_recursive_done_rolls_back_on_multi_child_cascade_failure() {
+    let (tmp, server) = build_disk_backed_server(&[
+        (
+            "tasks/parent-upd.md",
+            "---\nid: parent-upd\ntitle: Update Parent\ntype: task\nstatus: ready\n---\n\nParent body.\n",
+        ),
+        (
+            "tasks/child-alpha.md",
+            "---\nid: child-alpha\ntitle: Child Alpha\ntype: task\nparent: parent-upd\nstatus: ready\n---\n\nChild alpha body.\n",
+        ),
+        (
+            "tasks/child-zeta.md",
+            "---\nid: child-zeta\ntitle: Child Zeta\ntype: task\nparent: parent-upd\nstatus: ready\n---\n\nChild zeta body.\n",
+        ),
+        (
+            "tasks/waiter-task.md",
+            "---\nid: waiter-task\ntitle: Waiter Task\ntype: task\ndepends_on: [child-alpha]\nstatus: ready\n---\n\nWaiter body.\n",
+        ),
+    ]);
+
+    let parent_path = tmp.path().join("tasks/parent-upd.md");
+    let alpha_path = tmp.path().join("tasks/child-alpha.md");
+    let zeta_path = tmp.path().join("tasks/child-zeta.md");
+
+    // Simulate a concurrent release settlement locking the second sorted child (child-zeta) on disk
+    // while the caller's graph view still treats both descendants as open.
+    std::fs::write(
+        &zeta_path,
+        "---\nid: child-zeta\ntitle: Child Zeta\ntype: task\nparent: parent-upd\nstatus: settling\n---\n\nChild zeta body.\n",
+    )
+    .unwrap();
+
+    let err = server
+        .handle_update_task(&json!({
+            "id": "parent-upd",
+            "status": "done",
+            "completion_evidence": "All children done",
+            "recursive": true,
+        }))
+        .expect_err("multi-child cascade failure on child-zeta must fail and roll back child-alpha");
+    assert!(
+        err.message.contains("settling") && err.message.contains("child-zeta"),
+        "error must explain settling failure on child-zeta, got: {}",
+        err.message
+    );
+
+    // child-alpha was closed on disk before child-zeta failed and must roll back on disk & in graph
+    let alpha_raw = std::fs::read_to_string(&alpha_path).unwrap();
+    assert!(
+        alpha_raw.contains("status: ready"),
+        "child-alpha must roll back to ready on disk: {alpha_raw}"
+    );
+    assert!(
+        !alpha_raw.contains("status: done"),
+        "child-alpha must not retain status: done after rollback: {alpha_raw}"
+    );
+
+    let parent_raw = std::fs::read_to_string(&parent_path).unwrap();
+    assert!(
+        parent_raw.contains("status: ready"),
+        "parent must remain ready on disk: {parent_raw}"
+    );
+    assert!(
+        !parent_raw.contains("## Completion Evidence"),
+        "parent must not gain Completion Evidence on rollback: {parent_raw}"
+    );
+
+    let g = server.graph.read();
+    assert_eq!(
+        g.get_node("child-alpha").and_then(|n| n.status.as_deref()),
+        Some("ready"),
+        "child-alpha must remain ready in graph after rollback"
+    );
+    assert_eq!(
+        g.get_node("parent-upd").and_then(|n| n.status.as_deref()),
+        Some("ready"),
+        "parent must remain ready in graph after rollback"
+    );
+    assert!(
+        g.is_blocked("waiter-task"),
+        "waiter-task must stay blocked in graph after cascade rollback"
+    );
+}
+
+#[test]
+fn test_update_task_recursive_done_rolls_back_on_post_cascade_parent_failure() {
+    let (tmp, server) = build_disk_backed_server(&[
+        (
+            "tasks/parent-upd.md",
+            "---\nid: parent-upd\ntitle: Update Parent\ntype: task\nstatus: ready\n---\n\nParent body.\n",
+        ),
+        (
+            "tasks/child-one.md",
+            "---\nid: child-one\ntitle: Child One\ntype: task\nparent: parent-upd\nstatus: ready\n---\n\nChild one body.\n",
+        ),
+        (
+            "tasks/child-two.md",
+            "---\nid: child-two\ntitle: Child Two\ntype: task\nparent: parent-upd\nstatus: ready\n---\n\nChild two body.\n",
+        ),
+        (
+            "tasks/waiter-task.md",
+            "---\nid: waiter-task\ntitle: Waiter Task\ntype: task\ndepends_on: [parent-upd, child-one]\nstatus: ready\n---\n\nWaiter body.\n",
+        ),
+    ]);
+
+    let parent_path = tmp.path().join("tasks/parent-upd.md");
+    let c1_path = tmp.path().join("tasks/child-one.md");
+    let c2_path = tmp.path().join("tasks/child-two.md");
+
+    // Oversized scalar branch fails inside update_document_with_verdict after children cascade-close on disk
+    let err = server
+        .handle_update_task(&json!({
+            "id": "parent-upd",
+            "status": "done",
+            "completion_evidence": "All done",
+            "recursive": true,
+            "branch": "x".repeat(501),
+        }))
+        .expect_err("post-cascade parent update failure must fail and roll back descendants");
+    assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+
+    let parent_raw = std::fs::read_to_string(&parent_path).unwrap();
+    assert!(
+        parent_raw.contains("status: ready"),
+        "parent must remain ready on disk: {parent_raw}"
+    );
+    assert!(
+        !parent_raw.contains("## Completion Evidence"),
+        "parent must not gain Completion Evidence on rollback: {parent_raw}"
+    );
+    assert!(
+        !parent_raw.contains("branch:"),
+        "parent must not persist failed branch field: {parent_raw}"
+    );
+
+    for (cid, cpath) in [("child-one", &c1_path), ("child-two", &c2_path)] {
+        let craw = std::fs::read_to_string(cpath).unwrap();
+        assert!(
+            craw.contains("status: ready"),
+            "descendant {cid} must roll back to ready on disk: {craw}"
+        );
+        let g = server.graph.read();
+        assert_eq!(
+            g.get_node(cid).and_then(|n| n.status.as_deref()),
+            Some("ready"),
+            "descendant {cid} must remain ready in graph after rollback"
+        );
+    }
+    assert!(
+        server.graph.read().is_blocked("waiter-task"),
+        "waiter-task must stay blocked in graph after post-cascade parent rollback"
+    );
+
+    // Subsequent valid recursive update_task succeeds cleanly and unblocks waiter-task
+    server
+        .handle_update_task(&json!({
+            "id": "parent-upd",
+            "status": "done",
+            "completion_evidence": "All done cleanly",
+            "recursive": true,
+        }))
+        .expect("valid recursive update_task must succeed");
+
+    for (cid, cpath) in [
+        ("parent-upd", &parent_path),
+        ("child-one", &c1_path),
+        ("child-two", &c2_path),
+    ] {
+        let raw = std::fs::read_to_string(cpath).unwrap();
+        assert!(
+            raw.contains("status: done"),
+            "{cid} must be done on disk after clean recursive update_task: {raw}"
+        );
+        let g = server.graph.read();
+        assert_eq!(
+            g.get_node(cid).and_then(|n| n.status.as_deref()),
+            Some("done"),
+            "{cid} must be done in graph after clean recursive update_task"
+        );
+    }
+    let parent_done = std::fs::read_to_string(&parent_path).unwrap();
+    assert!(
+        parent_done.contains("## Completion Evidence"),
+        "parent must contain Completion Evidence after clean recursive update_task: {parent_done}"
+    );
+    assert!(
+        !server.graph.read().is_blocked("waiter-task"),
+        "waiter-task must unblock in graph after clean recursive update_task"
+    );
+}

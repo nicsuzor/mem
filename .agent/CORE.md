@@ -26,7 +26,10 @@ Semantic search + knowledge graph MCP server for a personal knowledge base (PKB)
 ```
 src/
   cli.rs            — main() for pkb binary (CLI + MCP server via `pkb mcp`)
-  mcp_server/       — MCP server module: tool schemas, dispatch, handlers
+  mcp_server/       — MCP server module: tool schemas, dispatch, HTTP routes (/mcp, /events, /health), handlers
+  event_feed.rs     — SQLite WAL event feed (<db>.events.db) + Tokio broadcast channel for SSE & feed tool
+  verifier.rs       — Release-time verification webhook client (MEM_VERIFIER_URL, MEM_VERIFIER_TIMEOUT_SECS, MEM_VERIFIER_FAIL_OPEN)
+  argdown.rs        — Sub-millisecond O(n) inline Argdown format gate for Phase 1 release validation
   graph_store.rs    — GraphStore: builds/queries knowledge graph from PKB docs
   graph.rs          — GraphNode (fields include stakeholder, waiting_since), Edge, EdgeType, link resolution helpers
   graph_display.rs  — Graph rendering/display utilities
@@ -49,11 +52,11 @@ editors/
   vscode/           — VS Code LSP client extension (hover preview & open referenced files in new tab)
 ```
 
-## MCP Tools
+## MCP Tools (23 published; retired shims via `tools/call`)
 
-`tools/list` publishes 22 canonical tools (`schemas.rs::build_published_tools()`). Retired tools (`get_retired_tools()`, 22 tools) and legacy dispatch shims/aliases in `src/mcp_server/mod.rs` remain callable via `tools/call` without appearing in `tools/list`.
+`tools/list` publishes 23 canonical tools (`schemas.rs::build_published_tools()`). Retired tools (`get_retired_tools()`, 22 tools) and legacy dispatch shims/aliases in `src/mcp_server/mod.rs` remain callable via `tools/call` without appearing in `tools/list`.
 
-### Published Tools (22)
+### Published Tools (23)
 
 #### Search & Navigation
 - `search` — hybrid semantic + graph-proximity (dense + BM25 + optional cross-encoder reranking)
@@ -65,16 +68,16 @@ editors/
 
 #### Tasks
 - `get_task` — frontmatter + body + relationship context
-- `get_task_status` — lean task status, readiness, blocker, and assignee lookup
+- `get_task_status` — fastpath task status, readiness, blocker, and assignee lookup (`< 150` bytes)
 - `list_tasks` — list with filters; `status="ready"` and `status="blocked"` filter stored status (`blocked` is computed on each row)
-- `create_task` — new task or target (`type: "task"` or `"target"`) with frontmatter
-- `update_task` — patch frontmatter fields
+- `create_task` — new task or target (`type: "task"` or `"target"`) with frontmatter (`project` and `role` supported)
+- `update_task` — patch frontmatter fields (rejects manual `verdict_id` edits)
 - `claim_task` — start a task (`in_progress`) or instantiate a workflow template (`type: work, genre: template`); creates a datestamped task instance and returns it via `get_task`
-- `release_task` — terminal status release and session handover (populates `session_id`, `pr_url`, `branch`, `issue_url`, `release_summary`); handles ad-hoc creation if ID omitted; returns `{ok, id, status, message, neighborhood}` JSON envelope with compact graph context (see `specs/mutation-neighborhood.md`)
+- `release_task` — terminal status release and session handover (populates `session_id`, `pr_url`, `branch`, `issue_url`, `release_summary`); handles ad-hoc creation if ID omitted; on `status="done"` with `MEM_VERIFIER_URL` set, Phase 1 checks Argdown structure on `handback` (falling back to `summary`) via `src/argdown.rs` (returning `INVALID_PARAMS` with `http_status: 422` on failure), and Phase 2 defaults `wait: false` (transitioning to `settling` locked against external writes, returning `{ok, id, status: "settling", accepted: true, http_status: 202, ...}`, then settling to `done` + `verdict_id` + `task.done` or remanding `settling -> in_progress` + `task.remanded` in the background; `wait: true` runs synchronously before cascades/writes and emits `task.released`) and returns `{ok, id, status, message, verdict_id?, neighborhood}` JSON envelope with compact graph context (see `specs/mutation-neighborhood.md`)
 - `decompose_task` — batch create subtasks under a parent
 
 #### Document CRUD
-- `create` — canonical document creation across the 7 primitives (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`), enforcing `index` (`<= 4,000` B) and `knowledge` (`<= 6,000` B) caps; workflow templates (`type: work, genre: template`) are filed as `<snake_case id>.md` in `[<project>/]workflows/`
+- `create` — canonical document creation across the 7 primitives (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`), supporting `project` and `role`, enforcing `index` (`<= 4,000` B) and `knowledge` (`<= 6,000` B) caps; workflow templates (`type: work, genre: template`) are filed as `<snake_case id>.md` in `[<project>/]workflows/`
 - `update_body` — atomically rewrite a document's prose body, preserving frontmatter and enforcing size caps
 - `edit_body` — surgical diff / string replacement / section edit with optional CAS and size checks
 - `upsert_section` — insert or replace a markdown section by heading with `expected_modified` CAS, enforcing `knowledge` (`<= 6,000` B) and `index` (`<= 4,000` B) byte limits
@@ -82,7 +85,8 @@ editors/
 - `convert_document` — convert an existing doc in place to a canonical primitive, move + rename to `<dir>/<id>_<slug>.md` (workflows go to `[<project>/]workflows/<snake_case id>.md`), reindex
 - `delete` — remove doc(s) from disk + index; optional `type` param guards deletion to a normalized matching primitive
 
-#### Server
+#### Server & Events
+- `feed` — query the chronological SQLite WAL event feed (`project`, `since_seq`, `limit`) and/or post a `comment.posted` event (`post_comment`, `task_id`, `doc_id`, `role`)
 - `status` — build identity, operational counts, queue depth, write lock state, and freshness
 
 ### Retired Shims & Dispatch Aliases (`tools/call` only)
@@ -110,7 +114,12 @@ Single-doc CRUD operations patch the graph in place on the request thread and de
 ### Deferred ONNX re-embed
 `try_upsert_document` no longer blocks on ONNX. For existing entries, the metadata patch (`title`, `status`, `tags`, `id`, …) is applied synchronously and the body re-embed is queued onto `embed_pending: HashMap<path_key, PkbDocument>` for a single background worker (`embed_worker_running: AtomicBool`). Bursts of writes to the same document collapse to one embed (latest body wins). For new documents (no existing entry yet), the inline embed still runs so the entry exists at all — `MetadataOnly` apply drops the patch when no entry exists.
 
-Bulk paths (`rebuild_graph()`, batch finalize, reindex) still run the full synchronous pipeline. The graph is **in-memory only** — it does not persist; it is reconstructed at startup via `GraphStore::build_from_directory` (~300 ms for a typical PKB). Only the vector store persists to `{db_path}` (bincode) plus `{db_path}.lock` for the cross-process advisory lock.
+Bulk paths (`rebuild_graph()`, batch finalize, reindex) still run the full synchronous pipeline. The graph is **in-memory only** — it does not persist; it is reconstructed at startup via `GraphStore::build_from_directory` (~300 ms for a typical PKB). Only the vector store persists to `{db_path}` (bincode) plus `{db_path}.lock` for the cross-process advisory lock, and the event feed persists to `{db_path}` with extension `.events.db` (SQLite WAL).
+
+### Event feed & HTTP routes (`GET /events`, `release_task` verifier)
+- **Event feed (`src/event_feed.rs`)**: Persists the 8 emitted `event_type` values — `task.created`, `task.claimed`, `task.ready`, `task.released`, `task.done`, `task.remanded`, `knowledge.updated`, and `comment.posted` — as records (`seq`, `timestamp`, `event_type`, `project`, `role`, `actor`, `task_id`, `doc_id`, `verdict_id`, `artifacts`, `summary` bounded to 2 lines / 280 chars) into `<db_path>.events.db` (SQLite WAL, falling back to in-memory SQLite if disk open fails) and broadcasts on an in-process Tokio channel (`1024` capacity) under the SQLite write mutex.
+- **`GET /events`**: SSE endpoint on the HTTP router (`build_http_router` alongside `/mcp` and `/health`) accepting `?project=&since_seq=` and `Last-Event-ID` header fallback, subscribing before replaying SQLite to prevent missed/duplicate events, recovering from `RecvError::Lagged` via SQLite, and emitting `id: <seq>`, `event: <event_type>`, `data: <JSON EventRecord>` frames.
+- **Release verifier (`src/verifier.rs` & `src/argdown.rs`)**: On `release_task(status="done")` when `MEM_VERIFIER_URL` is set, Phase 1 runs the sub-millisecond `src/argdown.rs` format gate on `handback` (falling back to `summary`), rejecting malformed inputs inline with `INVALID_PARAMS` (`http_status: 422`). Phase 2 posts `{ task_id, ask, acceptance, standard_of_proof, summary, artifacts, claims, provider_override }` with `MEM_VERIFIER_TIMEOUT_SECS` (`180s` default; invalid/zero warns and uses default). With `wait: false` (default), `release_task` transitions to server-managed `settling` (locked under `with_path_lock` against external mutations; manual `status: "settling"` writes are rejected) and returns `202` before detached settlement either cascades descendants, writes `done` + `verdict_id` + `AMENDED` findings, and emits `task.done`, or remands `settling -> in_progress` with `## Verifier Critique` and emits `task.remanded`. With `wait: true` (or `complete_task` / `update_task(status="done")`), verification runs synchronously before cascades/writes (`task.released`). `PASS`/`AMENDED` stamps immutable `verdict_id`; `REVISE`/`FAIL` or fail-closed errors keep/revert the task to `in_progress` (`MEM_VERIFIER_FAIL_OPEN=true` only permits proceeding without `verdict_id` on transport/HTTP/parse errors). `update_task`, `update_body`, and `edit_body` enforce `verdict_id` immutability and `settling` lock parity.
 
 ### Self-invalidating graph cache (validate-on-read)
 Read paths automatically validate the cached in-memory graph against on-disk state via `ensure_graph_fresh()`. A fast stat-only scan (`scan_generation()`, ~32–45ms for 8,000 files) computes the current disk `GenerationStamp` (file count + max mtime). If an external write occurred (git-sync sidecar pull, CLI mutation, or direct editor change), the mismatch triggers an automatic in-place graph rebuild (`rebuild_graph()`) before the read executes. `refresh_graph` remains available as an explicit escape hatch.

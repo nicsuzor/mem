@@ -176,4 +176,142 @@ mod tests {
             "init_telemetry must configure Sampler::AlwaysOn so spans with -00 traceparent are recorded"
         );
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_init_telemetry_flushes_spans_to_mock_otlp_endpoint() {
+        use opentelemetry::trace::{Span, Tracer, TracerProvider};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+
+        struct EnvRestore(Vec<(&'static str, Option<String>)>);
+        impl EnvRestore {
+            fn clear_and_set(keys_to_clear: &[&'static str], set: (&'static str, String)) -> Self {
+                let mut saved = Vec::with_capacity(keys_to_clear.len() + 1);
+                for &k in keys_to_clear {
+                    saved.push((k, env::var(k).ok()));
+                    env::remove_var(k);
+                }
+                saved.push((set.0, env::var(set.0).ok()));
+                env::set_var(set.0, set.1);
+                Self(saved)
+            }
+        }
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                for (k, v) in self.0.drain(..).rev() {
+                    match v {
+                        Some(val) => env::set_var(k, val),
+                        None => env::remove_var(k),
+                    }
+                }
+            }
+        }
+
+        let _guard = GLOBAL_OTEL_TEST_MUTEX.lock().await;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let received: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let received_srv = Arc::clone(&received);
+
+        let sink = std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            while !stop_srv.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                        let mut raw = Vec::new();
+                        let mut buf = [0u8; 4096];
+                        let mut header_end = None;
+                        while header_end.is_none() {
+                            match stream.read(&mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    raw.extend_from_slice(&buf[..n]);
+                                    header_end = raw.windows(4).position(|w| w == b"\r\n\r\n");
+                                }
+                            }
+                        }
+                        if let Some(hend) = header_end {
+                            let body_start = hend + 4;
+                            let header_str = String::from_utf8_lossy(&raw[..hend]).to_string();
+                            let req_line = header_str.lines().next().unwrap_or("").to_string();
+                            let content_len = header_str
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        v.trim().parse::<usize>().ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or(0);
+                            while raw.len() < body_start + content_len {
+                                match stream.read(&mut buf) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                                }
+                            }
+                            let body = raw[body_start..raw.len().min(body_start + content_len)].to_vec();
+                            received_srv.lock().unwrap().push((req_line, body));
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                            let _ = stream.flush();
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let _env_guard = EnvRestore::clear_and_set(
+            &[
+                "GENAI_ENGINE_TRACE_ENDPOINT",
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                "GENAI_ENGINE_TRACE_PROTOCOL",
+                "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+                "OTEL_EXPORTER_OTLP_PROTOCOL",
+                "CF_ACCESS_CLIENT_ID",
+                "CF_ACCESS_CLIENT_SECRET",
+            ],
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", format!("http://{addr}")),
+        );
+
+        let provider = init_telemetry().expect("init_telemetry should return provider");
+        drop(_env_guard);
+
+        let tracer = provider.tracer("mem");
+        let mut span = tracer.start("hermetic-otlp-flush-test");
+        span.end();
+
+        let flush_res = provider.force_flush();
+        let shutdown_res = provider.shutdown();
+        drop(provider);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = sink.join();
+
+        assert!(flush_res.is_ok(), "force_flush failed: {flush_res:?}");
+        assert!(shutdown_res.is_ok(), "shutdown failed: {shutdown_res:?}");
+
+        let reqs = received.lock().unwrap();
+        assert!(
+            reqs.iter()
+                .any(|(req_line, body)| req_line.starts_with("POST /v1/traces ") && !body.is_empty()),
+            "expected mock OTLP server to receive POST /v1/traces with non-empty body, got: {:?}",
+            reqs.iter().map(|(l, b)| (l.as_str(), b.len())).collect::<Vec<_>>()
+        );
+    }
 }

@@ -713,6 +713,7 @@ impl PkbSearchServer {
             self.check_create_duplicate_id(Some(&explicit_id), &target_path)?;
         }
 
+        let doc_project = fields.project.clone();
         let t_total = std::time::Instant::now();
 
         let t = std::time::Instant::now();
@@ -773,6 +774,12 @@ impl PkbSearchServer {
         }
 
         tracing::debug!(target: "perf::create_memory", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
+
+        self.emit_knowledge_updated(
+            &mem_id,
+            doc_project.as_deref(),
+            format!("Created memory {mem_id}"),
+        );
 
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Memory created: `{filename}` (`{mem_id}`)"
@@ -934,6 +941,8 @@ impl PkbSearchServer {
             project: args
                 .get("project")
                 .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .map(String::from),
             stakeholder: args
                 .get("stakeholder")
@@ -1036,6 +1045,10 @@ impl PkbSearchServer {
             self.check_create_duplicate_id(Some(&explicit_id), &target_path)?;
         }
 
+        let doc_project = fields.project.clone();
+        let doc_role = fields.role.clone();
+        let created_type = crate::graph::normalize_node_type(doc_type);
+        let is_task = created_type == "task";
         let t_total = std::time::Instant::now();
 
         let t = std::time::Instant::now();
@@ -1078,9 +1091,9 @@ impl PkbSearchServer {
             .map(|d| d.id())
             .unwrap_or_else(|| filename.clone());
 
-        if let Some(doc) = parsed {
+        let newly_ready = if let Some(doc) = parsed {
             let t = std::time::Instant::now();
-            self.rebuild_graph_for_pkb_document(&doc);
+            let ready = self.rebuild_graph_for_pkb_document_diff(&doc);
             let elapsed_graph = t.elapsed();
             tracing::debug!(target: "perf::create_document", phase = "rebuild_graph_fast", elapsed_ms = elapsed_graph.as_secs_f64() * 1000.0);
 
@@ -1088,17 +1101,56 @@ impl PkbSearchServer {
             self.try_upsert_document(&doc);
             let elapsed_upsert = t.elapsed();
             tracing::debug!(target: "perf::create_document", phase = "vector_upsert_and_save", elapsed_ms = elapsed_upsert.as_secs_f64() * 1000.0);
+            ready
         } else {
             tracing::warn!(
                 "Incremental parse failed for {:?}, doing full rebuild",
                 path
             );
+            let pre_ready = is_task.then(|| self.snapshot_ready_ids());
             let t = std::time::Instant::now();
             self.rebuild_graph();
             tracing::debug!(target: "perf::create_document", phase = "rebuild_graph_full", elapsed_ms = t.elapsed().as_secs_f64() * 1000.0);
-        }
+            pre_ready
+                .map(|pre| self.newly_ready_since(&pre))
+                .unwrap_or_default()
+        };
 
         tracing::debug!(target: "perf::create_document", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
+
+        if is_task {
+            let (ev_project, ev_role) = {
+                let g = self.graph.read();
+                let proj = self
+                    .resolve_node_project_in_graph(&g, &doc_id)
+                    .or_else(|| self.canonicalize_project_opt(doc_project.as_deref()));
+                let r = g
+                    .get_node(&doc_id)
+                    .and_then(|n| n.contact.as_ref())
+                    .and_then(|c| c.role.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .or(doc_role);
+                (proj, r)
+            };
+            self.emit_feed_event(crate::event_feed::NewEvent {
+                event_type: "task.created".to_string(),
+                project: ev_project,
+                role: ev_role,
+                actor: self.current_actor_opt(),
+                task_id: Some(doc_id.clone()),
+                doc_id: None,
+                verdict_id: None,
+                artifacts: Vec::new(),
+                summary: format!("Created {created_type} {doc_id}: {title}"),
+            });
+            self.emit_task_ready_events(&newly_ready);
+        } else {
+            self.emit_knowledge_updated(
+                &doc_id,
+                doc_project.as_deref(),
+                format!("Created {doc_type} {doc_id}: {title}"),
+            );
+        }
 
         let type_title = Self::capitalize_first(doc_type);
         let mut msg = format!("{type_title} created: `{filename}` (`{doc_id}`)");
@@ -1228,8 +1280,19 @@ impl PkbSearchServer {
             message: Cow::from(format!("Document not found: {id}")),
             data: None,
         })?;
+        if node.status.as_deref() == Some("settling") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be appended to until settlement completes."
+                )),
+                data: None,
+            });
+        }
 
         let abs_path = self.abs_path_for_node(node, Some(&graph))?;
+        let canonical_id = node.id.clone();
+        let node_project = self.resolve_node_project_in_graph(&graph, &canonical_id);
         let label = node.label.clone();
         let node_type = node.node_type.as_deref().unwrap_or("untyped").to_string();
         drop(graph);
@@ -1285,6 +1348,12 @@ impl PkbSearchServer {
         }
 
         tracing::debug!(target: "perf::append_to_document", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
+
+        self.emit_knowledge_updated(
+            &canonical_id,
+            node_project.as_deref(),
+            format!("Appended to {node_type} {canonical_id}: {label}"),
+        );
 
         let section_msg = section
             .map(|s| format!(" under ## {s}"))
@@ -1354,15 +1423,25 @@ impl PkbSearchServer {
 
         let expected_modified = args.get("expected_modified").and_then(|v| v.as_str());
 
-        let (abs_path, label, node_type) = {
+        let (abs_path, canonical_id, label, node_type) = {
             let graph = self.graph.read();
             let node = graph.resolve(id).ok_or_else(|| McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(format!("Document not found: {id}")),
                 data: None,
             })?;
+            if node.status.as_deref() == Some("settling") {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Failed: task \"{id}\" is currently settling (release verification in flight); body cannot be updated until settlement completes."
+                    )),
+                    data: None,
+                });
+            }
             (
                 self.abs_path_for_node(node, Some(&graph))?,
+                node.id.clone(),
                 node.label.clone(),
                 node.node_type.as_deref().unwrap_or("document").to_string(),
             )
@@ -1391,6 +1470,12 @@ impl PkbSearchServer {
             );
             self.rebuild_graph();
         }
+
+        self.emit_knowledge_updated(
+            &canonical_id,
+            None,
+            format!("Updated body of {node_type} {canonical_id}: {label}"),
+        );
 
         let type_title = Self::capitalize_first(&node_type);
         let msg = format!("{type_title} body updated: `{id}`");
@@ -1486,15 +1571,25 @@ impl PkbSearchServer {
 
         let expected_modified = args.get("expected_modified").and_then(|v| v.as_str());
 
-        let (abs_path, label, node_type) = {
+        let (abs_path, canonical_id, label, node_type) = {
             let graph = self.graph.read();
             let node = graph.resolve(id).ok_or_else(|| McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(format!("Document not found: {id}")),
                 data: None,
             })?;
+            if node.status.as_deref() == Some("settling") {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Failed: task \"{id}\" is currently settling (release verification in flight); body cannot be edited until settlement completes."
+                    )),
+                    data: None,
+                });
+            }
             (
                 self.abs_path_for_node(node, Some(&graph))?,
+                node.id.clone(),
                 node.label.clone(),
                 node.node_type.as_deref().unwrap_or("document").to_string(),
             )
@@ -1538,6 +1633,11 @@ impl PkbSearchServer {
                 );
                 self.rebuild_graph();
             }
+            self.emit_knowledge_updated(
+                &canonical_id,
+                None,
+                format!("Edited body of {node_type} {canonical_id}: {label}"),
+            );
         }
 
         let type_title = Self::capitalize_first(&node_type);
@@ -1615,7 +1715,7 @@ impl PkbSearchServer {
             .unwrap_or(false);
         let expected_modified = args.get("expected_modified").and_then(|v| v.as_str());
 
-        let (abs_path, label) = {
+        let (abs_path, canonical_id, label) = {
             let graph = self.graph.read();
             let node = graph.resolve(id).ok_or_else(|| McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -1624,6 +1724,7 @@ impl PkbSearchServer {
             })?;
             (
                 self.abs_path_for_node(node, Some(&graph))?,
+                node.id.clone(),
                 node.label.clone(),
             )
         };
@@ -1649,6 +1750,15 @@ impl PkbSearchServer {
             );
             self.rebuild_graph();
         }
+
+        self.emit_knowledge_updated(
+            &canonical_id,
+            None,
+            format!(
+                "Added {} observation(s) to {canonical_id}: {label}",
+                result.added_count
+            ),
+        );
 
         let response_payload = serde_json::json!({
             "ok": true,
@@ -1715,7 +1825,7 @@ impl PkbSearchServer {
 
         let expected_modified = args.get("expected_modified").and_then(|v| v.as_str());
 
-        let (abs_path, label) = {
+        let (abs_path, canonical_id, label) = {
             let graph = self.graph.read();
             let node = graph.resolve(id).ok_or_else(|| McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -1724,6 +1834,7 @@ impl PkbSearchServer {
             })?;
             (
                 self.abs_path_for_node(node, Some(&graph))?,
+                node.id.clone(),
                 node.label.clone(),
             )
         };
@@ -1742,6 +1853,15 @@ impl PkbSearchServer {
             );
             self.rebuild_graph();
         }
+
+        self.emit_knowledge_updated(
+            &canonical_id,
+            None,
+            format!(
+                "Deleted {} observation(s) from {canonical_id}: {label}",
+                result.deleted_count
+            ),
+        );
 
         let response_payload = serde_json::json!({
             "ok": true,
@@ -1781,6 +1901,7 @@ impl PkbSearchServer {
             let mut failed_count = 0;
             let mut results = Vec::new();
             let mut deleted_node_ids: Vec<String> = Vec::new();
+            let mut deleted_events: Vec<(String, Option<String>, String)> = Vec::new();
             let mut deleted_set: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
 
@@ -1815,6 +1936,18 @@ impl PkbSearchServer {
                     }
                 }
 
+                if node.status.as_deref() == Some("settling") {
+                    results.push(serde_json::json!({
+                        "id": id,
+                        "deleted": false,
+                        "error": format!(
+                            "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be deleted until settlement completes."
+                        ),
+                    }));
+                    failed_count += 1;
+                    continue;
+                }
+
                 let abs_path = match self.abs_path_for_node(&node, Some(&graph)) {
                     Ok(p) => p,
                     Err(e) => {
@@ -1828,6 +1961,8 @@ impl PkbSearchServer {
                     }
                 };
                 let node_id = node.id.clone();
+                let node_project = self.resolve_node_project_in_graph(&graph, &node_id);
+                let node_label = node.label.clone();
                 drop(graph);
 
                 if let Err(e) = crate::document_crud::delete_document(&abs_path) {
@@ -1842,6 +1977,7 @@ impl PkbSearchServer {
 
                 deleted_set.insert(node_id.clone());
                 deleted_node_ids.push(node_id.clone());
+                deleted_events.push((node_id.clone(), node_project, node_label));
                 self.try_remove_document(&node_id, Some(&abs_path));
 
                 results.push(serde_json::json!({
@@ -1852,6 +1988,14 @@ impl PkbSearchServer {
             }
 
             self.batch_remove_and_rebuild(&deleted_node_ids);
+
+            for (nid, proj, lbl) in deleted_events {
+                self.emit_knowledge_updated(
+                    &nid,
+                    proj.as_deref(),
+                    format!("Deleted document {nid}: {lbl}"),
+                );
+            }
 
             let payload = serde_json::json!({
                 "deleted_count": deleted_count,
@@ -1878,6 +2022,15 @@ impl PkbSearchServer {
             message: Cow::from(format!("Document not found: {id}")),
             data: None,
         })?;
+        if node.status.as_deref() == Some("settling") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be deleted until settlement completes."
+                )),
+                data: None,
+            });
+        }
 
         // Optional type guard: matches canonical primitive or normalized legacy alias
         // without coercing unrecognized guard names to `"work"`.
@@ -1899,16 +2052,14 @@ impl PkbSearchServer {
         let label = node.label.clone();
         let node_id = node.id.clone();
         let node_type = node.node_type.as_deref().unwrap_or("document").to_string();
+        let node_project = self.resolve_node_project_in_graph(&graph, &node_id);
         drop(graph); // release read lock before write operations
 
         let t_total = std::time::Instant::now();
 
         let t = std::time::Instant::now();
-        crate::document_crud::delete_document(&abs_path).map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Failed to delete: {e}")),
-            data: None,
-        })?;
+        crate::document_crud::delete_document(&abs_path)
+            .map_err(|e| Self::write_error_to_mcp("delete", e))?;
         let elapsed_delete = t.elapsed();
         tracing::debug!(target: "perf::delete_document", phase = "delete_file", elapsed_ms = elapsed_delete.as_secs_f64() * 1000.0);
 
@@ -1925,6 +2076,12 @@ impl PkbSearchServer {
         tracing::debug!(target: "perf::delete_document", phase = "vector_remove", elapsed_ms = elapsed_remove.as_secs_f64() * 1000.0);
 
         tracing::debug!(target: "perf::delete_document", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
+
+        self.emit_knowledge_updated(
+            &node_id,
+            node_project.as_deref(),
+            format!("Deleted {node_type} {node_id}: {label}"),
+        );
 
         let msg = format!("Deleted {node_type}: {} (`{}`)", label, node_id);
         let payload = serde_json::json!({
@@ -1973,6 +2130,15 @@ impl PkbSearchServer {
                 message: Cow::from(format!("Document not found: {id}")),
                 data: None,
             })?;
+            if node.status.as_deref() == Some("settling") {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be converted until settlement completes."
+                    )),
+                    data: None,
+                });
+            }
             if let (Some(t), Some(ref parent_id)) = (new_type, &node.parent) {
                 if let Err(msg) = graph.reject_non_task_child_of_task(parent_id, t) {
                     return Err(McpError {
@@ -2013,16 +2179,32 @@ impl PkbSearchServer {
         if result.moved {
             self.try_remove_document(&node_id, Some(&result.old_path));
         }
-        if let Some(doc) = crate::pkb::parse_file_relative(&result.new_path, &self.pkb_root) {
-            self.rebuild_graph_for_pkb_document(&doc);
-            self.try_upsert_document(&doc);
-        } else {
-            tracing::warn!(
-                "Incremental parse failed for {:?}, doing full rebuild",
-                result.new_path
-            );
-            self.rebuild_graph();
-        }
+        let newly_ready =
+            if let Some(doc) = crate::pkb::parse_file_relative(&result.new_path, &self.pkb_root) {
+                let ready = self.rebuild_graph_for_pkb_document_diff(&doc);
+                self.try_upsert_document(&doc);
+                ready
+            } else {
+                tracing::warn!(
+                    "Incremental parse failed for {:?}, doing full rebuild",
+                    result.new_path
+                );
+                let pre_ready = self.snapshot_ready_ids();
+                self.rebuild_graph();
+                self.newly_ready_since(&pre_ready)
+            };
+
+        self.emit_knowledge_updated(
+            &result.id,
+            None,
+            format!(
+                "Converted {} {} -> {}",
+                result.id,
+                result.old_type.as_deref().unwrap_or("untyped"),
+                result.new_type
+            ),
+        );
+        self.emit_task_ready_events(&newly_ready);
 
         let rel = |p: &Path| {
             p.strip_prefix(&self.pkb_root)
@@ -2320,6 +2502,15 @@ impl PkbSearchServer {
                 message: Cow::from(format!("Document not found: {id}")),
                 data: None,
             })?;
+            if node.status.as_deref() == Some("settling") {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Failed: task \"{id}\" is currently settling (release verification in flight); section cannot be updated until settlement completes."
+                    )),
+                    data: None,
+                });
+            }
             (
                 self.abs_path_for_node(node, Some(&graph))?,
                 node.id.clone(),
@@ -2349,6 +2540,11 @@ impl PkbSearchServer {
         }
 
         let verb = if res.created { "Inserted" } else { "Updated" };
+        self.emit_knowledge_updated(
+            &canonical_id,
+            None,
+            format!("{verb} section '{}' in {canonical_id}: {label}", res.heading),
+        );
         let msg = format!(
             "{verb} section `## {}` in {node_type}: {} (`{canonical_id}`)\nmodified: {} ({} B)",
             res.heading, label, res.modified, res.body_bytes

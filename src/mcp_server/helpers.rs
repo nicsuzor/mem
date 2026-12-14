@@ -255,8 +255,9 @@ impl PkbSearchServer {
         path: &std::path::Path,
         evidence: &str,
         pr_url: Option<&str>,
+        amendments: Option<(&str, &[String])>,
     ) -> Result<(), McpError> {
-        let evidence_block = if let Some(url) = pr_url {
+        let mut evidence_block = if let Some(url) = pr_url {
             format!(
                 "\n\n## Completion Evidence\n\n{}\n\nPR: {}\n",
                 evidence.trim(),
@@ -265,6 +266,14 @@ impl PkbSearchServer {
         } else {
             format!("\n\n## Completion Evidence\n\n{}\n", evidence.trim())
         };
+        if let Some((label, findings)) = amendments {
+            if !findings.is_empty() {
+                evidence_block.push_str(&format!(
+                    "\nVerifier Amendments ({label}): {}\n",
+                    findings.join("; ")
+                ));
+            }
+        }
         if let Ok(existing) = std::fs::read_to_string(path) {
             let normalized = existing.replace("\r\n", "\n");
             if normalized.contains(evidence_block.trim()) {
@@ -273,11 +282,7 @@ impl PkbSearchServer {
         }
         crate::document_crud::append_raw_block_unchecked(path, &evidence_block, "completion_evidence")
             .map(|_| ())
-            .map_err(|e| McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(format!("Failed to append evidence: {e}")),
-                data: None,
-            })
+            .map_err(|e| Self::write_error_to_mcp("append evidence", e))
     }
 
     /// Cap a JSON string recorded as an OTel span attribute (`input.value` /

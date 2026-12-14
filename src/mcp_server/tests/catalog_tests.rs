@@ -26,11 +26,11 @@ async fn test_tools_list_publishes_about_16_tools_with_output_schema_and_ttl() {
 
     let list_res = server.list_tools_result();
 
-    // Publishes 22 tools
+    // Publishes 23 tools
     let tool_count = list_res.tools.len();
     assert_eq!(
-        tool_count, 22,
-        "tools/list must publish 22 tools, got {}",
+        tool_count, 23,
+        "tools/list must publish 23 tools, got {}",
         tool_count
     );
 

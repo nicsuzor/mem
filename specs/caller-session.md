@@ -30,7 +30,7 @@ As a PKB owner reviewing task history and trace logs, I want every MCP read and 
   3. `arguments["_meta"]` (`baggage["session.id"]` or `session_id`).
   4. `arguments["_session"]["session_id"]` (preferred argument envelope) or deprecated legacy top-level `arguments["session_id"]` (`source = "argument"`).
   5. Allowlisted conversation ID fallback (`antigravity.google/conversation_id`).
-- **AC-1.2** No published tool schema declares `session_id` in `inputSchema.properties`; all 20 published tools declare `"additionalProperties": false`. `execute_tool_call` centrally strips `_session`, `_meta`, `_client`, `_baggage_session_id`, and legacy `session_id` before unknown-parameter validation and handler dispatch, while forwarding the extracted `session_id` context to lifecycle handlers (`claim_task`, `release_task`, `create_task`) and recording `mcp.deprecated.session_id = true` telemetry when legacy top-level `session_id` is sent.
+- **AC-1.2** No published tool schema declares `session_id` in `inputSchema.properties`; all 23 published tools declare `"additionalProperties": false`. `execute_tool_call` centrally strips `_session`, `_meta`, `_client`, `_baggage_session_id`, and legacy `session_id` before unknown-parameter validation and handler dispatch, while forwarding the extracted `session_id` context to lifecycle handlers (`claim_task`, `release_task`, `create_task`) and recording `mcp.deprecated.session_id = true` telemetry when legacy top-level `session_id` is sent.
 - **AC-1.3** Given `x-agent-id` / `_meta.agent_id` or `x-prompt-id` / `_meta.prompt_id`, the server span exports `agent.id` and `prompt.id`.
 - **AC-1.4** Any W3C `traceparent` in HTTP headers or request `_meta` parents the server span under the caller's span.
 
@@ -46,5 +46,5 @@ As a PKB operator querying or updating notes over stateless MCP without an activ
 
 As a PKB owner making changes from the dashboard UI, I want stateless `/mcp` calls to carry my verified client identity so dashboard edits are attributed to me while tool argument envelopes remain tamper-resistant:
 
-- **AC-3.1** Client identity (`client_name`) is extracted per request from `_meta["io.modelcontextprotocol/clientInfo"]["name"]` (with `x-client-name` header fallback) so `overwhelm-dashboard` calls can perform attributed human edits (`set_by: "nic"`) statelessly without persistent transport sessions.
+- **AC-3.1** Client identity (`client_name`) is extracted per request from `_meta["io.modelcontextprotocol/clientInfo"]["name"]` (with `x-client-name` header fallback) so `overwhelm-dashboard` (`DASHBOARD_CLIENT` in `src/mcp_server/mod.rs`) calls can perform attributed owner edits (`set_by: "nic"`, matching the `LinkSetBy::Nic` variant defined in `src/graph.rs`) statelessly without persistent transport sessions, while non-dashboard callers setting `set_by: "nic"` are rejected (`process_tool_links`).
 - **AC-3.2** Caller-supplied `_client` in tool arguments is always stripped by `execute_tool_call` so callers cannot spoof dashboard identity.

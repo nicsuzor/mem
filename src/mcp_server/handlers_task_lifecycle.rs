@@ -8,6 +8,112 @@ use std::path::PathBuf;
 
 use super::PkbSearchServer;
 
+struct AdhocTaskDraft {
+    task_id: String,
+    title: String,
+    project: String,
+    body: Option<String>,
+}
+
+struct PendingSettlement {
+    verifier_url: String,
+    verifier_request: crate::verifier::VerifierRequest,
+    fail_open: bool,
+    abs_path: PathBuf,
+    node_id: String,
+    task_project: Option<String>,
+    task_role: Option<String>,
+    release_actor: Option<String>,
+    existing_verdict_id: Option<String>,
+    recursive_close_descs: Vec<(String, PathBuf)>,
+    summary: String,
+    pr_url: Option<String>,
+    branch: Option<String>,
+    blocker: Option<String>,
+    reason: Option<String>,
+}
+
+#[derive(Clone)]
+struct SettlementFallback {
+    abs_path: PathBuf,
+    node_id: String,
+    task_project: Option<String>,
+    task_role: Option<String>,
+    release_actor: Option<String>,
+    artifacts: Vec<String>,
+}
+
+impl From<&PendingSettlement> for SettlementFallback {
+    fn from(pending: &PendingSettlement) -> Self {
+        Self {
+            abs_path: pending.abs_path.clone(),
+            node_id: pending.node_id.clone(),
+            task_project: pending.task_project.clone(),
+            task_role: pending.task_role.clone(),
+            release_actor: pending.release_actor.clone(),
+            artifacts: pending.verifier_request.artifacts.clone(),
+        }
+    }
+}
+
+pub(crate) struct VerifiedOutcome {
+    pub(crate) verdict_id: String,
+    pub(crate) verdict_label: &'static str,
+    pub(crate) findings: Vec<String>,
+}
+
+fn format_single_line_critique(raw: &str, max_bytes: usize) -> String {
+    let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.len() <= max_bytes {
+        compact
+    } else {
+        let budget = max_bytes.saturating_sub(3);
+        let end = compact.floor_char_boundary(budget);
+        format!("{}...", compact[..end].trim_end())
+    }
+}
+
+fn build_release_evidence_block(
+    status: &str,
+    timestamp: &str,
+    summary: &str,
+    handback: Option<&str>,
+    pr_url: Option<&str>,
+    branch: Option<&str>,
+    blocker: Option<&str>,
+    reason: Option<&str>,
+) -> String {
+    let heading = if status == "settling" {
+        "## Handback (settling)".to_string()
+    } else {
+        format!("## Release: {status}")
+    };
+    let mut evidence_block = format!("\n\n{heading}\n\n**{timestamp}**\n\n{}", summary.trim());
+    if let Some(hb) = handback {
+        if !hb.trim().is_empty() && hb.trim() != summary.trim() {
+            evidence_block.push_str(&format!("\n\n{}", hb.trim()));
+        }
+    }
+    if let Some(url) = pr_url {
+        evidence_block.push_str(&format!("\n\nPR: {url}"));
+    }
+    if let Some(b) = branch {
+        evidence_block.push_str(&format!("\nBranch: {b}"));
+    }
+    if let Some(blk) = blocker {
+        if !blk.trim().is_empty() {
+            evidence_block.push_str(&format!("\n\nBlocker: {}", blk.trim()));
+        }
+    }
+    if let Some(r) = reason {
+        if !r.trim().is_empty() {
+            evidence_block.push_str(&format!("\n\nReason: {}", r.trim()));
+        }
+    }
+    evidence_block.push('\n');
+    evidence_block
+}
+
 impl PkbSearchServer {
     pub(crate) fn handle_claim_task(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         self.ensure_graph_fresh();
@@ -64,6 +170,20 @@ impl PkbSearchServer {
         id: &str,
         args: &JsonValue,
     ) -> Result<CallToolResult, McpError> {
+        {
+            let graph = self.graph.read();
+            if let Some(node) = graph.resolve(id) {
+                if node.status.as_deref() == Some("settling") {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(format!(
+                            "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be claimed until settlement completes."
+                        )),
+                        data: None,
+                    });
+                }
+            }
+        }
         let mut update_args = serde_json::Map::new();
         update_args.insert("id".to_string(), JsonValue::String(id.to_string()));
         let mut updates = args
@@ -96,6 +216,39 @@ impl PkbSearchServer {
         update_args.insert("updates".to_string(), JsonValue::Object(updates));
 
         self.handle_update_task(&JsonValue::Object(update_args))?;
+
+        let actor = args
+            .get("assignee")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| crate::mcp_server::effective_session_id(args))
+            .or_else(|| self.current_actor_opt());
+        let (ev_project, ev_role, ev_title, resolved_id) = {
+            let g = self.graph.read();
+            if let Some(n) = g.resolve(id) {
+                (
+                    self.resolve_node_project_in_graph(&g, &n.id),
+                    n.contact.as_ref().and_then(|c| c.role.clone()),
+                    n.label.clone(),
+                    n.id.clone(),
+                )
+            } else {
+                (None, None, id.to_string(), id.to_string())
+            }
+        };
+        self.emit_feed_event(crate::event_feed::NewEvent {
+            event_type: "task.claimed".to_string(),
+            project: ev_project,
+            role: ev_role,
+            actor,
+            task_id: Some(resolved_id.clone()),
+            doc_id: None,
+            verdict_id: None,
+            artifacts: Vec::new(),
+            summary: format!("Claimed task {resolved_id}: {ev_title}"),
+        });
 
         // Return the claimed task via get_task, matching claim_task's
         // established return shape (a full task, not update_task's plain
@@ -221,7 +374,7 @@ impl PkbSearchServer {
         let instance_path = crate::document_crud::claim_template_instance(
             &self.pkb_root,
             crate::document_crud::TemplateInstanceFields {
-                template_title: template_label,
+                template_title: template_label.clone(),
                 template_body: body,
                 tags: template_tags,
                 intent: template_intent,
@@ -235,7 +388,7 @@ impl PkbSearchServer {
                 severity,
                 stakeholder,
                 template_id: template_id.clone(),
-                assignee: template_assignee,
+                assignee: template_assignee.clone(),
             },
         )
         .map_err(|e| McpError {
@@ -258,9 +411,9 @@ impl PkbSearchServer {
         });
 
         // Register instance in the graph.
-        if let Some(ref doc) = parsed {
+        let newly_ready = if let Some(ref doc) = parsed {
             let t = std::time::Instant::now();
-            self.rebuild_graph_for_pkb_document(doc);
+            let ready = self.rebuild_graph_for_pkb_document_diff(doc);
             let elapsed_graph = t.elapsed();
             tracing::debug!(target: "perf::claim_task", phase = "rebuild_graph_fast", elapsed_ms = elapsed_graph.as_secs_f64() * 1000.0);
 
@@ -268,15 +421,50 @@ impl PkbSearchServer {
             self.try_upsert_document(doc);
             let elapsed_upsert = t.elapsed();
             tracing::debug!(target: "perf::claim_task", phase = "vector_upsert_and_save", elapsed_ms = elapsed_upsert.as_secs_f64() * 1000.0);
+            ready
         } else {
             tracing::warn!(
                 "Incremental parse failed for {:?}, doing full rebuild",
                 instance_path
             );
+            let pre_ready = self.snapshot_ready_ids();
             let t = std::time::Instant::now();
             self.rebuild_graph();
             tracing::debug!(target: "perf::claim_task", phase = "rebuild_graph_full", elapsed_ms = t.elapsed().as_secs_f64() * 1000.0);
-        }
+            self.newly_ready_since(&pre_ready)
+        };
+
+        let (ev_project, ev_role, ev_title) = {
+            let g = self.graph.read();
+            let proj = self.resolve_node_project_in_graph(&g, &instance_id);
+            let r = g
+                .get_node(&instance_id)
+                .and_then(|n| n.contact.as_ref())
+                .and_then(|c| c.role.clone());
+            let title = g
+                .get_node(&instance_id)
+                .map(|n| n.label.clone())
+                .unwrap_or_else(|| template_label.clone());
+            (proj, r, title)
+        };
+        let claim_actor = template_assignee
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| self.current_actor_opt());
+        self.emit_feed_event(crate::event_feed::NewEvent {
+            event_type: "task.claimed".to_string(),
+            project: ev_project,
+            role: ev_role,
+            actor: claim_actor,
+            task_id: Some(instance_id.clone()),
+            doc_id: None,
+            verdict_id: None,
+            artifacts: Vec::new(),
+            summary: format!("Claimed template task {instance_id}: {ev_title}"),
+        });
+        self.emit_task_ready_events(&newly_ready);
 
         tracing::debug!(target: "perf::claim_task", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
 
@@ -427,6 +615,15 @@ impl PkbSearchServer {
             message: Cow::from(format!("Task not found: {id}")),
             data: None,
         })?;
+        if node.status.as_deref() == Some("settling") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be completed until settlement resolves."
+                )),
+                data: None,
+            });
+        }
 
         let recursive = args
             .get("recursive")
@@ -434,7 +631,7 @@ impl PkbSearchServer {
             .unwrap_or(false);
 
         // Collect open descendants before any writes.
-        let open_descs: Vec<(String, std::path::PathBuf)> = graph
+        let mut open_descs: Vec<(String, std::path::PathBuf)> = graph
             .open_descendants(&node.id)
             .into_iter()
             .filter_map(|desc_id| {
@@ -445,6 +642,7 @@ impl PkbSearchServer {
                 })
             })
             .collect();
+        open_descs.sort_by(|a, b| a.0.cmp(&b.0));
 
         if !open_descs.is_empty() && !recursive {
             let ids: Vec<&str> = open_descs.iter().map(|(id, _)| id.as_str()).collect();
@@ -465,37 +663,44 @@ impl PkbSearchServer {
         let label = node.label.clone();
         let node_id = node.id.clone();
         let node_type = node.node_type.as_deref().unwrap_or("task").to_string();
+        let task_project = self.resolve_node_project_in_graph(&graph, &node_id);
+        let task_role = node
+            .contact
+            .as_ref()
+            .and_then(|c| c.role.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
         drop(graph);
+
+        let (verified_outcome, existing_verdict_id, artifacts) = self
+            .verify_existing_task_closure(
+                &abs_path,
+                &node_id,
+                id,
+                &label,
+                evidence,
+                pr_url,
+                None,
+                None,
+                true,
+            )?;
+        let verified_verdict_id = verified_outcome.as_ref().map(|o| o.verdict_id.clone());
+        let verified_amendments = verified_outcome
+            .as_ref()
+            .filter(|o| o.verdict_label == "AMENDED" && !o.findings.is_empty());
 
         // Number of descendants this close cascades shut (0 unless recursive).
         let cascade_closed = if recursive { open_descs.len() } else { 0 };
+        let cascade_descs: &[(String, std::path::PathBuf)] = if recursive {
+            &open_descs
+        } else {
+            &[]
+        };
 
         let t_total = std::time::Instant::now();
 
-        // Cascade-close open descendants when recursive=true.
-        if recursive && !open_descs.is_empty() {
-            let mut desc_updates = std::collections::HashMap::new();
-            desc_updates.insert(
-                "status".to_string(),
-                serde_json::Value::String("done".to_string()),
-            );
-            for (desc_id, desc_path) in &open_descs {
-                crate::document_crud::update_document(desc_path, desc_updates.clone()).map_err(
-                    |e| McpError {
-                        code: ErrorCode::INTERNAL_ERROR,
-                        message: Cow::from(format!(
-                            "Failed: recursively close child task {e} for '{desc_id}'"
-                        )),
-                        data: None,
-                    },
-                )?;
-                if let Some(doc) = crate::pkb::parse_file_relative(desc_path, &self.pkb_root) {
-                    self.rebuild_graph_for_pkb_document(&doc);
-                    self.try_upsert_document(&doc);
-                }
-            }
-        }
-
+        let t = std::time::Instant::now();
         let mut updates = std::collections::HashMap::new();
         updates.insert(
             "status".to_string(),
@@ -507,40 +712,41 @@ impl PkbSearchServer {
                 serde_json::Value::String(url.to_string()),
             );
         }
-
-        let t = std::time::Instant::now();
-        crate::document_crud::update_document(&abs_path, updates)
-            .map_err(|e| Self::write_error_to_mcp("complete task", e))?;
-
-        // Append completion evidence to the document body
-        Self::append_evidence(&abs_path, evidence, pr_url)?;
+        let amendments = verified_amendments.map(|o| (o.verdict_label, o.findings.as_slice()));
+        let newly_ready = self.commit_cascade_and_parent_with_rollback(
+            &abs_path,
+            cascade_descs,
+            "done",
+            false,
+            || {
+                crate::document_crud::update_document_with_verdict(
+                    &abs_path,
+                    updates,
+                    verified_verdict_id.as_deref(),
+                )
+                .map_err(|e| Self::write_error_to_mcp("complete task", e))
+            },
+            || Self::append_evidence(&abs_path, evidence, pr_url, amendments),
+        )?;
         let elapsed_write = t.elapsed();
-        tracing::debug!(target: "perf::complete_task", phase = "write_file", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
+        tracing::debug!(target: "perf::complete_task", phase = "write_and_refresh", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
 
-        let t = std::time::Instant::now();
-        let parsed = crate::pkb::parse_file_relative(&abs_path, &self.pkb_root);
-        let elapsed_parse = t.elapsed();
-        tracing::debug!(target: "perf::complete_task", phase = "parse", elapsed_ms = elapsed_parse.as_secs_f64() * 1000.0);
-
-        if let Some(doc) = parsed {
-            let t = std::time::Instant::now();
-            self.rebuild_graph_for_pkb_document(&doc);
-            let elapsed_graph = t.elapsed();
-            tracing::debug!(target: "perf::complete_task", phase = "rebuild_graph_fast", elapsed_ms = elapsed_graph.as_secs_f64() * 1000.0);
-
-            let t = std::time::Instant::now();
-            self.try_upsert_document(&doc);
-            let elapsed_upsert = t.elapsed();
-            tracing::debug!(target: "perf::complete_task", phase = "vector_upsert_and_save", elapsed_ms = elapsed_upsert.as_secs_f64() * 1000.0);
-        } else {
-            tracing::warn!(
-                "Incremental parse failed for {:?}, doing full rebuild",
-                abs_path
-            );
-            let t = std::time::Instant::now();
-            self.rebuild_graph();
-            tracing::debug!(target: "perf::complete_task", phase = "rebuild_graph_full", elapsed_ms = t.elapsed().as_secs_f64() * 1000.0);
-        }
+        // Emit task.released before any unblocked task.ready events so causal seq holds.
+        let event_verdict_id = verified_verdict_id.clone().or(existing_verdict_id);
+        let release_actor =
+            crate::mcp_server::effective_session_id(args).or_else(|| self.current_actor_opt());
+        self.emit_feed_event(crate::event_feed::NewEvent {
+            event_type: "task.released".to_string(),
+            project: task_project,
+            role: task_role,
+            actor: release_actor,
+            task_id: Some(node_id.clone()),
+            doc_id: None,
+            verdict_id: event_verdict_id,
+            artifacts,
+            summary: format!("Released {node_id} -> done: {}", evidence.trim()),
+        });
+        self.emit_task_ready_events(&newly_ready);
 
         tracing::debug!(target: "perf::complete_task", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
 
@@ -560,7 +766,7 @@ impl PkbSearchServer {
         let new_modified = node_modified.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
         let title_to_use = node_title.as_deref().unwrap_or(&label);
 
-        let response = serde_json::json!({
+        let mut response = serde_json::json!({
             "ok": true,
             "id": id,
             "type": node_type,
@@ -570,6 +776,9 @@ impl PkbSearchServer {
             "message": format!("Completed {node_type}: {} (`{}`)", title_to_use, id),
             "neighborhood": neighborhood,
         });
+        if let Some(ref vid) = verified_verdict_id {
+            response["verdict_id"] = serde_json::json!(vid);
+        }
         let text = serde_json::to_string(&response).unwrap_or_default();
         Ok(Self::structured_result(text, response))
     }
@@ -726,10 +935,12 @@ impl PkbSearchServer {
         Ok(epic_id)
     }
 
-    /// Release a task to a handoff/terminal status with required summary.
-    /// Create an ad-hoc task for a session release when no ID is provided.
-    pub(crate) fn create_adhoc_task(&self, args: &JsonValue) -> Result<String, McpError> {
-        let project = args
+    /// Validate and prepare an ad-hoc task in memory without writing to disk or emitting events.
+    fn prepare_adhoc_task_draft(
+        &self,
+        args: &JsonValue,
+    ) -> Result<AdhocTaskDraft, McpError> {
+        let raw_project = args
             .get("project")
             .and_then(|v| v.as_str())
             .map(str::trim)
@@ -737,7 +948,7 @@ impl PkbSearchServer {
             .ok_or_else(|| McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(
-                    "Missing required parameter: project. Ad-hoc tasks created via release_task require a project parameter for filing (e.g. project=\"aops\").",
+                    "Missing required parameter: project. Ad-hoc tasks created via release_task require a project parameter for filing (e.g. project=\"project-a\").",
                 ),
                 data: None,
             })?;
@@ -746,6 +957,14 @@ impl PkbSearchServer {
         if let Some(b) = body {
             self.reject_machine_paths(b, None)?;
         }
+
+        let project = crate::polecat_config::resolve_project(&self.pkb_root, raw_project).map_err(
+            |e| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!("Failed to create ad-hoc task: {e}")),
+                data: None,
+            },
+        )?;
 
         let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
 
@@ -768,6 +987,32 @@ impl PkbSearchServer {
         } else {
             title_clean.to_string()
         };
+
+        let task_id = crate::document_crud::generate_id(&project);
+
+        Ok(AdhocTaskDraft {
+            task_id,
+            title,
+            project,
+            body: body.map(String::from),
+        })
+    }
+
+    fn create_adhoc_task_from_draft(
+        &self,
+        args: &JsonValue,
+        draft: AdhocTaskDraft,
+    ) -> Result<String, McpError> {
+        self.create_adhoc_task_from_draft_with_status(args, draft, None)
+    }
+
+    fn create_adhoc_task_from_draft_with_status(
+        &self,
+        args: &JsonValue,
+        draft: AdhocTaskDraft,
+        initial_status: Option<&str>,
+    ) -> Result<String, McpError> {
+        let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
 
         // Ensure adhoc-sessions root exists
         crate::document_crud::ensure_adhoc_sessions_root(&self.pkb_root).map_err(|e| McpError {
@@ -821,9 +1066,10 @@ impl PkbSearchServer {
         };
 
         let fields = crate::document_crud::TaskFields {
-            title,
+            title: draft.title,
+            id: Some(draft.task_id),
             parent: Some(parent_id),
-            project: Some(project.to_string()),
+            project: Some(draft.project),
             tags: vec!["adhoc".to_string(), "session-release".to_string()],
             session_id: session_id_opt.map(String::from),
             origin_agent: args
@@ -840,7 +1086,8 @@ impl PkbSearchServer {
                 .get("release_summary")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            body: body.map(String::from),
+            status: initial_status.map(String::from),
+            body: draft.body,
             ..Default::default()
         };
 
@@ -852,19 +1099,774 @@ impl PkbSearchServer {
             })?;
 
         // Extract ID directly from parsed frontmatter
-        let id = if let Some(doc) = crate::pkb::parse_file_relative(&path, &self.pkb_root) {
+        let (id, newly_ready) = if let Some(doc) = crate::pkb::parse_file_relative(&path, &self.pkb_root) {
             let doc_id = doc.id();
-            self.rebuild_graph_for_pkb_document(&doc);
+            let ready = self.rebuild_graph_for_pkb_document_diff(&doc);
             self.try_upsert_document(&doc);
-            doc_id
+            (doc_id, ready)
         } else {
+            let pre_ready = self.snapshot_ready_ids();
             self.rebuild_graph();
-            crate::pkb::parse_file(&path)
+            let doc_id = crate::pkb::parse_file(&path)
                 .map(|d| d.id())
-                .unwrap_or_else(|| crate::pkb::fallback_id(&path))
+                .unwrap_or_else(|| crate::pkb::fallback_id(&path));
+            (doc_id, self.newly_ready_since(&pre_ready))
         };
+        let (ev_project, ev_role, ev_title) = {
+            let g = self.graph.read();
+            let proj = self.resolve_node_project_in_graph(&g, &id);
+            let r = g
+                .get_node(&id)
+                .and_then(|n| n.contact.as_ref())
+                .and_then(|c| c.role.clone());
+            let title = g
+                .get_node(&id)
+                .map(|n| n.label.clone())
+                .unwrap_or_else(|| id.clone());
+            (proj, r, title)
+        };
+        self.emit_feed_event(crate::event_feed::NewEvent {
+            event_type: "task.created".to_string(),
+            project: ev_project,
+            role: ev_role,
+            actor: self.current_actor_opt(),
+            task_id: Some(id.clone()),
+            doc_id: None,
+            verdict_id: None,
+            artifacts: Vec::new(),
+            summary: format!("Created task {id}: {ev_title}"),
+        });
+        self.emit_task_ready_events(&newly_ready);
 
         Ok(id)
+    }
+
+    fn run_release_verifier(
+        url: &str,
+        req: &crate::verifier::VerifierRequest,
+        display_id: &str,
+    ) -> Result<Option<VerifiedOutcome>, McpError> {
+        match crate::verifier::verify_release_with_verdict(
+            url,
+            req,
+            crate::verifier::fail_open_enabled(),
+        ) {
+            Ok(Some(crate::verifier::VerifierVerdict::Pass {
+                verdict_id,
+                findings,
+                ..
+            })) => Ok(Some(VerifiedOutcome {
+                verdict_id,
+                verdict_label: "PASS",
+                findings,
+            })),
+            Ok(Some(crate::verifier::VerifierVerdict::Amended {
+                verdict_id,
+                findings,
+                ..
+            })) => Ok(Some(VerifiedOutcome {
+                verdict_id,
+                verdict_label: "AMENDED",
+                findings,
+            })),
+            Ok(Some(
+                crate::verifier::VerifierVerdict::Revise { .. }
+                | crate::verifier::VerifierVerdict::Fail { .. },
+            )) => {
+                unreachable!("verify_release_with_verdict maps Revise/Fail to Err")
+            }
+            Ok(None) => Ok(None),
+            Err(crate::verifier::VerifierError::Rejected {
+                verdict, findings, ..
+            }) => {
+                let detail = if findings.is_empty() {
+                    "no findings provided".to_string()
+                } else {
+                    findings.join("; ")
+                };
+                Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Release verification rejected task \"{display_id}\" ({verdict}): {detail}"
+                    )),
+                    data: None,
+                })
+            }
+            Err(crate::verifier::VerifierError::TransportOrParse(msg)) => Err(McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from(format!(
+                    "Release verification failed for task \"{display_id}\": {msg}"
+                )),
+                data: None,
+            }),
+        }
+    }
+
+    pub(crate) fn run_verifier_for_doc(
+        url: &str,
+        doc: Option<&crate::pkb::PkbDocument>,
+        node_id: &str,
+        display_id: &str,
+        label: &str,
+        summary: &str,
+        artifacts: &[String],
+        existing_verdict_id: Option<&str>,
+    ) -> Result<Option<VerifiedOutcome>, McpError> {
+        let (doc_body, doc_fm) = if let Some(d) = doc {
+            (d.body.as_str(), d.frontmatter.as_ref())
+        } else {
+            ("", None)
+        };
+        let (ask, acceptance, standard_of_proof) =
+            crate::verifier::extract_task_fields(label, doc_body, doc_fm);
+        let req = crate::verifier::VerifierRequest {
+            task_id: node_id.to_string(),
+            ask,
+            acceptance,
+            standard_of_proof,
+            summary: summary.to_string(),
+            artifacts: artifacts.to_vec(),
+            claims: summary.to_string(),
+            provider_override: Some("headless_cli".to_string()),
+        };
+        if let Some(outcome) = Self::run_release_verifier(url, &req, display_id)? {
+            if let Some(existing) = existing_verdict_id {
+                if existing != outcome.verdict_id {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(format!(
+                            "Task \"{display_id}\" already has immutable verdict_id '{existing}' which conflicts with verifier verdict_id '{}'.",
+                            outcome.verdict_id
+                        )),
+                        data: None,
+                    });
+                }
+            }
+            return Ok(Some(outcome));
+        }
+        Ok(None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn verify_existing_task_closure(
+        &self,
+        abs_path: &std::path::Path,
+        node_id: &str,
+        display_id: &str,
+        label: &str,
+        summary: &str,
+        arg_pr_url: Option<&str>,
+        arg_branch: Option<&str>,
+        arg_issue_url: Option<&str>,
+        run_verifier: bool,
+    ) -> Result<(Option<VerifiedOutcome>, Option<String>, Vec<String>), McpError> {
+        crate::document_crud::ensure_not_settling_on_disk(abs_path)
+            .map_err(|e| Self::write_error_to_mcp("verify task closure", e))?;
+        let doc = crate::pkb::parse_file_relative(abs_path, &self.pkb_root)
+            .or_else(|| crate::pkb::parse_file(abs_path));
+        let disk_fm = doc.as_ref().and_then(|d| d.frontmatter.as_ref());
+        let existing_verdict_id = disk_fm
+            .and_then(|fm| fm.get("verdict_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let artifacts =
+            crate::verifier::collect_artifacts(arg_pr_url, arg_branch, arg_issue_url, disk_fm);
+
+        let verified_outcome = if run_verifier {
+            if let Some(url) = crate::verifier::verifier_url() {
+                Self::run_verifier_for_doc(
+                    &url,
+                    doc.as_ref(),
+                    node_id,
+                    display_id,
+                    label,
+                    summary,
+                    &artifacts,
+                    existing_verdict_id.as_deref(),
+                )?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        Ok((verified_outcome, existing_verdict_id, artifacts))
+    }
+
+    /// Release a task to a handoff/terminal status with required summary.
+    /// Create an ad-hoc task for a session release when no ID is provided.
+    #[allow(dead_code)]
+    pub(crate) fn create_adhoc_task(&self, args: &JsonValue) -> Result<String, McpError> {
+        let draft = self.prepare_adhoc_task_draft(args)?;
+        self.create_adhoc_task_from_draft(args, draft)
+    }
+
+    fn snapshot_descendants_for_cascade(
+        descs: &[(String, PathBuf)],
+    ) -> Result<Vec<(PathBuf, Vec<u8>)>, McpError> {
+        let mut snapshots = Vec::with_capacity(descs.len());
+        for (desc_id, desc_path) in descs {
+            let bytes =
+                crate::document_crud::with_path_lock(desc_path, || std::fs::read(desc_path))
+                    .map_err(|e| McpError {
+                        code: ErrorCode::INTERNAL_ERROR,
+                        message: Cow::from(format!(
+                            "Failed: recursively close child task (snapshot failed: {e}) for '{desc_id}'"
+                        )),
+                        data: None,
+                    })?;
+            snapshots.push((desc_path.clone(), bytes));
+        }
+        Ok(snapshots)
+    }
+
+    fn restore_file_snapshots(&self, snapshots: &[(PathBuf, Vec<u8>)]) -> Vec<String> {
+        let mut failed_restores = Vec::new();
+        for (path, original_bytes) in snapshots {
+            let write_res = crate::document_crud::with_path_lock(path, || {
+                crate::document_crud::atomic_write_bytes(path, original_bytes, "cascade_rollback")
+            });
+            match write_res {
+                Ok(()) => {
+                    let _ = self.refresh_doc_in_graph(path);
+                }
+                Err(err) => {
+                    tracing::error!(
+                        path = %path.display(),
+                        error = %err,
+                        "Failed to restore file snapshot during cascade rollback"
+                    );
+                    failed_restores.push(format!("{}: {err}", path.display()));
+                }
+            }
+        }
+        failed_restores
+    }
+
+    fn append_rollback_errors_mcp(err: McpError, failed_restores: &[String]) -> McpError {
+        if failed_restores.is_empty() {
+            err
+        } else {
+            McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from(format!(
+                    "{} (rollback FAILED for: {})",
+                    err.message,
+                    failed_restores.join("; ")
+                )),
+                data: err.data,
+            }
+        }
+    }
+
+    fn cascade_close_descendants_disk(
+        &self,
+        recursive_close_descs: &[(String, PathBuf)],
+        target_status: &str,
+    ) -> Result<(Vec<(PathBuf, Vec<u8>)>, Vec<crate::pkb::PkbDocument>), McpError> {
+        if recursive_close_descs.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let snapshots = Self::snapshot_descendants_for_cascade(recursive_close_descs)?;
+        let desc_updates: HashMap<String, serde_json::Value> = [(
+            "status".to_string(),
+            serde_json::Value::String(target_status.to_string()),
+        )]
+        .into_iter()
+        .collect();
+
+        let mut parsed_descs: Vec<crate::pkb::PkbDocument> =
+            Vec::with_capacity(recursive_close_descs.len());
+        for (idx, (desc_id, desc_path)) in recursive_close_descs.iter().enumerate() {
+            if let Err(e) = crate::document_crud::update_document(desc_path, desc_updates.clone())
+            {
+                let mcp_err = if e
+                    .downcast_ref::<crate::document_crud::ValidationError>()
+                    .is_some()
+                {
+                    Self::write_error_to_mcp(
+                        &format!("recursively close child task '{desc_id}'"),
+                        e,
+                    )
+                } else {
+                    McpError {
+                        code: ErrorCode::INTERNAL_ERROR,
+                        message: Cow::from(format!(
+                            "Failed: recursively close child task {e} for '{desc_id}'"
+                        )),
+                        data: None,
+                    }
+                };
+                let failed_restores = self.restore_file_snapshots(&snapshots[..idx]);
+                return Err(Self::append_rollback_errors_mcp(mcp_err, &failed_restores));
+            }
+            if let Some(doc) = crate::pkb::parse_file_relative(desc_path, &self.pkb_root) {
+                parsed_descs.push(doc);
+            }
+        }
+
+        Ok((snapshots, parsed_descs))
+    }
+
+    fn apply_settled_docs_to_graph_and_store(
+        &self,
+        mut parsed_descs: Vec<crate::pkb::PkbDocument>,
+        parent_abs_path: &std::path::Path,
+        expected_desc_count: usize,
+    ) -> Vec<String> {
+        let parent_doc = crate::pkb::parse_file_relative(parent_abs_path, &self.pkb_root);
+        let all_parsed = parent_doc.is_some() && parsed_descs.len() == expected_desc_count;
+        if let Some(pdoc) = parent_doc {
+            parsed_descs.push(pdoc);
+        }
+        if all_parsed {
+            let newly_ready = self.batch_upsert_and_rebuild_diff(parsed_descs.clone());
+            for doc in &parsed_descs {
+                self.try_upsert_document(doc);
+            }
+            newly_ready
+        } else {
+            tracing::warn!(
+                "Incremental parse failed during closure for {:?}, doing full rebuild",
+                parent_abs_path
+            );
+            for doc in &parsed_descs {
+                self.freshness
+                    .record_internal_upsert(&doc.path, &doc.file_hash);
+            }
+            let pre_ready = self.snapshot_ready_ids();
+            self.rebuild_graph();
+            for doc in &parsed_descs {
+                self.try_upsert_document(doc);
+            }
+            self.newly_ready_since(&pre_ready)
+        }
+    }
+
+    pub(crate) fn commit_cascade_and_parent_with_rollback<FUpdate, FAppend>(
+        &self,
+        abs_path: &std::path::Path,
+        descs: &[(String, PathBuf)],
+        desc_target_status: &str,
+        require_settling: bool,
+        update_parent: FUpdate,
+        append_parent: FAppend,
+    ) -> Result<Vec<String>, McpError>
+    where
+        FUpdate: FnOnce() -> Result<(), McpError>,
+        FAppend: FnOnce() -> Result<(), McpError>,
+    {
+        let parsed_descs = crate::document_crud::with_path_lock(
+            abs_path,
+            || -> Result<Vec<crate::pkb::PkbDocument>, McpError> {
+                if require_settling {
+                    let disk_status = crate::document_crud::read_status_from_file(abs_path)
+                        .map_err(|e| McpError {
+                            code: ErrorCode::INTERNAL_ERROR,
+                            message: Cow::from(format!(
+                                "Failed to inspect task status before settling: {e}"
+                            )),
+                            data: None,
+                        })?;
+                    if disk_status.as_deref() != Some("settling") {
+                        return Err(McpError {
+                            code: ErrorCode::INVALID_PARAMS,
+                            message: Cow::from(format!(
+                                "Task at {} is no longer in 'settling' status (found {:?}); aborting settlement.",
+                                abs_path.display(),
+                                disk_status
+                            )),
+                            data: None,
+                        });
+                    }
+                } else {
+                    crate::document_crud::ensure_not_settling_on_disk(abs_path)
+                        .map_err(|e| Self::write_error_to_mcp("close task", e))?;
+                }
+
+                let parent_snapshot = std::fs::read(abs_path).map_err(|e| McpError {
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from(format!(
+                        "Failed to snapshot task file {} before update: {e}",
+                        abs_path.display()
+                    )),
+                    data: None,
+                })?;
+
+                let (desc_snapshots, parsed_descs) =
+                    self.cascade_close_descendants_disk(descs, desc_target_status)?;
+
+                if let Err(err) = update_parent() {
+                    let failed_restores = self.restore_file_snapshots(&desc_snapshots);
+                    return Err(Self::append_rollback_errors_mcp(err, &failed_restores));
+                }
+
+                if let Err(err) = append_parent() {
+                    let mut to_restore = Vec::with_capacity(desc_snapshots.len() + 1);
+                    to_restore.push((abs_path.to_path_buf(), parent_snapshot));
+                    to_restore.extend(desc_snapshots);
+                    let failed_restores = self.restore_file_snapshots(&to_restore);
+                    return Err(Self::append_rollback_errors_mcp(err, &failed_restores));
+                }
+
+                Ok(parsed_descs)
+            },
+        )?;
+
+        Ok(self.apply_settled_docs_to_graph_and_store(parsed_descs, abs_path, descs.len()))
+    }
+
+    fn refresh_doc_in_graph(&self, abs_path: &std::path::Path) -> Vec<String> {
+        let mut newly_ready = Vec::new();
+        let parsed = crate::pkb::parse_file_relative(abs_path, &self.pkb_root);
+        if let Some(doc) = parsed {
+            self.freshness
+                .record_internal_upsert(&doc.path, &doc.file_hash);
+            newly_ready.extend(self.rebuild_graph_for_pkb_document_diff(&doc));
+            self.try_upsert_document(&doc);
+        } else {
+            tracing::warn!(
+                "Incremental parse failed for {:?}, doing full rebuild",
+                abs_path
+            );
+            let pre_ready = self.snapshot_ready_ids();
+            self.rebuild_graph();
+            newly_ready.extend(self.newly_ready_since(&pre_ready));
+        }
+        newly_ready
+    }
+
+    fn try_settle_done(
+        &self,
+        pending: &PendingSettlement,
+        verdict_label: &'static str,
+        verdict_id: Option<&str>,
+        findings: &[String],
+        now: &str,
+    ) -> Result<(), String> {
+        let mut done_updates = HashMap::new();
+        done_updates.insert(
+            "status".to_string(),
+            serde_json::Value::String("done".to_string()),
+        );
+        done_updates.insert(
+            "released_at".to_string(),
+            serde_json::Value::String(now.to_string()),
+        );
+        done_updates.insert("handled_at".to_string(), serde_json::Value::Null);
+        done_updates.insert("handled_by".to_string(), serde_json::Value::Null);
+        done_updates.insert("reason".to_string(), serde_json::Value::Null);
+        done_updates.insert("blocker".to_string(), serde_json::Value::Null);
+
+        let mut evidence_block = build_release_evidence_block(
+            "done",
+            now,
+            &pending.summary,
+            None,
+            pending.pr_url.as_deref(),
+            pending.branch.as_deref(),
+            pending.blocker.as_deref(),
+            pending.reason.as_deref(),
+        );
+        if verdict_label == "AMENDED" && !findings.is_empty() {
+            evidence_block.push_str(&format!(
+                "\nVerifier Amendments ({verdict_label}): {}\n",
+                findings.join("; ")
+            ));
+        }
+
+        let newly_ready = self
+            .commit_cascade_and_parent_with_rollback(
+                &pending.abs_path,
+                &pending.recursive_close_descs,
+                "done",
+                true,
+                || {
+                    crate::document_crud::update_document_from_settling(
+                        &pending.abs_path,
+                        done_updates,
+                        verdict_id,
+                    )
+                    .map_err(|e| McpError {
+                        code: ErrorCode::INTERNAL_ERROR,
+                        message: Cow::from(format!("Failed to settle task to done on disk: {e}")),
+                        data: None,
+                    })
+                },
+                || {
+                    crate::document_crud::append_raw_block_unchecked(
+                        &pending.abs_path,
+                        &evidence_block,
+                        "release_task_settled",
+                    )
+                    .map(|_| ())
+                    .map_err(|e| McpError {
+                        code: ErrorCode::INTERNAL_ERROR,
+                        message: Cow::from(format!("Failed to append settled done block: {e}")),
+                        data: None,
+                    })
+                },
+            )
+            .map_err(|e| e.message.into_owned())?;
+
+        let single_summary = format_single_line_critique(&pending.summary, 200);
+        self.emit_feed_event(crate::event_feed::NewEvent {
+            event_type: "task.done".to_string(),
+            project: pending.task_project.clone(),
+            role: pending.task_role.clone(),
+            actor: pending.release_actor.clone(),
+            task_id: Some(pending.node_id.clone()),
+            doc_id: None,
+            verdict_id: verdict_id.map(String::from),
+            artifacts: pending.verifier_request.artifacts.clone(),
+            summary: format!(
+                "Settled {} -> done ({verdict_label}): {single_summary}",
+                pending.node_id
+            ),
+        });
+        self.emit_task_ready_events(&newly_ready);
+        Ok(())
+    }
+
+    fn persist_remand_files(
+        &self,
+        ctx: &SettlementFallback,
+        verdict_label: &str,
+        critique_lines: &[String],
+        now: &str,
+    ) -> Result<(), String> {
+        let raw_joined = critique_lines.join("; ");
+        let max_scalar = crate::document_crud::max_frontmatter_scalar_len();
+        let single_line_critique = format_single_line_critique(&raw_joined, max_scalar);
+
+        let mut remand_updates = HashMap::new();
+        remand_updates.insert(
+            "status".to_string(),
+            serde_json::Value::String("in_progress".to_string()),
+        );
+        remand_updates.insert(
+            "reason".to_string(),
+            serde_json::Value::String(single_line_critique),
+        );
+        remand_updates.insert("blocker".to_string(), serde_json::Value::Null);
+        remand_updates.insert("handled_at".to_string(), serde_json::Value::Null);
+        remand_updates.insert("handled_by".to_string(), serde_json::Value::Null);
+
+        let full_critique = critique_lines.join("\n\n");
+        let critique_block = format!(
+            "\n\n## Verifier Critique\n\n**{now}** — `{verdict_label}`\n\n{full_critique}\n"
+        );
+
+        crate::document_crud::with_path_lock(&ctx.abs_path, || -> Result<(), String> {
+            // Leave verdict_id unstamped on remand so subsequent re-release can succeed.
+            crate::document_crud::update_document_from_settling(
+                &ctx.abs_path,
+                remand_updates,
+                None,
+            )
+            .map_err(|e| format!("Failed to revert task from settling to in_progress: {e}"))?;
+
+            crate::document_crud::append_raw_block_unchecked(
+                &ctx.abs_path,
+                &critique_block,
+                "release_task_remanded",
+            )
+            .map_err(|e| format!("Failed to append verifier critique block: {e}"))?;
+            Ok(())
+        })?;
+
+        let _ = self.refresh_doc_in_graph(&ctx.abs_path);
+        Ok(())
+    }
+
+    fn remand_from_settlement_fallback(
+        &self,
+        ctx: &SettlementFallback,
+        verdict_label: &str,
+        critique_lines: &[String],
+    ) {
+        let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let raw_joined = critique_lines.join("; ");
+        let event_critique = format_single_line_critique(&raw_joined, 200);
+
+        let summary = match self.persist_remand_files(ctx, verdict_label, critique_lines, &now) {
+            Ok(()) => format!(
+                "Remanded {} ({verdict_label}): {event_critique}",
+                ctx.node_id
+            ),
+            Err(persist_err) => {
+                tracing::error!(
+                    task_id = %ctx.node_id,
+                    verdict_label,
+                    error = %persist_err,
+                    "Background settlement remand failed to persist on disk; emitting fallback task.remanded event"
+                );
+                let _ = self.refresh_doc_in_graph(&ctx.abs_path);
+                let err_snippet = format_single_line_critique(&persist_err, 100);
+                format!(
+                    "Remanded {} ({verdict_label}) [persist error: {err_snippet}]: {event_critique}",
+                    ctx.node_id
+                )
+            }
+        };
+
+        self.emit_feed_event(crate::event_feed::NewEvent {
+            event_type: "task.remanded".to_string(),
+            project: ctx.task_project.clone(),
+            role: ctx.task_role.clone(),
+            actor: ctx.release_actor.clone(),
+            task_id: Some(ctx.node_id.clone()),
+            doc_id: None,
+            verdict_id: None,
+            artifacts: ctx.artifacts.clone(),
+            summary,
+        });
+    }
+
+    fn execute_background_settlement(&self, pending: PendingSettlement) {
+        let outcome = crate::verifier::verify_release_with_verdict(
+            &pending.verifier_url,
+            &pending.verifier_request,
+            pending.fail_open,
+        );
+
+        let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+
+        enum SettlementDecision {
+            Done {
+                verdict_label: &'static str,
+                verdict_id: Option<String>,
+                findings: Vec<String>,
+            },
+            Remand {
+                verdict_label: String,
+                critique_lines: Vec<String>,
+            },
+        }
+
+        let decision = match outcome {
+            Ok(Some(crate::verifier::VerifierVerdict::Pass {
+                verdict_id,
+                findings,
+                ..
+            })) => {
+                if let Some(ref existing) = pending.existing_verdict_id {
+                    if existing != &verdict_id {
+                        SettlementDecision::Remand {
+                            verdict_label: "VERDICT_CONFLICT".to_string(),
+                            critique_lines: vec![format!(
+                                "Immutable verdict_id '{existing}' conflicts with verifier verdict_id '{verdict_id}'."
+                            )],
+                        }
+                    } else {
+                        SettlementDecision::Done {
+                            verdict_label: "PASS",
+                            verdict_id: Some(verdict_id),
+                            findings,
+                        }
+                    }
+                } else {
+                    SettlementDecision::Done {
+                        verdict_label: "PASS",
+                        verdict_id: Some(verdict_id),
+                        findings,
+                    }
+                }
+            }
+            Ok(Some(crate::verifier::VerifierVerdict::Amended {
+                verdict_id,
+                findings,
+                ..
+            })) => {
+                if let Some(ref existing) = pending.existing_verdict_id {
+                    if existing != &verdict_id {
+                        SettlementDecision::Remand {
+                            verdict_label: "VERDICT_CONFLICT".to_string(),
+                            critique_lines: vec![format!(
+                                "Immutable verdict_id '{existing}' conflicts with verifier verdict_id '{verdict_id}'."
+                            )],
+                        }
+                    } else {
+                        SettlementDecision::Done {
+                            verdict_label: "AMENDED",
+                            verdict_id: Some(verdict_id),
+                            findings,
+                        }
+                    }
+                } else {
+                    SettlementDecision::Done {
+                        verdict_label: "AMENDED",
+                        verdict_id: Some(verdict_id),
+                        findings,
+                    }
+                }
+            }
+            Ok(Some(
+                crate::verifier::VerifierVerdict::Revise { .. }
+                | crate::verifier::VerifierVerdict::Fail { .. },
+            )) => {
+                unreachable!("verify_release_with_verdict maps Revise/Fail to Err")
+            }
+            Ok(None) => SettlementDecision::Done {
+                verdict_label: "FAIL_OPEN",
+                verdict_id: None,
+                findings: Vec::new(),
+            },
+            Err(crate::verifier::VerifierError::Rejected {
+                verdict, findings, ..
+            }) => SettlementDecision::Remand {
+                verdict_label: verdict,
+                critique_lines: if findings.is_empty() {
+                    vec!["Verifier rejected release without detailed findings.".to_string()]
+                } else {
+                    findings
+                },
+            },
+            Err(crate::verifier::VerifierError::TransportOrParse(msg)) => {
+                SettlementDecision::Remand {
+                    verdict_label: "ERROR".to_string(),
+                    critique_lines: vec![msg],
+                }
+            }
+        };
+
+        let fallback = SettlementFallback::from(&pending);
+        match decision {
+            SettlementDecision::Done {
+                verdict_label,
+                verdict_id,
+                findings,
+            } => {
+                if let Err(err_msg) = self.try_settle_done(
+                    &pending,
+                    verdict_label,
+                    verdict_id.as_deref(),
+                    &findings,
+                    &now,
+                ) {
+                    tracing::error!(
+                        task_id = %pending.node_id,
+                        error = %err_msg,
+                        "Background settlement Done failed; reverting parent from settling to in_progress"
+                    );
+                    self.remand_from_settlement_fallback(
+                        &fallback,
+                        "SETTLEMENT_ERROR",
+                        &[err_msg],
+                    );
+                }
+            }
+            SettlementDecision::Remand {
+                verdict_label,
+                critique_lines,
+            } => {
+                self.remand_from_settlement_fallback(&fallback, &verdict_label, &critique_lines);
+            }
+        }
     }
 
     pub(crate) fn handle_release_task(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
@@ -880,7 +1882,6 @@ impl PkbSearchServer {
                 data: None,
             })?;
 
-        // Validate status enum with helpful suggestions
         let valid_statuses = ["done", "review", "cancelled", "partial", "failed"];
         if !valid_statuses.contains(&status) {
             let suggestion = match status {
@@ -940,6 +1941,21 @@ impl PkbSearchServer {
             }
         };
 
+        let wait = match args.get("wait") {
+            None | Some(JsonValue::Null) => false,
+            Some(JsonValue::Bool(b)) => *b,
+            Some(other) => {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Invalid parameter: 'wait' must be a boolean; got {other}"
+                    )),
+                    data: None,
+                });
+            }
+        };
+
+        let handback = optional_str_param("handback")?;
         let pr_url = optional_str_param("pr_url")?;
         let branch = optional_str_param("branch")?;
         let blocker = optional_str_param("blocker")?;
@@ -961,8 +1977,7 @@ impl PkbSearchServer {
         }
         let release_summary = optional_str_param("release_summary")?;
 
-        // Build and validate frontmatter updates before creating an ad-hoc task or closing child tasks.
-        let mut updates = std::collections::HashMap::new();
+        let mut updates = HashMap::new();
         updates.insert(
             "status".to_string(),
             serde_json::Value::String(status.to_string()),
@@ -980,12 +1995,11 @@ impl PkbSearchServer {
             );
         }
 
-        // session_id: arg or env $AOPS_SESSION_ID
         let final_session_id = session_id_arg
             .map(|s| s.to_string())
             .or_else(|| std::env::var("AOPS_SESSION_ID").ok());
-        if let Some(sid) = final_session_id {
-            updates.insert("session_id".to_string(), serde_json::Value::String(sid));
+        if let Some(ref sid) = final_session_id {
+            updates.insert("session_id".to_string(), serde_json::Value::String(sid.clone()));
         }
 
         if let Some(url) = issue_url {
@@ -1002,13 +2016,6 @@ impl PkbSearchServer {
             );
         }
 
-        // mem_8a8aeb2a: the evidence-or-failure-reason contract requires
-        // `reason`/`blocker` on handback statuses, but until now the values
-        // were only appended as prose into the release-evidence body block —
-        // never persisted to frontmatter, so no query or read could find them.
-        // Persist both as frontmatter fields, matching the convention already
-        // used elsewhere in the corpus (e.g. a `reason:` field on cancelled
-        // nodes).
         if let Some(r) = reason {
             if !r.trim().is_empty() {
                 updates.insert(
@@ -1040,223 +2047,741 @@ impl PkbSearchServer {
             })?;
         }
 
-        let mut created_id = None;
-        let id_val = match args.get("id").and_then(|v| v.as_str()) {
-            Some(id) if !id.is_empty() => id.to_string(),
-            _ => {
-                let nid = self.create_adhoc_task(args)?;
-                created_id = Some(nid.clone());
-                nid
-            }
-        };
-        let id = &id_val;
-
-        // Resolve task
-        let graph = self.graph.read();
-        let node = graph.resolve(id).ok_or_else(|| McpError {
-            code: ErrorCode::INVALID_PARAMS,
-            message: Cow::from(format!("Task not found: {id}")),
-            data: None,
-        })?;
-
-        // Check task is not already terminal
-        let current_status = node.status.as_deref().unwrap_or("inbox");
-        if current_status == "done" || current_status == "cancelled" || current_status == "failed" {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(format!(
-                    "Failed: cannot release completed task \"{id}\" (already \"{current_status}\").\n\
-                     To update a completed task's fields, use update_task."
-                )),
-                data: None,
-            });
-        }
-
-        // Reject closing a task with open children unless recursive=true.
-        // Applies to terminal success statuses: done.
-        // Escalation / handback statuses (blocked, cancelled, review, partial)
-        // do not reject open children so escalation paths stay open.
-        let recursive_close_descs: Vec<(String, std::path::PathBuf)> = if status == "done" {
-            let recursive = args
-                .get("recursive")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let open_descs: Vec<(String, std::path::PathBuf)> = graph
-                .open_descendants(&node.id)
-                .into_iter()
-                .filter_map(|desc_id| {
-                    graph.get_node(&desc_id).and_then(|n| {
-                        self.abs_path_for_node(n, Some(&graph))
-                            .ok()
-                            .map(|p| (desc_id, p))
-                    })
-                })
-                .collect();
-            if !open_descs.is_empty() && !recursive {
-                let ids: Vec<&str> = open_descs.iter().map(|(id, _)| id.as_str()).collect();
-                return Err(McpError {
-                        code: ErrorCode::INVALID_PARAMS,
-                        message: Cow::from(format!(
-                            "Cannot release '{}' as '{}': {} open child task(s) still exist: {}. \
-                             Complete or cancel them first, or pass recursive=true to close all descendants.",
-                            id, status, open_descs.len(), ids.join(", ")
-                        )),
-                        data: None,
-                    });
-            }
-            if recursive {
-                open_descs
-            } else {
-                vec![]
-            }
+        let verifier_url_opt = if status == "done" {
+            crate::verifier::verifier_url()
         } else {
-            vec![]
+            None
         };
 
-        // Failure-reason-mandatory gate
-        // specs/enforcement/evidence-contract.md: releasing to a handback status that isn't a clean
-        // success requires a non-empty `reason` (or `blocker`, for
-        // `blocked`) — the "evidence or a stated failure reason" contract's
-        // failure-path half. Success statuses already require `summary`
-        // above, unchanged. Presence-only: no content inspection.
-        if Self::FAILURE_HANDBACK_STATUSES.contains(&status) {
-            let has_reason = reason.is_some_and(|r| !r.trim().is_empty());
-            if !has_reason {
-                let field_hint = "reason";
-                return Err(McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(format!(
-                        "Releasing \"{id}\" as \"{status}\" requires a non-empty {field_hint}. Describe why before releasing.\n\
-                         Example: release_task(id=\"{id}\", status=\"{status}\", summary=\"...\", reason=\"...\")"
-                    )),
-                    data: None,
-                });
-            }
+        let existing_id_opt = args
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        enum ReleaseTarget {
+            Adhoc {
+                draft: AdhocTaskDraft,
+                artifacts: Vec<String>,
+                ask: String,
+                acceptance: String,
+                standard_of_proof: String,
+            },
+            Existing {
+                id: String,
+                abs_path: PathBuf,
+                label: String,
+                node_id: String,
+                node_type: String,
+                task_project: Option<String>,
+                task_role: Option<String>,
+                recursive_close_descs: Vec<(String, PathBuf)>,
+                existing_verdict_id: Option<String>,
+                artifacts: Vec<String>,
+                ask: String,
+                acceptance: String,
+                standard_of_proof: String,
+            },
         }
 
-        let abs_path = self.abs_path_for_node(node, Some(&graph))?;
-        let label = node.label.clone();
-        let node_id = node.id.clone();
-        let node_type = node.node_type.as_deref().unwrap_or("task").to_string();
-        drop(graph);
-
-        // academicOps#2747: release to done requires all acceptance criteria checkboxes to be ticked.
-        if status == "done" {
-            let doc = crate::pkb::parse_file_relative(&abs_path, &self.pkb_root)
-                .or_else(|| crate::pkb::parse_file(&abs_path));
-            if let Some(doc) = doc {
-                let unticked = crate::graph::find_unticked_acceptance_items(&doc.body);
-                if !unticked.is_empty() {
-                    let items_list: Vec<String> = unticked
-                        .iter()
-                        .map(|item| format!("  - [ ] {item}"))
-                        .collect();
+        let target = match existing_id_opt {
+            None => {
+                if Self::FAILURE_HANDBACK_STATUSES.contains(&status)
+                    && reason.is_none_or(|r| r.trim().is_empty())
+                {
                     return Err(McpError {
                         code: ErrorCode::INVALID_PARAMS,
                         message: Cow::from(format!(
-                            "Cannot release task \"{id}\" as \"done\": {} unticked acceptance item(s) remain:\n{}\n\n\
-                             All acceptance items must be verified and checked (- [x]) before releasing as done.",
-                            unticked.len(),
-                            items_list.join("\n")
+                            "Releasing an ad-hoc task as \"{status}\" requires a non-empty reason. Describe why before releasing.\n\
+                             Example: release_task(project=\"project-a\", status=\"{status}\", summary=\"...\", reason=\"...\")"
                         )),
                         data: None,
                     });
                 }
-            }
-        }
 
-        // Cascade-close open descendants when recursive=true. Batch the
-        // graph patches into a single write lock + one reclassify, and queue
-        // re-embeds for the background worker, so 100 descendants don't cost
-        // 100 sequential write-lock acquisitions and 100 reclassify passes.
-        let t_total = std::time::Instant::now();
-
-        if !recursive_close_descs.is_empty() {
-            let desc_updates: std::collections::HashMap<String, serde_json::Value> = [(
-                "status".to_string(),
-                serde_json::Value::String(status.to_string()),
-            )]
-            .into_iter()
-            .collect();
-
-            // Phase 1: rewrite descendant files + parse them. Sequential — the
-            // file writes are I/O bound and not worth rayon for typical
-            // cascades (<100 docs). Errors fail loud instead of being silently skipped.
-            let mut parsed_descs: Vec<crate::pkb::PkbDocument> =
-                Vec::with_capacity(recursive_close_descs.len());
-            for (desc_id, desc_path) in &recursive_close_descs {
-                crate::document_crud::update_document(desc_path, desc_updates.clone()).map_err(
-                    |e| {
-                        if e.downcast_ref::<crate::document_crud::ValidationError>()
-                            .is_some()
-                        {
-                            Self::write_error_to_mcp(
-                                &format!("recursively close child task '{desc_id}'"),
-                                e,
-                            )
-                        } else {
-                            McpError {
-                                code: ErrorCode::INTERNAL_ERROR,
+                let draft = self.prepare_adhoc_task_draft(args)?;
+                if status == "done" {
+                    if let Some(ref draft_body) = draft.body {
+                        let unticked = crate::graph::find_unticked_acceptance_items(draft_body);
+                        if !unticked.is_empty() {
+                            let items_list: Vec<String> = unticked
+                                .iter()
+                                .map(|item| format!("  - [ ] {item}"))
+                                .collect();
+                            return Err(McpError {
+                                code: ErrorCode::INVALID_PARAMS,
                                 message: Cow::from(format!(
-                                    "Failed: recursively close child task {e} for '{desc_id}'"
+                                    "Cannot release task \"{}\" as \"done\": {} unticked acceptance item(s) remain:\n{}\n\n\
+                                     All acceptance items must be verified and checked (- [x]) before releasing as done.",
+                                    draft.task_id,
+                                    unticked.len(),
+                                    items_list.join("\n")
                                 )),
                                 data: None,
-                            }
+                            });
                         }
-                    },
-                )?;
-                if let Some(doc) = crate::pkb::parse_file_relative(desc_path, &self.pkb_root) {
-                    parsed_descs.push(doc);
+                    }
+                }
+                let (ask, acceptance, standard_of_proof) = crate::verifier::extract_task_fields(
+                    &draft.title,
+                    draft.body.as_deref().unwrap_or(""),
+                    None,
+                );
+                let artifacts =
+                    crate::verifier::collect_artifacts(pr_url, branch, issue_url, None);
+                ReleaseTarget::Adhoc {
+                    draft,
+                    artifacts,
+                    ask,
+                    acceptance,
+                    standard_of_proof,
                 }
             }
+            Some(ref id) => {
+                let graph = self.graph.read();
+                let node = graph.resolve(id).ok_or_else(|| McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!("Task not found: {id}")),
+                    data: None,
+                })?;
 
-            if !parsed_descs.is_empty() {
-                // Record internal upserts before patching the graph so notify
-                // watcher drains recognize our cascade writes and avoid bumping
-                // dirty disk generation (matching batch_upsert_and_rebuild).
-                for doc in &parsed_descs {
-                    self.freshness
-                        .record_internal_upsert(&doc.path, &doc.file_hash);
+                let current_status = node.status.as_deref().unwrap_or("inbox");
+                if current_status == "settling" {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(format!(
+                            "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be released again until verification resolves."
+                        )),
+                        data: None,
+                    });
                 }
-
-                // Phase 2: single graph write lock -- patch all nodes, then one
-                // reclassify pass for the whole batch. Insert into
-                // patched_during_rebuild inside the same lock to prevent a
-                // concurrent Tier-2 swap from dropping these nodes.
+                if current_status == "done"
+                    || current_status == "cancelled"
+                    || current_status == "failed"
                 {
-                    let mut g = self.graph.write();
-                    let mut patched = self.patched_during_rebuild.lock();
-                    for doc in &parsed_descs {
-                        let node = crate::graph::GraphNode::from_pkb_document(doc);
-                        patched.insert(node.id.clone());
-                        g.upsert_node_in_place(node, &self.pkb_root);
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(format!(
+                            "Failed: cannot release completed task \"{id}\" (already \"{current_status}\").\n\
+                             To update a completed task's fields, use update_task."
+                        )),
+                        data: None,
+                    });
+                }
+
+                let recursive_close_descs: Vec<(String, PathBuf)> = if status == "done" {
+                    let recursive = args
+                        .get("recursive")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let mut open_descs: Vec<(String, PathBuf)> = graph
+                        .open_descendants(&node.id)
+                        .into_iter()
+                        .filter_map(|desc_id| {
+                            graph.get_node(&desc_id).and_then(|n| {
+                                self.abs_path_for_node(n, Some(&graph))
+                                    .ok()
+                                    .map(|p| (desc_id, p))
+                            })
+                        })
+                        .collect();
+                    open_descs.sort_by(|a, b| a.0.cmp(&b.0));
+                    if !open_descs.is_empty() && !recursive {
+                        let ids: Vec<&str> = open_descs.iter().map(|(id, _)| id.as_str()).collect();
+                        return Err(McpError {
+                            code: ErrorCode::INVALID_PARAMS,
+                            message: Cow::from(format!(
+                                "Cannot release '{}' as '{}': {} open child task(s) still exist: {}. \
+                                 Complete or cancel them first, or pass recursive=true to close all descendants.",
+                                id, status, open_descs.len(), ids.join(", ")
+                            )),
+                            data: None,
+                        });
                     }
-                    g.reclassify();
+                    if recursive {
+                        open_descs
+                    } else {
+                        vec![]
+                    }
+                } else {
+                    vec![]
+                };
+
+                if Self::FAILURE_HANDBACK_STATUSES.contains(&status) {
+                    let has_reason = reason.is_some_and(|r| !r.trim().is_empty());
+                    if !has_reason {
+                        let field_hint = "reason";
+                        return Err(McpError {
+                            code: ErrorCode::INVALID_PARAMS,
+                            message: Cow::from(format!(
+                                "Releasing \"{id}\" as \"{status}\" requires a non-empty {field_hint}. Describe why before releasing.\n\
+                                 Example: release_task(id=\"{id}\", status=\"{status}\", summary=\"...\", reason=\"...\")"
+                            )),
+                            data: None,
+                        });
+                    }
                 }
 
-                // Phase 3: queue vector-store work. Each call patches
-                // metadata synchronously and schedules background embed if
-                // body changed (no body changes here — status is frontmatter
-                // only — so this is just metadata patch + save dispatch).
-                for doc in &parsed_descs {
-                    self.try_upsert_document(doc);
+                let abs_path = self.abs_path_for_node(node, Some(&graph))?;
+                let label = node.label.clone();
+                let node_id = node.id.clone();
+                let node_type = node.node_type.as_deref().unwrap_or("task").to_string();
+                let task_project = self.resolve_node_project_in_graph(&graph, &node_id);
+                let task_role = node
+                    .contact
+                    .as_ref()
+                    .and_then(|c| c.role.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                drop(graph);
+
+                let doc = crate::pkb::parse_file_relative(&abs_path, &self.pkb_root)
+                    .or_else(|| crate::pkb::parse_file(&abs_path));
+                let disk_fm = doc.as_ref().and_then(|d| d.frontmatter.as_ref());
+                let existing_verdict_id = disk_fm
+                    .and_then(|fm| fm.get("verdict_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let artifacts =
+                    crate::verifier::collect_artifacts(pr_url, branch, issue_url, disk_fm);
+
+                if status == "done" {
+                    if let Some(ref doc) = doc {
+                        let unticked = crate::graph::find_unticked_acceptance_items(&doc.body);
+                        if !unticked.is_empty() {
+                            let items_list: Vec<String> = unticked
+                                .iter()
+                                .map(|item| format!("  - [ ] {item}"))
+                                .collect();
+                            return Err(McpError {
+                                code: ErrorCode::INVALID_PARAMS,
+                                message: Cow::from(format!(
+                                    "Cannot release task \"{id}\" as \"done\": {} unticked acceptance item(s) remain:\n{}\n\n\
+                                     All acceptance items must be verified and checked (- [x]) before releasing as done.",
+                                    unticked.len(),
+                                    items_list.join("\n")
+                                )),
+                                data: None,
+                            });
+                        }
+                    }
                 }
 
-                // Phase 4: schedule a single background rebuild for the
-                // whole batch (the per-node schedule calls are coalesced, but
-                // an explicit one here is harmless and documents intent).
-                self.schedule_graph_rebuild();
+                let (doc_body, doc_fm) = if let Some(ref d) = doc {
+                    (d.body.as_str(), d.frontmatter.as_ref())
+                } else {
+                    ("", None)
+                };
+                let (ask, acceptance, standard_of_proof) =
+                    crate::verifier::extract_task_fields(&label, doc_body, doc_fm);
+
+                ReleaseTarget::Existing {
+                    id: id.clone(),
+                    abs_path,
+                    label,
+                    node_id,
+                    node_type,
+                    task_project,
+                    task_role,
+                    recursive_close_descs,
+                    existing_verdict_id,
+                    artifacts,
+                    ask,
+                    acceptance,
+                    standard_of_proof,
+                }
+            }
+        };
+
+        // Phase 1: sub-millisecond inline Argdown structural format gate before any HTTP call or disk write.
+        let validated_claims = if verifier_url_opt.is_some() {
+            let claims_src = handback
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(summary);
+            let validated = crate::argdown::validate_technical_argdown(
+                claims_src,
+                crate::argdown::DEFAULT_MAX_ARGDOWN_BYTES,
+            )
+            .map_err(|rejection| {
+                let mut data =
+                    serde_json::to_value(&rejection).unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(obj) = data.as_object_mut() {
+                    obj.insert("http_status".to_string(), serde_json::json!(422));
+                    obj.insert("status".to_string(), serde_json::json!(422));
+                }
+                McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "{rejection} Remediation: {}",
+                        rejection.remediation
+                    )),
+                    data: Some(data),
+                }
+            })?;
+            Some(validated.normalized_block)
+        } else {
+            None
+        };
+
+        let mut created_id: Option<String> = None;
+        let mut preverified_outcome: Option<VerifiedOutcome> = None;
+
+        if let Some(verifier_url) = verifier_url_opt {
+            let (task_id_for_req, ask, acceptance, sop, artifacts, existing_vid, display_id) =
+                match &target {
+                    ReleaseTarget::Adhoc {
+                        draft,
+                        artifacts,
+                        ask,
+                        acceptance,
+                        standard_of_proof,
+                    } => (
+                        draft.task_id.clone(),
+                        ask.clone(),
+                        acceptance.clone(),
+                        standard_of_proof.clone(),
+                        artifacts.clone(),
+                        None,
+                        draft.task_id.clone(),
+                    ),
+                    ReleaseTarget::Existing {
+                        id,
+                        node_id,
+                        artifacts,
+                        ask,
+                        acceptance,
+                        standard_of_proof,
+                        existing_verdict_id,
+                        ..
+                    } => (
+                        node_id.clone(),
+                        ask.clone(),
+                        acceptance.clone(),
+                        standard_of_proof.clone(),
+                        artifacts.clone(),
+                        existing_verdict_id.clone(),
+                        id.clone(),
+                    ),
+                };
+
+            let verifier_req = crate::verifier::VerifierRequest {
+                task_id: task_id_for_req,
+                ask,
+                acceptance,
+                standard_of_proof: sop,
+                summary: summary.to_string(),
+                artifacts: artifacts.clone(),
+                claims: validated_claims.unwrap_or_else(|| summary.to_string()),
+                provider_override: Some("headless_cli".to_string()),
+            };
+
+            if wait {
+                if let ReleaseTarget::Existing { ref abs_path, .. } = target {
+                    crate::document_crud::ensure_not_settling_on_disk(abs_path)
+                        .map_err(|e| Self::write_error_to_mcp("release task", e))?;
+                }
+                if let Some(outcome) =
+                    Self::run_release_verifier(&verifier_url, &verifier_req, &display_id)?
+                {
+                    if let Some(ref existing) = existing_vid {
+                        if existing != &outcome.verdict_id {
+                            return Err(McpError {
+                                code: ErrorCode::INVALID_PARAMS,
+                                message: Cow::from(format!(
+                                    "Task \"{display_id}\" already has immutable verdict_id '{existing}' which conflicts with verifier verdict_id '{}'.",
+                                    outcome.verdict_id
+                                )),
+                                data: None,
+                            });
+                        }
+                    }
+                    preverified_outcome = Some(outcome);
+                }
+            } else {
+                let (
+                    id_str,
+                    abs_path,
+                    label,
+                    node_id,
+                    node_type,
+                    task_project,
+                    task_role,
+                    recursive_close_descs,
+                    existing_verdict_id,
+                ) = match target {
+                    ReleaseTarget::Adhoc { draft, .. } => {
+                        let nid = self.create_adhoc_task_from_draft_with_status(
+                            args,
+                            draft,
+                            Some("in_progress"),
+                        )?;
+                        created_id = Some(nid.clone());
+                        let graph = self.graph.read();
+                        let node = graph.resolve(&nid).ok_or_else(|| McpError {
+                            code: ErrorCode::INTERNAL_ERROR,
+                            message: Cow::from(format!("Created ad-hoc task not found: {nid}")),
+                            data: None,
+                        })?;
+                        let abs_path = self.abs_path_for_node(node, Some(&graph))?;
+                        let label = node.label.clone();
+                        let node_id = node.id.clone();
+                        let node_type = node.node_type.as_deref().unwrap_or("task").to_string();
+                        let task_project = self.resolve_node_project_in_graph(&graph, &node_id);
+                        let task_role = node
+                            .contact
+                            .as_ref()
+                            .and_then(|c| c.role.as_deref())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from);
+                        (
+                            nid,
+                            abs_path,
+                            label,
+                            node_id,
+                            node_type,
+                            task_project,
+                            task_role,
+                            Vec::new(),
+                            None,
+                        )
+                    }
+                    ReleaseTarget::Existing {
+                        id,
+                        abs_path,
+                        label,
+                        node_id,
+                        node_type,
+                        task_project,
+                        task_role,
+                        recursive_close_descs,
+                        existing_verdict_id,
+                        ..
+                    } => (
+                        id,
+                        abs_path,
+                        label,
+                        node_id,
+                        node_type,
+                        task_project,
+                        task_role,
+                        recursive_close_descs,
+                        existing_verdict_id,
+                    ),
+                };
+
+                let mut settling_updates = updates;
+                settling_updates.insert(
+                    "status".to_string(),
+                    serde_json::Value::String("settling".to_string()),
+                );
+                settling_updates.insert("handled_at".to_string(), serde_json::Value::Null);
+                settling_updates.insert("handled_by".to_string(), serde_json::Value::Null);
+                settling_updates.insert("reason".to_string(), serde_json::Value::Null);
+                settling_updates.insert("blocker".to_string(), serde_json::Value::Null);
+
+                let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+                let handback_block = build_release_evidence_block(
+                    "settling",
+                    &now,
+                    summary,
+                    handback,
+                    pr_url,
+                    branch,
+                    blocker,
+                    reason,
+                );
+
+                crate::document_crud::with_path_lock(&abs_path, || -> Result<(), McpError> {
+                    let disk_status = crate::document_crud::read_status_from_file(&abs_path)
+                        .map_err(|e| Self::write_error_to_mcp("inspect task status", e))?;
+                    if let Some(ref cur) = disk_status {
+                        if cur == "settling" {
+                            return Err(McpError {
+                                code: ErrorCode::INVALID_PARAMS,
+                                message: Cow::from(format!(
+                                    "Failed: task \"{id_str}\" is currently settling (release verification in flight) and cannot be released again until verification resolves."
+                                )),
+                                data: None,
+                            });
+                        }
+                        if matches!(cur.as_str(), "done" | "cancelled" | "failed") {
+                            return Err(McpError {
+                                code: ErrorCode::INVALID_PARAMS,
+                                message: Cow::from(format!(
+                                    "Failed: cannot release completed task \"{id_str}\" (already \"{cur}\").\n\
+                                     To update a completed task's fields, use update_task."
+                                )),
+                                data: None,
+                            });
+                        }
+                    }
+
+                    crate::document_crud::update_document_with_verdict_allow_internal(
+                        &abs_path,
+                        settling_updates,
+                        None,
+                    )
+                    .map_err(|e| Self::write_error_to_mcp("transition task to settling", e))?;
+
+                    if let Err(append_err) = crate::document_crud::append_raw_block_unchecked(
+                        &abs_path,
+                        &handback_block,
+                        "release_task_settling",
+                    ) {
+                        let rollback_status = disk_status.unwrap_or_else(|| "in_progress".to_string());
+                        let mut rollback_updates = HashMap::new();
+                        rollback_updates.insert(
+                            "status".to_string(),
+                            serde_json::Value::String(rollback_status),
+                        );
+                        if let Err(rb_err) = crate::document_crud::update_document_from_settling(
+                            &abs_path,
+                            rollback_updates,
+                            None,
+                        ) {
+                            tracing::error!(
+                                task_id = %node_id,
+                                error = %rb_err,
+                                "Failed to roll back settling status after handback append failure"
+                            );
+                        }
+                        return Err(Self::write_error_to_mcp("persist release handback", append_err));
+                    }
+                    Ok(())
+                })?;
+
+                let _ = self.refresh_doc_in_graph(&abs_path);
+
+                let neighborhood = {
+                    let graph = self.graph.read();
+                    Self::build_mutation_neighborhood(&graph, &node_id, 0)
+                };
+                let new_modified = {
+                    let graph = self.graph.read();
+                    graph
+                        .resolve(&id_str)
+                        .and_then(|n| n.modified.clone())
+                        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339())
+                };
+
+                let pending = PendingSettlement {
+                    verifier_url,
+                    verifier_request: verifier_req,
+                    fail_open: crate::verifier::fail_open_enabled(),
+                    abs_path,
+                    node_id: node_id.clone(),
+                    task_project,
+                    task_role,
+                    release_actor: final_session_id.or_else(|| self.current_actor_opt()),
+                    existing_verdict_id,
+                    recursive_close_descs,
+                    summary: summary.to_string(),
+                    pr_url: pr_url.map(String::from),
+                    branch: branch.map(String::from),
+                    blocker: blocker.map(String::from),
+                    reason: reason.map(String::from),
+                };
+                let fallback = SettlementFallback::from(&pending);
+
+                let server_bg = self.clone();
+                let server_fallback = self.clone();
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        let join_res = PkbSearchServer::spawn_blocking_with_trace(move || {
+                            server_bg.execute_background_settlement(pending);
+                        })
+                        .await;
+                        if let Err(join_err) = join_res {
+                            tracing::error!(
+                                task_id = %fallback.node_id,
+                                error = %join_err,
+                                "Background settlement blocking task panicked or was cancelled; remanding task from settling"
+                            );
+                            let msg = format!("Background settlement worker failed: {join_err}");
+                            let srv_remand = server_fallback.clone();
+                            let fb_remand = fallback.clone();
+                            let msg_clone = msg.clone();
+                            let remand_res = PkbSearchServer::spawn_blocking_with_trace(move || {
+                                srv_remand.remand_from_settlement_fallback(
+                                    &fb_remand,
+                                    "WORKER_FAILURE",
+                                    &[msg_clone],
+                                );
+                            })
+                            .await;
+                            if remand_res.is_err() {
+                                server_fallback.remand_from_settlement_fallback(
+                                    &fallback,
+                                    "WORKER_FAILURE",
+                                    &[msg],
+                                );
+                            }
+                        }
+                    });
+                } else {
+                    let fb_spawn = fallback.clone();
+                    let srv_fb_spawn = server_fallback.clone();
+                    if let Err(spawn_err) = std::thread::Builder::new()
+                        .name(format!("release-settle-{}", fallback.node_id))
+                        .spawn(move || {
+                            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                server_bg.execute_background_settlement(pending);
+                            }));
+                            if let Err(panic_payload) = res {
+                                let panic_msg =
+                                    if let Some(s) = panic_payload.downcast_ref::<&str>() {
+                                        (*s).to_string()
+                                    } else if let Some(s) = panic_payload.downcast_ref::<String>() {
+                                        s.clone()
+                                    } else {
+                                        "unknown panic".to_string()
+                                    };
+                                tracing::error!(
+                                    task_id = %fb_spawn.node_id,
+                                    panic = %panic_msg,
+                                    "Background settlement thread panicked; remanding task from settling"
+                                );
+                                srv_fb_spawn.remand_from_settlement_fallback(
+                                    &fb_spawn,
+                                    "WORKER_PANIC",
+                                    &[format!(
+                                        "Background settlement worker panicked: {panic_msg}"
+                                    )],
+                                );
+                            }
+                        })
+                    {
+                        tracing::error!(
+                            task_id = %fallback.node_id,
+                            error = %spawn_err,
+                            "Failed to spawn background settlement thread; remanding task from settling"
+                        );
+                        server_fallback.remand_from_settlement_fallback(
+                            &fallback,
+                            "SPAWN_FAILURE",
+                            &[format!(
+                                "Failed to spawn background release verification thread: {spawn_err}"
+                            )],
+                        );
+                        return Err(McpError {
+                            code: ErrorCode::INTERNAL_ERROR,
+                            message: Cow::from(format!(
+                                "Failed to start background release verification worker: {spawn_err}"
+                            )),
+                            data: None,
+                        });
+                    }
+                }
+
+                let response_text =
+                    format!("Accepted {node_type}: {} → settling (`{}`)", label, id_str);
+                let mut json = serde_json::json!({
+                    "ok": true,
+                    "id": id_str,
+                    "type": node_type,
+                    "title": label,
+                    "status": "settling",
+                    "accepted": true,
+                    "http_status": 202,
+                    "modified": new_modified,
+                    "message": response_text,
+                    "neighborhood": neighborhood,
+                });
+                if let Some(nid) = created_id {
+                    json["created_id"] = serde_json::json!(nid);
+                }
+                let text = serde_json::to_string(&json).unwrap_or_default();
+                return Ok(Self::structured_result(text, json));
             }
         }
 
+        let (
+            id_str,
+            abs_path,
+            label,
+            node_id,
+            node_type,
+            task_project,
+            task_role,
+            recursive_close_descs,
+            artifacts,
+        ) = match target {
+            ReleaseTarget::Adhoc {
+                draft, artifacts, ..
+            } => {
+                let nid = self.create_adhoc_task_from_draft(args, draft)?;
+                created_id = Some(nid.clone());
+                let graph = self.graph.read();
+                let node = graph.resolve(&nid).ok_or_else(|| McpError {
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from(format!("Created ad-hoc task not found: {nid}")),
+                    data: None,
+                })?;
+                let abs_path = self.abs_path_for_node(node, Some(&graph))?;
+                let label = node.label.clone();
+                let node_id = node.id.clone();
+                let node_type = node.node_type.as_deref().unwrap_or("task").to_string();
+                let task_project = self.resolve_node_project_in_graph(&graph, &node_id);
+                let task_role = node
+                    .contact
+                    .as_ref()
+                    .and_then(|c| c.role.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                (
+                    nid,
+                    abs_path,
+                    label,
+                    node_id,
+                    node_type,
+                    task_project,
+                    task_role,
+                    Vec::new(),
+                    artifacts,
+                )
+            }
+            ReleaseTarget::Existing {
+                id,
+                abs_path,
+                label,
+                node_id,
+                node_type,
+                task_project,
+                task_role,
+                recursive_close_descs,
+                artifacts,
+                ..
+            } => (
+                id,
+                abs_path,
+                label,
+                node_id,
+                node_type,
+                task_project,
+                task_role,
+                recursive_close_descs,
+                artifacts,
+            ),
+        };
+        let id = id_str.as_str();
+        let release_verdict_id: Option<String> =
+            preverified_outcome.as_ref().map(|o| o.verdict_id.clone());
+        let preverified_amendments = preverified_outcome
+            .as_ref()
+            .filter(|o| o.verdict_label == "AMENDED" && !o.findings.is_empty());
+
+        let t_total = std::time::Instant::now();
         let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
         updates.insert(
             "released_at".to_string(),
             serde_json::Value::String(now.clone()),
         );
-        // Clear any prior completion-handling markers so a re-released task
-        // (e.g. a partial or reopened failed task) re-enters the unhandled feed,
-        // while preserving `origin_agent` untouched.
         updates.insert("handled_at".to_string(), serde_json::Value::Null);
         updates.insert("handled_by".to_string(), serde_json::Value::Null);
         if status == "done" {
@@ -1264,66 +2789,67 @@ impl PkbSearchServer {
             updates.insert("blocker".to_string(), serde_json::Value::Null);
         }
 
-        let t = std::time::Instant::now();
-        crate::document_crud::update_document(&abs_path, updates)
-            .map_err(|e| Self::write_error_to_mcp("update task", e))?;
-
-        // Build and append release evidence block
-        let mut evidence_block = format!(
-            "\n\n## Release: {status}\n\n**{now}**\n\n{}",
-            summary.trim()
+        let mut evidence_block = build_release_evidence_block(
+            status,
+            &now,
+            summary,
+            handback,
+            pr_url,
+            branch,
+            blocker,
+            reason,
         );
-        if let Some(url) = pr_url {
-            evidence_block.push_str(&format!("\n\nPR: {url}"));
+        if let Some(outcome) = preverified_amendments {
+            evidence_block.push_str(&format!(
+                "\nVerifier Amendments ({}): {}\n",
+                outcome.verdict_label,
+                outcome.findings.join("; ")
+            ));
         }
-        if let Some(b) = branch {
-            evidence_block.push_str(&format!("\nBranch: {b}"));
-        }
-        if let Some(blk) = blocker {
-            if !blk.trim().is_empty() {
-                evidence_block.push_str(&format!("\n\nBlocker: {}", blk.trim()));
-            }
-        }
-        if let Some(r) = reason {
-            if !r.trim().is_empty() {
-                evidence_block.push_str(&format!("\n\nReason: {}", r.trim()));
-            }
-        }
-        evidence_block.push('\n');
-
-        crate::document_crud::append_raw_block_unchecked(&abs_path, &evidence_block, "release_task")
-            .map_err(|e| Self::write_error_to_mcp("append release evidence", e))?;
-        let elapsed_write = t.elapsed();
-        tracing::debug!(target: "perf::release_task", phase = "write_file", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
 
         let t = std::time::Instant::now();
-        let parsed = crate::pkb::parse_file_relative(&abs_path, &self.pkb_root);
-        let elapsed_parse = t.elapsed();
-        tracing::debug!(target: "perf::release_task", phase = "parse", elapsed_ms = elapsed_parse.as_secs_f64() * 1000.0);
+        let newly_ready = self.commit_cascade_and_parent_with_rollback(
+            &abs_path,
+            &recursive_close_descs,
+            status,
+            false,
+            || {
+                crate::document_crud::update_document_with_verdict(
+                    &abs_path,
+                    updates,
+                    release_verdict_id.as_deref(),
+                )
+                .map_err(|e| Self::write_error_to_mcp("update task", e))
+            },
+            || {
+                crate::document_crud::append_raw_block_unchecked(
+                    &abs_path,
+                    &evidence_block,
+                    "release_task",
+                )
+                .map(|_| ())
+                .map_err(|e| Self::write_error_to_mcp("append release evidence", e))
+            },
+        )?;
+        let elapsed_write = t.elapsed();
+        tracing::debug!(target: "perf::release_task", phase = "write_and_refresh", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
 
-        if let Some(doc) = parsed {
-            let t = std::time::Instant::now();
-            self.rebuild_graph_for_pkb_document(&doc);
-            let elapsed_graph = t.elapsed();
-            tracing::debug!(target: "perf::release_task", phase = "rebuild_graph_fast", elapsed_ms = elapsed_graph.as_secs_f64() * 1000.0);
-
-            let t = std::time::Instant::now();
-            self.try_upsert_document(&doc);
-            let elapsed_upsert = t.elapsed();
-            tracing::debug!(target: "perf::release_task", phase = "vector_upsert_and_save", elapsed_ms = elapsed_upsert.as_secs_f64() * 1000.0);
-        } else {
-            tracing::warn!(
-                "Incremental parse failed for {:?}, doing full rebuild",
-                abs_path
-            );
-            let t = std::time::Instant::now();
-            self.rebuild_graph();
-            tracing::debug!(target: "perf::release_task", phase = "rebuild_graph_full", elapsed_ms = t.elapsed().as_secs_f64() * 1000.0);
-        }
+        let release_actor = final_session_id.or_else(|| self.current_actor_opt());
+        self.emit_feed_event(crate::event_feed::NewEvent {
+            event_type: "task.released".to_string(),
+            project: task_project,
+            role: task_role,
+            actor: release_actor,
+            task_id: Some(node_id.clone()),
+            doc_id: None,
+            verdict_id: release_verdict_id.clone(),
+            artifacts,
+            summary: format!("Released {node_id} -> {status}: {}", summary.trim()),
+        });
+        self.emit_task_ready_events(&newly_ready);
 
         tracing::debug!(target: "perf::release_task", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
 
-        // Build response with soft warnings
         let mut warnings = Vec::new();
         if (status == "cancelled" || status == "review" || status == "failed")
             && reason.is_none_or(|r| r.trim().is_empty())
@@ -1336,9 +2862,6 @@ impl PkbSearchServer {
             response_text.push_str(&format!("\n{w}"));
         }
 
-        // Compute the neighborhood against the post-write graph. `unblocked` is
-        // gated on `!is_blocked`, so a release to a non-clearing status (e.g.
-        // `blocked`) yields an empty `unblocked` — the task still blocks its deps.
         let cascade_closed = recursive_close_descs.len();
         let neighborhood = {
             let graph = self.graph.read();
@@ -1362,6 +2885,9 @@ impl PkbSearchServer {
         });
         if let Some(nid) = created_id {
             json["created_id"] = serde_json::json!(nid);
+        }
+        if let Some(ref vid) = release_verdict_id {
+            json["verdict_id"] = serde_json::json!(vid);
         }
         let text = serde_json::to_string(&json).unwrap_or_default();
         Ok(Self::structured_result(text, json))
@@ -1676,6 +3202,12 @@ impl PkbSearchServer {
                     .and_then(|v| v.as_str())
                     .map(String::from)
                     .or_else(|| parent_project.clone()),
+                role: subtask
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from),
                 task_type: subtask
                     .get("type")
                     .and_then(|v| v.as_str())
@@ -1722,8 +3254,16 @@ impl PkbSearchServer {
             };
 
             let path = crate::document_crud::create_task(&self.pkb_root, fields).map_err(|e| {
+                let code = if e
+                    .downcast_ref::<crate::document_crud::ValidationError>()
+                    .is_some()
+                {
+                    ErrorCode::INVALID_PARAMS
+                } else {
+                    ErrorCode::INTERNAL_ERROR
+                };
                 McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
+                    code,
                     message: Cow::from(format!(
                         "Failed: subtask {e} for '{}'",
                         Self::brief_subject(title)
@@ -1759,13 +3299,45 @@ impl PkbSearchServer {
             }
         }
 
-        if !docs.is_empty() {
-            self.batch_upsert_and_rebuild(docs);
-        }
+        let pre_ready = self.snapshot_ready_ids();
+        let mut newly_ready = if !docs.is_empty() {
+            self.batch_upsert_and_rebuild_diff(docs)
+        } else {
+            Vec::new()
+        };
 
         if failed {
             self.rebuild_graph();
+            newly_ready = self.newly_ready_since(&pre_ready);
         }
+
+        for (id_str, _filename, _path) in &created {
+            let (ev_project, ev_role, ev_title) = {
+                let g = self.graph.read();
+                let proj = self.resolve_node_project_in_graph(&g, id_str);
+                let r = g
+                    .get_node(id_str)
+                    .and_then(|n| n.contact.as_ref())
+                    .and_then(|c| c.role.clone());
+                let title = g
+                    .get_node(id_str)
+                    .map(|n| n.label.clone())
+                    .unwrap_or_else(|| id_str.clone());
+                (proj, r, title)
+            };
+            self.emit_feed_event(crate::event_feed::NewEvent {
+                event_type: "task.created".to_string(),
+                project: ev_project,
+                role: ev_role,
+                actor: self.current_actor_opt(),
+                task_id: Some(id_str.clone()),
+                doc_id: None,
+                verdict_id: None,
+                artifacts: Vec::new(),
+                summary: format!("Created subtask {id_str}: {ev_title}"),
+            });
+        }
+        self.emit_task_ready_events(&newly_ready);
 
         let mut output = format!(
             "**Created {} subtasks under `{parent_id}`:**\n\n",

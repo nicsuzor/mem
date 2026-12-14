@@ -13,13 +13,12 @@ tags: [spec, tasks, mcp, data]
 ## Giving Effect
 
 - PKB MCP server (Rust, `nicsuzor/mem`) implementing task CRUD and graph operations
-- [[mcp__pkb__create_task]] - Create task
-- [[mcp__pkb__update_task]] - Update task fields (tags, assignee, body; not `priority` — agents may not set it, see below)
-- [[mcp__pkb__release_task]] - Release task to handoff status with required summary
-- [[mcp__pkb__complete_task]] - Mark task done with completion evidence
-- [[mcp__pkb__list_tasks]] - List tasks with filters
-- [[commands/pull.md]] - `/pull` command for claiming and executing tasks
-- [[commands/dump.md]] - `/dump` command for session handover
+- `create_task` - Create task or target
+- `claim_task` - Claim a task (`in_progress`) or instantiate a workflow template
+- `update_task` - Update non-terminal task fields (tags, assignee, body, intent)
+- `release_task` - Release task to terminal/handoff status with required summary
+- `list_tasks` - List tasks with filters
+- Work claim and session-handover workflows invoking those MCP tools
 
 Tasks MCP is the primary work management system for multi-session tracking, dependencies, and strategic work.
 
@@ -31,7 +30,7 @@ flowchart LR
     end
 
     subgraph CLAIM["Claim"]
-        E1["update_task(status=in_progress)"]
+        E1["claim_task(id)"]
     end
 
     subgraph EXECUTE["Execute"]
@@ -64,24 +63,25 @@ flowchart LR
 
 ## Core Functions
 
-| Function                                           | Purpose                                                     |
-| -------------------------------------------------- | ----------------------------------------------------------- |
-| `mcp__pkb__create_task(title, ...)`                | Create new task                                             |
-| `mcp__pkb__get_task(id)`                           | Get task details + relationship context                     |
-| `mcp__pkb__update_task(id, updates={...})`         | Update non-terminal fields (tags, assignee, body — not `priority`) |
-| `mcp__pkb__release_task(id, status, summary, ...)` | Release task to handoff status with summary                 |
-| `mcp__pkb__complete_task(id, completion_evidence)` | Mark task done with evidence (legacy path)                  |
-| `mcp__pkb__list_tasks(status, ...)`                | List/filter tasks                                           |
-| `mcp__pkb__task_search(query)`                     | Semantic search across tasks                                |
-| `mcp__pkb__decompose_task(parent_id, subtasks)`    | Break down task into subtasks                               |
+| Function                              | Purpose                                                              |
+| ------------------------------------- | -------------------------------------------------------------------- |
+| `create_task(title, ...)`             | Create new task or target                                            |
+| `claim_task(id, ...)`                 | Claim task (`in_progress`) or instantiate workflow template          |
+| `get_task(id)`                        | Get task details + relationship context                              |
+| `update_task(id, ...)`                | Update non-terminal fields (tags, assignee, body, intent)            |
+| `release_task(id?, status, summary, ...)` | Release task to terminal/handoff status with summary             |
+| `list_tasks(status, ...)`             | List/filter tasks                                                    |
+| `decompose_task(parent_id, subtasks)` | Break down task into subtasks                                        |
+
+Retired/legacy compatibility shims (`complete_task`, `task_search`) remain callable via `tools/call` without appearing in `tools/list`.
 
 ## User Expectations
 
-- **State Transparency**: Users can always see the exact, real-time status of all work. Canonical statuses are defined in [[aops-core/skills/remember/references/TAXONOMY.md#status-values-and-transitions]].
-- **Justification (The "Why")**: Every task must be anchored in the hierarchy (Goal → Project → Epic → Task). Users can always trace why a task exists by examining its parent field.
+- **State Transparency**: Users can always see the exact, real-time status of all work. Canonical statuses are defined in `references/TAXONOMY.md` ("Status Values and Transitions").
+- **Justification (The "Why")**: Every task can be anchored in the work hierarchy (`task` `parent` tree plus out-of-tree `contributes_to` links to `target` nodes). Users can trace why a task exists by examining its `parent` and `contributes_to` fields.
 - **Actionable Visibility**: Users can query for actionable work and receive a prioritized list of unblocked leaf tasks that are ready for execution.
 - **Multi-Session Continuity**: Work state is persisted in markdown files, allowing work started in one session to be safely paused and accurately resumed in another by any agent.
-- **Ownership Clarity**: Every task has an explicit `assignee` (`nic` for human, `bot` for agent), ensuring no ambiguity about who is responsible for the next step.
+- **Ownership Clarity**: Every task has an explicit `assignee` (`user` for human, `bot` for agent), ensuring no ambiguity about who is responsible for the next step.
 - **Dependency Awareness**: The system explicitly tracks blocking relationships. When a task is stalled, the user can identify exactly which dependency or human input is required to proceed.
 - **Fail-Fast Diagnostics**: When an execution fails, the task must record a `diagnostic` message. Users expect to understand the reason for failure without manual log analysis.
 - **Searchability & Indexing**: All tasks are indexed and searchable by title, tag, or project, ensuring that every work item remains discoverable and no context is lost over time.
@@ -90,7 +90,7 @@ flowchart LR
 
 ### State Machine
 
-Task statuses, valid transitions, and authority over who may set them are specified exclusively in `references/TAXONOMY.md` §Status Values and Transitions.
+Task statuses, valid transitions, and authority over who may set them are specified exclusively in `references/TAXONOMY.md` ("Status Values and Transitions").
 
 **`inbox → ready` graduation** requires the task to have:
 
@@ -105,15 +105,15 @@ This gate exists to prevent agents from picking up half-baked tasks before they 
 
 ### Claiming Tasks
 
-Use `update_task` to claim:
+Use `claim_task` to claim:
 
 ```
-update_task(id="<task-id>", status="in_progress", assignee="polecat")
+claim_task(id="<task-id>", assignee="worker-1")
 ```
 
 ### Instantiating Templates (`claim_task`)
 
-`claim_task` creates a datestamped instance from a `type: template` node. It is distinct from claiming a regular task via `update_task`.
+`claim_task` also creates a datestamped instance when called with a `type: work, genre: template` node ID, rather than mutating the template itself.
 
 ```
 claim_task(id="<template-id>")
@@ -127,7 +127,7 @@ The instance is created with **`status: in_progress`** — template instances by
 | --------------- | ---------------------------------------------- |
 | `title`         | Datestamped copy, e.g. `Daily Review 2026-05-31` |
 | `tags`          | Copied verbatim                                |
-| `priority`      | Copied if present; no field written when absent (no forced default — #1905) |
+| `priority`      | Copied if present; omitted when absent (no forced default) |
 | `project`       | Copied if present                              |
 | `parent`        | Copied if present                              |
 | `consequence`   | Copied if present                              |
@@ -145,7 +145,7 @@ A `template_id` back-reference is written to the instance frontmatter. The tool 
 Use `release_task` for all terminal/handoff transitions. Flat parameters — no nested objects:
 
 ```
-release_task(id, status, summary, pr_url?, branch?, blocker?, reason?)
+release_task(id?, project?, status, summary, handback?, wait?, pr_url?, branch?, blocker?, reason?, issue_url?, release_summary?, body?, recursive?)
 ```
 
 | Target Status | summary  | pr_url    | blocker   | reason    |
@@ -156,9 +156,21 @@ release_task(id, status, summary, pr_url?, branch?, blocker?, reason?)
 | `partial`     | REQUIRED | optional  | -         | REQUIRED  |
 | `failed`      | REQUIRED | -         | -         | REQUIRED  |
 
-`release_task` appends a timestamped evidence block to the task body, sets `released_at` in frontmatter, and records `pr_url`/`branch` if provided.
+`release_task` appends a timestamped evidence block to the task body, sets `released_at` in frontmatter, clears `handled_at`/`handled_by` (and clears stale `reason`/`blocker` on `done`), records `pr_url`/`branch`/`issue_url`/`release_summary` if provided, and emits a `task.released` event (or `task.done` / `task.remanded` via two-phase `settling`, followed by any unblocked `task.ready` events) to the event feed.
 
-**Hard errors**: missing summary, unknown status, task already terminal (done/cancelled).
+**Release verification (`MEM_VERIFIER_URL`, `status: "done"`)**:
+
+When `MEM_VERIFIER_URL` is configured and non-empty, `release_task` with `status: "done"` runs two-phase verification after local validation checks (unticked acceptance criteria items, open children unless `recursive=true`, task not already `settling`):
+
+- **Phase 1 — Inline Argdown format gate (`src/argdown.rs`)**: Sub-millisecond technical check on non-empty `handback` (falling back to `summary`) before any webhook call or disk write. Malformed or unstructured prose fails with `INVALID_PARAMS` and structured `{ code, line, column, message, remediation, elapsed_us, http_status: 422, status: 422 }`.
+- **Phase 2 — Webhook verification (`src/verifier.rs`)**: Posts `{ task_id, ask, acceptance, standard_of_proof, summary, artifacts, claims, provider_override }` (HTTP `POST`, timeout `MEM_VERIFIER_TIMEOUT_SECS` defaulting to `180s`; invalid/zero values warn and fall back to `180s`), where `ask` comes from `## Goal` / `## Ask` (falling back to title + body), `acceptance` comes from `## Acceptance` or `## Acceptance Criteria`, `standard_of_proof` comes from frontmatter (defaulting to `"operational"`), `claims` carries the Phase 1 Argdown block, and `artifacts` deduplicates non-empty `pr_url`, `branch`, and `issue_url` values from arguments and frontmatter.
+- **Async `wait: false` (default) vs sync `wait: true`**: With `wait: false` (default), `release_task` atomically transitions the task under `with_path_lock` to server-managed `settling`, persists the `## Handback (settling)` block, spawns detached verification, and returns `{ ok: true, status: "settling", accepted: true, http_status: 202, ... }`. While `settling`, external mutations (`claim_task`, `release_task`, `complete_task`, `update_task`, `update_body`, `edit_body`, `upsert_section`, `delete`, `convert_document`, `batch_update`, `batch_archive`) are rejected, and manual writes of `status: "settling"` (`create_task`, `create`, `update_task`, `batch_update`, `convert_document`, `preserve_frontmatter=false` body writes) are prohibited. On `wait: true` (and `complete_task` / `update_task(status="done")`), verification runs synchronously before cascades or disk writes and emits `task.released`.
+- **Response contract**: `{ verdict, verdict_id, findings, latency_ms }` (direct JSON object or JSON-RPC `result` envelope).
+- **`PASS` / `AMENDED`**: requires a non-empty `verdict_id`. Stamps `verdict_id` immutably into task frontmatter (rejecting conflicting pre-existing values; `update_task`, `update_body`, and `edit_body` reject `verdict_id` modifications), persists non-empty `AMENDED` `findings` as `Verifier Amendments (AMENDED): ...` in the release block (both `wait=false` and `wait=true`), closes `recursive` descendants before emitting `task.done` (`wait=false`) or `task.released` (`wait=true`), and emits `task.ready` for newly unblocked dependents.
+- **`REVISE` / `FAIL`**: rejects (`INVALID_PARAMS` on `wait=true` keeping task `in_progress` untouched) or remands (`wait=false`: reverts `settling -> in_progress`, records critique on `reason` and `## Verifier Critique`, leaves `verdict_id` unstamped, and emits `task.remanded`). Any cascade or disk persistence error during `wait=false` settlement likewise reverts parent `settling -> in_progress` and emits `task.remanded` rather than stranding the task in `settling`.
+- **Fail-closed vs `MEM_VERIFIER_FAIL_OPEN`**: verifier transport, HTTP, or parse errors fail closed (`INTERNAL_ERROR` on `wait=true`, or remand `settling -> in_progress` + `task.remanded` on `wait=false`) unless `MEM_VERIFIER_FAIL_OPEN` is `"true"` (case-insensitive), which logs a warning and proceeds to `done` without stamping a `verdict_id`. `MEM_VERIFIER_FAIL_OPEN` never overrides an explicit `REVISE` or `FAIL` verdict.
+
+**Hard errors**: missing summary, unknown status, manual `status: "settling"`, task already terminal (done/cancelled/failed) or `settling`, unticked acceptance items on `done`, missing `reason` on handback/failure statuses, Phase 1 Argdown format rejection (`422`), conflicting existing `verdict_id`, or verifier rejection/closed failure.
 
 **Soft warnings**: context-specific fields missing (logged in response, tool still succeeds).
 
@@ -166,33 +178,33 @@ release_task(id, status, summary, pr_url?, branch?, blocker?, reason?)
 
 `update_task` historically required a nested `updates={...}` JSON object, which agents frequently serialized as a string instead of an object, dropped fields on retry, or forgot entirely. While it now supports flat parameters for convenience, `release_task` remains preferred for terminal transitions because it uses flat string parameters and always requires a summary, making it harder to lose information than to capture it.
 
-`update_task` remains for non-terminal field changes (tags, assignee, body). It soft-hints toward `release_task` when a terminal status is detected. It accepts a caller-supplied `intent`/`priority` under Nic's standing delegation to agents (2026-09-10: "allow agents to set intent on my behalf") — see `specs/pkb-rules.md` §6.3. A band must reflect Nic's strategic context read across the graph, never the agent's own impression of its work, and must never be inherited or copied from a parent/sibling task.
+`update_task` remains for non-terminal field changes (tags, assignee, body). It soft-hints toward `release_task` when a terminal status is detected. It accepts a caller-supplied `intent`/`priority` under standing user delegation to agents — see `specs/pkb-rules.md` ("Intent"). A band must reflect the user's strategic context read across the graph, never the agent's own impression of its work, and must never be inherited or copied from a parent/sibling task.
 
 ### Statuses
 
-Task statuses are canonical — see `references/TAXONOMY.md` §Status Values and Transitions. The work-management subsystem uses the canonical set without extensions.
+Task statuses are canonical — see `references/TAXONOMY.md` ("Status Values and Transitions"). The work-management subsystem uses the canonical set without extensions.
 
 ## Multi-Project Organization
 
 Tasks are organized by `project` field:
 
-| Project   | Use For               |
-| --------- | --------------------- |
-| `aops`    | Framework tasks       |
-| `writing` | Writing project tasks |
-| (custom)  | Other projects        |
+| Project     | Use For               |
+| ----------- | --------------------- |
+| `project-a` | Framework tasks       |
+| `writing`   | Writing project tasks |
+| (custom)    | Other projects        |
 
 **Create with project**:
 
 ```python
-mcp__pkb__create_task(
+create_task(
     title="Task title",
     type="task",
-    project="aops",
+    project="project-a",
 )
 ```
 
-`priority` (aka `intent`) defaults to P4 when left unset. Agents may set a non-default band on `create_task`, `create`, `update_task`, `batch_update`, and `decompose_task` under Nic's standing delegation (2026-09-10: "allow agents to set intent on my behalf") — see `specs/pkb-rules.md` §6.3. A band must be read from Nic's strategic context across the graph, never the agent's own impression of the work's importance, and must never be inherited from a parent or copied across siblings. Leave it unset where no band is warranted; that is curation-by-absence, not a gap to fill.
+`priority` (aka `intent`) defaults to P4 when left unset. Agents may set a non-default band on `create_task`, `create`, `update_task`, `batch_update`, and `decompose_task` under standing user delegation — see `specs/pkb-rules.md` ("Intent"). A band must be read from the user's strategic context across the graph, never the agent's own impression of the work's importance, and must never be inherited from a parent or copied across siblings. Leave it unset where no band is warranted; that is curation-by-absence, not a gap to fill.
 
 ## Dependencies
 
@@ -200,51 +212,52 @@ Tasks can depend on other tasks:
 
 ```python
 # Create dependent task
-mcp__pkb__create_task(
+create_task(
     title="Implement feature",
     depends_on=["task-id-of-prerequisite"]
 )
 
 # Check what's blocked
-mcp__pkb__get_blocked_tasks()
+list_tasks(status="blocked")
 ```
 
 ## Graph Insertion Responsibility
 
-**The creating agent is responsible for inserting tasks onto the work graph.**
+**The creating agent is responsible for inserting subtasks onto the work graph.**
 
-Every task must be connected to the hierarchy:
+Tasks form a hierarchy of `task` nodes anchored by `parent`, optionally linked out-of-tree to `target` nodes via `contributes_to` and sequenced via `depends_on`:
 
 ```
-task → epic → chain → project → strategic priority
+subtask --(parent)--> container task --(contributes_to)--> target
 ```
 
-When creating a task, the agent MUST:
+When creating a non-root task, the agent SHOULD:
 
-1. **Identify the parent epic** - Search for existing epics in the project
-2. **Link the task** - Use `depends_on` or wikilinks to connect to parent
-3. **Create intermediates if needed** - If no suitable epic exists, create one that links to a project
+1. **Identify the parent task or target** - Search for existing container tasks or `target` nodes in the project
+2. **Link the task** - Use `parent`, `contributes_to`, or `depends_on` to connect it
+3. **Create intermediates if needed** - Root-level `task` containers and `target` nodes are valid without parents; subtasks should connect rather than float orphaned
 
 **Why this matters:**
 
-- Disconnected tasks become invisible to prioritization
+- Disconnected subtasks become invisible to prioritization
 - Orphaned work cannot be sequenced for delivery
-- The task graph visualization reveals structural gaps
+- The task graph reveals structural gaps
 
-**Anti-pattern:** Creating standalone tasks without graph connections. If a task has no parent, it's not properly inserted.
+**Anti-pattern:** Creating standalone subtasks without graph connections when an active parent container or `target` exists.
 
 ```python
-# WRONG: Orphaned task
-mcp__pkb__create_task(
+# WRONG: Orphaned subtask
+create_task(
     title="Fix login bug",
     project="webapp"
 )
 
-# RIGHT: Connected to parent epic
-mcp__pkb__create_task(
+# RIGHT: Connected to parent task and/or target
+create_task(
     title="Fix login bug",
     project="webapp",
-    depends_on=["webapp-auth-epic"]  # Links to parent
+    parent="webapp-auth",
+    depends_on=["webapp-auth-spec"]
 )
 ```
 
@@ -269,16 +282,16 @@ Tasks can be assigned to a specific actor:
 
 | Assignee | Meaning                                           |
 | -------- | ------------------------------------------------- |
-| `nic`    | Human tasks - requires judgment, external context |
+| `user`   | Human tasks - requires judgment, external context |
 | `bot`    | Agent tasks - automatable work                    |
 | (unset)  | Available to anyone (legacy compatibility)        |
 
 **Creating assigned tasks**:
 
 ```python
-mcp__pkb__create_task(
+create_task(
     title="Review proposal",
-    assignee="nic"  # Human task
+    assignee="user"  # Human task
 )
 ```
 
@@ -286,15 +299,15 @@ mcp__pkb__create_task(
 
 ```python
 # Bot tasks
-mcp__pkb__list_tasks(project="aops", assignee="bot")
+list_tasks(project="project-a", assignee="bot")
 
 # Human tasks
-mcp__pkb__list_tasks(project="aops", assignee="nic")
+list_tasks(project="project-a", assignee="user")
 ```
 
 ## Task Storage
 
-Tasks are stored as markdown files in `data/tasks/`:
+Tasks are stored as markdown files with YAML frontmatter under `<pkb_root>/tasks/`:
 
-- `data/tasks/inbox/` - New tasks
-- `data/tasks/index.json` - Task index for fast queries
+- `<pkb_root>/tasks/` - Task markdown files (`<id>_<slug>.md` and project subdirectories)
+- In-memory graph index built from disk at startup (no separate `index.json` cache)

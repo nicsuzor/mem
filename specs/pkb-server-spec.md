@@ -127,9 +127,9 @@ The server computes deterministic metrics (counts, depths, degrees). It does NOT
 - **Zero-Friction Entry**: Creating a task or memory requires only a title. The server handles routing, ID generation, and timestamping automatically.
 - **Flexible Resolution**: The system resolves ambiguous identifiers (title fragments, stems) to unique IDs whenever possible, failing gracefully with a list of candidates if truly ambiguous.
 
-## MCP Tool Inventory (22 canonical published tools)
+## MCP Tool Inventory (23 canonical published tools)
 
-Target and shipped surface: 22 canonical tools published via `tools/list` across 4 groups (`PkbSearchServer::get_published_tools()`). Retired aliases and tools (including `task_search`, `get_network_metrics`, `create_memory`, `pkb_context`, `pkb_trace`, `pkb_orphans`, `reindex`, `export_graph`, `*_excalidraw`, `batch_*`, `find_duplicates`, `task_summary`, `get_stats`, and `refresh_graph`) resolve via internal `tools/call` backwards-compatibility shims without appearing in `tools/list`.
+Target and shipped surface: 23 canonical tools published via `tools/list` across 4 groups (`PkbSearchServer::get_published_tools()`). Retired aliases and tools (including `task_search`, `get_network_metrics`, `create_memory`, `pkb_context`, `pkb_trace`, `pkb_orphans`, `reindex`, `export_graph`, `*_excalidraw`, `batch_*`, `find_duplicates`, `task_summary`, `get_stats`, and `refresh_graph`) resolve via internal `tools/call` backwards-compatibility shims without appearing in `tools/list`.
 
 | #  | Tool               | Group               | Purpose                                                                                                                                                                                                    |
 | -- | ------------------ | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -142,12 +142,12 @@ Target and shipped surface: 22 canonical tools published via `tools/list` across
 | 7  | `get_task`         | Tasks               | Single or batch task detail + relationships (parent, children, depends_on, blocks) and flow context                                                                                                        |
 | 8  | `get_task_status`  | Tasks               | Lean task status, readiness/blocker flags, and active blockers without full body overhead                                                                                                                  |
 | 9  | `list_tasks`       | Tasks               | List and paginate tasks with filters (project, status, priority, assignee, release feed) and flow display ordering; `status` supports `ready` and `blocked` (computed, see `references/TAXONOMY.md`)        |
-| 10 | `create_task`      | Tasks               | Create a new task or target (`type: "task"` or `"target"`) with frontmatter routing, parent/dependency linking, and Markdown body content                                                                   |
-| 11 | `update_task`      | Tasks               | Update frontmatter fields and/or internal completion evidence on existing tasks or documents                                                                                                               |
+| 10 | `create_task`      | Tasks               | Create a new task or target (`type: "task"` or `"target"`) with frontmatter routing (`project`, `role`), parent/dependency linking, and Markdown body content                                                |
+| 11 | `update_task`      | Tasks               | Update frontmatter fields and/or internal completion evidence on existing tasks or documents (rejects manual `verdict_id` edits)                                                                             |
 | 12 | `claim_task`       | Tasks               | Transition a task to `in_progress`, clearing stale blockers and recording extracted caller session metadata                                                                                                |
-| 13 | `release_task`     | Tasks               | Hand back or close a task (`done`, `review`, `partial`, `cancelled`, `failed`), with task-scoped `recursive` cascades                                                                                      |
+| 13 | `release_task`     | Tasks               | Hand back or close a task (`done`, `review`, `partial`, `cancelled`, `failed`), with task-scoped `recursive` cascades, Phase 1 inline Argdown gate (`src/argdown.rs`), `wait: false` async `settling` / `wait: true` verifier execution on `done`, and immutable `verdict_id` stamping |
 | 14 | `decompose_task`   | Tasks               | Batch-create child tasks under an existing parent task                                                                                                                                                     |
-| 15 | `create`           | Document CRUD       | Create a canonical document (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`) with size/schema validation                                                                                 |
+| 15 | `create`           | Document CRUD       | Create a canonical document (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`) with `project`/`role` metadata and size/schema validation                                                   |
 | 16 | `update_body`      | Document CRUD       | Replace a document body cleanly while validating single-frontmatter preservation and primitive byte caps                                                                                                   |
 | 17 | `edit_body`        | Document CRUD       | Edit document body via exact `old_str`/`new_str`, optional `section` replacement, or unified diff                                                                                                          |
 | 18 | `upsert_section`   | Document CRUD       | Insert or replace a markdown section by heading with `expected_modified` CAS, enforcing `<= 6,000` B on `knowledge` and `<= 4,000` B on `index`                                                            |
@@ -155,6 +155,7 @@ Target and shipped surface: 22 canonical tools published via `tools/list` across
 | 20 | `convert_document` | Document CRUD       | Retype (to a canonical primitive), move, and rename a document in place while recording historical aliases                                                                                                 |
 | 21 | `delete`           | Document CRUD       | Delete one or more documents by ID (`id` or `ids`) with index and graph cleanup                                                                                                                            |
 | 22 | `status`           | System              | Index operational counts, queue depth, write lock state, and freshness (`stale_documents`; path lists opt-in via `include_stale_paths`)                                                                    |
+| 23 | `feed`             | System              | Query the chronological SQLite WAL event feed (`project`, `since_seq`, `limit`) and/or post a `comment.posted` event (`post_comment`, `task_id`, `doc_id`, `role`)                                         |
 
 ## Core Functions
 
@@ -296,7 +297,7 @@ Track work across sessions. "What needs doing? What's blocked?"
 - `fields` (string or array of strings, optional): Specific fields to retain in output.
 - `include_routes` (boolean, optional, default true): Whether to compute flow routes.
 
-**Task lifecycle and statuses**: Single source of truth is `references/TAXONOMY.md` (Status Values and Transitions). The 12 canonical statuses are `inbox`, `ready`, `queued`, `in_progress`, `done`, `partial`, `failed`, `cancelled`, `review`, `paused`, `someday`, and `archived`. `blocked` is a computed graph condition (`is_blocked: true`) rather than a stored status.
+**Task lifecycle and statuses**: Single source of truth is `references/TAXONOMY.md` (Status Values and Transitions). The 13 canonical statuses are `inbox`, `ready`, `queued`, `in_progress`, `settling` (server-managed two-phase release verification lock), `review`, `done`, `paused`, `someday`, `cancelled`, `partial`, `failed`, and `archived`. `blocked` is a computed graph condition (`is_blocked: true`) rather than a stored status.
 
 **Archived notes**: `archived` is accepted as a status on any note (both tasks and non-task documents). Per [[pkb-rules]] (`specs/pkb-rules.md`), archived and log material stays in place within the PKB, hidden from hydration and default search at query time and reachable on explicit request (via `tiers`). Nothing is moved out of the PKB into the sessions repository or deleted by an archive script.
 
@@ -397,22 +398,31 @@ The CLI and MCP server share the same core engine but have different affordances
 
 **Principle**: CLI optimises for human scanning (tree views, colour, truncation). MCP optimises for machine parsing (full data, structured output).
 
-## HTTP Route
+## HTTP Routes
 
 When the MCP server runs over Streamable HTTP (`pkb mcp --http`):
 
 | Route | Protocol | Session Management | Response Format | Purpose |
 | ----- | -------- | ------------------ | --------------- | ------- |
 | `/mcp` | MCP `2026-07-28`, `2025-11-25`, `2025-06-18` | Stateless (`NeverSessionManager`) | Direct JSON (`application/json`) | Single stateless MCP endpoint serving `server/discover`, stateless `initialize`, `notifications/initialized` (`202 Accepted`), `tools/list`, `tools/call`, `prompts/list`, and `prompts/get` with per-request metadata and optional session attribution. |
+| `/events` | HTTP `GET` (SSE) | None | `text/event-stream` | Live Server-Sent Events stream of chronological PKB events filtered by optional `project` (canonicalized via the project registry) and replayed after `since_seq` query parameter or `Last-Event-ID` header fallback (default `0`). |
 | `/health` | HTTP `GET` | None | JSON (`application/json`) | Readiness and index health probe returning `200 OK` (`status: "ok"`) when ready or `503 Service Unavailable` (`status: "unhealthy"`) when `!ready` (`index_empty` where `graph_doc_count > 0 && vector_count == 0`, `!embedder_loaded`, or an enabled reranker with `!reranker_loaded`). Payload includes `status`, `ready`, `index_empty`, `graph_doc_count`, `vector_count`, `empty_embeddings`, `embed_pending`, `stale_count`, `embedder_loaded`, `reranker_loaded`, `active_waiters`, `last_successful_embed_age_ms`, `max_mutex_hold_ms`, and `last_reindex` (whose `outcome` reports `"ok"`, `"partial: ..."`, or `"error: ..."`). |
 
 ### Route Semantics (`/mcp`)
 
 - Requests negotiate MCP `2026-07-28`, `2025-11-25`, or `2025-06-18` via `MCP-Protocol-Version` (echoed on HTTP responses), with `2026-07-28` calls carrying `Mcp-Method`, `Mcp-Name` for `tools/call` and `prompts/get`, and `params._meta` protocol, capabilities, and `clientInfo` fields.
-- Clients discover server capabilities and instructions via `server/discover` (cached `ttl_ms = 300_000`, `cache_scope = "public"`) and tool definitions via `tools/list` (`ttl_ms = 86_400_000`, `cache_scope = "public"`). The published `tools/list` catalog exposes the 22 canonical tools; retired tools (including `find_duplicates`, `task_summary`, `get_stats`, `refresh_graph`, and the `batch_*` tools) remain callable via `tools/call` compatibility shims (`get_retired_tools()`).
+- Clients discover server capabilities and instructions via `server/discover` (cached `ttl_ms = 300_000`, `cache_scope = "public"`) and tool definitions via `tools/list` (`ttl_ms = 86_400_000`, `cache_scope = "public"`). The published `tools/list` catalog exposes the 23 canonical tools; retired tools (including `find_duplicates`, `task_summary`, `get_stats`, `refresh_graph`, and the `batch_*` tools) remain callable via `tools/call` compatibility shims (`get_retired_tools()`).
 - Responses return directly as `application/json` with no SSE streaming or transport session headers.
 - Caller session attribution (`x-session-id` / `baggage["session.id"]` / `_meta.session_id`, `_session`, or deprecated `arguments["session_id"]`) is recorded per request; calls without a `session_id` succeed on reads and writes, recording unattributed session metadata (`source = "none"`, `missing = true`) on the server span per [[caller-session]].
 - Trace context is parented under any supplied W3C `traceparent`, and `allowed_hosts` / HTTP/2 `Host` normalization guard against DNS rebinding.
+
+### Event Stream Semantics (`/events` and `feed`)
+
+- `GET /events?project=&since_seq=` subscribes to the in-process broadcast channel before querying SQLite for events strictly after `since_seq` (falling back to the `Last-Event-ID` header, clamped `>= 0`), deduplicates by `seq`, and recovers from `RecvError::Lagged` via SQLite replay.
+- Each SSE frame emits `id: <seq>`, `event: <event_type>`, and `data: <JSON EventRecord>` with periodic keep-alive frames until server shutdown.
+- The 8 emitted `event_type` values are `task.created`, `task.claimed`, `task.ready`, `task.released`, `task.done`, `task.remanded`, `knowledge.updated`, and `comment.posted`.
+- Event summaries normalize `\r\n` to `\n`, trim and drop empty lines, keep at most 2 lines, and truncate cleanly on a UTF-8 char boundary at 280 characters/bytes (`...` suffix), falling back to `event_type` if empty.
+- The `feed` MCP tool (`readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: false`) queries events (`project`, `since_seq` >= 0 default `0`, `limit` `1..=500` default `50`) and optionally appends a `comment.posted` event when `post_comment` is provided (accepting `task_id`, `doc_id`, `role`, and resolving `project` from `task_id`/`doc_id` when omitted), returning `{ ok, events, count, next_seq, posted, seq }`.
 
 ## Data Format
 
@@ -434,10 +444,12 @@ permalink: custom-slug      # only when distinct from id
 status: ready
 priority: 0-4
 project: project-a   # registry-validated routing slug; inherited from nearest ancestor when omitted
+role: reviewer       # optional role metadata
 tags: [tag1, tag2]
 assignee: user|bot
 depends_on: [other-id]
 parent: parent-id
+verdict_id: v-123456      # immutable verifier verdict stamped on release_task(status="done")
 ---
 
 Markdown body content.
@@ -472,13 +484,23 @@ Binary vector database persisted at `--db-path` / `PKB_DB_PATH` (defaulting to `
 
 In-memory graph built from frontmatter relationships and wikilinks on each startup/reindex. Not persisted separately — rebuilt from files.
 
+### Event Feed Store
+
+Chronological event log stored in an SQLite WAL database alongside the vector index (`db_path` with extension replaced by `.events.db`, e.g. `<pkb_root>/pkb_vectors.events.db`, falling back to an in-memory SQLite database if the disk path cannot be opened) and paired with an in-process Tokio broadcast channel (capacity `1024`) triggered under the SQLite write mutex so subscriber order matches commit `seq` order.
+
+- **Schema (`events`)**: `seq` (`INTEGER PRIMARY KEY AUTOINCREMENT`), `timestamp` (`TEXT NOT NULL`, RFC 3339), `event_type` (`TEXT NOT NULL`), `project` (`TEXT`), `role` (`TEXT`), `actor` (`TEXT`), `task_id` (`TEXT`), `doc_id` (`TEXT`), `verdict_id` (`TEXT`), `artifacts` (`TEXT NOT NULL`, JSON array), and `summary` (`TEXT NOT NULL`), indexed by `idx_events_project_seq ON events(project, seq)`.
+- **PRAGMAs**: `journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 5000`.
+
 ## Environment
 
-| Variable      | Default                    | Purpose                                          |
-| ------------- | -------------------------- | ------------------------------------------------ |
-| `PKB_DB_PATH` | `<pkb_root>/pkb_vectors.bin` | Persistent vector store database file path       |
-| `PKB_MCP_URL` | unset                      | Remote PKB MCP server HTTP URL for CLI requests  |
-| `RUST_LOG`    | `info,rmcp=warn`           | Log filter (see Logging)                         |
+| Variable                 | Default                      | Purpose                                                                                                                                                                     |
+| ------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PKB_DB_PATH`            | `<pkb_root>/pkb_vectors.bin` | Persistent vector store database file path                                                                                                                                  |
+| `PKB_MCP_URL`            | unset                        | Remote PKB MCP server HTTP URL for CLI requests                                                                                                                             |
+| `RUST_LOG`               | `info,rmcp=warn`             | Log filter (see Logging)                                                                                                                                                    |
+| `MEM_VERIFIER_URL`          | unset                        | Optional HTTP POST webhook URL (e.g. `http://127.0.0.1:8030/adjudicate`) for Phase 2 verification during `release_task(status="done")` (plus `complete_task` / `update_task(status="done")`) |
+| `MEM_VERIFIER_TIMEOUT_SECS` | `180`                        | Positive integer timeout in seconds for release verifier HTTP `POST` requests (invalid or zero values log a warning and fall back to `180s`) |
+| `MEM_VERIFIER_FAIL_OPEN`    | `false`                      | When `"true"` (case-insensitive), `release_task(status="done")` proceeds without `verdict_id` on verifier transport/HTTP/parse errors (never bypasses `REVISE`/`FAIL` verdicts) |
 
 CLI flags (`--root`, `--db-path`, `--model`) override environment defaults; offline/dummy embedder modes and external project-registry paths are configurable via server flags and environment settings.
 
@@ -500,14 +522,15 @@ Covered by `tests/server_log_levels.rs`.
 
 ### MCP Protocol and Schema Contract
 
-- **Published surface**: `tools/list` publishes 22 canonical tools (retired aliases resolve via internal dispatch only). Every published tool declares `"additionalProperties": false` in `inputSchema` and typed Draft 2020-12 properties in `outputSchema` (`structuredContent`).
+- **Published surface**: `tools/list` publishes 23 canonical tools (retired aliases resolve via internal dispatch only). Every published tool declares `"additionalProperties": false` in `inputSchema` and typed Draft 2020-12 properties in `outputSchema` (`structuredContent`).
 - **Centralized envelope handling**: `execute_tool_call` strips `_session`, `_meta`, `_client`, `_baggage_session_id`, and legacy top-level `session_id` before centralized unknown-parameter validation, emits `mcp.deprecated.session_id` telemetry when legacy `session_id` is used, preserves structured `McpError.data` (e.g. `machine_specific_path`) in error `CallToolResult` responses, and passes extracted `session_id` context cleanly to `claim_task`, `release_task`, and `create_task`.
 - **Body editing & section upsert (`edit_body`, `update_body`, `upsert_section`)**: `edit_body` accepts exact `old_str`/`new_str` and optional `section` heading replacement alongside unified `diff`, `update_body` accepts `body` as an alias for `new_body`, and `upsert_section` inserts or replaces a heading-addressed section with `expected_modified` CAS while enforcing `index` (`<= 4,000` B) and `knowledge` (`<= 6,000` B) byte bounds. `append` is restricted exclusively to `type: log` documents.
 - **Task-scoped closure cascades**: `open_descendants` and `recursive=true` close cascades scope strictly to `type == "task"` descendants so `knowledge`, `work`, `index`, `contact`, and `log` children neither block closure nor receive cascade-stamped `done`.
+- **Release verifier webhook, inline Argdown gate, & two-phase `settling`**: When `MEM_VERIFIER_URL` is set, `release_task(status="done")` runs Phase 1 inline Argdown format checking (`src/argdown.rs`) on `handback` (falling back to `summary`), rejecting invalid payloads with `INVALID_PARAMS` and structured `{ code, line, column, message, remediation, elapsed_us, http_status: 422, status: 422 }`. Phase 2 posts `{ task_id, ask, acceptance, standard_of_proof, summary, artifacts, claims, provider_override }` with `MEM_VERIFIER_TIMEOUT_SECS` (`180s` default). By default (`wait: false`), `release_task` transitions the task under `with_path_lock` into server-managed `settling`, persists the handback block, spawns detached verification, and returns `{ ok: true, status: "settling", accepted: true, http_status: 202 }` before settling to `done` (cascading descendants before emitting `task.done`) or remanding `settling -> in_progress` (`## Verifier Critique`, `task.remanded`). With `wait: true` (or `complete_task` / `update_task(status="done")`), verification runs synchronously before cascades or disk writes and emits `task.released`. `PASS`/`AMENDED` requires a non-empty `verdict_id`, stamps it immutably into frontmatter, and persists `AMENDED` findings in the release block; `REVISE`/`FAIL` and fail-closed errors keep/revert the task to `in_progress`; `settling` tasks are locked across all write paths and manual `status: "settling"` writes are rejected.
 - **Stale blocker cleanup**: `claim_task` and `release_task(status="done")` clear stale `reason` and `blocker` fields.
 - **List pagination and field projection**: `list_tasks` and `list_documents` emit `has_more` and `next_offset`, and `list_tasks` `fields` projection preserves `pr_url`, `branch`, `type`, and `created`.
 - **Bounded graph exports (`export_graph`)**: `export_graph` preserves `serves` edges, `helps`/`harms` polarity, `quantum`, `probability`, typed weights, and `salience` in bounded subgraphs (`focus`/`project` with `max_depth: 2`), and requires `format: "file"` pointer output for large unbounded full-graph dumps.
-- **Tool safety hints and idempotency**: `claim_task` (`title: "Claim Task"`), `release_task`, and `update_task` mark `idempotentHint: false`; `update_task` deduplicates identical appended `## Completion Evidence` blocks; `update_body` marks `destructiveHint: true`.
+- **Tool safety hints and idempotency**: `claim_task` (`title: "Claim Task"`), `release_task`, `update_task`, and `feed` mark `idempotentHint: false` (`feed` declares `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: false`); `update_task` deduplicates identical appended `## Completion Evidence` blocks; `update_body` marks `destructiveHint: true`.
 - **Stateless HTTP/2 and protocol negotiation**: `/mcp` negotiates `2026-07-28`, `2025-11-25`, and `2025-06-18` without sticky sessions (`NeverSessionManager`), handling stateless `initialize` + `notifications/initialized` (`202 Accepted`) alongside `2026-07-28` `server/discover` (`resultType: "complete"` on tool calls) and echoing `MCP-Protocol-Version` on HTTP responses. `ServerHandler::get_info()` instructions remain 100% byte-static, and `src/remote.rs` emits `Mcp-Param-Project` / `Mcp-Param-Id` routing headers without injecting `session_id`.
 
 ### Project registry
@@ -543,9 +566,9 @@ literal matching when the registry is missing or malformed.
 
 `pkb tasks` with `--project` filtering covers "what needs doing". Human scans `pkb search` results visually. Agent gets `task_search`. No CLI equivalent needed.
 
-### D2: MCP tool consolidation — 22 canonical published tools
+### D2: MCP tool consolidation — 23 canonical published tools
 
-Published `tools/list` exposes 22 canonical tools while retired shims remain callable via `tools/call`. `list_tasks` consolidates ready/blocked filters, `get_task` always includes relationships, `search` unifies dense + BM25 + graph-proximity retrieval, and CRUD names are concise (`create`, `append`, `delete`, `locate`, `upsert_section`, `convert_document`).
+Published `tools/list` exposes 23 canonical tools while retired shims remain callable via `tools/call`. `list_tasks` consolidates ready/blocked filters, `get_task` always includes relationships, `search` unifies dense + BM25 + graph-proximity retrieval, `feed` exposes the chronological event stream and comments, and CRUD names are concise (`create`, `append`, `delete`, `locate`, `upsert_section`, `convert_document`).
 
 ### D3: Keep `create_memory` as a retired compatibility shim
 

@@ -103,9 +103,9 @@ pub struct DocumentFields {
     pub links: Vec<serde_json::Value>,
     pub worth: Option<serde_json::Value>,
     pub deadline_class: Option<String>,
-    /// Project slug, used only for `type: template`: canonicalised against
-    /// polecat.yaml, written to frontmatter, and sets the default directory
-    /// (`<project>/workflows`). Ignored for other types.
+    /// Project slug, canonicalised against polecat.yaml and written to
+    /// frontmatter. For workflow templates (`type: work, genre: template`) it
+    /// also sets the default directory (`<project>/workflows`).
     pub project: Option<String>,
     /// Override subdirectory placement (e.g. "notes", "projects")
     pub dir: Option<String>,
@@ -151,6 +151,7 @@ pub struct TaskFields {
     pub waiting_since: Option<String>,
     pub due: Option<String>,
     pub project: Option<String>,
+    pub role: Option<String>,
     pub task_type: Option<String>,
     pub status: Option<String>,
     pub session_id: Option<String>,
@@ -236,7 +237,6 @@ pub fn preview_document_path(root: &Path, fields: &DocumentFields) -> Result<(St
     let project = match fields
         .project
         .as_deref()
-        .filter(|_| is_template)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
@@ -422,6 +422,12 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
         );
     }
     if let Some(ref status) = fields.status {
+        if status.trim() == "settling" {
+            return Err(anyhow::Error::new(ValidationError(
+                "'settling' is a server-managed lifecycle status and cannot be set manually."
+                    .to_string(),
+            )));
+        }
         let is_task = crate::graph::TASK_TYPES.contains(&fields.doc_type.as_str());
         if is_task && !crate::graph::is_valid_status(status) {
             anyhow::bail!("Invalid status for task type: {}", status);
@@ -452,17 +458,19 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
         crate::graph::validate_deadline_class_value(&dc_val).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
 
-    // Workflows only: validate + canonicalize the project slug against
-    // polecat.yaml, as create_task does. Other types ignore `project`.
+    // Validate + canonicalize the project slug against polecat.yaml, as
+    // create_task does. Workflow templates also use `project` for directory placement.
     let is_template = is_workflow_template(&fields.doc_type, fields.genre.as_deref());
     let project = match fields
         .project
         .as_deref()
-        .filter(|_| is_template)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(raw) => Some(crate::polecat_config::resolve_project(root, raw)?),
+        Some(raw) => Some(
+            crate::polecat_config::resolve_project(root, raw)
+                .map_err(|e| anyhow::Error::new(ValidationError(format!("{e:#}"))))?,
+        ),
         None => None,
     };
 
@@ -901,6 +909,9 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
     if let Some(ref s) = fields.project {
         validate_str_scalar("project", s, max_len)?;
     }
+    if let Some(ref s) = fields.role {
+        validate_str_scalar("role", s, max_len)?;
+    }
     if let Some(ref s) = fields.session_id {
         validate_str_scalar("session_id", s, max_len)?;
     }
@@ -922,7 +933,15 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
 
     if let Some(ref status) = fields.status {
         if !crate::graph::is_valid_status(status) {
-            anyhow::bail!("Invalid status: {}", status);
+            return Err(anyhow::Error::new(ValidationError(format!(
+                "Invalid status: {status}"
+            ))));
+        }
+        if status == "settling" {
+            return Err(anyhow::Error::new(ValidationError(
+                "'settling' is a server-managed lifecycle status and cannot be set manually."
+                    .to_string(),
+            )));
         }
     }
     if let Some(intent) = fields.intent {
@@ -1050,6 +1069,13 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
 
     if let Some(ref project) = project {
         fm.push_str(&format!("project: {}\n", project));
+    }
+
+    if let Some(role) = fields.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        fm.push_str(&format!(
+            "role: \"{}\"\n",
+            yaml_escape_double_quoted(role)
+        ));
     }
 
     if !fields.tags.is_empty() {
@@ -1900,6 +1926,68 @@ fn first_duplicate_top_level_key(raw: &str) -> Option<String> {
 
 /// Update frontmatter fields in an existing document file.
 ///
+fn frontmatter_status_is_settling(fm: &serde_json::Map<String, serde_json::Value>) -> bool {
+    fm.get("status")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| s.trim() == "settling")
+}
+
+fn file_content_status_is_settling(content: &str) -> bool {
+    let RawFrontmatter::Present(raw) = extract_raw_frontmatter(content) else {
+        return false;
+    };
+    if raw.trim().is_empty() {
+        return false;
+    }
+    match serde_yaml::from_str::<serde_json::Value>(&raw) {
+        Ok(serde_json::Value::Object(map)) => frontmatter_status_is_settling(&map),
+        Ok(_) => false,
+        Err(_) => raw.lines().any(|line| {
+            let trimmed = line.trim();
+            trimmed == "status: settling"
+                || trimmed == "status: \"settling\""
+                || trimmed == "status: 'settling'"
+        }),
+    }
+}
+
+fn settling_lock_error(path: &Path) -> anyhow::Error {
+    anyhow::Error::new(ValidationError(format!(
+        "Task at {} is currently settling (release verification in flight) and is locked against mutations until settlement resolves.",
+        path.display()
+    )))
+}
+
+pub(crate) fn read_status_from_file(path: &Path) -> Result<Option<String>> {
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read: {}", path.display()))?;
+    if let RawFrontmatter::Present(raw) = extract_raw_frontmatter(&content) {
+        if !raw.trim().is_empty() {
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_yaml::from_str::<serde_json::Value>(&raw)
+            {
+                return Ok(map
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn ensure_not_settling_on_disk(path: &Path) -> Result<()> {
+    with_path_lock(path, || {
+        let content = std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read: {}", path.display()))?;
+        if file_content_status_is_settling(&content) {
+            return Err(settling_lock_error(path));
+        }
+        Ok(())
+    })
+}
+
 /// Reads the file, patches the YAML frontmatter, and rewrites it.
 /// Auto-sets `modified` timestamp on every update.
 /// Works for tasks, memories, and all document types.
@@ -1907,11 +1995,55 @@ fn first_duplicate_top_level_key(raw: &str) -> Option<String> {
 /// Special handling: if `updates` contains a `body` or `content` key, the value
 /// is written to the markdown body section (after `---`) rather than frontmatter.
 pub fn update_document(path: &Path, updates: HashMap<String, serde_json::Value>) -> Result<()> {
-    with_path_lock(path, || update_document_inner(path, updates))
+    with_path_lock(path, || update_document_inner(path, updates, None, false, false))
 }
 
-fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value>) -> Result<()> {
-    if updates.is_empty() {
+/// Internal helper for `release_task` / `complete_task` / `update_task` to atomically
+/// update frontmatter and stamp an immutable `verdict_id` (only when unset or matching),
+/// while rejecting mutations on tasks currently in `settling`.
+pub(crate) fn update_document_with_verdict(
+    path: &Path,
+    updates: HashMap<String, serde_json::Value>,
+    verdict_id: Option<&str>,
+) -> Result<()> {
+    with_path_lock(path, || {
+        update_document_inner(path, updates, verdict_id, false, false)
+    })
+}
+
+/// Internal helper strictly for `handle_release_task` Phase 2 to transition a non-settling
+/// task into `status: "settling"`. Rejects tasks already in `settling` under `with_path_lock`.
+pub(crate) fn update_document_with_verdict_allow_internal(
+    path: &Path,
+    updates: HashMap<String, serde_json::Value>,
+    verdict_id: Option<&str>,
+) -> Result<()> {
+    with_path_lock(path, || {
+        update_document_inner(path, updates, verdict_id, true, false)
+    })
+}
+
+/// Internal helper strictly for detached settlement (`execute_background_settlement` and
+/// remand recovery) to settle (`settling -> done`) or remand (`settling -> in_progress`).
+pub(crate) fn update_document_from_settling(
+    path: &Path,
+    updates: HashMap<String, serde_json::Value>,
+    verdict_id: Option<&str>,
+) -> Result<()> {
+    with_path_lock(path, || {
+        update_document_inner(path, updates, verdict_id, false, true)
+    })
+}
+
+fn update_document_inner(
+    path: &Path,
+    updates: HashMap<String, serde_json::Value>,
+    verdict_id: Option<&str>,
+    allow_new_settling: bool,
+    allow_from_settling: bool,
+) -> Result<()> {
+    let stamp_verdict = verdict_id.map(str::trim).filter(|s| !s.is_empty());
+    if updates.is_empty() && stamp_verdict.is_none() {
         return Ok(());
     }
 
@@ -2021,6 +2153,16 @@ fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value
     }
 
     // `blocked` is no longer a valid writable status. It is computed via `depends_on`.
+    if !allow_from_settling && frontmatter_status_is_settling(&fm) {
+        return Err(settling_lock_error(path));
+    }
+    if allow_from_settling && !frontmatter_status_is_settling(&fm) {
+        return Err(anyhow::Error::new(ValidationError(format!(
+            "Task at {} is not in 'settling' status (found '{}') and cannot be settled via update_document_from_settling.",
+            path.display(),
+            fm.get("status").and_then(|v| v.as_str()).unwrap_or("<unset>")
+        ))));
+    }
 
     // Preserve old `id` in `alias` when a node's `id` is renamed via update
     // (unless the caller explicitly sets `alias`/`aliases`).
@@ -2054,7 +2196,8 @@ fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value
         }
 
         // Validation for updated fields (mem_07e63c6c)
-        validate_update_field(key, value).map_err(|e| anyhow::Error::new(ValidationError(e)))?;
+        validate_update_field_with_options(key, value, allow_new_settling)
+            .map_err(|e| anyhow::Error::new(ValidationError(e)))?;
 
         if key == "status" {
             if let Some(s) = value.as_str() {
@@ -2110,6 +2253,27 @@ fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value
     }
 
     // Auto-update modified timestamp
+    if let Some(vid) = stamp_verdict {
+        let existing_vid = fm
+            .get("verdict_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match existing_vid {
+            None => {
+                fm.insert(
+                    "verdict_id".to_string(),
+                    serde_json::Value::String(vid.to_string()),
+                );
+            }
+            Some(existing) if existing == vid => {}
+            Some(existing) => {
+                return Err(anyhow::Error::new(ValidationError(format!(
+                    "Cannot overwrite existing immutable verdict_id '{existing}' with '{vid}'"
+                ))));
+            }
+        }
+    }
     if let Some(old_id) = renamed_old_id {
         if !updates.contains_key("alias") && !updates.contains_key("aliases") {
             let mut aliases = Vec::new();
@@ -2263,8 +2427,8 @@ impl std::fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-/// Helper to write a file atomically via temp file in the same directory, sync to storage, and rename.
-pub(crate) fn atomic_write_file(path: &Path, content: &str, op_name: &str) -> Result<()> {
+/// Helper to write bytes atomically via temp file in the same directory, sync to storage, and rename.
+pub(crate) fn atomic_write_bytes(path: &Path, content: &[u8], op_name: &str) -> Result<()> {
     use std::io::Write;
     let dir = path
         .parent()
@@ -2295,7 +2459,7 @@ pub(crate) fn atomic_write_file(path: &Path, content: &str, op_name: &str) -> Re
     {
         let mut file = std::fs::File::create(&tmp_path)
             .with_context(|| format!("Failed to create temp file {}", tmp_path.display()))?;
-        file.write_all(content.as_bytes())
+        file.write_all(content)
             .with_context(|| format!("Failed to write temp file {}", tmp_path.display()))?;
         file.sync_all()
             .with_context(|| format!("Failed to sync temp file {}", tmp_path.display()))?;
@@ -2308,6 +2472,11 @@ pub(crate) fn atomic_write_file(path: &Path, content: &str, op_name: &str) -> Re
         let _ = dir_file.sync_all();
     }
     Ok(())
+}
+
+/// Helper to write a file atomically via temp file in the same directory, sync to storage, and rename.
+pub(crate) fn atomic_write_file(path: &Path, content: &str, op_name: &str) -> Result<()> {
+    atomic_write_bytes(path, content.as_bytes(), op_name)
 }
 
 /// Helper to find the git repository root by walking up parent directories.
@@ -2726,6 +2895,10 @@ fn add_observations_inner(
         }
     }
 
+    if frontmatter_status_is_settling(&fm) {
+        return Err(settling_lock_error(path));
+    }
+
     if let Some(expected) = expected_modified {
         let actual = fm.get("modified").and_then(|v| v.as_str()).unwrap_or("");
         let actual_lm = fm.get("last_modified").and_then(|v| v.as_str());
@@ -2979,6 +3152,10 @@ fn delete_observations_inner(
         }
     }
 
+    if frontmatter_status_is_settling(&fm) {
+        return Err(settling_lock_error(path));
+    }
+
     if let Some(expected) = expected_modified {
         let actual = fm.get("modified").and_then(|v| v.as_str()).unwrap_or("");
         let actual_lm = fm.get("last_modified").and_then(|v| v.as_str());
@@ -3186,7 +3363,7 @@ pub fn edit_body_exact(
     })
 }
 
-fn find_section_content_span(body: &str, section: &str) -> Result<(usize, usize)> {
+pub(crate) fn find_section_content_span(body: &str, section: &str) -> Result<(usize, usize)> {
     let target_norm = section.trim().trim_start_matches('#').trim();
     if target_norm.is_empty() {
         return Err(anyhow::Error::new(ValidationError(
@@ -3230,6 +3407,12 @@ fn find_section_content_span(body: &str, section: &str) -> Result<(usize, usize)
             section
         )))),
     }
+}
+
+/// Extract trimmed content for a fence-aware ATX heading section, if present.
+pub fn extract_section_content(body: &str, section: &str) -> Option<String> {
+    let (start, end) = find_section_content_span(body, section).ok()?;
+    Some(body[start..end].trim().to_string())
 }
 
 fn apply_exact_or_section_edit(
@@ -3296,6 +3479,78 @@ fn apply_exact_or_section_edit(
     }
 }
 
+fn extract_verdict_id_state(content: &str) -> std::result::Result<Option<serde_json::Value>, ()> {
+    match extract_raw_frontmatter(content) {
+        RawFrontmatter::None => Ok(None),
+        RawFrontmatter::Unterminated => Err(()),
+        RawFrontmatter::Present(raw) => {
+            if raw.trim().is_empty() {
+                return Ok(None);
+            }
+            if first_duplicate_top_level_key(&raw).is_some() {
+                return Err(());
+            }
+            match serde_yaml::from_str::<serde_json::Value>(&raw) {
+                Ok(serde_json::Value::Object(map)) => {
+                    Ok(map.get("verdict_id").filter(|v| !v.is_null()).cloned())
+                }
+                Ok(serde_json::Value::Null) => Ok(None),
+                Ok(_) | Err(_) => Err(()),
+            }
+        }
+    }
+}
+
+fn raw_frontmatter_has_verdict_id_key(content: &str) -> bool {
+    let RawFrontmatter::Present(raw) = extract_raw_frontmatter(content) else {
+        return false;
+    };
+    raw.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed == "verdict_id:" || trimmed.starts_with("verdict_id:")
+    })
+}
+
+fn ensure_verdict_id_unchanged(old_content: &str, new_content: &str) -> Result<()> {
+    let old_state = extract_verdict_id_state(old_content);
+    let new_state = extract_verdict_id_state(new_content);
+    match (old_state, new_state) {
+        (Ok(Some(old_vid)), Ok(Some(new_vid))) if old_vid == new_vid => Ok(()),
+        (Ok(Some(_)), _) => Err(anyhow::Error::new(ValidationError(
+            "'verdict_id' is immutable and set only by the release_task verifier; \
+             it cannot be modified or cleared manually."
+                .to_string(),
+        ))),
+        (Ok(None), Ok(None)) => Ok(()),
+        (Ok(None), Ok(Some(_))) => Err(anyhow::Error::new(ValidationError(
+            "'verdict_id' is immutable and set only by the release_task verifier; \
+             it cannot be added or set manually."
+                .to_string(),
+        ))),
+        (Ok(None), Err(())) if raw_frontmatter_has_verdict_id_key(new_content) => {
+            Err(anyhow::Error::new(ValidationError(
+                "'verdict_id' is immutable and set only by the release_task verifier; \
+                 it cannot be added or set manually."
+                    .to_string(),
+            )))
+        }
+        (Ok(None), Err(())) => Ok(()),
+        (Err(()), Ok(Some(_))) => Err(anyhow::Error::new(ValidationError(
+            "'verdict_id' is immutable and set only by the release_task verifier; \
+             it cannot be added or set manually."
+                .to_string(),
+        ))),
+        (Err(()), _) if raw_frontmatter_has_verdict_id_key(old_content) => {
+            Err(anyhow::Error::new(ValidationError(
+                "'verdict_id' is immutable and set only by the release_task verifier; \
+                 it cannot be modified or cleared manually."
+                    .to_string(),
+            )))
+        }
+        (Err(()), _) => Ok(()),
+    }
+}
+
 fn edit_body_with_transform<F>(
     path: &Path,
     preserve_frontmatter: bool,
@@ -3312,9 +3567,20 @@ where
     let file_content = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read: {}", path.display()))?;
 
+    if file_content_status_is_settling(&file_content) {
+        return Err(settling_lock_error(path));
+    }
+
     if !preserve_frontmatter {
         let body_chars_before = file_content.len();
         let (new_content, hunks_applied) = transform(&file_content)?;
+        ensure_verdict_id_unchanged(&file_content, &new_content)?;
+        if file_content_status_is_settling(&new_content) {
+            return Err(anyhow::Error::new(ValidationError(
+                "'settling' is a server-managed lifecycle status and cannot be set manually."
+                    .to_string(),
+            )));
+        }
         let body_chars_after = new_content.len();
 
         let doc_id = path
@@ -3519,6 +3785,10 @@ fn rewrite_body_inner(
     let file_content = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read: {}", path.display()))?;
 
+    if file_content_status_is_settling(&file_content) {
+        return Err(settling_lock_error(path));
+    }
+
     let body_to_write = if preserve_frontmatter {
         extract_body_content(new_body)
     } else {
@@ -3539,6 +3809,13 @@ fn rewrite_body_inner(
         // meaningless here, same as today's behaviour.
         let body_chars_before = file_content.len();
         let new_content = format!("{}\n", trimmed_body);
+        ensure_verdict_id_unchanged(&file_content, &new_content)?;
+        if file_content_status_is_settling(&new_content) {
+            return Err(anyhow::Error::new(ValidationError(
+                "'settling' is a server-managed lifecycle status and cannot be set manually."
+                    .to_string(),
+            )));
+        }
         let body_chars_after = new_content.len();
         let doc_id = path
             .file_stem()
@@ -3798,6 +4075,10 @@ fn upsert_section_inner(
         }
     }
 
+    if frontmatter_status_is_settling(&fm) {
+        return Err(settling_lock_error(path));
+    }
+
     if let Some(expected) = expected_modified {
         let actual = fm.get("modified").and_then(|v| v.as_str()).unwrap_or("");
         let actual_lm = fm.get("last_modified").and_then(|v| v.as_str());
@@ -3972,6 +4253,10 @@ fn append_to_document_inner(
         }
     }
 
+    if !allow_non_log_internal && frontmatter_status_is_settling(&fm) {
+        return Err(settling_lock_error(path));
+    }
+
     if !allow_non_log_internal {
         let raw_type = fm.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let canonical_type = if raw_type.trim().is_empty() {
@@ -4094,39 +4379,47 @@ pub fn delete_document(path: &Path) -> Result<PathBuf> {
         std::env::current_dir()?.join(path)
     };
 
-    if !abs_path.exists() {
-        anyhow::bail!("File not found: {}", abs_path.display());
-    }
+    with_path_lock(&abs_path, || {
+        if !abs_path.exists() {
+            anyhow::bail!("File not found: {}", abs_path.display());
+        }
 
-    let matter = Matter::<YAML>::new();
-    let doc_id = std::fs::read_to_string(&abs_path)
-        .ok()
-        .and_then(|content| {
-            let parsed = matter.parse(&content);
-            parsed
-                .data
-                .and_then(|d| d.deserialize::<serde_json::Value>().ok())
-                .and_then(|v| {
-                    v.get("id")
-                        .and_then(|id| id.as_str())
-                        .map(|s| s.to_string())
-                })
-        })
-        .unwrap_or_else(|| {
-            abs_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("document")
-                .to_string()
-        });
+        let content_opt = std::fs::read_to_string(&abs_path).ok();
+        if let Some(ref content) = content_opt {
+            if file_content_status_is_settling(content) {
+                return Err(settling_lock_error(&abs_path));
+            }
+        }
 
-    std::fs::remove_file(&abs_path)
-        .with_context(|| format!("Failed to delete: {}", abs_path.display()))?;
+        let matter = Matter::<YAML>::new();
+        let doc_id = content_opt
+            .and_then(|content| {
+                let parsed = matter.parse(&content);
+                parsed
+                    .data
+                    .and_then(|d| d.deserialize::<serde_json::Value>().ok())
+                    .and_then(|v| {
+                        v.get("id")
+                            .and_then(|id| id.as_str())
+                            .map(|s| s.to_string())
+                    })
+            })
+            .unwrap_or_else(|| {
+                abs_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("document")
+                    .to_string()
+            });
 
-    let commit_msg = format!("delete({}): {}", doc_id, abs_path.display());
-    let _ = git_commit_file(&abs_path, &commit_msg);
+        std::fs::remove_file(&abs_path)
+            .with_context(|| format!("Failed to delete: {}", abs_path.display()))?;
 
-    Ok(abs_path)
+        let commit_msg = format!("delete({}): {}", doc_id, abs_path.display());
+        let _ = git_commit_file(&abs_path, &commit_msg);
+
+        Ok(abs_path.clone())
+    })
 }
 
 /// Default subdirectory for a document of `doc_type`, used by `create` and
@@ -4224,6 +4517,25 @@ pub fn convert_document(
     dir: Option<&str>,
     status: Option<&str>,
 ) -> Result<ConvertResult> {
+    with_path_lock(abs_path, || {
+        convert_document_inner(
+            root, abs_path, id, title, new_type, new_title, slug, dir, status,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_document_inner(
+    root: &Path,
+    abs_path: &Path,
+    id: &str,
+    title: &str,
+    new_type: Option<&str>,
+    new_title: Option<&str>,
+    slug: Option<&str>,
+    dir: Option<&str>,
+    status: Option<&str>,
+) -> Result<ConvertResult> {
     use gray_matter::engine::YAML;
     use gray_matter::Matter;
 
@@ -4238,6 +4550,9 @@ pub fn convert_document(
     let fm_str = |k: &str| fm.get(k).and_then(|v| v.as_str()).map(String::from);
     let old_type = fm_str("type");
     let old_status = fm_str("status");
+    if old_status.as_deref().is_some_and(|s| s.trim() == "settling") {
+        return Err(settling_lock_error(abs_path));
+    }
     let old_title = fm_str("title").unwrap_or_else(|| title.to_string());
 
     let effective_type = match new_type {
@@ -4265,6 +4580,12 @@ pub fn convert_document(
     if let Some(s) = status {
         if !crate::graph::is_valid_status(s) {
             anyhow::bail!("Invalid status: {}", s);
+        }
+        if s == "settling" {
+            return Err(anyhow::Error::new(ValidationError(
+                "'settling' is a server-managed lifecycle status and cannot be set manually."
+                    .to_string(),
+            )));
         }
     }
 
@@ -4479,7 +4800,7 @@ fn append_goal_type_field(fm: &mut String, gt: &str) {
 }
 
 /// Generate a new random document ID: `{prefix}-{8 random hex chars}`.
-fn generate_id(prefix: &str) -> String {
+pub(crate) fn generate_id(prefix: &str) -> String {
     crate::graph::create_id(&sanitize_prefix(prefix))
 }
 
@@ -6391,6 +6712,235 @@ mod tests {
         // Verify disk content untouched
         let on_disk = fs::read_to_string(&path).unwrap();
         assert!(on_disk.contains("Existing body content."));
+    }
+
+    #[test]
+    fn rewrite_and_edit_body_preserve_false_reject_verdict_id_mutation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stamped_path = tmp.path().join("stamped.md");
+        let stamped_orig = "---\nid: stamped\ntitle: Stamped\ntype: task\nverdict_id: v-immutable-1\n---\n\nBody.\n";
+        fs::write(&stamped_path, stamped_orig).unwrap();
+
+        let strip_err = rewrite_body(
+            &stamped_path,
+            "---\nid: stamped\ntitle: Stamped\ntype: task\n---\n\nBody.\n",
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(strip_err.downcast_ref::<ValidationError>().is_some());
+
+        let alter_err = rewrite_body(
+            &stamped_path,
+            "---\nid: stamped\ntitle: Stamped\ntype: task\nverdict_id: v-tampered\n---\n\nBody.\n",
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(alter_err.downcast_ref::<ValidationError>().is_some());
+
+        let edit_err = edit_body_exact(
+            &stamped_path,
+            Some("v-immutable-1"),
+            "v-tampered",
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(edit_err.downcast_ref::<ValidationError>().is_some());
+
+        // Keeping verdict_id unchanged is permitted
+        rewrite_body(
+            &stamped_path,
+            "---\nid: stamped\ntitle: Stamped\ntype: task\nverdict_id: v-immutable-1\n---\n\nUpdated body.\n",
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(fs::read_to_string(&stamped_path)
+            .unwrap()
+            .contains("verdict_id: v-immutable-1"));
+
+        let unstamped_path = tmp.path().join("unstamped.md");
+        fs::write(
+            &unstamped_path,
+            "---\nid: unstamped\ntitle: Unstamped\ntype: task\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let add_err = rewrite_body(
+            &unstamped_path,
+            "---\nid: unstamped\ntitle: Unstamped\ntype: task\nverdict_id: v-forged\n---\n\nBody.\n",
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(add_err.downcast_ref::<ValidationError>().is_some());
+    }
+
+    #[test]
+    fn settling_tasks_reject_external_mutations_and_manual_settling_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_test_polecat_yaml(root, &["alpha"]);
+        fs::create_dir_all(root.join("tasks")).unwrap();
+
+        // 1. External create_task / create_document reject status="settling"
+        let create_task_err = create_task(
+            root,
+            TaskFields {
+                title: "Manual Settling Task".to_string(),
+                project: Some("alpha".to_string()),
+                status: Some("settling".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(create_task_err.downcast_ref::<ValidationError>().is_some());
+
+        let create_doc_err = create_document(
+            root,
+            DocumentFields {
+                title: "Manual Settling Doc".to_string(),
+                doc_type: "task".to_string(),
+                project: Some("alpha".to_string()),
+                status: Some("settling".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(create_doc_err.downcast_ref::<ValidationError>().is_some());
+
+        let create_nontask_ws_err = create_document(
+            root,
+            DocumentFields {
+                title: "Manual Settling Knowledge".to_string(),
+                doc_type: "knowledge".to_string(),
+                project: Some("alpha".to_string()),
+                status: Some(" settling ".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(create_nontask_ws_err
+            .downcast_ref::<ValidationError>()
+            .is_some());
+
+        let task_path = create_task(
+            root,
+            TaskFields {
+                title: "Active Task".to_string(),
+                id: Some("alpha-active-1".to_string()),
+                project: Some("alpha".to_string()),
+                status: Some("in_progress".to_string()),
+                body: Some("## Body\nOriginal body.\n".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 2. External update_document and preserve_frontmatter=false writes reject manual status="settling"
+        let mut manual_settling = HashMap::new();
+        manual_settling.insert(
+            "status".to_string(),
+            serde_json::Value::String("settling".to_string()),
+        );
+        let upd_err = update_document(&task_path, manual_settling.clone()).unwrap_err();
+        assert!(upd_err.downcast_ref::<ValidationError>().is_some());
+
+        let orig = fs::read_to_string(&task_path).unwrap();
+        let forged = orig.replace("status: in_progress", "status: settling");
+        let rw_forged = rewrite_body(&task_path, &forged, false, None).unwrap_err();
+        assert!(rw_forged.downcast_ref::<ValidationError>().is_some());
+        let ed_forged = edit_body_exact(
+            &task_path,
+            Some("status: in_progress"),
+            "status: settling",
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(ed_forged.downcast_ref::<ValidationError>().is_some());
+
+        // 3. Internal transition into settling succeeds once, then locks out external writes & duplicate settling
+        update_document_with_verdict_allow_internal(&task_path, manual_settling.clone(), None)
+            .unwrap();
+        let dup_settling =
+            update_document_with_verdict_allow_internal(&task_path, manual_settling, None)
+                .unwrap_err();
+        assert!(dup_settling.downcast_ref::<ValidationError>().is_some());
+
+        let mut title_patch = HashMap::new();
+        title_patch.insert(
+            "title".to_string(),
+            serde_json::Value::String("Mutated Title".to_string()),
+        );
+        assert!(update_document(&task_path, title_patch)
+            .unwrap_err()
+            .downcast_ref::<ValidationError>()
+            .is_some());
+        assert!(rewrite_body(&task_path, "New body.\n", true, None)
+            .unwrap_err()
+            .downcast_ref::<ValidationError>()
+            .is_some());
+        let settling_raw = fs::read_to_string(&task_path).unwrap();
+        assert!(rewrite_body(
+            &task_path,
+            &settling_raw.replace("Original body.", "Tampered body."),
+            false,
+            None,
+        )
+        .unwrap_err()
+        .downcast_ref::<ValidationError>()
+        .is_some());
+        assert!(edit_body_exact(
+            &task_path,
+            Some("Original body."),
+            "Tampered body.",
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap_err()
+        .downcast_ref::<ValidationError>()
+        .is_some());
+        assert!(upsert_section(&task_path, "Body", "Tampered.", None)
+            .unwrap_err()
+            .downcast_ref::<ValidationError>()
+            .is_some());
+        assert!(delete_document(&task_path)
+            .unwrap_err()
+            .downcast_ref::<ValidationError>()
+            .is_some());
+        assert!(convert_document(
+            root,
+            &task_path,
+            "alpha-active-1",
+            "Active Task",
+            Some("knowledge"),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err()
+        .downcast_ref::<ValidationError>()
+        .is_some());
+
+        // 4. Internal settlement from settling succeeds
+        let mut settle_done = HashMap::new();
+        settle_done.insert(
+            "status".to_string(),
+            serde_json::Value::String("done".to_string()),
+        );
+        update_document_from_settling(&task_path, settle_done, Some("v-settled-1")).unwrap();
+        let final_disk = fs::read_to_string(&task_path).unwrap();
+        assert!(final_disk.contains("status: done"));
+        assert!(final_disk.contains("verdict_id: v-settled-1"));
     }
 
     // =====================================================================
@@ -8615,6 +9165,14 @@ pub fn merge_node(
 /// Validate the format of a single field update. Shared by `update_task`, `batch_update`,
 /// and `update_document` (mem_07e63c6c). Unrecognised keys pass through untouched (`_ => Ok(())`).
 pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(), String> {
+    validate_update_field_with_options(key, value, false)
+}
+
+fn validate_update_field_with_options(
+    key: &str,
+    value: &serde_json::Value,
+    allow_internal_status: bool,
+) -> Result<(), String> {
     if key == "blocked" {
         return Err("'blocked' is a reserved computed keyword and cannot be set manually. Use 'depends_on' to add hard dependencies.".to_string());
     }
@@ -8623,6 +9181,9 @@ pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(),
     }
     if key == "follow_up_tasks" {
         return Err("'follow_up_tasks' is no longer supported and cannot be set. The PKB no longer accepts follow-up task input.".to_string());
+    }
+    if key == "verdict_id" {
+        return Err("'verdict_id' is immutable and set only by the release_task verifier; it cannot be modified or cleared manually.".to_string());
     }
     if value.is_null() && !matches!(key, "_add_links" | "_remove_links") {
         if key == "title" {
@@ -8649,6 +9210,9 @@ pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(),
                         "Invalid status \"{s}\". Must be one of: {}.",
                         crate::graph::VALID_STATUSES.join(", ")
                     ));
+                }
+                if !allow_internal_status && s == "settling" {
+                    return Err("'settling' is a server-managed lifecycle status and cannot be set manually; use release_task(status=\"done\") instead.".to_string());
                 }
                 Ok(())
             } else {

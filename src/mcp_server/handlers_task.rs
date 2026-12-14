@@ -172,6 +172,24 @@ impl PkbSearchServer {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
+        let role = match args.get("role") {
+            None | Some(JsonValue::Null) => None,
+            Some(v) => v
+                .as_str()
+                .map(|s| {
+                    let t = s.trim();
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(t.to_string())
+                    }
+                })
+                .ok_or_else(|| McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from("Parameter 'role' must be a string."),
+                    data: None,
+                })?,
+        };
         if let Some(obj) = args.as_object() {
             let received: Vec<&str> = obj.keys().map(|s| s.as_str()).collect();
             tracing::debug!(
@@ -299,7 +317,8 @@ impl PkbSearchServer {
                 .and_then(|v| v.as_str())
                 .map(String::from),
             due: args.get("due").and_then(|v| v.as_str()).map(String::from),
-            project,
+            project: project.clone(),
+            role: role.clone(),
             dir: args.get("dir").and_then(|v| v.as_str()).map(String::from),
             task_type: args.get("type").and_then(|v| v.as_str()).map(String::from),
             status: args
@@ -515,7 +534,11 @@ impl PkbSearchServer {
         let t = std::time::Instant::now();
         let path = crate::document_crud::create_task(&self.pkb_root, fields).map_err(|e| {
             let msg = e.to_string();
-            let code = if msg.contains("is too long") {
+            let code = if e
+                .downcast_ref::<crate::document_crud::ValidationError>()
+                .is_some()
+                || msg.contains("is too long")
+            {
                 ErrorCode::INVALID_PARAMS
             } else {
                 ErrorCode::INTERNAL_ERROR
@@ -560,9 +583,9 @@ impl PkbSearchServer {
         });
 
         // Incremental graph update for the new file
-        if let Some(doc) = parsed {
+        let newly_ready = if let Some(doc) = parsed {
             let t = std::time::Instant::now();
-            self.rebuild_graph_for_pkb_document(&doc);
+            let ready = self.rebuild_graph_for_pkb_document_diff(&doc);
             let elapsed_graph = t.elapsed();
             tracing::debug!(target: "perf::create_task", phase = "rebuild_graph_fast", elapsed_ms = elapsed_graph.as_secs_f64() * 1000.0);
 
@@ -570,15 +593,44 @@ impl PkbSearchServer {
             self.try_upsert_document(&doc);
             let elapsed_upsert = t.elapsed();
             tracing::debug!(target: "perf::create_task", phase = "vector_upsert_and_save", elapsed_ms = elapsed_upsert.as_secs_f64() * 1000.0);
+            ready
         } else {
             tracing::warn!(
                 "Incremental parse failed for {:?}, doing full rebuild",
                 path
             );
+            let pre_ready = self.snapshot_ready_ids();
             let t = std::time::Instant::now();
             self.rebuild_graph();
             tracing::debug!(target: "perf::create_task", phase = "rebuild_graph_full", elapsed_ms = t.elapsed().as_secs_f64() * 1000.0);
-        }
+            self.newly_ready_since(&pre_ready)
+        };
+
+        let (ev_project, ev_role) = {
+            let g = self.graph.read();
+            let proj = self
+                .resolve_node_project_in_graph(&g, &task_id)
+                .or_else(|| self.canonicalize_project_opt(project.as_deref()));
+            let r = g
+                .get_node(&task_id)
+                .and_then(|n| n.contact.as_ref())
+                .and_then(|c| c.role.clone())
+                .filter(|s| !s.trim().is_empty())
+                .or(role);
+            (proj, r)
+        };
+        self.emit_feed_event(crate::event_feed::NewEvent {
+            event_type: "task.created".to_string(),
+            project: ev_project,
+            role: ev_role,
+            actor: self.current_actor_opt(),
+            task_id: Some(task_id.clone()),
+            doc_id: None,
+            verdict_id: None,
+            artifacts: Vec::new(),
+            summary: format!("Created task {}: {}", task_id, title),
+        });
+        self.emit_task_ready_events(&newly_ready);
 
         tracing::debug!(target: "perf::create_task", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
 
@@ -2525,7 +2577,7 @@ impl PkbSearchServer {
                 data: None,
             })?;
 
-        let (mut path, mut canonical_id, node_type) = {
+        let (mut path, mut canonical_id, node_type, initial_status) = {
             let graph = self.graph.read();
             let node = graph.resolve(id).ok_or_else(|| McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -2536,6 +2588,7 @@ impl PkbSearchServer {
                 self.abs_path_for_node(node, Some(&graph))?,
                 node.id.clone(),
                 node.node_type.clone(),
+                node.status.clone(),
             )
         };
 
@@ -2635,6 +2688,16 @@ impl PkbSearchServer {
             updates.insert("parent".to_string(), serde_json::Value::Null);
         }
 
+        if updates.contains_key("verdict_id") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(
+                    "Field 'verdict_id' is immutable and can only be stamped by release_task.",
+                ),
+                data: None,
+            });
+        }
+
         for (k, v) in &updates {
             crate::document_crud::validate_update_field(k, v).map_err(|e| McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -2649,6 +2712,16 @@ impl PkbSearchServer {
                 message: Cow::from(
                     "No fields to update. Pass fields either nested as `updates: {status: \"done\"}` or flat as top-level params (e.g. status=\"done\").",
                 ),
+                data: None,
+            });
+        }
+
+        if initial_status.as_deref() == Some("settling") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Failed: task \"{id}\" is currently settling (release verification in flight); task cannot be mutated until settlement completes."
+                )),
                 data: None,
             });
         }
@@ -2862,10 +2935,25 @@ impl PkbSearchServer {
             }
         }
 
-        // Reject closing a task that still has open children, unless recursive=true.
-        // Applies when status is being set to done, cancelled, or archived.
-        let new_status = updates.get("status").and_then(|v| v.as_str());
-        if let Some(ns) = new_status {
+        // Validate status, open-children constraints, and completion_evidence before any writes.
+        let new_status = updates.get("status").and_then(|v| v.as_str()).map(str::to_string);
+        if initial_status.as_deref() == Some("settling") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Failed: task \"{id}\" is currently settling (release verification in flight); task cannot be mutated until settlement completes."
+                )),
+                data: None,
+            });
+        }
+        let setting_done = new_status
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case("done"))
+            .unwrap_or(false);
+
+        let mut recursive_close_descs: Vec<(String, std::path::PathBuf)> = Vec::new();
+        let mut closed_desc_status: Option<String> = None;
+        if let Some(ref ns) = new_status {
             if !crate::graph::is_valid_status(ns) {
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
@@ -2881,7 +2969,7 @@ impl PkbSearchServer {
                     .get("recursive")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let open_descs: Vec<(String, std::path::PathBuf)> = {
+                let mut open_descs: Vec<(String, std::path::PathBuf)> = {
                     let graph = self.graph.read();
                     graph
                         .open_descendants(&canonical_id)
@@ -2895,6 +2983,7 @@ impl PkbSearchServer {
                         })
                         .collect()
                 };
+                open_descs.sort_by(|a, b| a.0.cmp(&b.0));
                 if !open_descs.is_empty() && !recursive {
                     let ids: Vec<&str> = open_descs.iter().map(|(id, _)| id.as_str()).collect();
                     return Err(McpError {
@@ -2911,38 +3000,13 @@ impl PkbSearchServer {
                     });
                 }
                 if recursive && !open_descs.is_empty() {
-                    let mut desc_updates = std::collections::HashMap::new();
-                    desc_updates.insert(
-                        "status".to_string(),
-                        serde_json::Value::String(ns.to_string()),
-                    );
-                    for (desc_id, desc_path) in &open_descs {
-                        crate::document_crud::update_document(desc_path, desc_updates.clone())
-                            .map_err(|e| McpError {
-                                code: ErrorCode::INTERNAL_ERROR,
-                                message: Cow::from(format!(
-                                    "Failed: recursively close child task {e} for '{desc_id}'"
-                                )),
-                                data: None,
-                            })?;
-                        if let Some(doc) =
-                            crate::pkb::parse_file_relative(desc_path, &self.pkb_root)
-                        {
-                            self.rebuild_graph_for_pkb_document(&doc);
-                            self.try_upsert_document(&doc);
-                        }
-                    }
+                    recursive_close_descs = open_descs;
+                    closed_desc_status = Some(ns.clone());
                 }
             }
         }
 
         // When setting status to "done", require completion_evidence
-        let setting_done = updates
-            .get("status")
-            .and_then(|v| v.as_str())
-            .map(|s| s.eq_ignore_ascii_case("done"))
-            .unwrap_or(false);
-
         if setting_done {
             let evidence = updates
                 .get("completion_evidence")
@@ -2971,8 +3035,16 @@ impl PkbSearchServer {
             .get("pr_url")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
+        let branch_text = updates
+            .get("branch")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let issue_url_text = updates
+            .get("issue_url")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
 
-        let update_map = {
+        let (update_map, was_already_done) = crate::document_crud::with_path_lock(&path, || {
             let doc =
                 crate::pkb::parse_file_relative(&path, &self.pkb_root).ok_or_else(|| McpError {
                     code: ErrorCode::INTERNAL_ERROR,
@@ -2980,19 +3052,33 @@ impl PkbSearchServer {
                     data: None,
                 })?;
             let disk_node = crate::graph::GraphNode::from_pkb_document(&doc);
+            if disk_node.status.as_deref() == Some("settling") {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Failed: task \"{id}\" is currently settling (release verification in flight); task cannot be mutated until settlement completes."
+                    )),
+                    data: None,
+                });
+            }
+            let already_done = disk_node
+                .status
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("done"));
             let mut filtered_updates = serde_json::Map::new();
             for (k, v) in &updates {
                 if k != "completion_evidence" {
                     filtered_updates.insert(k.clone(), v.clone());
                 }
             }
-            crate::document_crud::expand_special_update_keys(&disk_node, &filtered_updates)
+            let map = crate::document_crud::expand_special_update_keys(&disk_node, &filtered_updates)
                 .map_err(|e| McpError {
                     code: ErrorCode::INVALID_PARAMS,
                     message: std::borrow::Cow::from(format!("Invalid updates: {e}")),
                     data: None,
-                })?
-        };
+                })?;
+            Ok((map, already_done))
+        })?;
 
         if update_map.is_empty() {
             let (node_title, node_type, node_status, node_modified) = {
@@ -3037,43 +3123,98 @@ impl PkbSearchServer {
             self.reject_machine_paths(body, Some(&existing_body))?;
         }
 
-        let t = std::time::Instant::now();
-        crate::document_crud::update_document(&path, update_map)
-            .map_err(|e| Self::write_error_to_mcp("update task", e))?;
-        let elapsed_write = t.elapsed();
-        tracing::debug!(target: "perf::update_task", phase = "write_file", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
-
-        // Append completion evidence to body when completing via update_task
-        if let Some(evidence) = evidence_text {
-            if setting_done && !evidence.trim().is_empty() {
-                Self::append_evidence(&path, &evidence, pr_url_text.as_deref())?;
-            }
-        }
-
-        let t = std::time::Instant::now();
-        let parsed = crate::pkb::parse_file_relative(&path, &self.pkb_root);
-        let elapsed_parse = t.elapsed();
-        tracing::debug!(target: "perf::update_task", phase = "parse", elapsed_ms = elapsed_parse.as_secs_f64() * 1000.0);
-
-        if let Some(doc) = parsed {
-            let t = std::time::Instant::now();
-            self.rebuild_graph_for_pkb_document(&doc);
-            let elapsed_graph = t.elapsed();
-            tracing::debug!(target: "perf::update_task", phase = "rebuild_graph_fast", elapsed_ms = elapsed_graph.as_secs_f64() * 1000.0);
-
-            let t = std::time::Instant::now();
-            self.try_upsert_document(&doc);
-            let elapsed_upsert = t.elapsed();
-            tracing::debug!(target: "perf::update_task", phase = "vector_upsert_and_save", elapsed_ms = elapsed_upsert.as_secs_f64() * 1000.0);
+        let closing_as_done = setting_done && !was_already_done;
+        let verifier_configured = closing_as_done && crate::verifier::verifier_url().is_some();
+        let (verified_outcome, existing_verdict_id, release_artifacts) = if verifier_configured {
+            let pre_label = {
+                let graph = self.graph.read();
+                graph
+                    .resolve(&canonical_id)
+                    .map(|n| n.label.clone())
+                    .unwrap_or_else(|| canonical_id.clone())
+            };
+            self.verify_existing_task_closure(
+                &path,
+                &canonical_id,
+                id,
+                &pre_label,
+                evidence_text.as_deref().unwrap_or(""),
+                pr_url_text.as_deref(),
+                branch_text.as_deref(),
+                issue_url_text.as_deref(),
+                true,
+            )?
         } else {
-            tracing::warn!(
-                "Incremental parse failed for {:?}, doing full rebuild",
-                path
-            );
-            let t = std::time::Instant::now();
-            self.rebuild_graph();
-            tracing::debug!(target: "perf::update_task", phase = "rebuild_graph_full", elapsed_ms = t.elapsed().as_secs_f64() * 1000.0);
+            (None, None, Vec::new())
+        };
+        let verified_verdict_id = verified_outcome.as_ref().map(|o| o.verdict_id.clone());
+        let verified_amendments = verified_outcome
+            .as_ref()
+            .filter(|o| o.verdict_label == "AMENDED" && !o.findings.is_empty());
+
+        let t = std::time::Instant::now();
+        let newly_ready = self.commit_cascade_and_parent_with_rollback(
+            &path,
+            &recursive_close_descs,
+            closed_desc_status.as_deref().unwrap_or("done"),
+            false,
+            || {
+                crate::document_crud::update_document_with_verdict(
+                    &path,
+                    update_map,
+                    verified_verdict_id.as_deref(),
+                )
+                .map_err(|e| Self::write_error_to_mcp("update task", e))
+            },
+            || {
+                if let Some(ref evidence) = evidence_text {
+                    if setting_done && !evidence.trim().is_empty() {
+                        let amendments =
+                            verified_amendments.map(|o| (o.verdict_label, o.findings.as_slice()));
+                        Self::append_evidence(
+                            &path,
+                            evidence,
+                            pr_url_text.as_deref(),
+                            amendments,
+                        )?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        let elapsed_write = t.elapsed();
+        tracing::debug!(target: "perf::update_task", phase = "write_and_refresh", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
+
+        if verifier_configured {
+            let (task_project, task_role) = {
+                let graph = self.graph.read();
+                let project = self.resolve_node_project_in_graph(&graph, &canonical_id);
+                let role = graph
+                    .get_node(&canonical_id)
+                    .and_then(|n| n.contact.as_ref())
+                    .and_then(|c| c.role.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                (project, role)
+            };
+            let release_actor =
+                crate::mcp_server::effective_session_id(args).or_else(|| self.current_actor_opt());
+            let event_verdict_id = verified_verdict_id.clone().or(existing_verdict_id);
+            let evidence_summary = evidence_text.as_deref().map(str::trim).unwrap_or("");
+            self.emit_feed_event(crate::event_feed::NewEvent {
+                event_type: "task.released".to_string(),
+                project: task_project,
+                role: task_role,
+                actor: release_actor,
+                task_id: Some(canonical_id.clone()),
+                doc_id: None,
+                verdict_id: event_verdict_id,
+                artifacts: release_artifacts,
+                summary: format!("Released {canonical_id} -> done: {evidence_summary}"),
+            });
         }
+        self.emit_task_ready_events(&newly_ready);
 
         tracing::debug!(target: "perf::update_task", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
 
@@ -3132,6 +3273,9 @@ impl PkbSearchServer {
         }
         if let Some(s) = node_status {
             summary_obj["status"] = serde_json::json!(s);
+        }
+        if let Some(ref vid) = verified_verdict_id {
+            summary_obj["verdict_id"] = serde_json::json!(vid);
         }
         Ok(Self::structured_result(msg, summary_obj))
     }

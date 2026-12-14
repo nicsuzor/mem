@@ -190,6 +190,7 @@ The tree hierarchy is a **spanning tree** of the underlying dependency graph. It
 | `ready` | Decomposed leaf task with all hard blockers (`depends_on`) resolved, ready for reification and dispatch. | PKB engine (computed graduation when leaf + no unmet blockers + AC), or human/planner at creation. |
 | `queued` | Explicitly promoted and reified dispatch gate; bound to executor and workflow, awaiting immediate worker execution. | User (by requesting work or promoting via dispatch queue), or the workflow composer during reification when binding a node next to run. Automated workers never set `queued` on un-asked work. |
 | `in_progress` | Actively claimed and being executed in an active human or agent session. | Executing worker or agent via `pkb_claim_task` (or `update_task(status="in_progress")`). |
+| `settling` | Asynchronous release verification in flight (`release_task` Phase 2); deliverable submitted and awaiting verifier verdict. | Server lifecycle transition on Phase 1 pass only; locked against concurrent status changes until settled to `done` or reverted to `in_progress`. |
 | `done` | Cleanly completed deliverable meeting all acceptance criteria with verifiable evidence (at worker level: PR filed; at epic/PR-tracking level: PR merged). | Executing worker on PR open / deliverable completion via `pkb_release_task` (`/dump`), or `/reconcile` on observed PR merge. |
 | `partial` | Legitimately stopped at a scope seam, missing tool, external blocker, or context boundary before all ACs were met. | Executing worker via `pkb_release_task` (`/dump`), with required non-empty `reason` documenting unfinished items. |
 | `failed` | Terminal failure or check failure (e.g. QA check or review lens rejected deliverable) that cannot be completed in this task. | Executing worker or QA/verifier via `pkb_release_task` (`/dump`), with required non-empty `reason` documenting failure evidence and root cause. |
@@ -226,7 +227,7 @@ In `mem`, "complete" means no longer actionable and not waiting on anything, not
 
 Framework reporting distinguishes between the **broad view** of all open work and the **narrow view** of what can be started right now:
 
-- **Actionable**: Any task that is not in a terminal state (`done`, `cancelled`, `failed`, `someday`). This encompasses the entire working set: `inbox`, `ready`, `queued`, `in_progress`, `review`, and `paused`. Most high-level dashboards (like the `/daily` note) report actionable counts.
+- **Actionable**: Any task that is not in a terminal state (`done`, `cancelled`, `failed`, `someday`). This encompasses the entire working set: `inbox`, `ready`, `queued`, `in_progress`, `settling`, `review`, and `paused`. Most high-level dashboards (like the `/daily` note) report actionable counts.
 - **Ready**: A subset of actionable work. Strictly limited to leaf tasks that are fully decomposed and have zero unmet dependencies. Tasks in `in_progress` or `review` are actionable but are **not** ready (as they are already claimed or awaiting feedback). Execution-oriented views (like `pkb tasks ready`) focus on this narrow subset.
 
 ---
