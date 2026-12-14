@@ -349,7 +349,7 @@ Create / Read / Update / Delete / List mark whether the tool adds, reports on, m
 
 ## MCP Tools
 
-The `pkb` binary publishes 23 canonical MCP tools over stdio and stateless HTTP/2 (`2026-07-28`, `2025-11-25`, and `2025-06-18`, with `Mcp-Param-*` routing headers and W3C `baggage` / `_session` attribution). All 23 published `inputSchema` definitions enforce `"additionalProperties": false` with Draft 2020-12 typed `outputSchema` responses (`structuredContent`).
+The `pkb` binary publishes 23 canonical MCP tools over stdio and stateless HTTP/2 (`2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`, with `Mcp-Param-*` routing headers and W3C `baggage` / `_session` attribution). All 23 published `inputSchema` definitions enforce `"additionalProperties": false` with Draft 2020-12 typed `outputSchema` responses (`structuredContent`).
 It also provides **MCP prompts** to guide AI assistants through common search and navigation patterns.
 
 ### Prompts

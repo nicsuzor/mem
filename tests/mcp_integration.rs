@@ -575,7 +575,7 @@ fn test_stdio_discover() {
     );
     assert_eq!(
         result["result"]["supportedVersions"],
-        json!(["2026-07-28", "2025-11-25", "2025-06-18"]),
+        json!(["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]),
         "unexpected supportedVersions: {result}"
     );
 }
@@ -776,7 +776,7 @@ fn test_http_discover() {
     );
     assert_eq!(
         result["supportedVersions"],
-        json!(["2026-07-28", "2025-11-25", "2025-06-18"]),
+        json!(["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]),
         "unexpected supportedVersions: {result}"
     );
     assert_eq!(result["ttlMs"].as_u64(), Some(300_000));
@@ -788,6 +788,65 @@ fn test_http_discover() {
         !instructions.is_empty() && !instructions.contains("session_id"),
         "instructions must be non-empty and not require session_id: {instructions}"
     );
+}
+
+/// Regression: every protocol revision that still has an `initialize`
+/// handshake must be echoed back unchanged, so clients pinned to an older
+/// revision are not rejected with "Unsupported protocol version" (-32022).
+#[test]
+fn test_http_initialize_negotiates_every_supported_protocol_era() {
+    let mut server = HttpServer::start();
+
+    for (idx, version) in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
+        .iter()
+        .enumerate()
+    {
+        let request = jsonrpc_request(
+            idx as u64 + 1,
+            "initialize",
+            json!({
+                "protocolVersion": version,
+                "capabilities": {},
+                "clientInfo": {"name": "integration-test", "version": "0.1"}
+            }),
+        );
+        let (status, _, body) =
+            http_post_route(server.port, "/mcp", &request, &[("Mcp-Method", "initialize")]);
+        assert_eq!(status, 200, "initialize {version} must return 200; body={body}");
+        let msg: Value = serde_json::from_str(&body).expect("valid JSON initialize response");
+        assert!(
+            msg.get("error").is_none(),
+            "initialize {version} must not be rejected: {msg}"
+        );
+        assert_eq!(
+            msg["result"]["protocolVersion"].as_str(),
+            Some(*version),
+            "initialize must echo the requested version {version}: {msg}"
+        );
+    }
+
+    // The current stateless revision is still served through server/discover.
+    let (status, _, body) = http_post_route(
+        server.port,
+        "/mcp",
+        &discover_request(99),
+        &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "server/discover"),
+        ],
+    );
+    assert_eq!(status, 200, "server/discover must return 200; body={body}");
+    let msg: Value = serde_json::from_str(&body).expect("valid JSON discover response");
+    let versions = msg["result"]["supportedVersions"]
+        .as_array()
+        .expect("supportedVersions array");
+    for version in ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
+        assert!(
+            versions.iter().any(|v| v == version),
+            "supportedVersions must list {version}: {msg}"
+        );
+    }
+    assert!(server.is_alive());
 }
 
 #[test]
@@ -2128,7 +2187,10 @@ fn test_http2_stateless_protocol_version_negotiation_and_discover() {
 
         // 3b. Dual-era stateless POST /mcp tools/list, tools/call, and prompts/list
         // on 2025-11-25 and 2025-06-18 WITHOUT params._meta["io.modelcontextprotocol/protocolVersion"].
-        for (idx, proto_ver) in ["2025-11-25", "2025-06-18"].iter().enumerate() {
+        for (idx, proto_ver) in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+            .iter()
+            .enumerate()
+        {
             let base_id = 10 + (idx as u64) * 10;
             let list_resp = post_json(
                 &client,
