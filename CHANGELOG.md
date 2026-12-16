@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.4](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.3...mem-v2.0.0-pre.4) (2026-12-16)
+
+
+### Bug Fixes
+
+* **mcp:** leave a null neighborhood out of release_task and complete_task replies ([#910](https://github.com/nicsuzor/mem/issues/910)) ([0f5562d](https://github.com/nicsuzor/mem/commit/0f5562db4e8161092601ec7c58ee8cfe643c8cde))
+* **release:** a failed wait=true release writes its critique on the task ([#911](https://github.com/nicsuzor/mem/issues/911)) ([9810eee](https://github.com/nicsuzor/mem/commit/9810eee41e491d172bb8f2ac421ecc3af0ac5d4c))
+
 ## [2.0.0-pre.3](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.2...mem-v2.0.0-pre.3) (2026-12-16)
 
 
