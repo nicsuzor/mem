@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.3](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.2...mem-v2.0.0-pre.3) (2026-12-16)
+
+
+### Features
+
+* **release:** write the verifier verdict and reasons on the task; judge against ## Ask; drop the Argdown parser ([#906](https://github.com/nicsuzor/mem/issues/906)) ([8b8691c](https://github.com/nicsuzor/mem/commit/8b8691c2ed3fc61fc8ba34caee58d025612e5872))
+
+
+### Bug Fixes
+
+* **mcp:** release_task and complete_task output schema allows a null neighborhood ([#909](https://github.com/nicsuzor/mem/issues/909)) ([4ef442c](https://github.com/nicsuzor/mem/commit/4ef442ce0b6dc5ff148c1d19a0c767eb486c757e))
+* **verifier:** read hearsay v2 replies; a 503 UNAVAILABLE is never failed open ([#908](https://github.com/nicsuzor/mem/issues/908)) ([3b4a391](https://github.com/nicsuzor/mem/commit/3b4a39195ae1a469423b36d5a8a3d440d4527e69))
+
 ## [2.0.0-pre.2](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.1...mem-v2.0.0-pre.2) (2026-12-14)
 
 
