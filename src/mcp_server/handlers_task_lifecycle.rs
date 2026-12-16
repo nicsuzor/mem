@@ -119,6 +119,17 @@ fn build_release_evidence_block(
 }
 
 impl PkbSearchServer {
+    /// A null `neighborhood` is left out of the reply: clients that check the
+    /// reply against the advertised schema (the MCP portal) reject a null where
+    /// the schema they cached says object.
+    fn drop_null_neighborhood(v: &mut serde_json::Value) {
+        if v.get("neighborhood").is_some_and(|n| n.is_null()) {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("neighborhood");
+            }
+        }
+    }
+
     pub(crate) fn handle_claim_task(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         self.ensure_graph_fresh();
         let id = args
@@ -776,6 +787,7 @@ impl PkbSearchServer {
         if let Some(ref vid) = verified_verdict_id {
             response["verdict_id"] = serde_json::json!(vid);
         }
+        Self::drop_null_neighborhood(&mut response);
         let text = serde_json::to_string(&response).unwrap_or_default();
         Ok(Self::structured_result(text, response))
     }
@@ -1315,16 +1327,15 @@ impl PkbSearchServer {
     ) -> Result<Vec<(PathBuf, Vec<u8>)>, McpError> {
         let mut snapshots = Vec::with_capacity(descs.len());
         for (desc_id, desc_path) in descs {
-            let bytes = crate::document_crud::with_path_lock(desc_path, || {
-                std::fs::read(desc_path)
-            })
-            .map_err(|e| McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(format!(
+            let bytes =
+                crate::document_crud::with_path_lock(desc_path, || std::fs::read(desc_path))
+                    .map_err(|e| McpError {
+                        code: ErrorCode::INTERNAL_ERROR,
+                        message: Cow::from(format!(
                     "Failed: recursively close child task (snapshot failed: {e}) for '{desc_id}'"
                 )),
-                data: None,
-            })?;
+                        data: None,
+                    })?;
             snapshots.push((desc_path.clone(), bytes));
         }
         Ok(snapshots)
@@ -2690,6 +2701,7 @@ impl PkbSearchServer {
                 if let Some(nid) = created_id {
                     json["created_id"] = serde_json::json!(nid);
                 }
+                Self::drop_null_neighborhood(&mut json);
                 let text = serde_json::to_string(&json).unwrap_or_default();
                 return Ok(Self::structured_result(text, json));
             }
@@ -2876,6 +2888,7 @@ impl PkbSearchServer {
         if let Some(ref vid) = release_verdict_id {
             json["verdict_id"] = serde_json::json!(vid);
         }
+        Self::drop_null_neighborhood(&mut json);
         let text = serde_json::to_string(&json).unwrap_or_default();
         Ok(Self::structured_result(text, json))
     }
