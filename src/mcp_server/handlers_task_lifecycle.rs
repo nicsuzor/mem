@@ -1149,10 +1149,27 @@ impl PkbSearchServer {
         Ok(id)
     }
 
+    /// Write the verifier's critique on the task, the same block a background
+    /// remand writes, so a failed synchronous release leaves its reasons on the
+    /// task too. Status is not changed.
+    fn record_critique_on_task(abs_path: &std::path::Path, label: &str, lines: &[String]) {
+        let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let block = format!(
+            "\n\n## Verifier Critique\n\n**{now}** — `{label}`\n\n{}\n",
+            lines.join("\n\n")
+        );
+        if let Err(e) =
+            crate::document_crud::append_raw_block_unchecked(abs_path, &block, "release_task_rejected")
+        {
+            tracing::warn!(error = %e, "failed to record verifier critique on task");
+        }
+    }
+
     fn run_release_verifier(
         url: &str,
         req: &crate::verifier::VerifierRequest,
         display_id: &str,
+        record_to: Option<&std::path::Path>,
     ) -> Result<Option<VerifiedOutcome>, McpError> {
         match crate::verifier::verify_release_with_verdict(
             url,
@@ -1188,6 +1205,14 @@ impl PkbSearchServer {
             Err(crate::verifier::VerifierError::Rejected {
                 verdict, findings, ..
             }) => {
+                if let Some(p) = record_to {
+                    let lines = if findings.is_empty() {
+                        vec!["Verifier rejected release without detailed findings.".to_string()]
+                    } else {
+                        findings.clone()
+                    };
+                    Self::record_critique_on_task(p, &verdict, &lines);
+                }
                 let detail = if findings.is_empty() {
                     "no findings provided".to_string()
                 } else {
@@ -1201,7 +1226,13 @@ impl PkbSearchServer {
                     data: None,
                 })
             }
-            Err(crate::verifier::VerifierError::Unavailable { findings }) => Err(McpError {
+            Err(crate::verifier::VerifierError::Unavailable { findings }) => {
+                if let Some(p) = record_to {
+                    let mut lines = vec![CHECK_COULD_NOT_RUN.to_string()];
+                    lines.extend(findings.iter().cloned());
+                    Self::record_critique_on_task(p, "UNAVAILABLE", &lines);
+                }
+                Err(McpError {
                 code: ErrorCode::INTERNAL_ERROR,
                 message: Cow::from(format!(
                     "{} Task \"{display_id}\" was NOT accepted as done. {}",
@@ -1209,7 +1240,8 @@ impl PkbSearchServer {
                     findings.join("; ")
                 )),
                 data: None,
-            }),
+                })
+            }
             Err(crate::verifier::VerifierError::TransportOrParse(msg)) => Err(McpError {
                 code: ErrorCode::INTERNAL_ERROR,
                 message: Cow::from(format!(
@@ -1229,6 +1261,7 @@ impl PkbSearchServer {
         summary: &str,
         artifacts: &[String],
         existing_verdict_id: Option<&str>,
+        record_to: Option<&std::path::Path>,
     ) -> Result<Option<VerifiedOutcome>, McpError> {
         let (doc_body, doc_fm) = if let Some(d) = doc {
             (d.body.as_str(), d.frontmatter.as_ref())
@@ -1247,7 +1280,7 @@ impl PkbSearchServer {
             claims: summary.to_string(),
             provider_override: Some("headless_cli".to_string()),
         };
-        if let Some(outcome) = Self::run_release_verifier(url, &req, display_id)? {
+        if let Some(outcome) = Self::run_release_verifier(url, &req, display_id, record_to)? {
             if let Some(existing) = existing_verdict_id {
                 if existing != outcome.verdict_id {
                     return Err(McpError {
@@ -1303,6 +1336,7 @@ impl PkbSearchServer {
                     summary,
                     &artifacts,
                     existing_verdict_id.as_deref(),
+                    Some(abs_path),
                 )?
             } else {
                 None
@@ -2394,7 +2428,15 @@ impl PkbSearchServer {
                         .map_err(|e| Self::write_error_to_mcp("release task", e))?;
                 }
                 if let Some(outcome) =
-                    Self::run_release_verifier(&verifier_url, &verifier_req, &display_id)?
+                    Self::run_release_verifier(
+                        &verifier_url,
+                        &verifier_req,
+                        &display_id,
+                        match &target {
+                            ReleaseTarget::Existing { abs_path, .. } => Some(abs_path.as_path()),
+                            ReleaseTarget::Adhoc { .. } => None,
+                        },
+                    )?
                 {
                     if let Some(ref existing) = existing_vid {
                         if existing != &outcome.verdict_id {
