@@ -2704,6 +2704,62 @@ fn test_release_task_verdict_on_record_and_no_format_gate() {
 }
 
 #[test]
+fn test_release_task_wait_true_failure_writes_critique_on_task() {
+    let (_temp_dir, pkb_root, db_path) = create_test_pkb();
+    let mock = MockVerifier::start();
+    let server = TestServer::start(
+        &pkb_root,
+        &db_path,
+        &[("MEM_VERIFIER_URL", Some(&mock.url))],
+    );
+    let port = server.port;
+
+    let t = call_tool_ok(
+        port,
+        1,
+        "create_task",
+        json!({
+            "title": "Sync Failure Critique Task",
+            "slug": "sync-failure-critique",
+            "project": "alpha",
+            "status": "ready",
+            "body": "## Ask\nFix it.\n\n## Acceptance\n- [x] Fixed\n"
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call_tool_ok(port, 2, "claim_task", json!({ "id": t, "assignee": "builder-1" }));
+
+    mock.push_response(
+        200,
+        json!({
+            "verdict": "FAIL",
+            "verdict_id": "verdict-sync-fail",
+            "text": "FAIL: nothing shown.\n\n[Fixed]: unsupported"
+        }),
+    );
+    let err = call_tool_err_message(
+        port,
+        3,
+        "release_task",
+        json!({ "id": t, "status": "done", "summary": "All tests pass.", "wait": true }),
+    );
+    assert!(err.contains("FAIL"), "caller still gets the failure: {err}");
+    assert_eq!(
+        read_task_frontmatter_on_disk(&pkb_root, &t)["status"].as_str(),
+        Some("in_progress")
+    );
+    let raw = read_task_raw_on_disk(&pkb_root, &t);
+    assert!(
+        raw.contains("## Verifier Critique")
+            && raw.contains("`FAIL`")
+            && raw.contains("[Fixed]: unsupported"),
+        "wait=true failure must write the critique on the task: {raw}"
+    );
+}
+
+#[test]
 fn test_release_task_summary_argdown_fallback() {
     let (_temp_dir, pkb_root, db_path) = create_test_pkb();
     let mock = MockVerifier::start();
