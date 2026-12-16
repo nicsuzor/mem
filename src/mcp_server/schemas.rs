@@ -1715,7 +1715,7 @@ impl PkbSearchServer {
                     "message": { "type": "string" },
                     "created_id": { "type": "string" },
                     "verdict_id": { "type": ["string", "null"] },
-                    "neighborhood": { "type": "object" }
+                    "neighborhood": { "type": ["object", "null"] }
                 }
             }),
             "complete_task" => serde_json::json!({
@@ -1727,7 +1727,7 @@ impl PkbSearchServer {
                     "status": { "type": "string" },
                     "modified": { "type": "string" },
                     "message": { "type": "string" },
-                    "neighborhood": { "type": "object" }
+                    "neighborhood": { "type": ["object", "null"] }
                 }
             }),
             "list_tasks" => serde_json::json!({
