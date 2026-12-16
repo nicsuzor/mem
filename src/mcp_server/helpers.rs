@@ -63,7 +63,10 @@ impl PkbSearchServer {
     ///
     /// The error message names the referrer count and up to 3 referencing
     /// nodes/edge types, avoiding path disclosure while providing an actionable diagnosis.
-    pub(crate) fn ghost_node_error(id: &str, graph: Option<&crate::graph_store::GraphStore>) -> McpError {
+    pub(crate) fn ghost_node_error(
+        id: &str,
+        graph: Option<&crate::graph_store::GraphStore>,
+    ) -> McpError {
         let msg = if let Some(g) = graph {
             let incoming = g.get_incoming_edges(id);
             let count = incoming.len();
@@ -211,10 +214,7 @@ impl PkbSearchServer {
         }
     }
 
-    pub(crate) fn structured_result(
-        content_text: String,
-        structured: JsonValue,
-    ) -> CallToolResult {
+    pub(crate) fn structured_result(content_text: String, structured: JsonValue) -> CallToolResult {
         let mut res = CallToolResult::success(vec![ContentBlock::text(content_text)]);
         res.structured_content = Some(structured);
         res
@@ -255,7 +255,7 @@ impl PkbSearchServer {
         path: &std::path::Path,
         evidence: &str,
         pr_url: Option<&str>,
-        amendments: Option<(&str, &[String])>,
+        verdict: Option<(&str, &str, &[String])>,
     ) -> Result<(), McpError> {
         let mut evidence_block = if let Some(url) = pr_url {
             format!(
@@ -266,13 +266,11 @@ impl PkbSearchServer {
         } else {
             format!("\n\n## Completion Evidence\n\n{}\n", evidence.trim())
         };
-        if let Some((label, findings)) = amendments {
-            if !findings.is_empty() {
-                evidence_block.push_str(&format!(
-                    "\nVerifier Amendments ({label}): {}\n",
-                    findings.join("; ")
-                ));
-            }
+        if let Some((label, verdict_id, reasons)) = verdict {
+            let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            evidence_block.push_str(&crate::verifier::format_verdict_block(
+                &now, label, verdict_id, reasons,
+            ));
         }
         if let Ok(existing) = std::fs::read_to_string(path) {
             let normalized = existing.replace("\r\n", "\n");
@@ -280,9 +278,13 @@ impl PkbSearchServer {
                 return Ok(());
             }
         }
-        crate::document_crud::append_raw_block_unchecked(path, &evidence_block, "completion_evidence")
-            .map(|_| ())
-            .map_err(|e| Self::write_error_to_mcp("append evidence", e))
+        crate::document_crud::append_raw_block_unchecked(
+            path,
+            &evidence_block,
+            "completion_evidence",
+        )
+        .map(|_| ())
+        .map_err(|e| Self::write_error_to_mcp("append evidence", e))
     }
 
     /// Cap a JSON string recorded as an OTel span attribute (`input.value` /
@@ -346,9 +348,17 @@ impl PkbSearchServer {
     ) -> Vec<String> {
         let mut warnings: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for link in graph.links_in(node_id) {
-            let src = link.from.as_deref().or(link.id.as_deref()).unwrap_or("unknown");
+            let src = link
+                .from
+                .as_deref()
+                .or(link.id.as_deref())
+                .unwrap_or("unknown");
             if link.effect == crate::graph::LinkEffect::Harms {
-                warnings.insert(format!("incoming harms ({}) from {}", link.label.as_str(), src));
+                warnings.insert(format!(
+                    "incoming harms ({}) from {}",
+                    link.label.as_str(),
+                    src
+                ));
             }
             if link.label == crate::graph::LinkLabel::Alternative {
                 warnings.insert(format!("incoming alternative from {}", src));
@@ -378,7 +388,10 @@ impl PkbSearchServer {
             map.insert("confidence".to_string(), serde_json::json!(conf));
         }
         if !n.superseded_by.is_empty() {
-            map.insert("superseded_by".to_string(), serde_json::json!(n.superseded_by));
+            map.insert(
+                "superseded_by".to_string(),
+                serde_json::json!(n.superseded_by),
+            );
         }
         let warnings = Self::collect_conflict_warnings(graph, &n.id);
         if !warnings.is_empty() {

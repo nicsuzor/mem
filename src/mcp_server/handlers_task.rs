@@ -2936,7 +2936,10 @@ impl PkbSearchServer {
         }
 
         // Validate status, open-children constraints, and completion_evidence before any writes.
-        let new_status = updates.get("status").and_then(|v| v.as_str()).map(str::to_string);
+        let new_status = updates
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
         if initial_status.as_deref() == Some("settling") {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -3071,12 +3074,13 @@ impl PkbSearchServer {
                     filtered_updates.insert(k.clone(), v.clone());
                 }
             }
-            let map = crate::document_crud::expand_special_update_keys(&disk_node, &filtered_updates)
-                .map_err(|e| McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: std::borrow::Cow::from(format!("Invalid updates: {e}")),
-                    data: None,
-                })?;
+            let map =
+                crate::document_crud::expand_special_update_keys(&disk_node, &filtered_updates)
+                    .map_err(|e| McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: std::borrow::Cow::from(format!("Invalid updates: {e}")),
+                        data: None,
+                    })?;
             Ok((map, already_done))
         })?;
 
@@ -3148,9 +3152,7 @@ impl PkbSearchServer {
             (None, None, Vec::new())
         };
         let verified_verdict_id = verified_outcome.as_ref().map(|o| o.verdict_id.clone());
-        let verified_amendments = verified_outcome
-            .as_ref()
-            .filter(|o| o.verdict_label == "AMENDED" && !o.findings.is_empty());
+        let verified_amendments = verified_outcome.as_ref();
 
         let t = std::time::Instant::now();
         let newly_ready = self.commit_cascade_and_parent_with_rollback(
@@ -3169,14 +3171,14 @@ impl PkbSearchServer {
             || {
                 if let Some(ref evidence) = evidence_text {
                     if setting_done && !evidence.trim().is_empty() {
-                        let amendments =
-                            verified_amendments.map(|o| (o.verdict_label, o.findings.as_slice()));
-                        Self::append_evidence(
-                            &path,
-                            evidence,
-                            pr_url_text.as_deref(),
-                            amendments,
-                        )?;
+                        let amendments = verified_amendments.map(|o| {
+                            (
+                                o.verdict_label,
+                                o.verdict_id.as_str(),
+                                o.findings.as_slice(),
+                            )
+                        });
+                        Self::append_evidence(&path, evidence, pr_url_text.as_deref(), amendments)?;
                     }
                 }
                 Ok(())
