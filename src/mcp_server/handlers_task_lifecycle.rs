@@ -56,6 +56,10 @@ impl From<&PendingSettlement> for SettlementFallback {
     }
 }
 
+/// Told to the releasing agent when the check itself could not run, so it is
+/// not mistaken for a verdict on the report.
+const CHECK_COULD_NOT_RUN: &str = "The completion check could not run. This says nothing about your report; release the task again once the check is back.";
+
 pub(crate) struct VerifiedOutcome {
     pub(crate) verdict_id: String,
     pub(crate) verdict_label: &'static str,
@@ -675,28 +679,15 @@ impl PkbSearchServer {
 
         let (verified_outcome, existing_verdict_id, artifacts) = self
             .verify_existing_task_closure(
-                &abs_path,
-                &node_id,
-                id,
-                &label,
-                evidence,
-                pr_url,
-                None,
-                None,
-                true,
+                &abs_path, &node_id, id, &label, evidence, pr_url, None, None, true,
             )?;
         let verified_verdict_id = verified_outcome.as_ref().map(|o| o.verdict_id.clone());
-        let verified_amendments = verified_outcome
-            .as_ref()
-            .filter(|o| o.verdict_label == "AMENDED" && !o.findings.is_empty());
+        let verified_amendments = verified_outcome.as_ref();
 
         // Number of descendants this close cascades shut (0 unless recursive).
         let cascade_closed = if recursive { open_descs.len() } else { 0 };
-        let cascade_descs: &[(String, std::path::PathBuf)] = if recursive {
-            &open_descs
-        } else {
-            &[]
-        };
+        let cascade_descs: &[(String, std::path::PathBuf)] =
+            if recursive { &open_descs } else { &[] };
 
         let t_total = std::time::Instant::now();
 
@@ -712,7 +703,13 @@ impl PkbSearchServer {
                 serde_json::Value::String(url.to_string()),
             );
         }
-        let amendments = verified_amendments.map(|o| (o.verdict_label, o.findings.as_slice()));
+        let amendments = verified_amendments.map(|o| {
+            (
+                o.verdict_label,
+                o.verdict_id.as_str(),
+                o.findings.as_slice(),
+            )
+        });
         let newly_ready = self.commit_cascade_and_parent_with_rollback(
             &abs_path,
             cascade_descs,
@@ -936,10 +933,7 @@ impl PkbSearchServer {
     }
 
     /// Validate and prepare an ad-hoc task in memory without writing to disk or emitting events.
-    fn prepare_adhoc_task_draft(
-        &self,
-        args: &JsonValue,
-    ) -> Result<AdhocTaskDraft, McpError> {
+    fn prepare_adhoc_task_draft(&self, args: &JsonValue) -> Result<AdhocTaskDraft, McpError> {
         let raw_project = args
             .get("project")
             .and_then(|v| v.as_str())
@@ -958,13 +952,14 @@ impl PkbSearchServer {
             self.reject_machine_paths(b, None)?;
         }
 
-        let project = crate::polecat_config::resolve_project(&self.pkb_root, raw_project).map_err(
-            |e| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(format!("Failed to create ad-hoc task: {e}")),
-                data: None,
-            },
-        )?;
+        let project =
+            crate::polecat_config::resolve_project(&self.pkb_root, raw_project).map_err(|e| {
+                McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!("Failed to create ad-hoc task: {e}")),
+                    data: None,
+                }
+            })?;
 
         let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
 
@@ -1099,19 +1094,20 @@ impl PkbSearchServer {
             })?;
 
         // Extract ID directly from parsed frontmatter
-        let (id, newly_ready) = if let Some(doc) = crate::pkb::parse_file_relative(&path, &self.pkb_root) {
-            let doc_id = doc.id();
-            let ready = self.rebuild_graph_for_pkb_document_diff(&doc);
-            self.try_upsert_document(&doc);
-            (doc_id, ready)
-        } else {
-            let pre_ready = self.snapshot_ready_ids();
-            self.rebuild_graph();
-            let doc_id = crate::pkb::parse_file(&path)
-                .map(|d| d.id())
-                .unwrap_or_else(|| crate::pkb::fallback_id(&path));
-            (doc_id, self.newly_ready_since(&pre_ready))
-        };
+        let (id, newly_ready) =
+            if let Some(doc) = crate::pkb::parse_file_relative(&path, &self.pkb_root) {
+                let doc_id = doc.id();
+                let ready = self.rebuild_graph_for_pkb_document_diff(&doc);
+                self.try_upsert_document(&doc);
+                (doc_id, ready)
+            } else {
+                let pre_ready = self.snapshot_ready_ids();
+                self.rebuild_graph();
+                let doc_id = crate::pkb::parse_file(&path)
+                    .map(|d| d.id())
+                    .unwrap_or_else(|| crate::pkb::fallback_id(&path));
+                (doc_id, self.newly_ready_since(&pre_ready))
+            };
         let (ev_project, ev_role, ev_title) = {
             let g = self.graph.read();
             let proj = self.resolve_node_project_in_graph(&g, &id);
@@ -1171,9 +1167,10 @@ impl PkbSearchServer {
             })),
             Ok(Some(
                 crate::verifier::VerifierVerdict::Revise { .. }
-                | crate::verifier::VerifierVerdict::Fail { .. },
+                | crate::verifier::VerifierVerdict::Fail { .. }
+                | crate::verifier::VerifierVerdict::Unavailable { .. },
             )) => {
-                unreachable!("verify_release_with_verdict maps Revise/Fail to Err")
+                unreachable!("verify_release_with_verdict maps Revise/Fail/Unavailable to Err")
             }
             Ok(None) => Ok(None),
             Err(crate::verifier::VerifierError::Rejected {
@@ -1192,10 +1189,19 @@ impl PkbSearchServer {
                     data: None,
                 })
             }
+            Err(crate::verifier::VerifierError::Unavailable { findings }) => Err(McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from(format!(
+                    "{} Task \"{display_id}\" was NOT accepted as done. {}",
+                    CHECK_COULD_NOT_RUN,
+                    findings.join("; ")
+                )),
+                data: None,
+            }),
             Err(crate::verifier::VerifierError::TransportOrParse(msg)) => Err(McpError {
                 code: ErrorCode::INTERNAL_ERROR,
                 message: Cow::from(format!(
-                    "Release verification failed for task \"{display_id}\": {msg}"
+                    "{CHECK_COULD_NOT_RUN} Task \"{display_id}\" was NOT accepted as done: {msg}"
                 )),
                 data: None,
             }),
@@ -1309,15 +1315,16 @@ impl PkbSearchServer {
     ) -> Result<Vec<(PathBuf, Vec<u8>)>, McpError> {
         let mut snapshots = Vec::with_capacity(descs.len());
         for (desc_id, desc_path) in descs {
-            let bytes =
-                crate::document_crud::with_path_lock(desc_path, || std::fs::read(desc_path))
-                    .map_err(|e| McpError {
-                        code: ErrorCode::INTERNAL_ERROR,
-                        message: Cow::from(format!(
-                            "Failed: recursively close child task (snapshot failed: {e}) for '{desc_id}'"
-                        )),
-                        data: None,
-                    })?;
+            let bytes = crate::document_crud::with_path_lock(desc_path, || {
+                std::fs::read(desc_path)
+            })
+            .map_err(|e| McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from(format!(
+                    "Failed: recursively close child task (snapshot failed: {e}) for '{desc_id}'"
+                )),
+                data: None,
+            })?;
             snapshots.push((desc_path.clone(), bytes));
         }
         Ok(snapshots)
@@ -1382,8 +1389,7 @@ impl PkbSearchServer {
         let mut parsed_descs: Vec<crate::pkb::PkbDocument> =
             Vec::with_capacity(recursive_close_descs.len());
         for (idx, (desc_id, desc_path)) in recursive_close_descs.iter().enumerate() {
-            if let Err(e) = crate::document_crud::update_document(desc_path, desc_updates.clone())
-            {
+            if let Err(e) = crate::document_crud::update_document(desc_path, desc_updates.clone()) {
                 let mcp_err = if e
                     .downcast_ref::<crate::document_crud::ValidationError>()
                     .is_some()
@@ -1572,10 +1578,12 @@ impl PkbSearchServer {
             pending.blocker.as_deref(),
             pending.reason.as_deref(),
         );
-        if verdict_label == "AMENDED" && !findings.is_empty() {
-            evidence_block.push_str(&format!(
-                "\nVerifier Amendments ({verdict_label}): {}\n",
-                findings.join("; ")
+        if let Some(vid) = verdict_id {
+            evidence_block.push_str(&crate::verifier::format_verdict_block(
+                now,
+                verdict_label,
+                vid,
+                findings,
             ));
         }
 
@@ -1807,9 +1815,10 @@ impl PkbSearchServer {
             }
             Ok(Some(
                 crate::verifier::VerifierVerdict::Revise { .. }
-                | crate::verifier::VerifierVerdict::Fail { .. },
+                | crate::verifier::VerifierVerdict::Fail { .. }
+                | crate::verifier::VerifierVerdict::Unavailable { .. },
             )) => {
-                unreachable!("verify_release_with_verdict maps Revise/Fail to Err")
+                unreachable!("verify_release_with_verdict maps Revise/Fail/Unavailable to Err")
             }
             Ok(None) => SettlementDecision::Done {
                 verdict_label: "FAIL_OPEN",
@@ -1826,10 +1835,18 @@ impl PkbSearchServer {
                     findings
                 },
             },
+            Err(crate::verifier::VerifierError::Unavailable { findings }) => {
+                let mut lines = vec![CHECK_COULD_NOT_RUN.to_string()];
+                lines.extend(findings);
+                SettlementDecision::Remand {
+                    verdict_label: "UNAVAILABLE".to_string(),
+                    critique_lines: lines,
+                }
+            }
             Err(crate::verifier::VerifierError::TransportOrParse(msg)) => {
                 SettlementDecision::Remand {
-                    verdict_label: "ERROR".to_string(),
-                    critique_lines: vec![msg],
+                    verdict_label: "UNAVAILABLE".to_string(),
+                    critique_lines: vec![CHECK_COULD_NOT_RUN.to_string(), msg],
                 }
             }
         };
@@ -1853,11 +1870,7 @@ impl PkbSearchServer {
                         error = %err_msg,
                         "Background settlement Done failed; reverting parent from settling to in_progress"
                     );
-                    self.remand_from_settlement_fallback(
-                        &fallback,
-                        "SETTLEMENT_ERROR",
-                        &[err_msg],
-                    );
+                    self.remand_from_settlement_fallback(&fallback, "SETTLEMENT_ERROR", &[err_msg]);
                 }
             }
             SettlementDecision::Remand {
@@ -1999,7 +2012,10 @@ impl PkbSearchServer {
             .map(|s| s.to_string())
             .or_else(|| std::env::var("AOPS_SESSION_ID").ok());
         if let Some(ref sid) = final_session_id {
-            updates.insert("session_id".to_string(), serde_json::Value::String(sid.clone()));
+            updates.insert(
+                "session_id".to_string(),
+                serde_json::Value::String(sid.clone()),
+            );
         }
 
         if let Some(url) = issue_url {
@@ -2127,8 +2143,7 @@ impl PkbSearchServer {
                     draft.body.as_deref().unwrap_or(""),
                     None,
                 );
-                let artifacts =
-                    crate::verifier::collect_artifacts(pr_url, branch, issue_url, None);
+                let artifacts = crate::verifier::collect_artifacts(pr_url, branch, issue_url, None);
                 ReleaseTarget::Adhoc {
                     draft,
                     artifacts,
@@ -2296,33 +2311,16 @@ impl PkbSearchServer {
             }
         };
 
-        // Phase 1: sub-millisecond inline Argdown structural format gate before any HTTP call or disk write.
-        let validated_claims = if verifier_url_opt.is_some() {
-            let claims_src = handback
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(summary);
-            let validated = crate::argdown::validate_technical_argdown(
-                claims_src,
-                crate::argdown::DEFAULT_MAX_ARGDOWN_BYTES,
+        // Handbacks are natural-language Argdown, read by the judge as written;
+        // there is no format gate.
+        let validated_claims: Option<String> = if verifier_url_opt.is_some() {
+            Some(
+                handback
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(summary)
+                    .to_string(),
             )
-            .map_err(|rejection| {
-                let mut data =
-                    serde_json::to_value(&rejection).unwrap_or_else(|_| serde_json::json!({}));
-                if let Some(obj) = data.as_object_mut() {
-                    obj.insert("http_status".to_string(), serde_json::json!(422));
-                    obj.insert("status".to_string(), serde_json::json!(422));
-                }
-                McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(format!(
-                        "{rejection} Remediation: {}",
-                        rejection.remediation
-                    )),
-                    data: Some(data),
-                }
-            })?;
-            Some(validated.normalized_block)
         } else {
             None
         };
@@ -2486,14 +2484,7 @@ impl PkbSearchServer {
 
                 let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
                 let handback_block = build_release_evidence_block(
-                    "settling",
-                    &now,
-                    summary,
-                    handback,
-                    pr_url,
-                    branch,
-                    blocker,
-                    reason,
+                    "settling", &now, summary, handback, pr_url, branch, blocker, reason,
                 );
 
                 crate::document_crud::with_path_lock(&abs_path, || -> Result<(), McpError> {
@@ -2533,7 +2524,8 @@ impl PkbSearchServer {
                         &handback_block,
                         "release_task_settling",
                     ) {
-                        let rollback_status = disk_status.unwrap_or_else(|| "in_progress".to_string());
+                        let rollback_status =
+                            disk_status.unwrap_or_else(|| "in_progress".to_string());
                         let mut rollback_updates = HashMap::new();
                         rollback_updates.insert(
                             "status".to_string(),
@@ -2550,7 +2542,10 @@ impl PkbSearchServer {
                                 "Failed to roll back settling status after handback append failure"
                             );
                         }
-                        return Err(Self::write_error_to_mcp("persist release handback", append_err));
+                        return Err(Self::write_error_to_mcp(
+                            "persist release handback",
+                            append_err,
+                        ));
                     }
                     Ok(())
                 })?;
@@ -2772,9 +2767,7 @@ impl PkbSearchServer {
         let id = id_str.as_str();
         let release_verdict_id: Option<String> =
             preverified_outcome.as_ref().map(|o| o.verdict_id.clone());
-        let preverified_amendments = preverified_outcome
-            .as_ref()
-            .filter(|o| o.verdict_label == "AMENDED" && !o.findings.is_empty());
+        let preverified_amendments = preverified_outcome.as_ref();
 
         let t_total = std::time::Instant::now();
         let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
@@ -2790,20 +2783,14 @@ impl PkbSearchServer {
         }
 
         let mut evidence_block = build_release_evidence_block(
-            status,
-            &now,
-            summary,
-            handback,
-            pr_url,
-            branch,
-            blocker,
-            reason,
+            status, &now, summary, handback, pr_url, branch, blocker, reason,
         );
         if let Some(outcome) = preverified_amendments {
-            evidence_block.push_str(&format!(
-                "\nVerifier Amendments ({}): {}\n",
+            evidence_block.push_str(&crate::verifier::format_verdict_block(
+                &now,
                 outcome.verdict_label,
-                outcome.findings.join("; ")
+                &outcome.verdict_id,
+                &outcome.findings,
             ));
         }
 

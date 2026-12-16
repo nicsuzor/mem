@@ -6,7 +6,6 @@
 #![deny(clippy::print_stdout)]
 pub mod otel;
 
-pub mod argdown;
 pub mod batch_ops;
 pub mod bm25;
 pub mod chunker;
@@ -28,9 +27,9 @@ pub mod graph_store;
 pub mod lint;
 pub mod lsp;
 pub mod mcp_server;
-pub mod model_manifest;
 pub mod metrics;
 pub mod migrations;
+pub mod model_manifest;
 pub mod path_lint;
 pub mod pkb;
 pub mod polecat_config;

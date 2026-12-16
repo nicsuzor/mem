@@ -230,7 +230,9 @@ fn http_post_mcp(port: u16, body: &str, method: &str, tool_name: Option<&str>) -
     req.push_str("Connection: close\r\n\r\n");
     req.push_str(body);
 
-    stream.write_all(req.as_bytes()).expect("write HTTP request");
+    stream
+        .write_all(req.as_bytes())
+        .expect("write HTTP request");
     stream.flush().expect("flush HTTP request");
 
     let mut raw = Vec::new();
@@ -412,7 +414,9 @@ impl SseClient {
             .map(String::as_str)
             .unwrap_or("");
         assert!(
-            content_type.to_ascii_lowercase().contains("text/event-stream"),
+            content_type
+                .to_ascii_lowercase()
+                .contains("text/event-stream"),
             "expected Content-Type text/event-stream, got {content_type:?} (headers: {headers:?})"
         );
         let chunked = headers
@@ -504,12 +508,7 @@ impl SseClient {
                             Err(e) => panic!("read HTTP chunk size: {e}"),
                         }
                     }
-                    let hex_part = size_line
-                        .trim()
-                        .split(';')
-                        .next()
-                        .unwrap_or("")
-                        .trim();
+                    let hex_part = size_line.trim().split(';').next().unwrap_or("").trim();
                     let size = usize::from_str_radix(hex_part, 16)
                         .unwrap_or_else(|e| panic!("invalid chunk size {size_line:?}: {e}"));
                     if size == 0 {
@@ -645,7 +644,10 @@ fn read_task_frontmatter_on_disk(pkb_root: &Path, task_id: &str) -> Value {
             return val;
         }
     }
-    panic!("task '{task_id}' markdown file not found under {}", pkb_root.display());
+    panic!(
+        "task '{task_id}' markdown file not found under {}",
+        pkb_root.display()
+    );
 }
 
 fn read_task_raw_on_disk(pkb_root: &Path, task_id: &str) -> String {
@@ -755,8 +757,8 @@ impl MockVerifier {
                                 }
                                 buf.extend_from_slice(&tmp[..n]);
                             }
-                            let body_bytes =
-                                &buf[body_start..body_start + content_len.min(buf.len() - body_start)];
+                            let body_bytes = &buf
+                                [body_start..body_start + content_len.min(buf.len() - body_start)];
                             let body_json: Value = serde_json::from_slice(body_bytes)
                                 .unwrap_or_else(|e| {
                                     panic!(
@@ -767,11 +769,8 @@ impl MockVerifier {
                             received_c.lock().unwrap().push(body_json);
                             count_c.fetch_add(1, Ordering::SeqCst);
 
-                            let (status, resp_json, gate_rx) = responses_c
-                                .lock()
-                                .unwrap()
-                                .pop_front()
-                                .unwrap_or_else(|| {
+                            let (status, resp_json, gate_rx) =
+                                responses_c.lock().unwrap().pop_front().unwrap_or_else(|| {
                                     (
                                         200,
                                         json!({
@@ -830,7 +829,10 @@ impl MockVerifier {
     }
 
     fn push_response(&self, status: u16, body: Value) {
-        self.responses.lock().unwrap().push_back((status, body, None));
+        self.responses
+            .lock()
+            .unwrap()
+            .push_back((status, body, None));
     }
 
     fn push_gated_response(&self, status: u16, body: Value) -> std::sync::mpsc::Sender<()> {
@@ -1201,8 +1203,7 @@ fn test_event_feed_mutations_sse_replay_broadcast_and_persistence() {
     // Comment check
     assert!(
         events.iter().any(|ev| {
-            event_type_of(ev) == "comment.posted"
-                && ev.to_string().contains("Looks solid")
+            event_type_of(ev) == "comment.posted" && ev.to_string().contains("Looks solid")
         }),
         "comment.posted event missing 'Looks solid': {events:?}"
     );
@@ -1229,7 +1230,10 @@ fn test_event_feed_mutations_sse_replay_broadcast_and_persistence() {
     assert_eq!(paged_events[1]["seq"], events[2]["seq"]);
 
     // 9. SSE GET /events?project=alpha&since_seq=<first_seq> replay + live broadcast
-    let mut sse = SseClient::connect(port, &format!("/events?project=alpha&since_seq={first_seq}"));
+    let mut sse = SseClient::connect(
+        port,
+        &format!("/events?project=alpha&since_seq={first_seq}"),
+    );
     let expected_replay_count = events.len() - 1;
     let mut last_replay_seq = first_seq;
     for idx in 0..expected_replay_count {
@@ -1436,7 +1440,8 @@ fn test_event_feed_mutations_sse_replay_broadcast_and_persistence() {
     assert!(
         !cc_events
             .iter()
-            .any(|ev| event_type_of(ev) == "knowledge.updated" && event_matches_id(ev, &created_task_id)),
+            .any(|ev| event_type_of(ev) == "knowledge.updated"
+                && event_matches_id(ev, &created_task_id)),
         "create(type: \"task\") must not emit knowledge.updated: {cc_events:?}"
     );
     let completed_released = cc_events
@@ -1591,7 +1596,9 @@ Integration test passes.
     }
     let fm_after_revise = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
     assert_eq!(fm_after_revise["status"].as_str(), Some("in_progress"));
-    assert!(fm_after_revise.get("verdict_id").is_none_or(|v| v.is_null()));
+    assert!(fm_after_revise
+        .get("verdict_id")
+        .is_none_or(|v| v.is_null()));
 
     // 2b. FAIL verdict
     mock.push_response(
@@ -1751,9 +1758,7 @@ Integration test passes.
             json!("validation_error"),
             "{context} must return validation_error: {resp}"
         );
-        let msg = resp["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or("");
+        let msg = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
         assert!(
             msg.contains("verdict_id"),
             "{context} error message must mention verdict_id: {resp}"
@@ -1796,8 +1801,8 @@ Integration test passes.
         "edit_body",
         json!({
             "id": t_gate,
-            "old_str": "verdict-pass-42",
-            "new_str": "verdict-tampered",
+            "old_str": "verdict_id: verdict-pass-42",
+            "new_str": "verdict_id: verdict-tampered",
             "preserve_frontmatter": false
         }),
     );
@@ -1829,7 +1834,9 @@ Integration test passes.
     );
     let fm_partial_after_body = read_task_frontmatter_on_disk(&pkb_root, &t_partial);
     assert!(
-        fm_partial_after_body.get("verdict_id").is_none_or(|v| v.is_null()),
+        fm_partial_after_body
+            .get("verdict_id")
+            .is_none_or(|v| v.is_null()),
         "verdict_id must remain absent after rejected manual add via update_body"
     );
 
@@ -1881,7 +1888,8 @@ Integration test passes.
     assert_eq!(fm_amend["verdict_id"].as_str(), Some("verdict-amend-99"));
     let raw_amend = read_task_raw_on_disk(&pkb_root, &t_amend);
     assert!(
-        raw_amend.contains("Verifier Amendments (AMENDED):")
+        raw_amend.contains("## Verifier Verdict")
+            && raw_amend.contains("`AMENDED`")
             && raw_amend.contains("Clarified scope qualifier"),
         "wait=true AMENDED release must persist verifier findings on disk: {raw_amend}"
     );
@@ -2051,10 +2059,7 @@ fn test_create_target_emits_knowledge_updated_not_task_created_and_decompose_acc
             ]
         }),
     );
-    let sub_id = decomposed["created_ids"][0]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let sub_id = decomposed["created_ids"][0].as_str().unwrap().to_string();
     let sub_fm = read_task_frontmatter_on_disk(&pkb_root, &sub_id);
     assert_eq!(sub_fm["role"].as_str(), Some("reviewer"));
 
@@ -2331,10 +2336,7 @@ fn test_update_task_and_complete_task_verifier_gating() {
         upd_req["summary"].as_str(),
         Some("Initial update_task attempt")
     );
-    assert_eq!(
-        upd_req["artifacts"],
-        json!(["https://example.com/pr/50"])
-    );
+    assert_eq!(upd_req["artifacts"], json!(["https://example.com/pr/50"]));
 
     let fm_upd_after_revise = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
     assert_eq!(fm_upd_after_revise["status"].as_str(), Some("in_progress"));
@@ -2458,7 +2460,10 @@ fn test_update_task_and_complete_task_verifier_gating() {
         "conflicting verdict_id must be rejected cleanly: {conflict_err}"
     );
     let fm_upd_after_conflict = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
-    assert_eq!(fm_upd_after_conflict["status"].as_str(), Some("in_progress"));
+    assert_eq!(
+        fm_upd_after_conflict["status"].as_str(),
+        Some("in_progress")
+    );
     assert_eq!(
         fm_upd_after_conflict["verdict_id"].as_str(),
         Some("verdict-upd-pass-1")
@@ -2531,11 +2536,9 @@ fn test_update_task_and_complete_task_verifier_gating() {
         read_task_frontmatter_on_disk(&pkb_root, &t_cmp)["status"].as_str(),
         Some("in_progress")
     );
-    assert!(
-        read_task_frontmatter_on_disk(&pkb_root, &t_cmp)
-            .get("verdict_id")
-            .is_none_or(|v| v.is_null())
-    );
+    assert!(read_task_frontmatter_on_disk(&pkb_root, &t_cmp)
+        .get("verdict_id")
+        .is_none_or(|v| v.is_null()));
     assert_eq!(
         read_task_frontmatter_on_disk(&pkb_root, &t_cmp_child)["status"].as_str(),
         Some("ready"),
@@ -2611,7 +2614,7 @@ fn test_update_task_and_complete_task_verifier_gating() {
 }
 
 #[test]
-fn test_release_task_phase1_inline_argdown_rejection() {
+fn test_release_task_verdict_on_record_and_no_format_gate() {
     let (_temp_dir, pkb_root, db_path) = create_test_pkb();
     let mock = MockVerifier::start();
     let server = TestServer::start(
@@ -2621,16 +2624,16 @@ fn test_release_task_phase1_inline_argdown_rejection() {
     );
     let port = server.port;
 
-    let t_inline = call_tool_ok(
+    let t = call_tool_ok(
         port,
         1,
         "create_task",
         json!({
-            "title": "Phase 1 Inline Rejection Task",
-            "slug": "phase1-inline-reject",
+            "title": "Verdict On Record Task",
+            "slug": "verdict-on-record",
             "project": "alpha",
             "status": "ready",
-            "body": "## Ask\nImplement Argdown handback gate.\n\n## Acceptance\n- [x] Gate tested\n"
+            "body": "## Ask\nNic's own words: fix the widget.\n\n## Goal\nA later paraphrase.\n\n## Acceptance\n- [x] Widget fixed\n"
         }),
     )["id"]
         .as_str()
@@ -2640,128 +2643,64 @@ fn test_release_task_phase1_inline_argdown_rejection() {
         port,
         2,
         "claim_task",
-        json!({ "id": t_inline, "assignee": "builder-1" }),
+        json!({ "id": t, "assignee": "builder-1" }),
     );
-    let baseline_events = call_tool_ok(
+
+    // A. Unavailable check: never accepted, told plainly, task stays in progress.
+    mock.push_response(
+        200,
+        json!({ "verdict": "UNAVAILABLE", "findings": ["judge timed out"] }),
+    );
+    let err = call_tool_err_message(
         port,
         3,
-        "feed",
-        json!({ "project": "alpha", "since_seq": 0, "limit": 100 }),
-    )["events"]
-        .as_array()
-        .unwrap()
-        .len();
-
-    // 1a. Malformed handback fails inline with line/column diagnostic, 422 status, 0 HTTP calls, unchanged status, 0 new events
-    let (bad_http_status, bad_handback_resp) = call_tool_raw(
-        port,
-        4,
         "release_task",
-        json!({
-            "id": t_inline,
-            "status": "done",
-            "summary": "Short release summary",
-            "handback": "(1) [Premise]: Check `ok` and [unclosed\n-- Warrant --\n(2) [Done]"
-        }),
+        json!({ "id": t, "status": "done", "summary": "Plain prose, not Argdown.", "wait": true }),
     );
-    assert_eq!(bad_http_status, 200);
-    assert_eq!(bad_handback_resp["result"]["isError"], json!(true));
-    assert_eq!(
-        bad_handback_resp["result"]["structuredContent"]["http_status"],
-        json!(422)
-    );
-    assert_eq!(
-        bad_handback_resp["result"]["structuredContent"]["status"],
-        json!(422)
-    );
-    let bad_handback_err = bad_handback_resp["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or("");
     assert!(
-        bad_handback_err.contains("line 1") && bad_handback_err.contains("column 31"),
-        "inline rejection must carry line/column diagnostic: {bad_handback_err}"
+        err.contains("could not run") && err.contains("NOT accepted"),
+        "unavailable must say the check could not run: {err}"
     );
-    assert_eq!(mock.request_count(), 0);
     assert_eq!(
-        read_task_frontmatter_on_disk(&pkb_root, &t_inline)["status"].as_str(),
+        read_task_frontmatter_on_disk(&pkb_root, &t)["status"].as_str(),
         Some("in_progress")
     );
 
-    // 1b. Non-Argdown summary when handback is omitted or whitespace-only also fails Phase 1 inline with 422
-    let (_, bad_summary_resp) = call_tool_raw(
-        port,
-        5,
-        "release_task",
-        json!({
-            "id": t_inline,
-            "status": "done",
-            "summary": "Sure! Everything looks good to me.",
-            "handback": "   \n\t  "
-        }),
-    );
-    assert_eq!(bad_summary_resp["result"]["isError"], json!(true));
-    assert_eq!(
-        bad_summary_resp["result"]["structuredContent"]["http_status"],
-        json!(422)
-    );
-    assert_eq!(
-        bad_summary_resp["result"]["structuredContent"]["status"],
-        json!(422)
-    );
-    let bad_summary_err = bad_summary_resp["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or("");
-    assert!(
-        bad_summary_err.contains("line 1")
-            && bad_summary_err.contains("column 1")
-            && bad_summary_err.contains("missing_argdown_structure"),
-        "whitespace-only handback falling back to non-Argdown summary must reject inline: {bad_summary_err}"
-    );
-    assert_eq!(mock.request_count(), 0);
-    assert_eq!(
-        read_task_frontmatter_on_disk(&pkb_root, &t_inline)["status"].as_str(),
-        Some("in_progress")
-    );
-
-    let after_events = call_tool_ok(
-        port,
-        6,
-        "feed",
-        json!({ "project": "alpha", "since_seq": 0, "limit": 100 }),
-    )["events"]
-        .as_array()
-        .unwrap()
-        .len();
-    assert_eq!(
-        after_events, baseline_events,
-        "Phase 1 Argdown rejection must emit zero feed events"
-    );
-
-    // 1c. Whitespace-only handback falls back to valid Argdown summary and reaches verifier
+    // B. Prose handback reaches the verifier (no format gate), judged against ## Ask.
     mock.push_response(
         200,
         json!({
             "verdict": "PASS",
-            "verdict_id": "verdict-ws-fallback-1",
-            "findings": []
+            "verdict_id": "verdict-record-1",
+            "consolidated_argdown": "[Fixed]: The widget was fixed and the test shown."
         }),
     );
-    let summary_claims = "[Fallback-Claim]: Whitespace handback fell back to Argdown summary.";
-    let ws_ok = call_tool_ok(
+    let ok = call_tool_ok(
         port,
-        7,
+        4,
         "release_task",
-        json!({
-            "id": t_inline,
-            "status": "done",
-            "summary": summary_claims,
-            "handback": "  \n\t ",
-            "wait": true
-        }),
+        json!({ "id": t, "status": "done", "summary": "I fixed the widget and ran the test.", "wait": true }),
     );
-    assert_eq!(ws_ok["status"].as_str(), Some("done"));
-    assert_eq!(mock.request_count(), 1);
-    assert_eq!(mock.last_request()["claims"].as_str(), Some(summary_claims));
+    assert_eq!(ok["status"].as_str(), Some("done"));
+    let req = mock.last_request();
+    assert_eq!(
+        req["ask"].as_str(),
+        Some("Nic's own words: fix the widget.")
+    );
+    assert_eq!(
+        req["claims"].as_str(),
+        Some("I fixed the widget and ran the test.")
+    );
+
+    // C. The PASS verdict and its reasons are on the task.
+    let raw = read_task_raw_on_disk(&pkb_root, &t);
+    assert!(
+        raw.contains("## Verifier Verdict")
+            && raw.contains("`PASS`")
+            && raw.contains("verdict-record-1")
+            && raw.contains("[Fixed]: The widget was fixed and the test shown."),
+        "PASS verdict and reasons must be written on the task: {raw}"
+    );
 }
 
 #[test]
@@ -2890,7 +2829,10 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
         .last()
         .and_then(|e| e["seq"].as_u64())
         .unwrap_or(0);
-    let mut sse = SseClient::connect(port, &format!("/events?project=alpha&since_seq={latest_seq}"));
+    let mut sse = SseClient::connect(
+        port,
+        &format!("/events?project=alpha&since_seq={latest_seq}"),
+    );
 
     // 1. Omitted wait (wait=false default) with gated REVISE
     let gate_revise = mock.push_gated_response(
@@ -3061,7 +3003,9 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
         }),
     );
     assert!(
-        manual_create_task_settling.to_lowercase().contains("settling"),
+        manual_create_task_settling
+            .to_lowercase()
+            .contains("settling"),
         "manual create_task(status=\"settling\") must be rejected: {manual_create_task_settling}"
     );
     let manual_create_settling = call_tool_err_message(
@@ -3127,7 +3071,9 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
     let fm_after_revise = read_task_frontmatter_on_disk(&pkb_root, &t_up);
     assert_eq!(fm_after_revise["status"].as_str(), Some("in_progress"));
     assert!(
-        fm_after_revise.get("verdict_id").is_none_or(|v| v.is_null()),
+        fm_after_revise
+            .get("verdict_id")
+            .is_none_or(|v| v.is_null()),
         "REVISE remand must leave verdict_id unstamped so re-release can pass: {fm_after_revise}"
     );
     assert!(
@@ -3295,7 +3241,7 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
     );
     let raw_amend_async = read_task_raw_on_disk(&pkb_root, &t_amend_async);
     assert!(
-        raw_amend_async.contains("Verifier Amendments (AMENDED):")
+        raw_amend_async.contains("## Verifier Verdict")
             && raw_amend_async.contains("Qualified conclusion scope"),
         "wait=false AMENDED release must persist verifier findings on disk: {raw_amend_async}"
     );
@@ -3380,7 +3326,10 @@ fn find_task_path_on_disk(pkb_root: &Path, task_id: &str) -> PathBuf {
             return path;
         }
     }
-    panic!("task '{task_id}' markdown file not found under {}", pkb_root.display());
+    panic!(
+        "task '{task_id}' markdown file not found under {}",
+        pkb_root.display()
+    );
 }
 
 #[test]
@@ -3460,7 +3409,10 @@ fn test_release_task_wait_false_recursive_cascade_fail_open_and_unreachable_rema
             break f;
         }
     };
-    assert_eq!(rec_done.data["verdict_id"].as_str(), Some("verdict-rec-async-1"));
+    assert_eq!(
+        rec_done.data["verdict_id"].as_str(),
+        Some("verdict-rec-async-1")
+    );
     assert_eq!(
         read_task_frontmatter_on_disk(&pkb_root, &rec_parent)["status"].as_str(),
         Some("done")
@@ -3543,7 +3495,10 @@ fn test_release_task_wait_false_recursive_cascade_fail_open_and_unreachable_rema
         let f = sse.next_frame(SSE_TIMEOUT);
         if event_matches_id(&f.data, &fail_parent) {
             if f.event.as_deref() == Some("task.done") {
-                panic!("parent must NOT emit task.done when cascade close fails: {:?}", f.data);
+                panic!(
+                    "parent must NOT emit task.done when cascade close fails: {:?}",
+                    f.data
+                );
             }
             if f.event.as_deref() == Some("task.remanded") {
                 break f;
@@ -3560,7 +3515,9 @@ fn test_release_task_wait_false_recursive_cascade_fail_open_and_unreachable_rema
     let fm_cascade_fail = read_task_frontmatter_on_disk(&pkb_root, &fail_parent);
     assert_eq!(fm_cascade_fail["status"].as_str(), Some("in_progress"));
     assert!(
-        fm_cascade_fail.get("verdict_id").is_none_or(|v| v.is_null()),
+        fm_cascade_fail
+            .get("verdict_id")
+            .is_none_or(|v| v.is_null()),
         "failed cascade settlement must leave verdict_id unstamped: {fm_cascade_fail}"
     );
     srv_mock.stop();
@@ -3619,7 +3576,7 @@ fn test_release_task_wait_false_recursive_cascade_fail_open_and_unreachable_rema
     assert!(
         unreach_remand.data["summary"]
             .as_str()
-            .is_some_and(|s| s.contains("ERROR")),
+            .is_some_and(|s| s.contains("UNAVAILABLE")),
         "unreachable wait=false must remand with error summary: {:?}",
         unreach_remand.data
     );
@@ -3775,7 +3732,10 @@ fn test_release_task_wait_false_atomic_cascade_and_parent_rollback() {
         if event_matches_id(&f.data, &p1) {
             if f.event.as_deref() == Some("task.done") {
                 let _ = std::fs::set_permissions(&second_child_path, orig_perms);
-                panic!("parent '{p1}' must NOT emit task.done on partial cascade failure: {:?}", f.data);
+                panic!(
+                    "parent '{p1}' must NOT emit task.done on partial cascade failure: {:?}",
+                    f.data
+                );
             }
             if f.event.as_deref() == Some("task.remanded") {
                 break f;
@@ -3925,7 +3885,10 @@ fn test_release_task_wait_false_atomic_cascade_and_parent_rollback() {
         let f = sse.next_frame(SSE_TIMEOUT);
         if event_matches_id(&f.data, &p2) {
             if f.event.as_deref() == Some("task.done") {
-                panic!("parent '{p2}' must NOT emit task.done when child 2 vanished: {:?}", f.data);
+                panic!(
+                    "parent '{p2}' must NOT emit task.done when child 2 vanished: {:?}",
+                    f.data
+                );
             }
             if f.event.as_deref() == Some("task.remanded") {
                 break f;
@@ -4056,7 +4019,10 @@ fn test_release_task_wait_false_atomic_cascade_and_parent_rollback() {
         let f = sse.next_frame(SSE_TIMEOUT);
         if event_matches_id(&f.data, &p3) {
             if f.event.as_deref() == Some("task.done") {
-                panic!("parent '{p3}' must NOT emit task.done on verdict_id conflict: {:?}", f.data);
+                panic!(
+                    "parent '{p3}' must NOT emit task.done on verdict_id conflict: {:?}",
+                    f.data
+                );
             }
             if f.event.as_deref() == Some("task.remanded") {
                 break f;

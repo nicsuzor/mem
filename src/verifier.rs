@@ -83,6 +83,8 @@ pub enum VerifierVerdict {
         findings: Vec<String>,
         latency_ms: Option<u64>,
     },
+    /// The judge could not run. This is not a finding about the report.
+    Unavailable { findings: Vec<String> },
 }
 
 /// Error returned when release verification fails or rejects.
@@ -91,6 +93,11 @@ pub enum VerifierError {
     Rejected {
         verdict: String,
         verdict_id: Option<String>,
+        findings: Vec<String>,
+    },
+    /// The check could not run (judge failure reported by the verifier). Never
+    /// accepted as done, even with `MEM_VERIFIER_FAIL_OPEN=true`.
+    Unavailable {
         findings: Vec<String>,
     },
     TransportOrParse(String),
@@ -108,6 +115,13 @@ impl std::fmt::Display for VerifierError {
                 if let Some(vid) = verdict_id {
                     write!(f, " [verdict_id={vid}]")?;
                 }
+                if !findings.is_empty() {
+                    write!(f, ": {}", findings.join("; "))?;
+                }
+                Ok(())
+            }
+            Self::Unavailable { findings } => {
+                write!(f, "The completion check could not run")?;
                 if !findings.is_empty() {
                     write!(f, ": {}", findings.join("; "))?;
                 }
@@ -169,14 +183,31 @@ pub fn collect_artifacts(
     out
 }
 
+/// The block written on the task when the check accepts it (PASS or AMENDED):
+/// the verdict, its id and the judge's reasons, as returned.
+pub fn format_verdict_block(
+    timestamp: &str,
+    label: &str,
+    verdict_id: &str,
+    reasons: &[String],
+) -> String {
+    let mut block =
+        format!("\n\n## Verifier Verdict\n\n**{timestamp}** — `{label}` (`{verdict_id}`)\n");
+    for r in reasons {
+        block.push_str(&format!("\n{}\n", r.trim()));
+    }
+    block
+}
+
 /// Extract `{ ask, acceptance, standard_of_proof }` from task title, body, and frontmatter.
 pub fn extract_task_fields(
     title: &str,
     body: &str,
     frontmatter: Option<&Value>,
 ) -> (String, String, String) {
-    let ask = extract_section(body, "Goal")
-        .or_else(|| extract_section(body, "Ask"))
+    // `## Ask` is the requester's own words; `## Goal` is a later paraphrase.
+    let ask = extract_section(body, "Ask")
+        .or_else(|| extract_section(body, "Goal"))
         .unwrap_or_else(|| {
             let t = title.trim();
             let b = body.trim();
@@ -241,7 +272,7 @@ fn extract_findings(val: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    for array_key in ["findings", "module_findings"] {
+    for array_key in ["findings", "module_findings", "reasons"] {
         match val.get(array_key) {
             Some(Value::Array(arr)) => {
                 for item in arr {
@@ -255,7 +286,7 @@ fn extract_findings(val: &Value) -> Vec<String> {
         }
     }
 
-    for text_key in ["consolidated_argdown", "critique"] {
+    for text_key in ["consolidated_argdown", "critique", "reason"] {
         if let Some(s) = val.get(text_key).and_then(|v| v.as_str()) {
             push_unique_finding(&mut out, &mut seen, s);
         }
@@ -283,6 +314,16 @@ pub fn parse_verifier_response(resp_val: &Value) -> Result<VerifierVerdict, Stri
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("verifier response missing 'verdict': {resp_val}"))?;
+
+    let unavailable_flag = ["check_unavailable", "unavailable"]
+        .iter()
+        .any(|k| payload.get(*k).and_then(|v| v.as_bool()).unwrap_or(false));
+    let verdict_key = verdict_raw.to_ascii_uppercase().replace([' ', '-'], "_");
+    if unavailable_flag || matches!(verdict_key.as_str(), "UNAVAILABLE" | "CHECK_UNAVAILABLE") {
+        return Ok(VerifierVerdict::Unavailable {
+            findings: extract_findings(payload),
+        });
+    }
 
     let verdict_id = payload
         .get("verdict_id")
@@ -355,7 +396,9 @@ pub fn verify_release_with_verdict(
             Err(e) => {
                 let msg = format!("verifier at {url} returned invalid JSON: {e}");
                 if fail_open {
-                    tracing::warn!("{msg}; MEM_VERIFIER_FAIL_OPEN=true proceeding without verdict_id");
+                    tracing::warn!(
+                        "{msg}; MEM_VERIFIER_FAIL_OPEN=true proceeding without verdict_id"
+                    );
                     return Ok(None);
                 }
                 return Err(VerifierError::TransportOrParse(msg));
@@ -413,6 +456,10 @@ pub fn verify_release_with_verdict(
             verdict_id,
             findings,
         }),
+        // A judge failure is never a pass, whatever FAIL_OPEN says.
+        Ok(VerifierVerdict::Unavailable { findings }) => {
+            Err(VerifierError::Unavailable { findings })
+        }
         Err(msg) => {
             if fail_open {
                 tracing::warn!("{msg}; MEM_VERIFIER_FAIL_OPEN=true proceeding without verdict_id");
@@ -437,8 +484,12 @@ pub fn verify_release(
     match verify_release_with_verdict(url, request, fail_open)? {
         Some(VerifierVerdict::Pass { verdict_id, .. })
         | Some(VerifierVerdict::Amended { verdict_id, .. }) => Ok(Some(verdict_id)),
-        Some(VerifierVerdict::Revise { .. } | VerifierVerdict::Fail { .. }) => {
-            unreachable!("verify_release_with_verdict maps Revise/Fail to Err")
+        Some(
+            VerifierVerdict::Revise { .. }
+            | VerifierVerdict::Fail { .. }
+            | VerifierVerdict::Unavailable { .. },
+        ) => {
+            unreachable!("verify_release_with_verdict maps Revise/Fail/Unavailable to Err")
         }
         None => Ok(None),
     }
@@ -471,9 +522,47 @@ Deliver clean feature.
 
         let body_no_goal = "Plain details without goal heading.";
         let (ask2, acceptance2, sop2) = extract_task_fields("Fallback Title", body_no_goal, None);
-        assert_eq!(ask2, "Fallback Title\n\nPlain details without goal heading.");
+        assert_eq!(
+            ask2,
+            "Fallback Title\n\nPlain details without goal heading."
+        );
         assert_eq!(acceptance2, "");
         assert_eq!(sop2, "operational");
+    }
+
+    #[test]
+    fn test_ask_is_preferred_over_goal() {
+        let body = "## Goal\nParaphrase.\n\n## Ask\nOriginal words.\n";
+        let (ask, _, _) = extract_task_fields("T", body, None);
+        assert_eq!(ask, "Original words.");
+    }
+
+    #[test]
+    fn test_unavailable_verdict_is_parsed_and_never_failed_open() {
+        for raw in ["UNAVAILABLE", "check unavailable", "Check-Unavailable"] {
+            let v = parse_verifier_response(&json!({ "verdict": raw, "findings": ["judge down"] }))
+                .unwrap();
+            assert_eq!(
+                v,
+                VerifierVerdict::Unavailable {
+                    findings: vec!["judge down".to_string()]
+                }
+            );
+        }
+        let flagged =
+            parse_verifier_response(&json!({ "verdict": "FAIL", "check_unavailable": true }))
+                .unwrap();
+        assert!(matches!(flagged, VerifierVerdict::Unavailable { .. }));
+    }
+
+    #[test]
+    fn test_verdict_block_carries_label_id_and_reasons() {
+        let b = format_verdict_block("T0", "PASS", "verdict-1", &["[A]: ok".to_string()]);
+        assert!(
+            b.contains("## Verifier Verdict")
+                && b.contains("`PASS` (`verdict-1`)")
+                && b.contains("[A]: ok")
+        );
     }
 
     #[test]
@@ -589,15 +678,21 @@ Deliver clean feature.
         });
         let extracted = extract_findings(&from_module_findings);
         assert!(
-            extracted.iter().any(|f| f.contains("[Unverified]: Check empty case.")),
+            extracted
+                .iter()
+                .any(|f| f.contains("[Unverified]: Check empty case.")),
             "expected module_findings.findings_argdown in extracted findings: {extracted:?}"
         );
         assert!(
-            extracted.iter().any(|f| f.contains("[Defect]: Unverified case.")),
+            extracted
+                .iter()
+                .any(|f| f.contains("[Defect]: Unverified case.")),
             "expected consolidated_argdown in extracted findings: {extracted:?}"
         );
         assert!(
-            extracted.iter().any(|f| f.contains("Add unit test for empty case.")),
+            extracted
+                .iter()
+                .any(|f| f.contains("Add unit test for empty case.")),
             "expected critique in extracted findings: {extracted:?}"
         );
     }
