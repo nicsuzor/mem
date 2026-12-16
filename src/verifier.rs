@@ -272,6 +272,15 @@ fn extract_findings(val: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
+    // Hearsay v2 returns `text`: the verdict line and, on a failure, the short
+    // Argdown, already written for a person. Use it whole.
+    if let Some(text) = val.get("text").and_then(|v| v.as_str()) {
+        push_unique_finding(&mut out, &mut seen, text);
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
     for array_key in ["findings", "module_findings", "reasons"] {
         match val.get(array_key) {
             Some(Value::Array(arr)) => {
@@ -406,6 +415,13 @@ pub fn verify_release_with_verdict(
         },
         Err(ureq::Error::Status(status, resp)) => {
             let body = resp.into_string().unwrap_or_default();
+            // Hearsay v2 answers 503 with an UNAVAILABLE verdict when its judge
+            // fails. That is never a pass, whatever FAIL_OPEN says.
+            if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                if let Ok(VerifierVerdict::Unavailable { findings }) = parse_verifier_response(&v) {
+                    return Err(VerifierError::Unavailable { findings });
+                }
+            }
             let msg = format!("verifier at {url} returned HTTP {status}: {body}");
             if fail_open {
                 tracing::warn!("{msg}; MEM_VERIFIER_FAIL_OPEN=true proceeding without verdict_id");
@@ -553,6 +569,65 @@ Deliver clean feature.
             parse_verifier_response(&json!({ "verdict": "FAIL", "check_unavailable": true }))
                 .unwrap();
         assert!(matches!(flagged, VerifierVerdict::Unavailable { .. }));
+    }
+
+    #[test]
+    fn test_hearsay_v2_text_is_the_reason_written_on_the_task() {
+        let v = parse_verifier_response(&json!({
+            "verdict": "FAIL",
+            "verdict_id": "verdict-1",
+            "reason": "r",
+            "findings": ["[A] gap: x Cure: y"],
+            "argdown": "```argdown\n[A]\n```",
+            "text": "FAIL: r\n\n```argdown\n[A]\n```"
+        }))
+        .unwrap();
+        match v {
+            VerifierVerdict::Fail { findings, .. } => {
+                assert_eq!(
+                    findings,
+                    vec!["FAIL: r\n\n```argdown\n[A]\n```".to_string()]
+                )
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_http_503_unavailable_is_never_failed_open() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/adjudicate", listener.local_addr().unwrap());
+        let t = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = conn.read(&mut buf);
+            let body = r#"{"verdict":"UNAVAILABLE","reason":"judge timed out","text":"Check unavailable: judge timed out"}"#;
+            let _ = write!(
+                conn,
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        let req = VerifierRequest {
+            task_id: "t".into(),
+            ask: "a".into(),
+            acceptance: String::new(),
+            standard_of_proof: "operational".into(),
+            summary: "s".into(),
+            artifacts: vec![],
+            claims: "c".into(),
+            provider_override: None,
+        };
+        // fail_open = true must still refuse.
+        let res = verify_release_with_verdict(&url, &req, true);
+        t.join().unwrap();
+        assert_eq!(
+            res,
+            Err(VerifierError::Unavailable {
+                findings: vec!["Check unavailable: judge timed out".to_string()]
+            })
+        );
     }
 
     #[test]
