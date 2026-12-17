@@ -3534,8 +3534,13 @@ impl ServerHandler for PkbSearchServer {
     fn get_info(&self) -> rmcp::model::ServerConfig {
         let instructions = String::from(
             "Personal Knowledge Base (PKB) MCP server. \
-             Use `search` (with compact `detail` levels such as `snippet` or `ids`) and `resolve` to locate notes and tasks, \
-             `get_document` / `get_task` / `hydrate` to inspect full records, and `create_task` / `claim_task` / `release_task` to manage tasks.",
+             Persist durable knowledge, decisions, and task progress here as you go rather than in local scratchpads or client memory; treat error-free writes as landed without unnecessary read-backs. \
+             Locate records with `search` (using compact `detail` levels such as `snippet` or `ids`), `resolve`, `locate`, or filtered `list_documents` / `list_tasks` (`status`, `project`) before loading full bodies with `get_document`, `get_task`, or `hydrate`. \
+             Always search existing notes and tasks (including `include_done: true`) before creating a new record, and inspect records before mutating them. \
+             Keep one canonical note per topic in current-state prose: rewrite affected sections whole (`update_body` / `upsert_section`, body only without frontmatter `---`) rather than appending contradictions beside stale text, write destination notes before modifying or deleting sources, and never delete `archive/`, meeting notes, or external-work notes. \
+             Link concepts inline with `[[wikilink]]` (no trailing Related/References lists or legacy `sources:` arrays); use `type: index` (not `moc`); file notes via `parent` (project/index node) or a PKB-relative `source` path and never parent notes or non-task nodes under tasks. \
+             Manage tasks with `create_task`, `claim_task`, `update_task`, `decompose_task`, `convert_document`, and `release_task`: use `type: task` (not `epic`), `needs` for execution prerequisites, and `serves` only to `type: target` on governing parents (omit leaf `serves` and deprecated fields such as `intent`, `severity`, `stakeholder`, `supports`, `soft_depends_on`, `supersedes`, `alternative`, `settles`). \
+             Write task bodies before status updates one task at a time, and tick every acceptance item (`- [x]`) with evidence before releasing as `done`.",
         );
 
         rmcp::model::ServerConfig::new(
