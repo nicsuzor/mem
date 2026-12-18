@@ -58,24 +58,25 @@ fn generate_instructions() {
             .strip_suffix(".md")
             .expect("collected files must end with .md");
 
-        let uri = if rel_path == "instructions.md" {
-            instructions_md = Some(content.clone());
-            "pkb://instructions".to_string()
-        } else {
-            format!("pkb://{rel_no_ext}")
-        };
-
         let stem = Path::new(&rel_path)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or(rel_no_ext);
 
-        let (name, description) = extract_name_and_description(&content, stem);
+        let (name, description, body) = extract_metadata_and_body(&content, stem);
+
+        let uri = if rel_path == "instructions.md" {
+            instructions_md = Some(body.to_string());
+            "pkb://instructions".to_string()
+        } else {
+            format!("pkb://{rel_no_ext}")
+        };
+
         resources.push(RawResource {
             uri,
             name,
             description,
-            content,
+            content: body.to_string(),
         });
     }
 
@@ -133,13 +134,21 @@ fn collect_markdown_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBu
     }
 }
 
-fn extract_name_and_description(content: &str, fallback_stem: &str) -> (String, String) {
-    let (fm_name, fm_desc, body) = parse_frontmatter(content);
+fn extract_metadata_and_body<'a>(
+    content: &'a str,
+    fallback_stem: &str,
+) -> (String, String, &'a str) {
+    let (fm_name, fm_desc, has_frontmatter, raw_body) = parse_frontmatter(content);
+    let served_body = if has_frontmatter {
+        raw_body.trim_start_matches(['\r', '\n'])
+    } else {
+        content
+    };
 
     let mut heading_name: Option<String> = None;
     let mut first_para_line: Option<String> = None;
 
-    for raw_line in body.lines() {
+    for raw_line in served_body.lines() {
         let line = raw_line.trim();
         if line.is_empty() {
             if first_para_line.is_some() {
@@ -175,15 +184,15 @@ fn extract_name_and_description(content: &str, fallback_stem: &str) -> (String, 
         .or_else(|| first_para_line.map(|line| first_sentence(&line)))
         .unwrap_or_default();
 
-    (name, description)
+    (name, description, served_body)
 }
 
-fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>, &str) {
+fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>, bool, &str) {
     let Some(rest) = content
         .strip_prefix("---\n")
         .or_else(|| content.strip_prefix("---\r\n"))
     else {
-        return (None, None, content);
+        return (None, None, false, content);
     };
 
     let mut fm_end = None;
@@ -198,7 +207,7 @@ fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>, &str) {
     }
 
     let Some((yaml_end, body_start)) = fm_end else {
-        return (None, None, content);
+        return (None, None, false, content);
     };
 
     let yaml = &rest[..yaml_end];
@@ -219,7 +228,7 @@ fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>, &str) {
         }
     }
 
-    (name, description, body)
+    (name, description, true, body)
 }
 
 fn unquote(s: &str) -> String {
