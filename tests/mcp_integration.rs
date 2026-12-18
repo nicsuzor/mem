@@ -1190,7 +1190,7 @@ fn test_http_resources_list_and_read() {
     assert_eq!(msg["result"]["contents"][0]["mimeType"], "text/markdown");
     assert!(msg["result"]["contents"][0]["text"]
         .as_str()
-        .is_some_and(|t| t.contains("PKB Nightly Dreaming and Curation")));
+        .is_some_and(|t| t.contains("# Curation: the scheduled tidy-up")));
 
     let (status, _, body) = http_post_mcp(
         server.port,
