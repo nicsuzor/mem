@@ -257,7 +257,7 @@ fn test_work_immutability_uncapped_genre_and_contact_structured_fields() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_server(tmp.path());
 
-    // 1. Work primitive accepts uncapped authored content (> 6,000 B), optional genre, and exposes immutable flag
+    // 1. Work primitive accepts uncapped authored content (> 8,000 B), optional genre, and exposes immutable flag
     let long_manuscript = "Authored manuscript paragraph.\n\n".repeat(400); // > 12,000 B
     assert!(long_manuscript.len() > 10_000);
     let create_work = server
@@ -372,8 +372,36 @@ fn test_size_caps_on_index_and_knowledge_and_upsert_section_cas() {
 
     let server = make_server(root);
 
-    // 1. Creating oversized knowledge (>6000 B) or index (>4000 B) fails cleanly
-    let over_knowledge = "k".repeat(6001);
+    // 1. Creating knowledge or index at <= 8,000 B succeeds; exceeding 8,000 B fails cleanly
+    let ok_knowledge = "k".repeat(8000);
+    server
+        .dispatch_tool_sync(
+            "create",
+            &json!({
+                "id": "know-8kb",
+                "title": "8KB Knowledge",
+                "slug": "know-8kb",
+                "type": "knowledge",
+                "body": ok_knowledge,
+            }),
+        )
+        .expect("knowledge creation at 8000 B must succeed");
+
+    let ok_index = "r".repeat(8000);
+    server
+        .dispatch_tool_sync(
+            "create",
+            &json!({
+                "id": "idx-8kb",
+                "title": "8KB Index",
+                "slug": "idx-8kb",
+                "type": "index",
+                "body": ok_index,
+            }),
+        )
+        .expect("index creation at 8000 B must succeed");
+
+    let over_knowledge = "k".repeat(8001);
     assert!(
         server
             .dispatch_tool_sync(
@@ -387,10 +415,10 @@ fn test_size_caps_on_index_and_knowledge_and_upsert_section_cas() {
                 }),
             )
             .is_err(),
-        "knowledge creation over 6000 B must be rejected"
+        "knowledge creation over 8000 B must be rejected"
     );
 
-    let over_index = "r".repeat(4001);
+    let over_index = "r".repeat(8001);
     assert!(
         server
             .dispatch_tool_sync(
@@ -404,7 +432,7 @@ fn test_size_caps_on_index_and_knowledge_and_upsert_section_cas() {
                 }),
             )
             .is_err(),
-        "index creation over 4000 B must be rejected"
+        "index creation over 8000 B must be rejected"
     );
 
     // 2. upsert_section rejects stale expected_modified without modifying disk
@@ -464,8 +492,8 @@ fn test_size_caps_on_index_and_knowledge_and_upsert_section_cas() {
     let on_disk_2 = std::fs::read_to_string(root.join("notes/know-1.md")).unwrap();
     assert!(on_disk_2.contains("## New Findings\n\nBrand new section text."));
 
-    // 5. upsert_section enforces <= 6,000 B cap on knowledge nodes
-    let too_big = "x".repeat(6000);
+    // 5. upsert_section enforces <= 8,000 B cap on knowledge nodes
+    let too_big = "x".repeat(8000);
     let cap_err = server
         .dispatch_tool_sync(
             "upsert_section",
@@ -476,7 +504,7 @@ fn test_size_caps_on_index_and_knowledge_and_upsert_section_cas() {
                 "expected_modified": mod2,
             }),
         )
-        .expect_err("knowledge upsert_section exceeding 6000 B must be rejected");
+        .expect_err("knowledge upsert_section exceeding 8000 B must be rejected");
     assert_eq!(cap_err.code, ErrorCode::INVALID_PARAMS);
     assert!(std::fs::read_to_string(root.join("notes/know-1.md"))
         .unwrap()

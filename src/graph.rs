@@ -409,11 +409,11 @@ impl CorpusTier {
     }
 }
 
-/// Body byte ceiling for `index` router nodes (4,000 B).
-pub const INDEX_MAX_BYTES: usize = 4_000;
+/// Body byte ceiling for `index` router nodes (8,000 B).
+pub const INDEX_MAX_BYTES: usize = 8_000;
 
-/// Body byte ceiling for `knowledge` evergreen truth nodes (6,000 B).
-pub const KNOWLEDGE_MAX_BYTES: usize = 6_000;
+/// Body byte ceiling for `knowledge` evergreen truth nodes (8,000 B).
+pub const KNOWLEDGE_MAX_BYTES: usize = 8_000;
 
 /// Derive the canonical corpus tier from document `type` and `status`.
 ///

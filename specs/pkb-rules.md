@@ -209,7 +209,7 @@ Only a proposition passing all four is extracted. A task that yields nothing is 
 
 ### 3.2. Destination and the pre-deletion gate
 
-Extracted knowledge goes into the existing canonical `knowledge` node (`locate` finds the canonical node and section headings first), synthesised into its prose via `upsert_section` or `edit_body` rather than appended as a dated entry; otherwise into a new `knowledge` note linked under the relevant `index` or domain. `knowledge` bodies are bounded at `<= 6,000` B and `index` routers at `<= 4,000` B. Authored `work` documents (`immutable: true`) are uncapped and excluded from automated consolidation/gardening. The destination id resolves before any write.
+Extracted knowledge goes into the existing canonical `knowledge` node (`locate` finds the canonical node and section headings first), synthesised into its prose via `upsert_section` or `edit_body` rather than appended as a dated entry; otherwise into a new `knowledge` note linked under the relevant `index` or domain. `knowledge` bodies are bounded at `<= 8,000` B and `index` routers at `<= 8,000` B. Authored `work` documents (`immutable: true`) are uncapped and excluded from automated consolidation/gardening. The destination id resolves before any write.
 
 Before deleting the source, the destination write has succeeded and every link other nodes hold to the source is rerouted. If either step fails, halt and leave the source intact.
 

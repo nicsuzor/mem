@@ -1306,7 +1306,7 @@ fn check_frontmatter(
         }
     }
 
-    // Canonical size ceiling checks for index (<= 4,000 B) and knowledge (<= 6,000 B)
+    // Canonical size ceiling checks for index (<= 8,000 B) and knowledge (<= 8,000 B)
     let canonical_type = if node_type.trim().is_empty() {
         ""
     } else {
@@ -5969,5 +5969,51 @@ Real broken link that must be reported:
         assert!(!text5.contains("\nalias:"), "must not add alias when old_id is in aliases:\n{text5}");
         let doc5 = crate::pkb::parse_file(&p5).unwrap();
         assert_eq!(doc5.extract_aliases(), vec!["old-5"]);
+    }
+
+    #[test]
+    fn test_canonical_size_ceiling_8kb() {
+        let dir = tempfile::tempdir().unwrap();
+        let idx_ok_path = dir.path().join("idx-ok.md");
+        let idx_over_path = dir.path().join("idx-over.md");
+        let know_ok_path = dir.path().join("know-ok.md");
+        let know_over_path = dir.path().join("know-over.md");
+
+        let ok_body = "a".repeat(8_000);
+        let over_body = "a".repeat(8_001);
+
+        let idx_ok = format!("---\nid: idx-ok\ntitle: Index OK\ntype: index\n---\n\n{ok_body}\n");
+        let idx_over = format!("---\nid: idx-over\ntitle: Index Over\ntype: index\n---\n\n{over_body}\n");
+        let know_ok = format!("---\nid: know-ok\ntitle: Knowledge OK\ntype: knowledge\n---\n\n{ok_body}\n");
+        let know_over = format!("---\nid: know-over\ntitle: Knowledge Over\ntype: knowledge\n---\n\n{over_body}\n");
+
+        std::fs::write(&idx_ok_path, &idx_ok).unwrap();
+        std::fs::write(&idx_over_path, &idx_over).unwrap();
+        std::fs::write(&know_ok_path, &know_ok).unwrap();
+        std::fs::write(&know_over_path, &know_over).unwrap();
+
+        let idx_ok_diags = lint_file(&idx_ok_path, false, None, None, None).diagnostics;
+        assert!(
+            !idx_ok_diags.iter().any(|d| d.rule == "doc-index-too-large"),
+            "8,000 B index must not trigger doc-index-too-large: {idx_ok_diags:?}"
+        );
+
+        let idx_over_diags = lint_file(&idx_over_path, false, None, None, None).diagnostics;
+        assert!(
+            idx_over_diags.iter().any(|d| d.rule == "doc-index-too-large"),
+            "8,001 B index must trigger doc-index-too-large: {idx_over_diags:?}"
+        );
+
+        let know_ok_diags = lint_file(&know_ok_path, false, None, None, None).diagnostics;
+        assert!(
+            !know_ok_diags.iter().any(|d| d.rule == "doc-knowledge-too-large"),
+            "8,000 B knowledge must not trigger doc-knowledge-too-large: {know_ok_diags:?}"
+        );
+
+        let know_over_diags = lint_file(&know_over_path, false, None, None, None).diagnostics;
+        assert!(
+            know_over_diags.iter().any(|d| d.rule == "doc-knowledge-too-large"),
+            "8,001 B knowledge must trigger doc-knowledge-too-large: {know_over_diags:?}"
+        );
     }
 }

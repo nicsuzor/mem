@@ -749,7 +749,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "upsert_section",
-                "Insert or replace markdown section by heading (expected_modified CAS; <= 6,000 B knowledge / <= 4,000 B index).",
+                "Insert or replace markdown section by heading (expected_modified CAS; <= 8,000 B knowledge / <= 8,000 B index).",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {

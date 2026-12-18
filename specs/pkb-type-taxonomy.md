@@ -20,8 +20,8 @@ The PKB uses a **7-primitive mechanical type system** (`VALID_NODE_TYPES`): ever
 
 | Primitive | Structural Role & Mechanics | Size / Lifecycle Constraints |
 | --- | --- | --- |
-| `index` | Map-of-content router traversed first by `locate()` | Knowledge tier; `<= 4,000` B body limit (`INDEX_MAX_BYTES`) |
-| `knowledge` | Synthesised evergreen factual notes (canonical truth) | Knowledge tier; `<= 6,000` B body limit (`KNOWLEDGE_MAX_BYTES`); updated via `upsert_section` / `edit_body` |
+| `index` | Map-of-content router traversed first by `locate()` | Knowledge tier; `<= 8,000` B body limit (`INDEX_MAX_BYTES`) |
+| `knowledge` | Synthesised evergreen factual notes (canonical truth) | Knowledge tier; `<= 8,000` B body limit (`KNOWLEDGE_MAX_BYTES`); updated via `upsert_section` / `edit_body` |
 | `work` | Authored long-form artifacts (`manuscript`, `grant`, `review`, `case`, `spec`, `audit-report`, `template`, `paper`) with optional `genre` | Uncapped size; flagged `immutable: true` against automated consolidation/gardening |
 | `contact` | Structured person/organization records (`name`, `kind`, `email`, `org`, `role`, `phone`, `url`, `handle`, `orcid`) | Knowledge tier |
 | `task` | Actionable work containers and deliverables (`ACTIONABLE_TYPES = ["task"]`) | Optional `parent` (root-level containers or parented leaves); actionable task statuses |
