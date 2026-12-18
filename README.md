@@ -61,7 +61,7 @@ flowchart LR
         mcp["POST /mcp"]
         events["GET /events"]
         health["GET /health"]
-        tools["23 tools: search, read, write, tasks"]
+        tools["Tools: search, read, write, tasks"]
     end
 
     files[("Markdown files")]
@@ -93,7 +93,7 @@ flowchart LR
 
 The server accepts MCP revision `2026-07-28`, where a client calls `server/discover` and then sends each request on its own, and the older revisions `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`, where a client starts with `initialize`. Over HTTP, send the revision in the `MCP-Protocol-Version` header. There is no login: the server listens on `127.0.0.1` by default and rejects requests whose `Host` header is not local unless you list other names with `--allowed-hosts`.
 
-The 23 tools, as listed by `tools/list`:
+The tools published by `tools/list`:
 
 | Group | Tools |
 | --- | --- |
