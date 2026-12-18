@@ -51,7 +51,6 @@ pub struct VerifierRequest {
     pub task_id: String,
     pub ask: String,
     pub acceptance: String,
-    pub standard_of_proof: String,
     pub summary: String,
     pub artifacts: Vec<String>,
     #[serde(default)]
@@ -199,12 +198,8 @@ pub fn format_verdict_block(
     block
 }
 
-/// Extract `{ ask, acceptance, standard_of_proof }` from task title, body, and frontmatter.
-pub fn extract_task_fields(
-    title: &str,
-    body: &str,
-    frontmatter: Option<&Value>,
-) -> (String, String, String) {
+/// Extract `{ ask, acceptance }` from task title and body.
+pub fn extract_task_fields(title: &str, body: &str) -> (String, String) {
     // `## Ask` is the requester's own words; `## Goal` is a later paraphrase.
     let ask = extract_section(body, "Ask")
         .or_else(|| extract_section(body, "Goal"))
@@ -224,16 +219,7 @@ pub fn extract_task_fields(
         .or_else(|| extract_section(body, "Acceptance Criteria"))
         .unwrap_or_default();
 
-    let standard_of_proof = frontmatter
-        .and_then(|fm| fm.get("standard_of_proof"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .or_else(|| extract_section(body, "Standard of Proof"))
-        .unwrap_or_else(|| "operational".to_string());
-
-    (ask, acceptance, standard_of_proof)
+    (ask, acceptance)
 }
 
 fn push_unique_finding(out: &mut Vec<String>, seen: &mut HashSet<String>, raw: &str) {
@@ -530,26 +516,23 @@ Deliver clean feature.
 ## Acceptance
 - [x] Unit tests pass
 ";
-        let fm = json!({ "standard_of_proof": "cargo test green" });
-        let (ask, acceptance, sop) = extract_task_fields("My Task", body_with_goal, Some(&fm));
+        let (ask, acceptance) = extract_task_fields("My Task", body_with_goal);
         assert_eq!(ask, "Deliver clean feature.");
         assert_eq!(acceptance, "- [x] Unit tests pass");
-        assert_eq!(sop, "cargo test green");
 
         let body_no_goal = "Plain details without goal heading.";
-        let (ask2, acceptance2, sop2) = extract_task_fields("Fallback Title", body_no_goal, None);
+        let (ask2, acceptance2) = extract_task_fields("Fallback Title", body_no_goal);
         assert_eq!(
             ask2,
             "Fallback Title\n\nPlain details without goal heading."
         );
         assert_eq!(acceptance2, "");
-        assert_eq!(sop2, "operational");
     }
 
     #[test]
     fn test_ask_is_preferred_over_goal() {
         let body = "## Goal\nParaphrase.\n\n## Ask\nOriginal words.\n";
-        let (ask, _, _) = extract_task_fields("T", body, None);
+        let (ask, _) = extract_task_fields("T", body);
         assert_eq!(ask, "Original words.");
     }
 
@@ -613,7 +596,6 @@ Deliver clean feature.
             task_id: "t".into(),
             ask: "a".into(),
             acceptance: String::new(),
-            standard_of_proof: "operational".into(),
             summary: "s".into(),
             artifacts: vec![],
             claims: "c".into(),
@@ -712,7 +694,6 @@ Deliver clean feature.
             task_id: "alpha_1".to_string(),
             ask: "Implement check".to_string(),
             acceptance: "- [x] Verified".to_string(),
-            standard_of_proof: "cargo test passes".to_string(),
             summary: "Completed feature".to_string(),
             artifacts: vec!["https://example.com/pr/1".to_string()],
             claims: "(1) [Done]: Passed.\n-- Warrant --\n(2) [Ready]".to_string(),
@@ -722,7 +703,7 @@ Deliver clean feature.
         assert_eq!(serialized["task_id"], "alpha_1");
         assert_eq!(serialized["ask"], "Implement check");
         assert_eq!(serialized["acceptance"], "- [x] Verified");
-        assert_eq!(serialized["standard_of_proof"], "cargo test passes");
+        assert!(serialized.get("standard_of_proof").is_none());
         assert_eq!(serialized["summary"], "Completed feature");
         assert_eq!(serialized["artifacts"], json!(["https://example.com/pr/1"]));
         assert_eq!(

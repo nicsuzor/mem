@@ -1581,19 +1581,16 @@ Integration test passes.
     );
     let req_payload = mock.last_request();
     assert_eq!(req_payload["task_id"].as_str(), Some(t_gate.as_str()));
-    for required_key in [
-        "task_id",
-        "ask",
-        "acceptance",
-        "standard_of_proof",
-        "summary",
-        "artifacts",
-    ] {
+    for required_key in ["task_id", "ask", "acceptance", "summary", "artifacts"] {
         assert!(
             req_payload.get(required_key).is_some_and(|v| !v.is_null()),
             "verifier POST JSON missing '{required_key}': {req_payload}"
         );
     }
+    assert!(
+        req_payload.get("standard_of_proof").is_none(),
+        "verifier POST JSON must not carry 'standard_of_proof': {req_payload}"
+    );
     let fm_after_revise = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
     assert_eq!(fm_after_revise["status"].as_str(), Some("in_progress"));
     assert!(fm_after_revise
@@ -3091,7 +3088,10 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
     );
     assert_eq!(req1["ask"].as_str(), Some(original_ask));
     assert_eq!(req1["acceptance"].as_str(), Some(original_acceptance));
-    assert_eq!(req1["standard_of_proof"].as_str(), Some(original_sop));
+    assert!(
+        req1.get("standard_of_proof").is_none(),
+        "verifier POST JSON must not carry 'standard_of_proof': {req1}"
+    );
     assert_eq!(
         req1["summary"].as_str(),
         Some("Submitting Phase 2 release for review")

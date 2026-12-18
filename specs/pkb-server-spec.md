@@ -119,7 +119,7 @@ Excalidraw canvases (`*.excalidraw`) may sit beside the markdown. They are files
 
 ### Release and the verifier
 
-When `MEM_VERIFIER_URL` is set, `release_task(status="done")` is checked by an external verifier before the task counts as done. The verifier is sent `handback` (falling back to `summary`) as written, with no format gate, alongside the task's ask and acceptance criteria. It posts `{ task_id, ask, acceptance, standard_of_proof, summary, artifacts, claims, provider_override }`.
+When `MEM_VERIFIER_URL` is set, `release_task(status="done")` is checked by an external verifier before the task counts as done. The verifier is sent `handback` (falling back to `summary`) as written, with no format gate, alongside the task's ask and acceptance criteria. It posts `{ task_id, ask, acceptance, summary, artifacts, claims, provider_override }`.
 
 - **Default (`wait: false`).** The task moves to `settling` and the call returns at once with `{ ok: true, status: "settling", accepted: true, http_status: 202 }`. Verification then runs in the background. On a pass the task becomes `done` (descendants cascade first) and `task.done` is emitted. Otherwise it returns to `in_progress` with a `## Verifier Critique` and `task.remanded` is emitted.
 - **`wait: true`.** Verification runs before any cascade or write, and `task.released` is emitted.
