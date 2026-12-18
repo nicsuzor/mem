@@ -1,43 +1,39 @@
-# PKB Nightly Dreaming and Curation
+# Curation: the scheduled tidy-up
 
-Execute one unattended, incremental memory-consolidation pass so agents retrieve authoritative current-state knowledge on the first try with zero loss of durable or protected records.
+One unattended pass over what changed since the last run. Move what is worth keeping from tasks and short-term notes into canonical notes, delete the short-term records once nothing needs them, and check how well agents find things. Success is an agent finding the current answer on its first search, with nothing durable lost. Notes follow `pkb://guides/capture`; tasks follow `pkb://guides/task-graph`.
 
-## Orient and Incremental Scope
+## Start
 
-- **Execution surface and governance**: Run strictly via PKB (and trace-store, if available) MCP tools—never invoke a local CLI binary for reindex, lint, or local search:
-  - Detect protected `archive/` records via metadata checks (`archive`/`archived` tag, `archive/` permalink/alias, `status: archived`, or `archive*` ID/parent) plus archive-tier PKB search (`search` with `tiers: "archive"`). Skip deletion whenever non-archive membership cannot be verified, keeping meeting notes, session transcripts, and real external work notes intact.
-  - Date settled tasks from `released_at`, falling back to `modified` only when `released_at` is absent and skipping uncertain reopened tasks.
-  - Verify modified `[[...]]` links across touched notes via direct PKB lookups (`resolve` / `get_document`).
-  - Limit unattended self-edits to tightening curation and findability execution within this mandate: hold pre-edit body in working context, write via `update_body` / `upsert_section` with `expected_modified` CAS, and escalate retention, protection-boundary, or mass-cull changes via a scoped task (`create_task`) for user decision.
-- **Evaluation watermark**: Search PKB documents by tag `dreaming-eval` (creating one canonical note with that tag via `create` on first run) to load the latest completed watermark and active systemic lessons.
-- **Incremental delta**: Read compact metadata/summaries (`search` / `list_documents` / `list_tasks`) before full bodies (`get_document` / `get_task`) for items changed, settled, or reaching retention eligibility since the watermark, advancing the watermark strictly across completed scopes.
-- **Observed trace sample**: When a trace-store MCP server is connected, query observed PKB lookup spans over the run window, grouping by session where `session.id` is present so evaluation reflects real retrieval (never synthetic queries), recording coverage, index staleness, and ranking mode.
-- **Headless deferral boundary**: Skip any cluster whose truth turns on external repository code, runtime state, or unresolved external conflicts, filing a scoped task with the exact source-of-record question and completing the verified set.
+- Work through the PKB tools only. Editing files or running a local CLI bypasses the server's write checks and history.
+- Load the evaluation note: `list_documents` with tag `dreaming-eval` (create it on the first run). It holds the watermark, meaning when the last completed run finished, and the lessons so far.
+- Scope the run to what changed or settled since the watermark, plus settled tasks that have reached retention. Read lists and summaries first (`list_documents` with `since`, `list_tasks` with `released_since`) and full bodies only for what you act on. If nothing changed, move the watermark and stop.
 
-## Promote Before Prune
+## Promote before you delete
 
-- **Destination-first synthesis**: Promote durable knowledge from settled/changed tasks and short-term notes (`daily`, `memory`, `observation`, `insight`, untyped) into canonical topic notes before modifying or pruning sources. Halt a cluster if the destination write fails.
-- **Canonical note standard**: One coherent subject per note (30-80 lines, under 8 KB, splitting omnibus notes), descriptive title, scope-bounded opening, current truth only with inline `[[wikilink]]` citations or single `source` field, omitting legacy provenance keys (`sources`, `consolidated`, `consolidated_at`, `last_reviewed`, `mined`, `maturity`), and recording merged IDs/permalinks in `alias`.
-- **Topic disambiguation**: Keep distinct near-duplicate subjects separate, sharpening titles and opening scope sentences so retrieval embeddings diverge.
-- **Task slimming and status hygiene**: Rewrite touched bloated tasks in place to `## Goal`, checklist (regenerating open items from the canonical note and converting actionable prose to steps first), and `## Pointers`, preserving `## Ask` and `## Acceptance` on open tasks. Flag stale statuses contradicted by linked durable records; update only on verified evidence.
-- **One-way navigation indexes**: Add unindexed canonical topic notes and sub-indexes to `type: index` notes (not `type: moc`) while keeping existing `[[...]]` task markers and project-map entries intact.
+- Work cluster by cluster with `pkb://workflows/topic-consolidation`. Sources are settled or changed tasks and short-term notes (daily notes, memories, observations, insights).
+- Slim the tasks you touch to the body shape in the task-graph guide, keeping `## Ask` and `## Acceptance`. Correct a status only when a linked record clearly shows it is wrong.
+- Add canonical notes that no index lists to the right `type: index` note.
 
-## Protected Exclusions and Safe Pruning
+## Delete what is no longer needed
 
-- **Protected records**: Preserve every `archive/` record, authored `work` document, `contact` card, meeting note, session transcript, and real external work note intact even when date-stamped, extracting durable facts without deleting or auto-distilling them.
-- **Settled task retention**: Slim non-protected settled tasks (`done`/`cancelled`) after extraction; delete strictly at whichever comes first: 5 days after parent closure (when parented) or 30 days after self closure (from latest settlement if reopened).
-- **Stubs and short-term clutter**: Delete contentless stubs (`delete`) only after confirming zero substance and zero un-repointable inbound links; delete non-protected promoted short-term notes once no longer needed.
-- **Pre-deletion verification**: Verify promotion fidelity and deletion eligibility against the full source record and hold concise pre-deletion verification notes in working context.
-- **Pruning restraints**: Keep `[[...]]` link markers intact; omit deletion logs or removed-node rosters.
-- **Pre-exit verification**: Verify modified `[[...]]` links resolve across surviving records; confirm every merged/retired duplicate note's ID and permalink appears on its canonical survivor's `alias` list.
+- **Settled tasks** (`done`, `cancelled`): once their durable content has moved, delete each at whichever comes first, 5 days after its parent closed or 30 days after it closed itself. Date it by `released_at`, the latest release if it was reopened; use `modified` only when `released_at` is missing, because this workflow's own edits change `modified`. These periods are the user's choice; the server doesn't apply them.
+- **Short-term notes**: delete once their content has been promoted.
+- **Empty stubs**: delete when the note has no content and every link to it can be pointed elsewhere.
+- Never delete the records listed under "Records you keep" in the capture guide. Check archive membership with `search` and `tiers: "archive"`; if you can't tell, don't delete.
+- Check each source against where its content went before deleting it. Don't write logs or lists of deleted records into the PKB.
+- Check with `resolve` that every link you changed resolves.
 
-## Self-Evaluation and Workflow Improvement
+## What the run decides alone
 
-- **Retrieval quality rubric**: Rising `first-try-needle` hits and clean `true-negative-floor` restraint; driving down missed needles, stale/task shadows outranking canonical truth, and opaque snippets.
-- **Run evaluation**: Classify observed lookup episodes from the trace window against the rubric; cold spot-check promoted canonical notes against surviving sources and pre-deletion notes.
-- **Guarded workflow refinement**: Tighten verified systemic defects via `expected_modified` CAS + separate reviewer verification; revert and file a follow-on task if rejected.
-- **Persistent evaluation update**: Rewrite the single canonical `dreaming-eval` note in place (30-80 lines, <8 KB: watermark, trend, active systemic lessons, open follow-on links); omit dated run logs (transient counts go only in the run report).
+- If a cluster's truth depends on something the PKB can't show (repository code, a live system, an unsettled dispute), leave that cluster, file a task for the user with the exact question, and finish the rest. Nobody answers a scheduled run, so questions go on the graph.
+- Deletes and merges under these rules need no sign-off; git is the recovery. A change to what may be kept or deleted, or to the retention periods, goes to the user as a task with a recommendation.
 
-## Output Contract
+## Evaluate and improve
 
-- Rewritten `dreaming-eval` note, updated/created canonical notes, slimmed tasks, pruned clutter, verified indexes/aliases/links, review verdict on any refinement, follow-on tasks for deferred issues, and a concise run report.
+- Judge findability from real lookups, never invented queries. If a tracing server is connected, sample the PKB searches agents made in the run window and ask of each: did the first search find the right note; did a search for something absent correctly find nothing; did a stale note or a task outrank the canonical note; did the snippet show what the note holds? Spot-check some promoted notes against their sources.
+- Rewrite the `dreaming-eval` note in place: watermark, trend, lessons that still apply, links to open follow-up tasks. Leave out dated run logs.
+- When the evidence shows this workflow should change, file a task proposing the change with that evidence.
+
+## Output
+
+The updated `dreaming-eval` note, the changed notes and tasks, follow-up tasks for open questions and proposed workflow changes, and a short run report with counts, findability results and open questions.
