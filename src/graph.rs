@@ -1823,8 +1823,9 @@ pub fn try_normalize_node_type(raw: &str) -> Option<&'static str> {
 }
 
 /// Deterministically normalize any frontmatter `type` string into one of the 7 canonical
-/// mechanical primitives, defaulting unrecognized strings to `"work"` (uncapped,
-/// gardening-immune) so legacy corpus files never fail load or falsely hit size caps.
+/// mechanical primitives, defaulting unrecognized strings to `"work"` (uncapped, and
+/// left out of automatic consolidation) so legacy corpus files never fail load or
+/// falsely hit size caps.
 pub fn normalize_node_type(raw: &str) -> &'static str {
     try_normalize_node_type(raw).unwrap_or("work")
 }

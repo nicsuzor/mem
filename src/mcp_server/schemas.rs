@@ -1711,7 +1711,7 @@ impl PkbSearchServer {
                     "message": { "type": "string" },
                     "created_id": { "type": "string" },
                     "verdict_id": { "type": ["string", "null"] },
-                    "neighborhood": { "type": ["object", "null"] }
+                    "neighborhood": { "type": "object", "description": "Omitted when there is nothing to report." }
                 }
             }),
             "complete_task" => serde_json::json!({
@@ -1723,7 +1723,7 @@ impl PkbSearchServer {
                     "status": { "type": "string" },
                     "modified": { "type": "string" },
                     "message": { "type": "string" },
-                    "neighborhood": { "type": ["object", "null"] }
+                    "neighborhood": { "type": "object", "description": "Omitted when there is nothing to report." }
                 }
             }),
             "list_tasks" => serde_json::json!({
