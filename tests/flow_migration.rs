@@ -5,7 +5,7 @@ use std::process::Command;
 
 use mem::flow_migration::{
     apply_flow_migration, cleanup_flow_migration, patch_file_text, revert_file_content,
-    revert_flow_migration, status_flow_migration, PROTOTYPE_HUB_ID, SUPPORTS_QUANTUM,
+    revert_flow_migration, status_flow_migration, SUPPORTS_QUANTUM,
 };
 use tempfile::tempdir;
 
@@ -88,10 +88,9 @@ Task body.
 "#;
     fs::write(root.join("task.md"), task_content).unwrap();
 
-    // Prototype hub candidate
-    let hub_content = format!(
-        r#"---
-id: {PROTOTYPE_HUB_ID}
+    // A second node with a link to migrate
+    let hub_content = r#"---
+id: hub-1
 title: Respond to prospective PhD students
 type: epic
 status: ready
@@ -102,7 +101,7 @@ contributes_to:
 
 Hub body.
 "#
-    );
+    .to_string();
     fs::write(root.join("hub.md"), hub_content).unwrap();
 
     commit_all(root, "Initial snapshot");
@@ -131,11 +130,6 @@ Hub body.
     assert!(new_task.contains(&format!("quantum: {SUPPORTS_QUANTUM}")));
     assert!(new_task.contains("set_by: migrated"));
     assert!(new_task.contains("quantum: 0.85"));
-
-    // Verify hub has prototype type and edge_template
-    let new_hub = fs::read_to_string(root.join("hub.md")).unwrap();
-    assert!(new_hub.contains("type: prototype"));
-    assert!(new_hub.contains("edge_template:"));
 
     // Revert migration using ledger
     let ledger_path = root
@@ -167,9 +161,8 @@ Hub body.
     // Byte-identical checks
     assert_eq!(fs::read_to_string(root.join("target.md")).unwrap(), target_content);
     assert_eq!(fs::read_to_string(root.join("task.md")).unwrap(), task_content);
-    let original_hub = format!(
-        r#"---
-id: {PROTOTYPE_HUB_ID}
+    let original_hub = r#"---
+id: hub-1
 title: Respond to prospective PhD students
 type: epic
 status: ready
@@ -180,7 +173,7 @@ contributes_to:
 
 Hub body.
 "#
-    );
+    .to_string();
     assert_eq!(fs::read_to_string(root.join("hub.md")).unwrap(), original_hub);
 }
 
@@ -650,8 +643,6 @@ fn test_generate_dry_run_report_runs() {
     let root = dir.path();
     let report = mem::flow_migration::generate_dry_run_report(root).unwrap();
     assert!(report.contains("## 1. Edge kinds"));
-    assert!(report.contains("## 3. Writes the migration makes"));
     assert!(report.contains("## 5. Flow on the migrated graph"));
-    assert!(report.contains("## 6. Calibration cases"));
 }
 

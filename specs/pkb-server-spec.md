@@ -18,9 +18,7 @@ Combined CLI + MCP server for personal knowledge base operations.
 ## Giving Effect
 
 - `pkb` CLI binary — direct terminal access and `pkb mcp` stdio/HTTP server mode
-- [[knowledge-management-philosophy]] — foundational design principles
 - [[work-management]] — task lifecycle and graph insertion
-- [[mcp-decomposition-tools]] — "Dumb Server, Smart Agent" principle
 - [[caller-session]] — attributing every MCP call to the agent session that made it
 
 ## Users

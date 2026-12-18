@@ -242,7 +242,7 @@ fn test_decompose_task_severity_coercion() {
 #[test]
 fn test_decompose_task_accepts_agent_intent() {
     // Agent-set subtask intent is accepted under Nic's standing delegation
-    // (specs/pkb-rules.md §6.3, aops_intent_delegation_tooling).
+    // (specs/pkb-rules.md §6.3).
     let server = build_test_server();
     std::fs::create_dir_all("/tmp/test-pkb-project/tasks").unwrap();
 
@@ -477,7 +477,7 @@ fn test_update_task_rejects_self_parent() {
     );
 }
 
-// ── update_task: agent-set intent under Nic's standing delegation (specs/pkb-rules.md §6.3, aops_intent_delegation_tooling) ──
+// ── update_task: agent-set intent under Nic's standing delegation (specs/pkb-rules.md §6.3) ──
 
 #[test]
 fn test_update_task_accepts_agent_intent_nested() {

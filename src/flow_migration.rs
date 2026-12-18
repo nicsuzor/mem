@@ -17,9 +17,6 @@ use crate::graph_store::GraphStore;
 /// Quantum given to a migrated `supports` link.
 pub const SUPPORTS_QUANTUM: f64 = 0.3;
 
-/// The one prototype hub node the migration converts.
-pub const PROTOTYPE_HUB_ID: &str = "hdr_prospective_enquiries";
-
 /// A single atomic write recorded in the migration ledger.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FlowMigrationRow {
@@ -96,7 +93,7 @@ pub struct CleanupReport {
     pub commit_hash: Option<String>,
 }
 
-/// Map verbal contribution word to quantum (matching flow.rs / dryrun.py).
+/// Map verbal contribution word to quantum (matching flow.rs).
 pub fn word_quantum(word: Option<&str>, multiplier: Option<f64>) -> Option<f64> {
     let w = word.unwrap_or("").trim().to_lowercase();
     let base_q = match w.as_str() {
@@ -540,52 +537,6 @@ pub fn patch_file_text(
                     }
                 }
                 new_lines.push(line.clone());
-            }
-            fm_lines = new_lines;
-        }
-    }
-
-    // 4. Prototype hub conversion (hdr_prospective_enquiries)
-    if node_id == PROTOTYPE_HUB_ID {
-        let is_epic = fm_val.get("type").and_then(|v| v.as_str()) == Some("epic");
-        let has_template = fm_val.get("edge_template").is_some();
-
-        if is_epic || !has_template {
-            let mut new_lines = Vec::new();
-            for line in &fm_lines {
-                let trimmed = line.trim();
-                if is_epic && trimmed == "type: epic" {
-                    let tmpl = format!(
-                        "edge_template:\n  serves:\n    quantum: 1.0\n    to: {PROTOTYPE_HUB_ID}\n"
-                    );
-                    new_lines.push(tmpl.clone());
-                    new_lines.push("type: prototype\n".to_string());
-                    rows.push(FlowMigrationRow {
-                        node_id: node_id.to_string(),
-                        path: rel_path.to_string(),
-                        key_path: "edge_template".to_string(),
-                        value_before: serde_json::Value::Null,
-                        value_after: serde_json::json!({
-                            "serves": {
-                                "quantum": 1.0,
-                                "to": PROTOTYPE_HUB_ID
-                            }
-                        }),
-                        raw_before: String::new(),
-                        raw_after: tmpl,
-                    });
-                    rows.push(FlowMigrationRow {
-                        node_id: node_id.to_string(),
-                        path: rel_path.to_string(),
-                        key_path: "type".to_string(),
-                        value_before: serde_json::Value::String("epic".to_string()),
-                        value_after: serde_json::Value::String("prototype".to_string()),
-                        raw_before: "type: epic\n".to_string(),
-                        raw_after: "type: prototype\n".to_string(),
-                    });
-                } else {
-                    new_lines.push(line.clone());
-                }
             }
             fm_lines = new_lines;
         }
@@ -1054,37 +1005,8 @@ pub fn cleanup_flow_migration(
     })
 }
 
-/// Run dry run report over PKB or fixture, generating full §1–§9 output text.
+/// Report basic statistics for a dry run of the flow migration.
 pub fn generate_dry_run_report(pkb_root: &Path) -> Result<String> {
-    // Run dryrun.py reference script if available
-    let script_path = pkb_root
-        .parent()
-        .map(|p| p.join("mem").join("specs").join("flow-migration").join("dryrun.py"))
-        .unwrap_or_else(|| PathBuf::from("specs/flow-migration/dryrun.py"));
-
-    let candidates = [
-        script_path,
-        PathBuf::from("specs/flow-migration/dryrun.py"),
-        PathBuf::from("/workspace/specs/flow-migration/dryrun.py"),
-        PathBuf::from("/workspace/mem/specs/flow-migration/dryrun.py"),
-    ];
-
-    let script = candidates.into_iter().find(|p| p.exists());
-
-    if let Some(script) = script {
-        let script_abs = script.canonicalize().unwrap_or(script);
-        let cur_dir = script_abs.parent().unwrap_or(Path::new("."));
-        let out = Command::new("python3")
-            .arg(&script_abs)
-            .current_dir(cur_dir)
-            .output()
-            .with_context(|| format!("Failed executing {}", script_abs.display()))?;
-        if out.status.success() {
-            return Ok(String::from_utf8_lossy(&out.stdout).to_string());
-        }
-    }
-
-    // Fallback: report basic statistics from GraphStore
     let gs = GraphStore::build_from_directory(pkb_root);
     let mut out = String::new();
     out.push_str("## 1. Edge kinds\n\n");
