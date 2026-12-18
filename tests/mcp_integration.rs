@@ -172,6 +172,18 @@ fn prompt_get_request(id: u64, name: &str, args: Value) -> String {
     )
 }
 
+fn resources_list_request(id: u64) -> String {
+    jsonrpc_request(id, "resources/list", json!({ "_meta": protocol_meta() }))
+}
+
+fn resources_read_request(id: u64, uri: &str) -> String {
+    jsonrpc_request(
+        id,
+        "resources/read",
+        json!({"uri": uri, "_meta": protocol_meta()}),
+    )
+}
+
 // ── Stdio helpers ────────────────────────────────────────────────────────
 
 /// Send JSON-RPC messages over stdio and collect responses.
@@ -740,6 +752,86 @@ fn test_stdio_prompts_list_and_get() {
     assert!(status_text.contains("get_task_status"));
 }
 
+#[test]
+fn test_stdio_resources_list_and_read() {
+    let responses = stdio_session(&[
+        discover_request(1),
+        resources_list_request(2),
+        resources_read_request(3, "pkb://guides/capture"),
+        resources_read_request(4, "pkb://does-not-exist"),
+    ]);
+
+    // 1. server/discover advertises resources capability + <= 4096 char instructions
+    let discover_resp = responses
+        .iter()
+        .find(|r| r.get("id") == Some(&json!(1)))
+        .expect("no response with id=1 for server/discover");
+    assert!(
+        discover_resp["result"]["capabilities"]["resources"].is_object(),
+        "server/discover must advertise resources capability: {discover_resp}"
+    );
+    let instr = discover_resp["result"]["instructions"]
+        .as_str()
+        .expect("server/discover must include instructions");
+    assert!(
+        instr.chars().count() <= 4096,
+        "instructions exceeded 4096 chars: {}",
+        instr.chars().count()
+    );
+
+    // 2. resources/list returns all 8 pkb:// URIs
+    let list_resp = responses
+        .iter()
+        .find(|r| r.get("id") == Some(&json!(2)))
+        .expect("no response with id=2 for resources/list");
+    let resources = list_resp["result"]["resources"]
+        .as_array()
+        .expect("resources/list missing 'resources' array");
+    let uris: Vec<&str> = resources
+        .iter()
+        .filter_map(|r| r.get("uri").and_then(|u| u.as_str()))
+        .collect();
+    assert_eq!(
+        uris,
+        vec![
+            "pkb://guides/capture",
+            "pkb://guides/task-graph",
+            "pkb://guides/templates",
+            "pkb://instructions",
+            "pkb://workflows/curation",
+            "pkb://workflows/task-consolidation",
+            "pkb://workflows/topic-consolidation",
+            "pkb://workflows/unlearn-idea",
+        ]
+    );
+
+    // 3. resources/read returns markdown content
+    let read_resp = responses
+        .iter()
+        .find(|r| r.get("id") == Some(&json!(3)))
+        .expect("no response with id=3 for resources/read");
+    let contents = read_resp["result"]["contents"]
+        .as_array()
+        .expect("resources/read missing 'contents' array");
+    assert_eq!(contents.len(), 1);
+    assert_eq!(contents[0]["uri"], "pkb://guides/capture");
+    assert_eq!(contents[0]["mimeType"], "text/markdown");
+    assert!(contents[0]["text"]
+        .as_str()
+        .is_some_and(|t| t.contains("synthesize-not-accrete")));
+
+    // 4. Unknown URI returns protocol error (SEP-2164 upgrades -32002 -> -32602 on 2026-07-28)
+    let err_resp = responses
+        .iter()
+        .find(|r| r.get("id") == Some(&json!(4)))
+        .expect("no response with id=4 for unknown resources/read");
+    assert!(
+        err_resp.get("error").is_some(),
+        "unknown URI must return error: {err_resp}"
+    );
+    assert_eq!(err_resp["error"]["code"], json!(-32602));
+}
+
 // ── HTTP/SSE tests ───────────────────────────────────────────────────────
 
 #[test]
@@ -1069,6 +1161,47 @@ fn test_http_prompts_list_and_get() {
     assert!(text.contains("Find unblocked tasks ready for work in priority order"));
     assert!(text.contains("list_tasks"));
     assert!(text.contains("Project filter: \"mem\""));
+}
+
+#[test]
+fn test_http_resources_list_and_read() {
+    let server = HttpServer::start();
+
+    let (status, _, body) =
+        http_post_mcp(server.port, &resources_list_request(2), "resources/list", None, &[]);
+    assert_eq!(status, 200, "resources/list returned {status}: {body}");
+
+    let msg: Value = serde_json::from_str(&body).expect("valid JSON from resources/list");
+    let resources = msg["result"]["resources"]
+        .as_array()
+        .expect("resources/list missing 'resources' array");
+    assert_eq!(resources.len(), 8);
+
+    let (status, _, body) = http_post_mcp(
+        server.port,
+        &resources_read_request(3, "pkb://workflows/curation"),
+        "resources/read",
+        Some("pkb://workflows/curation"),
+        &[],
+    );
+    assert_eq!(status, 200, "resources/read returned {status}: {body}");
+    let msg: Value = serde_json::from_str(&body).expect("valid JSON from resources/read");
+    assert_eq!(msg["result"]["contents"][0]["uri"], "pkb://workflows/curation");
+    assert_eq!(msg["result"]["contents"][0]["mimeType"], "text/markdown");
+    assert!(msg["result"]["contents"][0]["text"]
+        .as_str()
+        .is_some_and(|t| t.contains("PKB Nightly Dreaming and Curation")));
+
+    let (status, _, body) = http_post_mcp(
+        server.port,
+        &resources_read_request(4, "pkb://unknown"),
+        "resources/read",
+        Some("pkb://unknown"),
+        &[],
+    );
+    assert_eq!(status, 200, "JSON-RPC error expected in HTTP 200 body: {body}");
+    let msg: Value = serde_json::from_str(&body).expect("valid JSON error from resources/read");
+    assert_eq!(msg["error"]["code"], json!(-32602));
 }
 
 #[test]

@@ -15,6 +15,10 @@ pub mod handlers_task_lifecycle;
 pub mod helpers;
 pub mod schemas;
 
+pub(crate) mod instructions_generated {
+    include!(concat!(env!("OUT_DIR"), "/instructions_generated.rs"));
+}
+
 #[cfg(test)]
 mod claim_task_tests;
 #[cfg(test)]
@@ -3444,6 +3448,45 @@ pub fn build_http_router(
         }))
 }
 
+impl PkbSearchServer {
+    pub(crate) fn handle_list_resources(&self) -> Result<ListResourcesResult, McpError> {
+        let resources = instructions_generated::INSTRUCTION_RESOURCES
+            .iter()
+            .map(|res| {
+                let mut resource = Resource::new(res.uri, res.name)
+                    .with_mime_type("text/markdown")
+                    .with_size(res.content.len() as u64);
+                if !res.description.is_empty() {
+                    resource = resource.with_description(res.description);
+                }
+                resource
+            })
+            .collect();
+
+        Ok(ListResourcesResult::with_all_items(resources)
+            .with_ttl_ms(86_400_000)
+            .with_cache_scope(CacheScope::Public))
+    }
+
+    pub(crate) fn handle_read_resource(&self, uri: &str) -> Result<ReadResourceResult, McpError> {
+        let Some(res) = instructions_generated::INSTRUCTION_RESOURCES
+            .iter()
+            .find(|r| r.uri == uri)
+        else {
+            return Err(McpError::resource_not_found(
+                format!("Resource not found: {uri}"),
+                None,
+            ));
+        };
+
+        Ok(ReadResourceResult::new(vec![
+            ResourceContents::text(res.content, res.uri).with_mime_type("text/markdown"),
+        ])
+        .with_ttl_ms(86_400_000)
+        .with_cache_scope(CacheScope::Public))
+    }
+}
+
 impl ServerHandler for PkbSearchServer {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
         Cow::Borrowed(&[
@@ -3531,27 +3574,39 @@ impl ServerHandler for PkbSearchServer {
         )
     }
 
-    fn get_info(&self) -> rmcp::model::ServerConfig {
-        let instructions = String::from(
-            "Personal Knowledge Base (PKB) MCP server. \
-             Persist durable knowledge, decisions, and task progress here as you go rather than in local scratchpads or client memory; treat error-free writes as landed without unnecessary read-backs. \
-             Locate records with `search` (using compact `detail` levels such as `snippet` or `ids`), `resolve`, `locate`, or filtered `list_documents` / `list_tasks` (`status`, `project`) before loading full bodies with `get_document`, `get_task`, or `hydrate`. \
-             Always search existing notes and tasks (including `include_done: true`) before creating a new record, and inspect records before mutating them. \
-             Keep one canonical note per topic in current-state prose: rewrite affected sections whole (`update_body` / `upsert_section`, body only without frontmatter `---`) rather than appending contradictions beside stale text, write destination notes before modifying or deleting sources, and never delete `archive/`, meeting notes, or external-work notes. \
-             Link concepts inline with `[[wikilink]]` (no trailing Related/References lists or legacy `sources:` arrays); use `type: index` (not `moc`); file notes via `parent` (project/index node) or a PKB-relative `source` path and never parent notes or non-task nodes under tasks. \
-             Manage tasks with `create_task`, `claim_task`, `update_task`, `decompose_task`, `convert_document`, and `release_task`: use `type: task` (not `epic`), `needs` for execution prerequisites, and `serves` only to `type: target` on governing parents (omit leaf `serves` and deprecated fields such as `intent`, `severity`, `stakeholder`, `supports`, `soft_depends_on`, `supersedes`, `alternative`, `settles`). \
-             Write task bodies before status updates one task at a time, and tick every acceptance item (`- [x]`) with evidence before releasing as `done`.",
-        );
+    fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
+    ) -> impl std::future::Future<Output = Result<ListResourcesResult, McpError>> + Send + '_ {
+        std::future::ready(self.handle_list_resources())
+    }
 
+    fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
+    ) -> impl std::future::Future<Output = Result<rmcp::model::ReadResourceResponse, McpError>>
+        + Send
+        + '_
+    {
+        std::future::ready(
+            self.handle_read_resource(&request.uri)
+                .map(rmcp::model::ReadResourceResponse::from),
+        )
+    }
+
+    fn get_info(&self) -> rmcp::model::ServerConfig {
         rmcp::model::ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_prompts()
+                .enable_resources()
                 .build(),
         )
         .with_protocol_version(ProtocolVersion::V_2026_07_28)
         .with_server_info(Implementation::new("pkb", env!("CARGO_PKG_VERSION")))
-        .with_instructions(instructions)
+        .with_instructions(instructions_generated::INSTRUCTIONS_MD)
     }
 }
 

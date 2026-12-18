@@ -966,3 +966,142 @@ fn test_item7_export_graph_strict_input_and_typed_output_schema() {
         panic!("export_graph bounded JSON failed Draft 2020-12 outputSchema: {e}\n{sc}");
     }
 }
+
+#[test]
+fn test_get_info_enables_resources_and_serves_byte_static_instructions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fresh = make_part_c_server(tmp.path());
+    let stale = make_part_c_server(tmp.path()).with_stale_count(42);
+
+    let fresh_info = fresh.get_info();
+    let stale_info = stale.get_info();
+
+    assert!(
+        fresh_info.capabilities.resources.is_some(),
+        "ServerCapabilities must enable resources"
+    );
+    assert_eq!(
+        fresh_info.instructions, stale_info.instructions,
+        "get_info().instructions must be byte-static across server state"
+    );
+
+    let instr = fresh_info
+        .instructions
+        .expect("get_info().instructions must be Some");
+    assert_eq!(
+        instr,
+        crate::mcp_server::instructions_generated::INSTRUCTIONS_MD,
+        "get_info().instructions must match generated INSTRUCTIONS_MD verbatim"
+    );
+    assert!(
+        instr.chars().count() <= 4096,
+        "get_info().instructions must be <= 4096 chars, got {}",
+        instr.chars().count()
+    );
+
+    for expected_uri in [
+        "pkb://guides/capture",
+        "pkb://guides/task-graph",
+        "pkb://guides/templates",
+        "pkb://workflows/curation",
+        "pkb://workflows/topic-consolidation",
+        "pkb://workflows/task-consolidation",
+        "pkb://workflows/unlearn-idea",
+    ] {
+        assert!(
+            instr.contains(expected_uri),
+            "instructions must reference {expected_uri}"
+        );
+    }
+}
+
+#[test]
+fn test_list_resources_returns_all_eight_instruction_uris() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+
+    let res = server
+        .handle_list_resources()
+        .expect("handle_list_resources must succeed");
+    let uris: Vec<&str> = res.resources.iter().map(|r| r.uri.as_str()).collect();
+
+    let expected = vec![
+        "pkb://guides/capture",
+        "pkb://guides/task-graph",
+        "pkb://guides/templates",
+        "pkb://instructions",
+        "pkb://workflows/curation",
+        "pkb://workflows/task-consolidation",
+        "pkb://workflows/topic-consolidation",
+        "pkb://workflows/unlearn-idea",
+    ];
+    assert_eq!(uris, expected, "resources/list must return sorted 8 pkb:// URIs");
+
+    for r in &res.resources {
+        assert_eq!(
+            r.mime_type.as_deref(),
+            Some("text/markdown"),
+            "resource {} must advertise text/markdown",
+            r.uri
+        );
+        assert!(
+            !r.name.is_empty(),
+            "resource {} must have a non-empty name",
+            r.uri
+        );
+        assert!(
+            r.description.as_deref().is_some_and(|d| !d.is_empty()),
+            "resource {} must have a non-empty description",
+            r.uri
+        );
+        assert!(
+            r.size.is_some_and(|s| s > 0),
+            "resource {} must report non-zero byte size",
+            r.uri
+        );
+    }
+}
+
+#[test]
+fn test_read_resource_valid_and_unknown_uris() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+
+    let list_res = server.handle_list_resources().unwrap();
+    for resource in &list_res.resources {
+        let read_res = server
+            .handle_read_resource(&resource.uri)
+            .unwrap_or_else(|e| panic!("read_resource({}) failed: {e:?}", resource.uri));
+        assert_eq!(read_res.contents.len(), 1);
+        match &read_res.contents[0] {
+            rmcp::model::ResourceContents::TextResourceContents {
+                uri,
+                mime_type,
+                text,
+                ..
+            } => {
+                assert_eq!(uri, &resource.uri);
+                assert_eq!(mime_type.as_deref(), Some("text/markdown"));
+                assert!(!text.is_empty());
+                assert_eq!(Some(text.len() as u64), resource.size);
+                if uri == "pkb://instructions" {
+                    assert_eq!(
+                        text,
+                        crate::mcp_server::instructions_generated::INSTRUCTIONS_MD
+                    );
+                }
+            }
+            other => panic!("Expected TextResourceContents for {}, got {other:?}", resource.uri),
+        }
+    }
+
+    let err = server
+        .handle_read_resource("pkb://guides/does-not-exist")
+        .expect_err("unknown resource URI must fail");
+    assert_eq!(err.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
+
+    let err_scheme = server
+        .handle_read_resource("https://example.com/instructions.md")
+        .expect_err("foreign URI scheme must fail");
+    assert_eq!(err_scheme.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
+}
