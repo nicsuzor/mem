@@ -2125,6 +2125,18 @@ impl Embedder {
         token_cap: usize,
         session: &mut Session,
     ) -> Result<Vec<Vec<f32>>> {
+        // The int8 model sets its quantisation ranges from the whole input tensor, so a
+        // text's vector changes with the padding and the other texts in its batch (cosine
+        // about 0.986 against the same text run alone). Run each text on its own so a
+        // text always gets the same vector.
+        if texts.len() > 1 && self.model_file_name() == "model_quantized.onnx" {
+            let mut all = Vec::with_capacity(texts.len());
+            for text in texts {
+                all.extend(self.run_single_batch_with_session(&[*text], pool, token_cap, session)?);
+            }
+            return Ok(all);
+        }
+
         let configured_max = self.config.max_length.min(token_cap);
         let batch_size = texts.len();
 
@@ -4003,6 +4015,14 @@ After the code.";
         let embedder = Embedder::new().expect("failed to create embedder");
         let pool = embedder.ensure_pool().expect("ensure_pool failed");
 
+        if config.model_path.file_name().and_then(|n| n.to_str()) == Some("model_quantized.onnx") {
+            // Padding to 512 changes the int8 model's own output (cosine about 0.986),
+            // so a padded run is no reference for it. Its texts are run one at a time
+            // with no padding; `test_vector_does_not_depend_on_batch` covers that.
+            eprintln!("Skipping: fixed padding is not a valid reference for the int8 model");
+            return;
+        }
+
         let text = "keyboard EMR interference";
 
         // Dynamic padding vector (post-fix behavior)
@@ -4091,6 +4111,35 @@ After the code.";
         assert!(
             max_diff < max_allowed_diff,
             "Max absolute difference between dynamic and fixed padding for {model_file} must be < {max_allowed_diff}, got {max_diff:.8}"
+        );
+    }
+
+    #[test]
+    fn test_vector_does_not_depend_on_batch() {
+        let config = EmbeddingConfig::from_env();
+        if !config.model_path.exists() || !config.tokenizer_path.exists() {
+            eprintln!("Skipping: model files not present on disk");
+            return;
+        }
+
+        let embedder = Embedder::new().expect("failed to create embedder");
+        let short = "passage: keyboard EMR interference";
+        let long = format!(
+            "passage: {}",
+            "the quick brown fox jumps over the lazy dog near the river bank ".repeat(40)
+        );
+
+        let alone = embedder.encode_batch(&[short]).expect("encode alone").remove(0);
+        let batched = embedder
+            .encode_batch(&[short, long.as_str()])
+            .expect("encode batched")
+            .remove(0);
+
+        let sim = crate::distance::cosine_similarity(&alone, &batched);
+        let model_file = embedder.model_file_name();
+        assert!(
+            sim > 0.9999,
+            "{model_file}: a text must get the same vector alone and beside a longer text, got cosine {sim:.8}"
         );
     }
 
