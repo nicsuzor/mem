@@ -1,32 +1,22 @@
-# Topic Consolidation
+# Topic consolidation
 
-Aggregate and reconcile scattered notes, memories, review documents, and settled task records on a single topic into current-state canonical notes.
+Merge the notes, memories, reviews and settled tasks on one topic into current canonical notes. For many topics in one scheduled pass use `pkb://workflows/curation`; to remove one falsified idea everywhere use `pkb://workflows/unlearn-idea`. Notes follow `pkb://guides/capture`.
 
-## Input Contract
+## Input
 
-- **Target seed**: Topic query/domain scope for closed-component discovery, or a pre-supplied cluster of candidate node IDs.
-- **Primary-source verification brief** (optional): Source-attributed findings (`repo#PR`, `path:line`) for claims outside the direct inspection surface.
-- **Boundary**: Use `pkb://workflows/curation` for multi-cluster batch sweeps, and `pkb://workflows/unlearn-idea` for eradicating a single falsified claim.
+- A topic, or a list of note ids.
+- Optionally, findings from outside the PKB with their sources (`repo#PR`, `path:line`), for claims you can't check yourself.
 
-## Stage 1 — Seed & Inventory the Working Set
+## Steps
 
-1. Assemble the closed component using semantic and lexical `search` plus one-hop incoming/outgoing links (`get_document` / `locate`).
-2. Read complete node bodies and incoming link sources without truncation.
-3. Partition into: canonical target note(s), overlapping/narrow nodes to merge and retire, tasks to slim/close, and load-bearing external claims requiring source-of-record verification.
+1. **Gather.** `search` for the topic, then follow links one step each way (`get_document` lists the notes that link in). Read every body in full.
+2. **Sort.** Decide which note or notes will hold the topic, which notes merge into them, which tasks to slim or close, and which claims need checking outside the PKB. Keep near-duplicate subjects that really differ apart, and sharpen their titles and opening sentences so a search can tell them apart.
+3. **Establish what is true now** from sources of record (tool schemas, code, merged changes, the user's own words), not by averaging the notes. If a claim can't be checked, leave its part unmerged, file a task with the exact question, and finish the rest.
+4. **Write the canonical notes first.** Every fact that only one source holds either goes in or is dropped for a stated reason; pasting bodies together is not a merge. Keep the reasons behind design choices; drop dated progress, review tables and changelog narration.
+5. **Retire the merged notes.** First move every durable fact each holds, including facts about other topics, to the note that owns it. Add each one's id to the survivor's `alias`, point incoming links at the survivor, then `delete` it. Finish any earlier deletion that left no alias.
+6. **Tidy the topic's tasks.** Slim them to the body shape in the task-graph guide. Release delivered work as `done`. Delete a task that merely duplicates another, or exists only for a note's old content, after moving anything still live, the same way as a note.
+7. **Check** with `resolve` that every link you changed resolves.
 
-## Stage 2 — Establish Current Truth from Sources of Record
+## Output
 
-1. Verify before synthesizing (never average conflicting notes): check live tool schemas, graph records, merged PRs/issues/releases, and supplied primary-source briefs.
-2. **Headless deferral boundary**: Leave unverified external claims/clusters unconsolidated, record the exact source-of-record question as a blocked prerequisite, and complete the verified subset.
-3. Custodian owns survival, structure, links, and aliases.
-
-## Stage 3 — Destination-First Synthesis & Graph Cleanup
-
-1. Write canonical note(s) first (`update_body` / `upsert_section` / `create`): complete current truth with inline primary-source citations; strip dated progress blocks, historical review tables, changelog narration, and prohibited frontmatter keys (`sources`, `consolidated`, `consolidated_at`) while keeping durable design rationale.
-2. Register every merged/retired node's ID and permalink in the survivor's `alias` list; repoint incoming links.
-3. Delete redundant nodes (`delete`) only after durable content and aliases live on the survivor (complete any prior partial deletions missing aliases).
-4. Slim and reconcile topic tasks to `## Goal`, checklist (rebuilt from the canonical note, converting actionable prose to steps before stripping), and `## Pointers`; transition verified-merged stale tasks to `done` (`release_task`).
-
-## Exit Criteria & Output Contract
-
-- Every verified node accounted for (`canonical updated`, `merged + deleted`, `deleted`, `task slimmed/closed`, `verified unchanged`, `deferred pending source verification`), clean frontmatter, complete aliases, zero broken links, disposition table, and checked argument block.
+For the caller, not written into the PKB: what happened to each note and task (updated, merged and deleted, deleted, slimmed or closed, unchanged, or waiting on a question), and the open questions.
