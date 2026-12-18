@@ -1,10 +1,8 @@
-//! Flow migration tool implementation (`src/flow_migration.rs`).
-//!
-//! Follows `specs/flow-migration.md`:
-//! - §5: The transform
-//! - §5.4: The ledger
-//! - §5.5: Tool contract
-//! - §7.2: Reversal
+//! `pkb migrate flow`: converts legacy weight fields into flow links in place,
+//! records every write in a ledger so `--revert` can undo it, and removes the
+//! legacy fields only on `--cleanup --confirm` (after cleanup they are
+//! recoverable only from git and the ledger). The design record is in git
+//! history (`specs/flow-migration.md`, removed once the migration shipped).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,10 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph_store::GraphStore;
 
-/// Proposed supports quantum from flow-migration.md §5.2.
+/// Quantum given to a migrated `supports` link.
 pub const SUPPORTS_QUANTUM: f64 = 0.3;
 
-/// Prototype hub ID converted in R4b (flow-migration.md §9).
+/// The one prototype hub node the migration converts.
 pub const PROTOTYPE_HUB_ID: &str = "hdr_prospective_enquiries";
 
 /// A single atomic write recorded in the migration ledger.
@@ -34,7 +32,7 @@ pub struct FlowMigrationRow {
     pub raw_after: String,
 }
 
-/// A statusless task record (flow-migration.md §5.4, §7.1).
+/// A task with no status, which the flow reads as done.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StatuslessTaskRow {
     pub node_id: String,
@@ -730,7 +728,7 @@ pub fn apply_flow_migration(pkb_root: &Path) -> Result<FlowMigrationLedger> {
                     .unwrap_or(&node.path)
                     .to_string_lossy()
                     .to_string(),
-                note: "Statusless task read as done (flow-migration.md §5.4, §7.1)".to_string(),
+                note: "Statusless task read as done".to_string(),
             });
         }
     }
@@ -953,7 +951,7 @@ pub fn status_flow_migration(
     })
 }
 
-/// Cleanup legacy fields using ledger (flow-migration.md §5.5, §11).
+/// Remove legacy fields listed in the ledger (needs `confirm`).
 pub fn cleanup_flow_migration(
     pkb_root: &Path,
     ledger_path: &Path,

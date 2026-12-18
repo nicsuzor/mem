@@ -267,7 +267,7 @@ const KNOWN_KEYS: &[&str] = &[
     "worth",
     "deadline_class",
     "links",
-    // Target / prototype node fields (specs/multi-parent.md §1.1, §1.5)
+    // Target node fields and legacy prototype fields
     "severity",
     "goal_type",
     "consequence",

@@ -514,7 +514,7 @@ Task body.
         "Real target targ-1 soft_depends_on must be migrated:\n{new_task}"
     );
 
-    // ghost destinations must NOT be migrated per specs/flow-migration.md:153 and M13
+    // links to ghost destinations (no file on disk) must not be migrated
     assert!(
         !new_task.contains("to: ghost-target-123\n  quantum:")
             && !new_task.contains("to: ghost-target-123\n  probability:"),

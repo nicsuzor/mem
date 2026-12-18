@@ -208,10 +208,7 @@ pub fn graph_stats(graph: &GraphStore) -> GraphStats {
         // DEAD METRIC: `type: project` is retired and read-coerces to `epic` at
         // parse time, so node_type is never "project" and these three counters
         // (total_projects, projects_with_goals_field, projects_without_goals)
-        // report 0 permanently. Kept only for output-schema stability; their
-        // replacement (epics_without_areas et al.) is owned by the on-hold
-        // areas migration — see specs/areas-not-projects.md, acceptance
-        // criterion 8.
+        // report 0 permanently. Kept only for output-schema stability.
         if node_type == "project" {
             total_projects += 1;
             if !node.goals.is_empty() {

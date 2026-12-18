@@ -1332,11 +1332,12 @@ pub struct GraphNode {
     pub uncertainty: f64,
     /// Pre-flow `standing_weight` frontmatter (float 0.0..=1.0). Read as
     /// [`GraphNode::worth`] when `worth` is absent, until the flow migration
-    /// retires the key (specs/flow-migration.md).
+    /// retires the key.
     #[serde(skip_serializing)]
     pub standing_weight: Option<f64>,
-    /// Edge template for `type: prototype` nodes (specs/multi-parent.md §1.5).
-    /// Resolved at edge-creation time per §2.5.
+    /// Legacy edge template from former `type: prototype` nodes (`prototype`
+    /// now normalises to `knowledge`); still parsed so the flow migration can
+    /// convert it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edge_template: Option<EdgeTemplate>,
     /// Consolidated flow links (spec pkb-flow-engine §3.1).
@@ -1400,7 +1401,7 @@ pub struct Assumption {
     pub status: String,
 }
 
-/// Edge template for `type: prototype` nodes (specs/multi-parent.md §1.5).
+/// Legacy edge template from former `type: prototype` nodes.
 ///
 /// A prototype is class-like: at edge-creation time, fields are inherited
 /// onto the freshly-created edge and may be overridden at the call site.
@@ -3599,7 +3600,7 @@ impl GraphNode {
 
 #[cfg(test)]
 mod target_prototype_tests {
-    //! Tests for specs/multi-parent.md §1.1 (target nodes) and §1.5 (prototype nodes).
+    //! Tests for target-node fields and legacy prototype edge templates.
     use super::*;
     use crate::pkb::PkbDocument;
     use serde_json::json;
