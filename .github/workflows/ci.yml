@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
+      instructions: ${{ steps.filter.outputs.instructions }}
       extension: ${{ steps.filter.outputs.extension }}
     steps:
       - uses: actions/checkout@v4
@@ -21,6 +22,8 @@ jobs:
             rust:
               - '!editors/vscode/**'
               - '!**.md'
+            instructions:
+              - 'instructions/**'
             extension:
               - 'editors/vscode/**'
               - 'src/**'
@@ -34,7 +37,7 @@ jobs:
   check:
     name: Rust CI
     needs: [detect-changes]
-    if: needs.detect-changes.outputs.rust == 'true'
+    if: needs.detect-changes.outputs.rust == 'true' || needs.detect-changes.outputs.instructions == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
