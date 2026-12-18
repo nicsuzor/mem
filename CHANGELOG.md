@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.5](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.4...mem-v2.0.0-pre.5) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* remove the immutable flag; trim specs and rewrite server instructions ([#916](https://github.com/nicsuzor/mem/issues/916))
+
+### Features
+
+* **mcp:** consolidate PKB usage rules into server instructions ([146e9a1](https://github.com/nicsuzor/mem/commit/146e9a19b5b565cbf5762b2f94b36f9295ab4ea4))
+* **mcp:** serve instructions, guides, and workflows as MCP resources ([#914](https://github.com/nicsuzor/mem/issues/914)) ([e9f918f](https://github.com/nicsuzor/mem/commit/e9f918f442734f42678160bebc618d9f271f1e2a))
+* raise index and knowledge body size limit to 8 KB ([#915](https://github.com/nicsuzor/mem/issues/915)) ([223f818](https://github.com/nicsuzor/mem/commit/223f818e775f1b7a765ad77d4abfa40446c1f01a))
+
+
+### Bug Fixes
+
+* remove the immutable flag; trim specs and rewrite server instructions ([#916](https://github.com/nicsuzor/mem/issues/916)) ([c039afe](https://github.com/nicsuzor/mem/commit/c039afeb9d4380df2cd339f965a021dc6a6f17d7))
+
 ## [2.0.0-pre.4](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.3...mem-v2.0.0-pre.4) (2026-12-16)
 
 
