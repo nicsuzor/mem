@@ -3241,7 +3241,6 @@ impl PkbSearchServer {
         let terminal_statuses = [
             "done",
             "review",
-            "blocked",
             "cancelled",
             "partial",
             "failed",
