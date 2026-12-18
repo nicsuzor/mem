@@ -784,7 +784,7 @@ pub fn render_full_man_page(styler: &Styler) -> String {
 
     // SEE ALSO
     out.push_str(&format!("{}SEE ALSO{}\n", s.section, s.reset));
-    out.push_str("    pkb(1), specs/excalidraw-tooling.md, src/excalidraw/README.md, references/EXCALIDRAW_AGENT_GUIDE.md\n");
+    out.push_str("    pkb(1), specs/excalidraw-tooling.md, src/excalidraw/README.md\n");
 
     out
 }
