@@ -1,7 +1,7 @@
 //! Flow ranking maths engine (`src/flow.rs`).
 //!
 //! Pure mathematical model for ranking work by its contribution to priced targets.
-//! Follows `specs/pkb-flow-engine.md` §2 R1 and §5 (R12-R18), and `specs/flow-rule.md`.
+//! Follows `specs/pkb-flow-engine.md` (R1, R12-R18) and `specs/flow-rule.md`.
 //!
 //! Pure function: does not read calendar fields, node categories, or metadata labels.
 
