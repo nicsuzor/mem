@@ -52,7 +52,7 @@ The tree is a spanning tree of the dependency graph: it keeps containment and dr
 | `queued` | Explicitly promoted and reified dispatch gate; bound to executor and workflow, awaiting immediate worker execution. | User (by requesting work or promoting via dispatch queue), or the workflow composer during reification when binding a node next to run. Automated workers never set `queued` on un-asked work. |
 | `in_progress` | Actively claimed and being executed in an active human or agent session. | Executing worker or agent via `pkb_claim_task` (or `update_task(status="in_progress")`). |
 | `settling` | Asynchronous release verification in flight (`release_task` verification); deliverable submitted and awaiting verifier verdict. | Server lifecycle transition when release verification starts; locked against concurrent status changes until settled to `done` or reverted to `in_progress`. |
-| `done` | Cleanly completed deliverable meeting all acceptance criteria with verifiable evidence (for a worker task: PR filed; for a task that tracks a PR landing: PR merged). | Executing worker on PR open / deliverable completion via `pkb_release_task` (`/dump`), or `/reconcile` on observed PR merge. |
+| `done` | Every element the task requires is complete, meeting its acceptance criteria with verifiable evidence. A single artefact such as an open PR is not by itself `done`. | Executing worker via `release_task` when the task's requirements are met, or `/reconcile` on observed completion. |
 | `partial` | Legitimately stopped at a scope seam, missing tool, external blocker, or context boundary before all ACs were met. | Executing worker via `pkb_release_task` (`/dump`), with required non-empty `reason` documenting unfinished items. |
 | `failed` | Terminal failure or check failure (e.g. QA check or review lens rejected deliverable) that cannot be completed in this task. | Executing worker or QA/verifier via `pkb_release_task` (`/dump`), with required non-empty `reason` documenting failure evidence and root cause. |
 | `cancelled` | Explicitly dropped, withdrawn, or superseded; will not be done. | User, or supervisor / `/reconcile` on verified obsolescence / user instruction ("drop X"), with required non-empty `reason`. |
@@ -65,11 +65,6 @@ The tree is a spanning tree of the dependency graph: it keeps containment and dr
 
 - **`blocked`**: a computed condition (`is_blocked: true`), never stored. It means a `depends_on` edge points at an incomplete task.
 - **`merge_ready`**: an invalid legacy token. Release-as-done replaced it.
-
-### `done`: worker deliverable versus PR merge
-
-- A **worker implementation task** is delivered when the pull request is open, local tests pass, and `pr_url` and the branch are recorded on the task. The worker releases it `done` at that point, which unblocks downstream QA and review tasks without waiting for a human merge.
-- A **task that tracks a PR landing** is delivered by the merged commit. `/reconcile` moves it to `done` when it sees the merge. It never moves an open-PR worker task to `review`.
 
 ### Rules
 
