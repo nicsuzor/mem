@@ -33,7 +33,6 @@ fn link_item_schema() -> serde_json::Value {
 fn insert_work_and_contact_props(props: &mut serde_json::Map<String, serde_json::Value>) {
     let extra = serde_json::json!({
         "genre": { "type": "string", "description": "Optional work/log subtype (manuscript, review, spec, template, daily, etc.)" },
-        "immutable": { "type": "boolean" },
         "name": { "type": "string" },
         "kind": { "type": "string" },
         "email": { "type": "string" },
@@ -130,7 +129,6 @@ fn export_graph_node_item_schema() -> serde_json::Value {
         "edge_template": { "type": ["object", "null"] },
         "links": { "type": "array", "items": link_item_schema() },
         "genre": { "type": ["string", "null"] },
-        "immutable": { "type": "boolean" },
         "contact": { "type": ["object", "null"] },
         "worth": { "type": ["number", "null"] },
         "deadline_class": { "type": ["string", "null"] },
@@ -430,7 +428,7 @@ impl PkbSearchServer {
                             "type": ["string", "array"],
                             "items": { "type": "string" }
                         },
-                        "intent": { "type": "integer", "description": "0-4. Default when unset: P4" },
+                        "intent": { "type": "integer", "description": "Only tasks with intent <= N (0-4; a task with no intent counts as 4)." },
                         "severity": { "type": "integer" },
                         "goal_type": { "type": "string" },
                         "assignee": { "type": "string" },
@@ -635,7 +633,6 @@ impl PkbSearchServer {
                             "_remove_depends_on": { "type": "array", "items": { "type": "string" } },
                             "classification": { "type": "string" },
                             "genre": { "type": "string" },
-                            "immutable": { "type": "boolean" },
                             "name": { "type": "string" },
                             "kind": { "type": "string" },
                             "email": { "type": "string" },
@@ -749,7 +746,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "upsert_section",
-                "Insert or replace markdown section by heading (expected_modified CAS; <= 8,000 B knowledge / <= 8,000 B index).",
+                "Insert or replace markdown section by heading (expected_modified CAS; knowledge and index bodies max 8,000 B).",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -766,7 +763,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false).idempotent(true)),
             Tool::new(
                 "delete",
-                "Delete doc(s) by id or ids.",
+                "Permanently delete docs by `id` or `ids`: removes the file. Optional `type` rejects any id of a different type. Tasks that are settling can't be deleted.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -818,7 +815,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(false)),
             Tool::new(
                 "release_task",
-                "Release task to terminal/handoff status: `summary` (or `completion_evidence`) required; releasing to done requires all acceptance checklist items in the task body to be ticked (- [x]); with verifier active, the check reads `handback` (or `summary`) as written and defaults `wait: false` to two-phase async `settling`; blocked/cancelled/review/partial/failed require `reason`/`blocker`.",
+                "Release task to terminal/handoff status: `summary` (or `completion_evidence`) required; releasing to done requires all acceptance checklist items in the task body to be ticked (- [x]); with verifier active, the check reads `handback` (or `summary`) as written and defaults `wait: false` to two-phase async `settling`; cancelled/review/partial/failed require `reason`. Omit `id` to file an ad-hoc task (needs `project`).",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -990,7 +987,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "apply_consolidation_batch",
-                "Applies a batch mutation for a consolidation run across multiple documents with pre-flight checks, atomic per-file writes, and verified rollback on failure.",
+                "Applies a batch mutation for a consolidation run across multiple documents with pre-flight checks, atomic per-file writes, and verified rollback on failure. Aborts if any node is a 'work' note.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -1011,7 +1008,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false).destructive(true)),
             Tool::new(
                 "top_n_by_metric",
-                "Return the top N nodes ranked by a specified centrality metric (pagerank, betweenness, degree), or full network metrics for a single node via 'id'. Supersedes get_network_metrics.",
+                "Return the top N nodes ranked by a specified centrality metric (pagerank, betweenness, degree), or full network metrics for a single node via 'id'.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -1086,7 +1083,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "get_dependency_tree",
-                "Visualize the task dependency graph for a specific node. Upstream shows what the task depends on; downstream shows what it blocks; children lists child tasks (supersedes get_task_children).",
+                "Visualize the task dependency graph for a specific node. Upstream shows what the task depends on; downstream shows what it blocks; children lists child tasks.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -1120,7 +1117,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "batch_update",
-                "Apply frontmatter updates to multiple tasks simultaneously. Supports complex filters (by parent, subtree, tags, age, etc.) or explicit ID lists. Always use _add_tags/_remove_tags for list fields.",
+                "Apply frontmatter updates to multiple tasks simultaneously. Supports complex filters (by parent, subtree, tags, age, etc.) or explicit ID lists. Use _add_tags/_remove_tags to change tag lists without replacing them.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -1136,7 +1133,7 @@ impl PkbSearchServer {
                         "stale_days": { "type": "integer", "description": "Filter: not modified in N days" },
                         "orphan": { "type": "boolean", "description": "Filter: no parent and no project" },
                         "title_contains": { "type": "string", "description": "Filter: title substring (case-insensitive)" },
-                        "updates": { "type": "object", "description": "Fields to set (null to remove). Special keys: _add_tags, _remove_tags, _add_depends_on, _remove_depends_on, _add_links (omitted label defaults to `serves`), _remove_links (omitted label acts as a wildcard matching any label on that `to`/`from` endpoint). Accepts `links`, `worth`, `deadline_class`. An `intent` or `priority` key is accepted under Nic's standing delegation to agents — set only from Nic's strategic context read across the graph, never a self-assessment of the batch's own importance, and never propagated from one node onto its siblings." },
+                        "updates": { "type": "object", "description": "Fields to set (null to remove). Special keys: _add_tags, _remove_tags, _add_depends_on, _remove_depends_on, _add_links (omitted label defaults to `serves`), _remove_links (omitted label acts as a wildcard matching any label on that `to`/`from` endpoint). Also accepts `links`, `worth`, `deadline_class`, `intent`, `priority`." },
                         "dry_run": { "type": "boolean", "description": "Preview only (default: true — must explicitly set false to execute)" }
                     },
                     "required": ["updates"]
@@ -1299,7 +1296,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "batch_merge",
-                "Merge multiple duplicate tasks or knowledge nodes into a single canonical task. Deletes merged duplicates outright (leaving no cancelled stub, per specs/pkb-rules.md §3.3); records the merge as `supersedes: [sources]` on the canonical. Unions tags and depends_on onto the canonical, reparents children and redirects all inbound references (parent/depends_on/soft_depends_on/blocks/soft_blocks/supersedes/closes/links). Source bodies are NOT carried across — write the consolidated body on the canonical yourself. A rejected merge (e.g. dependency cycle) writes nothing. Idempotent. Supersedes merge_node.",
+                "Merge multiple duplicate tasks or knowledge nodes into a single canonical task. Deletes merged duplicates outright, leaving no cancelled stub; records the merge as `supersedes: [sources]` on the canonical. Unions tags and depends_on onto the canonical, reparents children and redirects all inbound references (parent/depends_on/soft_depends_on/blocks/soft_blocks/supersedes/closes/links). Source bodies are NOT carried across — write the consolidated body on the canonical yourself. A rejected merge (e.g. dependency cycle) writes nothing. Idempotent.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -1488,7 +1485,6 @@ impl PkbSearchServer {
                     "links_out": { "type": "array", "items": { "type": "object" } },
                     "body": { "type": "string" },
                     "genre": { "type": ["string", "null"] },
-                    "immutable": { "type": "boolean" },
                     "contact": { "type": ["object", "null"] },
                     "truncated": { "type": "boolean" },
                     "body_bytes": { "type": "integer" },
@@ -1715,7 +1711,7 @@ impl PkbSearchServer {
                     "message": { "type": "string" },
                     "created_id": { "type": "string" },
                     "verdict_id": { "type": ["string", "null"] },
-                    "neighborhood": { "type": ["object", "null"] }
+                    "neighborhood": { "type": "object", "description": "Omitted when there is nothing to report." }
                 }
             }),
             "complete_task" => serde_json::json!({
@@ -1727,7 +1723,7 @@ impl PkbSearchServer {
                     "status": { "type": "string" },
                     "modified": { "type": "string" },
                     "message": { "type": "string" },
-                    "neighborhood": { "type": ["object", "null"] }
+                    "neighborhood": { "type": "object", "description": "Omitted when there is nothing to report." }
                 }
             }),
             "list_tasks" => serde_json::json!({

@@ -1,65 +1,44 @@
 ---
 id: mutation-neighborhood
-title: "Mutation Neighborhood: graph context in task-close responses"
+title: "Mutation Neighborhood: graph context in task-release responses"
 type: spec
 status: ready
 tier: data
-depends_on: [work-management, multi-parent]
+depends_on: [work-management]
 tags: [spec, tasks, mcp, graph, ux, tokens]
 ---
 
-# Mutation Neighborhood: graph context in task-close responses
+# Mutation Neighborhood: graph context in task-release responses
 
 ## Giving Effect
 
-- PKB MCP server (Rust, `nicsuzor/mem`)
-- [[mcp__pkb__complete_task]] — marks a task `done`; returns a neighborhood block
-- [[mcp__pkb__release_task]] — releases a task to a terminal/handoff status; returns a neighborhood block
-- Consumes existing graph helpers: `GraphStore::get_node`, `is_blocked`, `resolve`; `graph::is_completed`, `graph::is_closed_for_hierarchy`
+- PKB MCP server (Rust, `nicsuzor/mem`): `build_mutation_neighborhood` in `src/mcp_server/handlers_task_lifecycle.rs`, used by `release_task`.
+- Uses existing graph helpers: `GraphStore::get_node`, `is_blocked`, `resolve`; `graph::is_completed`, `graph::is_closed_for_hierarchy`.
 
 ## Purpose
 
-An agent that closes or releases a task is mid-curation: it has just changed the graph
-and the next useful action is almost always *on a neighbour* — close the parent now that
-its last child is done, pick up a sibling, or start a task this one just unblocked.
+An agent that releases a task is mid-curation: the next useful action is almost always on a neighbour. Close the parent now that its last child is done, pick up a sibling, or start a task this one just unblocked.
 
-`complete_task` and `release_task` return a compact **neighborhood** alongside the
-confirmation: the minimal slice of the local graph an agent needs to curate related
-tasks in the same turn, and nothing more. It removes the follow-up `get_task` /
-`pkb_context` call that curation would otherwise require.
+`release_task` returns a compact **neighborhood** alongside its confirmation: the smallest slice of the local graph an agent needs to curate related tasks in the same turn. It saves the follow-up `get_task` call. `get_task` remains the surface for full relationship context; the neighborhood is a nudge, not a dump.
 
-`get_task` and `pkb_context` are the surfaces for *full* relationship context. The
-mutation neighborhood is a strict subset — a nudge, not a dump.
-
-## Scope
-
-| Tool            | Neighborhood | Notes                                                                       |
-| --------------- | ------------ | --------------------------------------------------------------------------- |
-| `complete_task` | yes          | Computed against the post-write graph (status already `done`)               |
-| `release_task`  | yes          | Same block; `unblocked` is empty unless the release status clears the dependency |
-| `create_task`, `update_task`, others | none | Served by `get_task` / planner capture trees                 |
+Only `release_task` returns it (the dispatch-only `complete_task` shim calls the same function). `create_task`, `update_task` and the read tools do not.
 
 ## Response shape
 
-The tool result is a JSON envelope (`ok`, `id`, `status`, `message`, `neighborhood`);
-`message` is the human-readable confirmation line carrying the task title. The
-neighborhood lives under `neighborhood`. Every member field is **omitted when empty**, so
-a leaf task with no parent and no dependents returns `"neighborhood": null`. Reference
-objects reuse the `get_task` shape: `{ "id", "title", "status" }`.
+The result is a JSON envelope (`ok`, `id`, `status`, `message`, `neighborhood`). The neighborhood is computed after the write and graph patch, so it reflects the just-applied release. Every field in it is omitted when empty, and **when the whole neighborhood would be empty (a leaf task with no parent and no dependents), the `neighborhood` key is omitted rather than sent as `null`**. This is deliberate: clients that validate replies against the cached output schema (the MCP portal) reject a `null` where the schema says object (`drop_null_neighborhood`). Callers must treat a missing `neighborhood` as "nothing to report".
 
 ```json
 {
   "ok": true,
   "id": "task-1a2b3c4d",
   "status": "done",
-  "message": "Completed: Implement graph status response (`task-1a2b3c4d`)",
+  "message": "Released task: Implement graph status response → done (`task-1a2b3c4d`)",
   "neighborhood": {
     "parent": {
       "id": "epic-45",
       "title": "Enhance PKB MCP",
       "status": "in_progress",
-      "siblings_open": 0,
-      "siblings_sample": []
+      "siblings_open": 0
     },
     "children": { "closed_by_cascade": 3 },
     "unblocked": [
@@ -72,86 +51,20 @@ objects reuse the `get_task` shape: `{ "id", "title", "status" }`.
 ### Fields
 
 - **`parent`** — `{id, title, status}` of the parent, plus:
-  - `siblings_open` — count of the parent's *other* children still open (partitioned by
-    `graph::is_closed_for_hierarchy`, so `done`/`cancelled`/`archived` all count as
-    closed). `siblings_open == 0` is the "this was the last open child — consider closing
-    the parent" signal; the agent derives it rather than spending tokens on a prose hint.
-  - `siblings_sample` — up to **3** open siblings as `{id, title, status}`. Omitted when
-    `siblings_open == 0`. Completed siblings are never enumerated and carry no count — the
-    agent's only sibling decisions are "close the parent?" (answered by `siblings_open`)
-    and "pick up a sibling?" (answered by `siblings_sample`).
+  - `siblings_open` — how many of the parent's other children are still open (closed means `graph::is_closed_for_hierarchy`: `done`, `cancelled`, `archived`). `0` means this was the last open child, so consider closing the parent. The agent derives this itself; no hint text is sent.
+  - `siblings_sample` — up to 3 open siblings as `{id, title, status}`. Omitted when `siblings_open` is `0`. Closed siblings are never listed.
 
-  Omitted entirely when the task has no parent.
-- **`children`** — present only when first-generation descendants carry a fact the close
-  did not already imply:
-  - `closed_by_cascade` — number of descendants closed by `complete_task(recursive=true)`;
-    confirms the blast radius of a cascade.
-  - `open` — count of still-open children. Reachable only via `release_task` to a
-    non-closing status (a normal `complete_task` refuses to close over open children), so
-    it flags unresolved descendants the release left behind.
+  Omitted when the task has no parent.
+- **`children`** — present only when it adds something the release did not already imply:
+  - `closed_by_cascade` — descendants closed by `recursive=true`, which shows the reach of a cascade.
+  - `open` — children still open. Possible only when releasing to a non-closing status, so it flags descendants left behind.
+- **`unblocked`** — tasks that depend on this one and are no longer blocked and not completed, as `{id, title}`, capped at 5. This is the highest-value "what next" field. It is empty when the release status does not clear the dependency (a released-but-not-done task still blocks its dependents). It is membership against the blocked set, not the claimable `ready` queue, so it includes dependents at any active status.
 
-  Omitted when neither applies — i.e. the common leaf/clean close emits no `children`.
-- **`unblocked`** — dependents that are no longer blocked because this task closed: each
-  id in the closed node's `blocks` (the tasks that depend on it) that is not
-  `is_blocked` and not `is_completed`, as `{id, title}`. Capped at **5**; the cap is
-  silent because the count past 5 is rarely actionable in one turn. Omitted when empty.
-  This is the highest-value "what next" field.
+## Size
 
-## Verbosity budget
-
-The neighborhood replaces a round-trip, so it stays well under a round-trip's tokens.
-The budget is enforced by construction:
-
-1. **Counts over lists.** Open siblings past the cap, and all closed siblings, are an
-   integer (`siblings_open`) or nothing — never enumerated.
-2. **Hard caps.** `siblings_sample` ≤ 3; `unblocked` ≤ 5. These are the only detail
-   lists. A task with 40 siblings adds at most 3 sibling rows.
-3. **Omit-when-empty.** Every field disappears when it carries no signal; the common
-   leaf-task close emits `"neighborhood": null`, and a clean close emits no `children`.
-4. **No duplicated values.** Sibling state lives only on `parent`; there is no parallel
-   `siblings` object restating the same counts.
-5. **Three keys of detail, max.** Reference objects carry `id`, `title`, `status` (the
-   `unblocked` rows drop `status`, which is implicitly "no longer blocked"). Titles are
-   truncated for display at 80 chars on a UTF-8 char boundary (`str::floor_char_boundary`).
-6. **No derived prose.** No hint strings, no rendered trees — the agent derives "close
-   the parent" from `siblings_open == 0`.
-
-Worst-case payload is `parent` (one object) + 3 sampled siblings + 5 unblocked rows — an
-order of magnitude smaller than the `get_task` it replaces.
-
-## Computation
-
-The neighborhood is computed **after** the write and graph patch, so statuses,
-`siblings_open`, and `unblocked` reflect the just-applied close. `rebuild_graph_for_pkb_document`
-patches the node and runs `reclassify()` synchronously under the graph write lock, so a
-fresh read after the write sees correct `status` and correct blocked/ready *membership*
-(membership is recomputed inline; only derived metric *values* lag a background rebuild,
-and the neighborhood reads no metric values):
-
-1. Apply the status write and `rebuild_graph_for_pkb_document` (existing path).
-2. Re-acquire the graph read lock and resolve the closed node.
-3. `parent` / siblings: from `parent.children` minus the closed task, partitioned by
-   `graph::is_closed_for_hierarchy(status)`; `siblings_sample` takes the first 3 open ones.
-4. `children`: `closed_by_cascade` from the count of descendants the recursive path
-   closed; `open` from `node.children` filtered by `!is_closed_for_hierarchy`.
-5. `unblocked`: for each `dep_id` in `node.blocks`, include it when
-   `!graph.is_blocked(dep_id) && !graph::is_completed(dep.status)`. `is_blocked` reads the
-   post-write `blocked` set (a node is blocked while any blocker is unfinished), so a
-   dependent appears here exactly when this close cleared its last unmet dependency —
-   regardless of whether the dependent has been pre-staged to `ready`. The set is then
-   truncated to 5.
-
-Because `unblocked` is gated on `!is_blocked`, a `release_task` to a non-clearing status
-(e.g. `blocked`) yields an empty `unblocked` — the released task still blocks its
-dependents, so none clear.
+The neighborhood replaces a round trip, so it stays far smaller than one. Counts stand in for lists, and the only lists are capped (3 siblings, 5 unblocked). Titles are cut to 80 characters on a UTF-8 boundary. The caps are fixed, with no flags, so callers can rely on a bounded payload. Past 5 unblocked tasks the count is rarely actionable in one turn, so the cut is silent.
 
 ## Non-goals
 
-- Not returned by read tools or by `create_task` / `update_task` — those have their own
-  surfaces (`get_task`, planner capture trees).
-- Not a replacement for `pkb_context` / `get_dependency_tree`; no multi-hop traversal, no
-  metrics, no backlinks.
-- No `ready`-set coupling: `unblocked` is membership against the blocked set, not the
-  claimable `ready` queue, so it fires for dependents at any active status, not only those
-  pre-staged to `ready`/`queued`.
-- No configurability/flags — the caps are fixed so callers can rely on a bounded payload.
+- No multi-hop traversal, metrics or backlinks; use `get_task` or `search` for those.
+- No derived prose such as hint strings or rendered trees.

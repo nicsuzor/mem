@@ -1,45 +1,36 @@
-# Task Consolidation
+# Task consolidation
 
-Consolidate a scope of open tasks holding overlaps, conflicts, or stale requests down to one minimal set of clean tasks per issue area, carrying every live requirement (execution and ask-tracking alike). Not for settled task knowledge extraction, prose note conflicts, or starting workers.
+Reduce a set of open tasks with overlaps, conflicts or stale requests to the fewest clean tasks that still carry every live requirement. Not for extracting knowledge from settled tasks (use `pkb://workflows/topic-consolidation`) or for starting work. Tasks follow `pkb://guides/task-graph`.
 
-Only culling, merging, or settling conflicts counts as consolidation (reparenting, adding edges, or minting parents over untouched tasks is placement and should be reported separately).
+Consolidation means culling, merging and settling conflicts. Re-parenting, adding links or creating parents over tasks you didn't otherwise change is placement; report it separately.
 
-## Entry Triggers
-
-- User requests consolidation; intake or upkeep meets overlapping tasks (run over the whole issue area); an initiative cannot dispatch cleanly due to overlaps.
+Run it when the user asks, when intake or upkeep meets overlapping tasks (then take the whole area), or when overlaps stop work from being dispatched cleanly.
 
 ## Steps
 
-1. Take the whole scope (all open statuses, unparented included, following overlaps). Read every task body in full (`get_task`) and enter it in the **Ledger** before deciding anything.
-2. Map issue areas by problem solved or artifact changed (never by current parent).
-3. Cull stale requests (delivered -> `done` with evidence via `release_task`; withdrawn, overtaken, or lost premise -> `cancelled` with reason; age alone is never staleness; trim stale parts from live tasks).
-4. Settle conflicts from user words and sources of record; record unsettled conflicts as open questions, keep both tasks, and finish the rest.
-5. Merge overlaps within an area unless a **Standing apart** reason holds (differing asks, sessions, assignees, or parents are not valid reasons to keep apart).
-6. Write each survivor clean as one current statement (`update_body` / `update_task`: each live source's ask verbatim in `## Ask`, one goal, scope, acceptance list, and pointers; no concatenated bodies or appendices; disposition every unique requirement).
-7. Retire sources after the canonical write succeeds: move inbound dependencies (`depends_on`) and links, drop self-dependencies and duplicates, and cancel sources naming the canonical survivor.
-8. Place what remains: one named parent per area (mint a parent only over >= 2 surviving tasks); `serves` on the parent to `type: target` nodes (none on child tasks); real execution ordering in `needs` (`depends_on`).
-9. Re-list scope (`list_tasks`) and test every remaining pair in each area against **Standing apart**.
+1. **Read everything first.** Take the whole scope: every open status, unparented tasks included, following overlaps outward. Read each task in full (`get_task`) and note its ask, quoted, before deciding anything.
+2. **Map issue areas** by the problem solved or the artifact changed, never by current parent.
+3. **Cull.** Release delivered work as `done` with evidence. Delete, after moving anything still live to a better home, a task that is withdrawn or overtaken, is not really a task (a note: move its knowledge to the note that owns it), or can be one line on a broader task. Age alone never makes a task stale. Trim stale parts from live tasks.
+4. **Settle conflicts** from the user's words and sources of record. Where a conflict can't be settled, keep both tasks, record the open question, and finish the rest.
+5. **Merge overlaps** within an area unless a reason below keeps them apart. Different asks, sessions, assignees or parents are not such reasons.
+6. **Write each survivor** as one current statement: every live source's ask quoted in `## Ask`, one goal, the scope, an acceptance list, and pointers. Every requirement unique to one source is either carried or dropped for a stated reason; no pasted bodies or appendices. Carry the user's own settings, such as assignee, onto the survivor, and report any you couldn't.
+7. **Retire the sources** once the survivor is written: change each task that `depends_on` a source to depend on the survivor instead, drop self-dependencies and duplicate links, add the source's id to the survivor's `alias`, then `delete` the source.
+8. **Place what remains**: one named parent per area, created only if it would hold two or more tasks; `serves` on that parent only; real execution order in `depends_on`.
+9. **Re-check**: list the scope again (`list_tasks`) and test every remaining pair in each area against the reasons below.
 
-## Ledger
+## Reasons to keep two tasks apart
 
-Record one row per task on the opening list as read: ID, kind, bytes read, `modified`, quoted ask line; issue area, disposition, quoted evidence; before/after inbound and outbound dependency edges. Any row without a direct quote marks the run `partial`.
+- They change different repositories.
+- One is `in_progress`: leave it alone and cut the overlap from the others.
+- A real external hold blocks combining them.
+- Together they would be more than one worker session.
+- Their requirements conflict and the conflict can't yet be settled.
+- The user asked for them to stay separate.
 
-## Standing Apart
+## Ask-tracking tasks
 
-Only valid reasons to keep two tasks apart in one area:
-- **Repository**: Targets different repositories.
-- **Live work**: One task is `in_progress` (leave it alone; cut overlap from others).
-- **Real hold**: An active external hold blocks consolidation.
-- **Size**: Combined scope exceeds one worker session.
-- **Unsettled conflict**: Conflicting requirements cannot yet be resolved from primary sources.
-- **Explicit user separation**: The user explicitly requested keeping them separate.
+An ask-tracking task follows one of the user's long-running problems across threads, while other tasks do the work. Merge ask-tracking tasks with each other, one level up (one per problem), listing fixed items above open ones and keeping asks quoted, and have them `depends_on` the tasks doing the work. Don't merge one into a working task or parent it under one, or the record of the ask closes when that piece of work does.
 
-Carry hand-set user assignees and non-default rankings onto the canonical task; list any attributes not carried.
+## Output
 
-## Ask-Tracking Tasks
-
-Merge ask-tracking tasks one level higher (one per long-running problem across threads or surfaces), folding fixed items above open ones, keeping asks verbatim, and pointing to executing tasks with `needs` (`depends_on`). Never merge ask-tracking tasks with, or parent them under, executing tasks.
-
-## Exit Conditions & Checking
-
-Every opening task has a complete ledger row and disposition (`opening + minted - merged - culled = closing`). Verify the live graph, quotes, edges, and zero unlisted overlaps, then report counts, per-area `Now / Culled / Merged / Conflicts / Standing apart`, placement changes, and open questions.
+Every task in scope ends with exactly one outcome. Report per area what remains, what was culled or merged, unsettled conflicts and pairs kept apart with the reason, then placement changes and open questions.

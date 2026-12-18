@@ -115,8 +115,6 @@ pub struct DocumentFields {
     pub slug: Option<String>,
     /// Optional genre for `work` (e.g. "manuscript", "grant", "review", "case", "spec") or `log`
     pub genre: Option<String>,
-    /// Explicit immutability override (`true` on `work` nodes by default)
-    pub immutable: Option<bool>,
     /// Structured person/organisation fields for `type: contact`
     pub name: Option<String>,
     pub kind: Option<String>,
@@ -686,11 +684,6 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
                 yaml_escape_double_quoted(genre.trim())
             ));
         }
-    }
-    if let Some(imm) = fields.immutable {
-        fm.push_str(&format!("immutable: {}\n", imm));
-    } else if fields.doc_type == "work" {
-        fm.push_str("immutable: true\n");
     }
     for (k, v) in [
         ("name", fields.name.as_deref()),
@@ -8915,17 +8908,12 @@ pub struct MergeNodeSummary {
     pub modified_paths: Vec<PathBuf>,
 }
 
-fn is_immutable_frontmatter(fm: &serde_json::Map<String, serde_json::Value>) -> bool {
+fn frontmatter_excluded_from_consolidation(fm: &serde_json::Map<String, serde_json::Value>) -> bool {
     let norm_type = fm
         .get("type")
         .and_then(|v| v.as_str())
         .map(crate::graph::normalize_node_type);
-    crate::graph::is_immutable_node_type(norm_type)
-        || fm
-            .get("immutable")
-            .or_else(|| fm.get("gardening_immune"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+    crate::graph::is_excluded_from_consolidation(norm_type)
 }
 
 /// Merge one or more source nodes into a canonical node.
@@ -8999,14 +8987,14 @@ pub fn merge_node(
             None => continue,
         };
 
-        let file_is_immutable = is_immutable_frontmatter(fm);
+        let file_is_work = frontmatter_excluded_from_consolidation(fm);
 
         // Track source file paths for later archiving
         if let Some(file_id) = fm.get("id").and_then(|v| v.as_str()) {
             if source_set.contains(file_id) {
-                if file_is_immutable {
+                if file_is_work {
                     anyhow::bail!(
-                        "Cannot merge immutable or 'work' source node '{}'",
+                        "Cannot merge authored 'work' source node '{}'",
                         file_id
                     );
                 }
@@ -9060,8 +9048,8 @@ pub fn merge_node(
             }
         }
 
-        // Redirect wikilinks (skip immutable / `work` documents so authored artifacts are untouched)
-        if !file_is_immutable {
+        // Redirect wikilinks (skip `work` documents so authored writing is untouched)
+        if !file_is_work {
             for source_id in source_ids {
                 let wiki_plain = format!("[[{}]]", source_id);
                 let wiki_plain_new = format!("[[{}]]", canonical_id);
@@ -9384,13 +9372,6 @@ fn validate_update_field_with_options(
                 Ok(())
             } else {
                 Err(format!("{key} must be a string; got {value}"))
-            }
-        }
-        "immutable" | "gardening_immune" => {
-            if value.is_boolean() {
-                Ok(())
-            } else {
-                Err(format!("{key} must be a boolean; got {value}"))
             }
         }
         "alias" => {
@@ -10008,7 +9989,7 @@ mod additional_tests {
     }
 
     #[test]
-    fn merge_node_rejects_immutable_or_work_source_and_skips_work_wikilinks() {
+    fn merge_node_rejects_work_source_and_skips_work_wikilinks() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir_all(root.join("tasks")).unwrap();
@@ -10030,11 +10011,6 @@ mod additional_tests {
             "---\nid: src-work\ntitle: Authored Work\ntype: work\n---\n\nAuthored prose.\n",
         )
         .unwrap();
-        std::fs::write(
-            root.join("notes/src-imm.md"),
-            "---\nid: src-imm\ntitle: Pinned Note\ntype: knowledge\nimmutable: true\n---\n\nPinned.\n",
-        )
-        .unwrap();
 
         let task_ref = root.join("tasks/ref-task.md");
         std::fs::write(
@@ -10046,15 +10022,18 @@ mod additional_tests {
         let work_ref_orig =
             "---\nid: ref-work\ntitle: Work Referrer\ntype: work\n---\n\nCites [[src-task]] and [[src-task|Source]].\n";
         std::fs::write(&work_ref, work_ref_orig).unwrap();
-        let imm_ref = root.join("notes/ref-imm.md");
-        let imm_ref_orig =
-            "---\nid: ref-imm\ntitle: Immutable Note\ntype: knowledge\nimmutable: true\n---\n\nCites [[src-task]].\n";
-        std::fs::write(&imm_ref, imm_ref_orig).unwrap();
+        // A retired `immutable: true` key has no effect: this note is merged like any other.
+        let retired_ref = root.join("notes/ref-retired.md");
+        std::fs::write(
+            &retired_ref,
+            "---\nid: ref-retired\ntitle: Retired Key Note\ntype: knowledge\nimmutable: true\n---\n\nCites [[src-task]].\n",
+        )
+        .unwrap();
 
         // Reject merging a `work` source node and leave task_ref untouched
         let err_work = merge_node(root, &["src-work".to_string()], "canon-1", false).unwrap_err();
         assert!(
-            err_work.to_string().contains("immutable or 'work'"),
+            err_work.to_string().contains("authored 'work'"),
             "unexpected error for work source: {err_work}"
         );
         assert!(
@@ -10064,17 +10043,10 @@ mod additional_tests {
             "failed merge must not mutate referrer files"
         );
 
-        // Reject merging an `immutable: true` source node
-        let err_imm = merge_node(root, &["src-imm".to_string()], "canon-1", false).unwrap_err();
-        assert!(
-            err_imm.to_string().contains("immutable or 'work'"),
-            "unexpected error for immutable source: {err_imm}"
-        );
-
-        // Merging a mutable source redirects task_ref wikilinks while skipping work/immutable files
+        // Merging a non-work source redirects wikilinks everywhere except in work files
         let summary = merge_node(root, &["src-task".to_string()], "canon-1", false).unwrap();
-        assert_eq!(summary.files_updated, 1);
-        assert_eq!(summary.refs_redirected, 1);
+        assert_eq!(summary.files_updated, 2);
+        assert_eq!(summary.refs_redirected, 2);
         assert!(
             std::fs::read_to_string(&task_ref)
                 .unwrap()
@@ -10086,10 +10058,11 @@ mod additional_tests {
             work_ref_orig,
             "work file wikilinks must not be rewritten"
         );
-        assert_eq!(
-            std::fs::read_to_string(&imm_ref).unwrap(),
-            imm_ref_orig,
-            "immutable file wikilinks must not be rewritten"
+        assert!(
+            std::fs::read_to_string(&retired_ref)
+                .unwrap()
+                .contains("[[canon-1]]"),
+            "a retired immutable key must not block link rewriting"
         );
     }
 }

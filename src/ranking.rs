@@ -931,8 +931,9 @@ pub struct PostHybridScore {
     pub final_score: f32,
 }
 
-/// Shared production post-hybrid scoring function used by both `handle_pkb_search`
-/// and offline evaluation (`examples/rank_eval.rs`).
+/// Post-hybrid scoring used only by offline evaluation (`examples/rank_eval.rs`).
+/// Live search does not call it: `handle_pkb_search` scores through the fusion
+/// path and `soft_knee_ceiling`, so offline numbers can differ from live ranking.
 pub fn score_post_hybrid_candidate(
     query: &str,
     r: &SearchResult,

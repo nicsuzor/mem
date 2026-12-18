@@ -31,7 +31,7 @@ Two things `mem` does **not** do, so you don't go looking for them:
 
 Tests: [`tests/excalidraw_e2e_test.rs`](../../tests/excalidraw_e2e_test.rs) (engine), [`tests/pkb_excalidraw_test.rs`](../../tests/pkb_excalidraw_test.rs) (binary), plus MCP-level gates in [`src/mcp_server/claim_task_tests.rs`](../mcp_server/claim_task_tests.rs#L950-L1180).
 
-Longer reading: [`specs/excalidraw-tooling.md`](../../specs/excalidraw-tooling.md) (invariants for the companion binary) and [`references/EXCALIDRAW_AGENT_GUIDE.md`](../../references/EXCALIDRAW_AGENT_GUIDE.md) (copy-paste patterns for agents).
+Longer reading: [`specs/excalidraw-tooling.md`](../../specs/excalidraw-tooling.md) (invariants for the companion binary and how agents should use it); usage and examples are in `pkb-excalidraw --help`.
 
 ## Install
 

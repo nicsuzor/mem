@@ -22,7 +22,7 @@ pub fn get_consolidation_cluster(
         graph
             .nodes()
             .filter(|n| !n.consolidated.unwrap_or(false))
-            .filter(|n| !n.immutable && !crate::graph::is_immutable_node_type(n.node_type.as_deref()))
+            .filter(|n| !crate::graph::is_excluded_from_consolidation(n.node_type.as_deref()))
             .filter(|n| {
                 matches!(
                     n.node_type.as_deref().unwrap_or(""),
@@ -178,9 +178,9 @@ pub fn apply_consolidation_batch(
         if node.path.as_os_str().is_empty() {
             anyhow::bail!("Cannot consolidate ghost node {node_id}: no backing file on disk");
         }
-        if node.immutable || crate::graph::is_immutable_node_type(node.node_type.as_deref()) {
+        if crate::graph::is_excluded_from_consolidation(node.node_type.as_deref()) {
             anyhow::bail!(
-                "Cannot modify immutable '{}' node {node_id} during automated consolidation",
+                "Cannot consolidate '{}' node {node_id}: authored work notes are left out of automatic consolidation",
                 node.node_type.as_deref().unwrap_or("work")
             );
         }

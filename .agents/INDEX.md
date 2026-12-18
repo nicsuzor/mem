@@ -7,7 +7,6 @@
 - **`CHANGELOG.md`**: Release history (release-please managed)
 - **`INVENTORY.md`**: Inventory of repo components
 - **`references/TAXONOMY.md`**: Canonical definitions for PKB/work-management concepts
-- **`references/EXCALIDRAW_AGENT_GUIDE.md`**: Token-efficient Excalidraw manipulation guide and recipes for LLM agents
 - **`specs/`**: Specifications (SSoT) — approved current-state design intent
 - **`specs/excalidraw-tooling.md`**: Excalidraw tooling specification (`src/bin/pkb_excalidraw.rs`)
 - **`specs/pkb-server-spec.md`**: PKB MCP server specification
@@ -15,7 +14,7 @@
 - **`specs/pkb-rules.md`**: PKB rules (SSoT) — what the PKB holds, writing/linking nodes, graph hygiene, write/read discipline, task lifecycle, prioritisation doctrine, rule placement, agent conduct around the PKB
 - **`specs/ranking.md`**: Ranking — build pipeline, ready/blocked/roots predicates, the `display_cmp` comparator, derived display fields, graph-metrics doctrine (the flow rule itself is `specs/flow-rule.md` and `specs/pkb-flow-engine.md`)
 - **`specs/work-management.md`**: Task and work-management model
-- **`specs/batch-graph-operations.md`**, **`specs/multi-parent.md`**, **`specs/mutation-neighborhood.md`**, **`specs/typed-facts.md`**, **`specs/crud-redesign.md`**, **`specs/crud-audit.md`**, **`specs/areas-not-projects.md`**: Additional design specs
+- **`specs/mutation-neighborhood.md`**, **`specs/typed-facts.md`**, **`specs/search.md`**, **`specs/graph-lint.md`**, **`specs/flow-rule.md`**, **`specs/pkb-flow-engine.md`**, **`specs/caller-session.md`**: Additional specs
 - **`src/`**: Rust source — CLI, MCP server, graph store, vector store, embeddings, document CRUD, metrics
 - **`tests/`**: Test suite
 - **`examples/`**: Usage examples and templates

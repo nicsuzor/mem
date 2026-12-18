@@ -1,21 +1,21 @@
-# Unlearn an Idea
+# Unlearn an idea
 
-Remove a falsified or superseded idea from every PKB node that carries it so stale copies stop teaching agents the old idea.
+Remove a falsified or superseded idea from every PKB note and task that carries it, so stale copies stop teaching agents the old idea.
 
 ## Input
 
-- The old idea, and the correction that replaces it, each stated in one sentence.
-- The reference or source ID where the correction was established.
+- The old idea and the correction that replaces it, each in one sentence.
+- Where the correction was established (a source or note id).
 
 ## Steps
 
-1. List phrasings of the old idea: terms, synonyms, field names, and implied steps or checks.
-2. Search the PKB (`search` across all node types and tiers, including `include_done: true`) for each phrasing; read each matching hit in full (`get_document` / `get_task`) and retain the nodes carrying the old idea.
-3. In each retained node, delete every sentence carrying the old idea (`update_body` / `upsert_section`); where the surrounding point depends on it, restate it as the correction in current state with no historical correction notice.
-4. Delete any note (`delete`) or cancel any task (`release_task` with `status: "cancelled"`) that exists solely for the old idea after moving any durable content elsewhere.
-5. List external references carrying the old idea (`file:line`).
-6. Re-run every search from step 2 to confirm clean removal across the PKB.
+1. List the ways the old idea is expressed: terms, synonyms, field names, and the steps or checks it implies.
+2. Search for each one across everything (`search` with `tiers: "all"` and `include_done: true`). Read each hit in full and keep the ones that carry the idea.
+3. In each, delete every sentence carrying the old idea (`upsert_section` or `update_body`). Where the surrounding point depends on it, state the correction as current fact, with no note that it was corrected.
+4. Delete a note or task that exists only for the old idea, after moving anything durable it holds.
+5. List places outside the PKB that carry the old idea (`file:line`).
+6. Run every search from step 2 again to confirm nothing is left.
 
 ## Output
 
-- Changed node IDs with removed sentences quoted; deleted or cancelled node IDs; external `file:line` references; final clean search results.
+For the caller: the changed ids with the removed sentences quoted, the deleted ids, the outside references, and the final search results.

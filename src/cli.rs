@@ -892,7 +892,7 @@ enum MigrateCommands {
         #[arg(long, default_value = "text")]
         format: String,
     },
-    /// Flow migration commands (§7.3, flow-migration.md §5.5).
+    /// Flow migration commands.
     Flow {
         /// Preview changes without writing
         #[arg(long)]

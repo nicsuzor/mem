@@ -44,7 +44,7 @@ canonical node sort (node id ASC)
   → build_resolution_map
 ```
 
-The flow figures on each node (`GraphNode.flow`, a `FlowOutput`) come only from `links`, target `worth` and node status (`pkb-flow-engine.md` §3, §5). Nothing else in the pipeline feeds them.
+The flow figures on each node (`GraphNode.flow`, a `FlowOutput`) come only from `links`, target `worth` and node status (`pkb-flow-engine.md` §2, §4). Nothing else in the pipeline feeds them.
 
 ### 1.1. Canonical node ordering and rebuild determinism
 
@@ -56,7 +56,7 @@ The flow figures on each node (`GraphNode.flow`, a `FlowOutput`) come only from 
 
 ## 2. Task classification
 
-`display_rank::classify_graph_nodes` adapts each `GraphNode` to a `DisplayTask` and partitions tasks into `ready`, `blocked` and `roots` (`pkb-flow-engine.md` R20). Classification is restricted to `ACTIONABLE_TYPES` (`["task"]`; legacy aliases such as `epic`, `project`, `learn`, and `pr` normalize to `task`). `GraphStore::reclassify` reruns it after an in-place patch.
+`display_rank::classify_graph_nodes` adapts each `GraphNode` to a `DisplayTask` and partitions tasks into `ready`, `blocked` and `roots` (`display_rank.rs`). Classification is restricted to `ACTIONABLE_TYPES` (`["task"]`; legacy aliases such as `epic`, `project`, `learn`, and `pr` normalize to `task`). `GraphStore::reclassify` reruns it after an in-place patch.
 
 ### 2.1. Ready predicate
 
@@ -69,7 +69,7 @@ A task is `ready` if and only if:
 
 ### 2.2. Blocked predicate
 
-An actionable, uncompleted task is `blocked` if it has at least one `depends_on` (or mapped `needs`) prerequisite that is not completed, or it is reachable downstream of a blocked task along `blocks`. A bare `status: blocked` does not by itself make a task blocked (E16).
+An actionable, uncompleted task is `blocked` if it has at least one `depends_on` (or mapped `needs`) prerequisite that is not completed, or it is reachable downstream of a blocked task along `blocks`. A bare `status: blocked` does not by itself make a task blocked: blocked means a real unfinished prerequisite, and a status word alone names no prerequisite.
 
 ### 2.3. Roots predicate
 
@@ -79,7 +79,7 @@ Roots are the uncompleted actionable tasks with no parent, or whose parent is no
 
 ## 3. The canonical comparator
 
-`display_rank::display_cmp` is the single ordering of work across the server (`pkb-flow-engine.md` R19):
+`display_rank::display_cmp` is the single ordering of work across the server:
 
 1. the cliff lane first (`deadline_class: hard` and days left ≤ effort days + `CLIFF_BUFFER_DAYS`), by `due` ascending;
 2. then nodes that carry figures, by `gain + loss_averted` descending, ties broken by `gain`, then `loss_averted`, then `decision_value`, each descending;
@@ -107,7 +107,7 @@ These are computed during the build and shown by tools. None of them enters `flo
 | Field | Computation | Read by |
 |---|---|---|
 | `scope` | Recursive count of distinct descendants through parent-child edges (cycle-protected). | Graph JSON. |
-| `uncertainty` | `clamp(1 − confidence, 0, 1)` when `confidence` is set; else 0.50 when the body carries a genuine open question (`detect_open_question`); else 0.0. Missing acceptance criteria, body length and child count feed nothing. | The do-next draw's exploration weight (`display_rank::compute_draw_distribution`). |
+| `uncertainty` | `clamp(1 − confidence, 0, 1)` when `confidence` is set; else 0.50 when the body carries a genuine open question (`detect_open_question`); else 0.0. Missing acceptance criteria, body length and child count feed nothing. | The exploration weight in `display_rank::compute_draw_distribution`, which no tool calls today (`flow-rule.md` §6). |
 | `target_ancestors` | Ancestors reachable through `parent`, `contributes_to` and `closes` edges. | Graph JSON; typed facts. |
 | `pagerank` | Power iteration, 20 iterations, damping 0.85 (`src/metrics.rs`). | `top_n_by_metric`, `get_network_metrics`, `pkb metrics`. |
 | `betweenness` | Exact Brandes over all edges, undirected normalisation. | As `pagerank`. |

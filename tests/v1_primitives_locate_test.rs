@@ -253,11 +253,11 @@ fn test_target_worth_accepts_any_finite_float_and_rejects_nonfinite() {
 }
 
 #[test]
-fn test_work_immutability_uncapped_genre_and_contact_structured_fields() {
+fn test_work_uncapped_genre_consolidation_exclusion_and_contact_fields() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_server(tmp.path());
 
-    // 1. Work primitive accepts uncapped authored content (> 8,000 B), optional genre, and exposes immutable flag
+    // 1. Work primitive accepts uncapped authored content (> 8,000 B) and optional genre
     let long_manuscript = "Authored manuscript paragraph.\n\n".repeat(400); // > 12,000 B
     assert!(long_manuscript.len() > 10_000);
     let create_work = server
@@ -281,10 +281,9 @@ fn test_work_immutability_uncapped_genre_and_contact_structured_fields() {
         .expect("get_document on work node");
     let doc_json = structured(doc_res);
     assert_eq!(doc_json["type"], "work");
-    assert_eq!(
-        doc_json["immutable"].as_bool(),
-        Some(true),
-        "work nodes must expose immutable=true: {doc_json}"
+    assert!(
+        doc_json.get("immutable").is_none() && doc_json["frontmatter"].get("immutable").is_none(),
+        "work nodes must not carry an immutable flag: {doc_json}"
     );
     assert_eq!(
         doc_json["frontmatter"]["genre"].as_str(),
@@ -292,7 +291,7 @@ fn test_work_immutability_uncapped_genre_and_contact_structured_fields() {
         "work node must preserve genre: {doc_json}"
     );
 
-    // Automated curation / consolidation must refuse to mutate an immutable work node
+    // Automatic consolidation leaves authored work notes alone
     let mut upd_map = HashMap::new();
     upd_map.insert("body".to_string(), json!("Rewritten by auto-curator."));
     let mut updates = HashMap::new();
@@ -307,7 +306,7 @@ fn test_work_immutability_uncapped_genre_and_contact_structured_fields() {
     );
     assert!(
         consol_res.is_err(),
-        "automated consolidation must refuse immutable work nodes"
+        "automatic consolidation must refuse work notes"
     );
 
     // 2. Contact primitive accepts structured person/org fields without unknown-key warnings

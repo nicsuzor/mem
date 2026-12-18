@@ -267,8 +267,7 @@ const KNOWN_KEYS: &[&str] = &[
     "worth",
     "deadline_class",
     "links",
-    "follow_up_tasks",
-    // Target / prototype node fields (specs/multi-parent.md §1.1, §1.5)
+    // Target node fields and legacy prototype fields
     "severity",
     "goal_type",
     "consequence",
@@ -317,8 +316,6 @@ const KNOWN_KEYS: &[&str] = &[
     "journal",
     // v1.0 work & contact primitive keys
     "genre",
-    "immutable",
-    "gardening_immune",
     "name",
     "kind",
     "email",
@@ -333,6 +330,9 @@ const KNOWN_KEYS: &[&str] = &[
     "orcid",
     "contact",
 ];
+
+/// Frontmatter keys mem no longer reads. Lint reports them; `--fix` drops them.
+const RETIRED_KEYS: &[&str] = &["follow_up_tasks", "immutable", "gardening_immune"];
 
 // ── Type alias resolution ────────────────────────────────────────────────
 
@@ -1032,12 +1032,11 @@ fn check_frontmatter(
         ));
     }
 
-    // Deprecated: follow_up_tasks — follow-up tasks must not be filed in PKB frontmatter
-    if fm.contains_key("follow_up_tasks") {
+    for key in RETIRED_KEYS.iter().filter(|k| fm.contains_key(**k)) {
         diags.push(Diagnostic::simple(
-            Severity::Warning,
-            "fm-deprecated-follow-up-tasks",
-            "'follow_up_tasks' is a deprecated frontmatter key and is no longer supported (run with --fix to drop)",
+            Severity::Style,
+            "fm-retired-key",
+            format!("'{key}' is a retired frontmatter key with no effect (run with --fix to drop)"),
             None,
             true,
         ));
@@ -1077,10 +1076,10 @@ fn check_frontmatter(
         }
     }
 
-    // Unknown keys (skip `tier`, which is reported by `doc-tier-legacy-marker`)
+    // Unknown keys (skip `tier`, reported by `doc-tier-legacy-marker`, and retired keys, reported above)
     let known: HashSet<&str> = KNOWN_KEYS.iter().copied().collect();
     for key in fm.keys() {
-        if !known.contains(key.as_str()) && key != "tier" {
+        if !known.contains(key.as_str()) && key != "tier" && !RETIRED_KEYS.contains(&key.as_str()) {
             diags.push(Diagnostic::simple(
                 Severity::Style,
                 "fm-unknown-key",
@@ -2543,12 +2542,15 @@ fn apply_fixes(
         // deprecated — it is the polecat.yaml routing slug that declares or
         // overrides the project for this node and its subtree.)
 
-        // Fix: Drop deprecated follow_up_tasks frontmatter key
-        if fm.contains_key("follow_up_tasks") && result.starts_with("---\n") {
+        // Fix: Drop retired frontmatter keys
+        for key in RETIRED_KEYS.iter().filter(|k| fm.contains_key(**k)) {
+            if !result.starts_with("---\n") {
+                break;
+            }
             if let Some(fm_end_rel) = result[3..].find("\n---") {
                 let fm_end = fm_end_rel + 3;
                 let fm_section = result[4..fm_end].to_string();
-                let new_fm = remove_key_from_frontmatter(&fm_section, "follow_up_tasks");
+                let new_fm = remove_key_from_frontmatter(&fm_section, key);
                 let new_fm_str = if new_fm.trim().is_empty() {
                     String::new()
                 } else if new_fm.ends_with('\n') {
@@ -5466,8 +5468,8 @@ Body.\n",
     }
 
     #[test]
-    fn test_follow_up_tasks_deprecated_and_fixed() {
-        let input = "---\nid: test_fut\ntitle: Test Follow Up Tasks\ntype: task\nstatus: active\nfollow_up_tasks:\n  - task_1\n  - task_2\n---\n\nBody content.\n";
+    fn test_retired_keys_reported_and_dropped() {
+        let input = "---\nid: test_fut\ntitle: Test Follow Up Tasks\ntype: task\nstatus: active\nimmutable: true\nfollow_up_tasks:\n  - task_1\n  - task_2\n---\n\nBody content.\n";
         let tmp = tempfile::tempdir().unwrap();
         let file_path = tmp.path().join("test_fut.md");
         std::fs::write(&file_path, input).unwrap();
@@ -5475,8 +5477,9 @@ Body.\n",
         let (results, _) = lint_directory(tmp.path(), false, true);
         let res = results.iter().find(|r| r.path == file_path).unwrap();
         assert!(
-            res.diagnostics.iter().any(|d| d.rule == "fm-deprecated-follow-up-tasks"),
-            "expected fm-deprecated-follow-up-tasks diagnostic, got: {:?}",
+            res.diagnostics.iter().filter(|d| d.rule == "fm-retired-key").count() == 2
+                && !res.diagnostics.iter().any(|d| d.rule == "fm-unknown-key"),
+            "expected two fm-retired-key diagnostics and no fm-unknown-key, got: {:?}",
             res.diagnostics
         );
 
@@ -5485,6 +5488,7 @@ Body.\n",
         assert!(fixes.files_fixed > 0, "expected fix to be applied");
         let fixed_content = std::fs::read_to_string(&file_path).unwrap();
         assert!(!fixed_content.contains("follow_up_tasks"), "follow_up_tasks must be removed");
+        assert!(!fixed_content.contains("immutable"), "immutable must be removed");
         assert!(!fixed_content.contains("task_1"), "task_1 must be removed");
         assert!(!fixed_content.contains("task_2"), "task_2 must be removed");
         assert!(fixed_content.contains("Body content."), "body content preserved");

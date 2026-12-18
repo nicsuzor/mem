@@ -1332,11 +1332,12 @@ pub struct GraphNode {
     pub uncertainty: f64,
     /// Pre-flow `standing_weight` frontmatter (float 0.0..=1.0). Read as
     /// [`GraphNode::worth`] when `worth` is absent, until the flow migration
-    /// retires the key (specs/flow-migration.md).
+    /// retires the key.
     #[serde(skip_serializing)]
     pub standing_weight: Option<f64>,
-    /// Edge template for `type: prototype` nodes (specs/multi-parent.md §1.5).
-    /// Resolved at edge-creation time per §2.5.
+    /// Legacy edge template from former `type: prototype` nodes (`prototype`
+    /// now normalises to `knowledge`); still parsed so the flow migration can
+    /// convert it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edge_template: Option<EdgeTemplate>,
     /// Consolidated flow links (spec pkb-flow-engine §3.1).
@@ -1348,9 +1349,6 @@ pub struct GraphNode {
     /// Optional genre for authored `work` nodes (e.g. `manuscript`, `grant`, `review`, `case`, `spec`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub genre: Option<String>,
-    /// True for nodes immune to automated curation / gardening (always `true` for `type: work`).
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub immutable: bool,
     /// Structured person/organisation fields for `type: contact` nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact: Option<ContactFields>,
@@ -1403,7 +1401,7 @@ pub struct Assumption {
     pub status: String,
 }
 
-/// Edge template for `type: prototype` nodes (specs/multi-parent.md §1.5).
+/// Legacy edge template from former `type: prototype` nodes.
 ///
 /// A prototype is class-like: at edge-creation time, fields are inherited
 /// onto the freshly-created edge and may be overridden at the call site.
@@ -1825,8 +1823,9 @@ pub fn try_normalize_node_type(raw: &str) -> Option<&'static str> {
 }
 
 /// Deterministically normalize any frontmatter `type` string into one of the 7 canonical
-/// mechanical primitives, defaulting unrecognized strings to `"work"` (uncapped,
-/// gardening-immune) so legacy corpus files never fail load or falsely hit size caps.
+/// mechanical primitives, defaulting unrecognized strings to `"work"` (uncapped, and
+/// left out of automatic consolidation) so legacy corpus files never fail load or
+/// falsely hit size caps.
 pub fn normalize_node_type(raw: &str) -> &'static str {
     try_normalize_node_type(raw).unwrap_or("work")
 }
@@ -1846,8 +1845,10 @@ pub fn infer_work_genre(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Returns `true` when nodes of `node_type` are immutable to automated curation / gardening.
-pub fn is_immutable_node_type(node_type: Option<&str>) -> bool {
+/// Returns `true` for authored `work` notes, which automatic consolidation and
+/// merging leave alone so the author's own writing is never rewritten by tidying.
+/// Ordinary edits are unaffected.
+pub fn is_excluded_from_consolidation(node_type: Option<&str>) -> bool {
     matches!(node_type, Some("work"))
 }
 
@@ -3450,13 +3451,6 @@ impl GraphNode {
                 None
             }
         });
-        let immutable = is_immutable_node_type(node_type.as_deref())
-            || fm
-                .as_ref()
-                .and_then(|f| f.get("immutable").or_else(|| f.get("gardening_immune")))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-
         let contact = {
             let contact_obj = fm.as_ref().and_then(|f| f.get("contact")).and_then(|v| v.as_object());
             let read_contact_str = |keys: &[&str]| -> Option<String> {
@@ -3578,7 +3572,6 @@ impl GraphNode {
             links,
             links_raw,
             genre,
-            immutable,
             contact,
             worth,
             deadline_class,
@@ -3608,7 +3601,7 @@ impl GraphNode {
 
 #[cfg(test)]
 mod target_prototype_tests {
-    //! Tests for specs/multi-parent.md §1.1 (target nodes) and §1.5 (prototype nodes).
+    //! Tests for target-node fields and legacy prototype edge templates.
     use super::*;
     use crate::pkb::PkbDocument;
     use serde_json::json;
