@@ -2393,7 +2393,7 @@ impl std::fmt::Display for SelectorNotFound {
 
 impl std::error::Error for SelectorNotFound {}
 
-/// Enforce canonical body byte ceilings on `index` (<= 4,000 B) and `knowledge` (<= 6,000 B).
+/// Enforce canonical body byte ceilings on `index` (<= 8,000 B) and `knowledge` (<= 8,000 B).
 pub fn validate_primitive_body_size(doc_type: &str, body: &str) -> Result<()> {
     let canonical = crate::graph::normalize_node_type(doc_type);
     let body_bytes = body.trim().len();
@@ -3988,8 +3988,8 @@ pub struct UpsertSectionResult {
 /// Replace an existing markdown section matching `heading` (case-insensitive ATX title)
 /// or insert a new section at the end of the body when absent.
 ///
-/// Honors `expected_modified` CAS and enforces primitive body size ceilings (`index` <= 4,000 B,
-/// `knowledge` <= 6,000 B) before touching disk.
+/// Honors `expected_modified` CAS and enforces primitive body size ceilings (`index` <= 8,000 B,
+/// `knowledge` <= 8,000 B) before touching disk.
 pub fn upsert_section(
     path: &Path,
     heading: &str,

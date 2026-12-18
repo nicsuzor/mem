@@ -97,8 +97,8 @@ The primary canonical node types in the PKB (`VALID_NODE_TYPES` in `src/graph.rs
 
 | Type         | Description |
 | ------------ | ----------- |
-| **index**    | Bounded (`<= 4,000` B) map-of-content router traversed first by `locate()` |
-| **knowledge**| Bounded (`<= 6,000` B) evergreen factual knowledge (absorbs legacy `note`, `memory`, `insight`, `observation`, `exploration`, `reference`, `article`, `reading-guide`, `talk`, `prototype`) |
+| **index**    | Bounded (`<= 8,000` B) map-of-content router traversed first by `locate()` |
+| **knowledge**| Bounded (`<= 8,000` B) evergreen factual knowledge (absorbs legacy `note`, `memory`, `insight`, `observation`, `exploration`, `reference`, `article`, `reading-guide`, `talk`, `prototype`) |
 | **work**     | Uncapped authored long-form documents (`manuscript`, `grant`, `review`, `case`, `spec`, `audit-report`, `paper`, `template` via optional `genre`), flagged `immutable: true` to automated curation |
 | **contact**  | Structured person/organisation records (`name`, `kind`, `email`, `org`, `role`, `phone`, `url`, `handle`, `orcid`) |
 | **task**     | Actionable work item or container (`ACTIONABLE_TYPES = ["task"]`, `CLAIMABLE_TYPES = ["task"]`). Absorbs legacy `epic`, `pr`, `learn`, `bug`, `feature`, `action`, `subproject`, `milestone`, `project`. Accepts optional `parent` (root-level tasks permitted without parent) |
@@ -311,8 +311,8 @@ Workflows define WHAT steps to take and in WHAT order. Skills define HOW to exec
 | --------------------------------------------------------------------- | ---------------------------------------- |
 | Strategic outcome or measurable milestone (`worth`, `severity`)?      | **Target** (`type: target`)              |
 | Actionable container (`scope` 3–20) or single-session deliverable?    | **Task** (`type: task`)                  |
-| Bounded evergreen factual reference note (`<= 6,000` B)?              | **Knowledge** (`type: knowledge`)        |
-| Bounded map-of-content navigation router (`<= 4,000` B)?              | **Index** (`type: index`)                |
+| Bounded evergreen factual reference note (`<= 8,000` B)?              | **Knowledge** (`type: knowledge`)        |
+| Bounded map-of-content navigation router (`<= 8,000` B)?              | **Index** (`type: index`)                |
 | Long-form authored artifact (paper, spec, grant, manuscript, review)? | **Work** (`type: work`)                  |
 | Person or organisation directory record?                              | **Contact** (`type: contact`)            |
 | Chronological append-only daily/meeting/session record?               | **Log** (`type: log`)                    |
