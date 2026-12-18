@@ -116,7 +116,7 @@ impl PkbSearchServer {
             })?;
 
         // Try ID/flexible resolution first (covers IDs, filename stems, titles, permalinks)
-        let (path, label, node_id, node_type, node_genre, node_immutable, node_contact) = {
+        let (path, label, node_id, node_type, node_genre, node_contact) = {
             let graph = self.graph.read();
             if let Some(node) = graph.resolve(query) {
                 let abs_path = self.abs_path_for_node(node, Some(&graph))?;
@@ -126,7 +126,6 @@ impl PkbSearchServer {
                     node.id.clone(),
                     node.node_type.clone(),
                     node.genre.clone(),
-                    node.immutable,
                     node.contact.clone(),
                 )
             } else {
@@ -278,9 +277,6 @@ impl PkbSearchServer {
         }
         if let Some(ref g) = node_genre {
             structured["genre"] = serde_json::json!(g);
-        }
-        if node_immutable {
-            structured["immutable"] = serde_json::json!(true);
         }
         if let Some(ref cf) = node_contact {
             structured["contact"] = serde_json::json!(cf);
@@ -971,7 +967,6 @@ impl PkbSearchServer {
                 .get("genre")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            immutable: args.get("immutable").and_then(|v| v.as_bool()),
             name: args
                 .get("name")
                 .and_then(|v| v.as_str())

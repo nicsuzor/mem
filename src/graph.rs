@@ -1348,9 +1348,6 @@ pub struct GraphNode {
     /// Optional genre for authored `work` nodes (e.g. `manuscript`, `grant`, `review`, `case`, `spec`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub genre: Option<String>,
-    /// True for nodes immune to automated curation / gardening (always `true` for `type: work`).
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub immutable: bool,
     /// Structured person/organisation fields for `type: contact` nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact: Option<ContactFields>,
@@ -1846,8 +1843,10 @@ pub fn infer_work_genre(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Returns `true` when nodes of `node_type` are immutable to automated curation / gardening.
-pub fn is_immutable_node_type(node_type: Option<&str>) -> bool {
+/// Returns `true` for authored `work` notes, which automatic consolidation and
+/// merging leave alone so the author's own writing is never rewritten by tidying.
+/// Ordinary edits are unaffected.
+pub fn is_excluded_from_consolidation(node_type: Option<&str>) -> bool {
     matches!(node_type, Some("work"))
 }
 
@@ -3450,13 +3449,6 @@ impl GraphNode {
                 None
             }
         });
-        let immutable = is_immutable_node_type(node_type.as_deref())
-            || fm
-                .as_ref()
-                .and_then(|f| f.get("immutable").or_else(|| f.get("gardening_immune")))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-
         let contact = {
             let contact_obj = fm.as_ref().and_then(|f| f.get("contact")).and_then(|v| v.as_object());
             let read_contact_str = |keys: &[&str]| -> Option<String> {
@@ -3578,7 +3570,6 @@ impl GraphNode {
             links,
             links_raw,
             genre,
-            immutable,
             contact,
             worth,
             deadline_class,

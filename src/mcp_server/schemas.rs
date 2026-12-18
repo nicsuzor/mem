@@ -33,7 +33,6 @@ fn link_item_schema() -> serde_json::Value {
 fn insert_work_and_contact_props(props: &mut serde_json::Map<String, serde_json::Value>) {
     let extra = serde_json::json!({
         "genre": { "type": "string", "description": "Optional work/log subtype (manuscript, review, spec, template, daily, etc.)" },
-        "immutable": { "type": "boolean" },
         "name": { "type": "string" },
         "kind": { "type": "string" },
         "email": { "type": "string" },
@@ -130,7 +129,6 @@ fn export_graph_node_item_schema() -> serde_json::Value {
         "edge_template": { "type": ["object", "null"] },
         "links": { "type": "array", "items": link_item_schema() },
         "genre": { "type": ["string", "null"] },
-        "immutable": { "type": "boolean" },
         "contact": { "type": ["object", "null"] },
         "worth": { "type": ["number", "null"] },
         "deadline_class": { "type": ["string", "null"] },
@@ -635,7 +633,6 @@ impl PkbSearchServer {
                             "_remove_depends_on": { "type": "array", "items": { "type": "string" } },
                             "classification": { "type": "string" },
                             "genre": { "type": "string" },
-                            "immutable": { "type": "boolean" },
                             "name": { "type": "string" },
                             "kind": { "type": "string" },
                             "email": { "type": "string" },
@@ -1488,7 +1485,6 @@ impl PkbSearchServer {
                     "links_out": { "type": "array", "items": { "type": "object" } },
                     "body": { "type": "string" },
                     "genre": { "type": ["string", "null"] },
-                    "immutable": { "type": "boolean" },
                     "contact": { "type": ["object", "null"] },
                     "truncated": { "type": "boolean" },
                     "body_bytes": { "type": "integer" },

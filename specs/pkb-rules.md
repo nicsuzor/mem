@@ -209,7 +209,7 @@ Only a proposition passing all four is extracted. A task that yields nothing is 
 
 ### 3.2. Destination and the pre-deletion gate
 
-Extracted knowledge goes into the existing canonical `knowledge` node (`locate` finds the canonical node and section headings first), synthesised into its prose via `upsert_section` or `edit_body` rather than appended as a dated entry; otherwise into a new `knowledge` note linked under the relevant `index` or domain. `knowledge` bodies are bounded at `<= 8,000` B and `index` routers at `<= 8,000` B. Authored `work` documents (`immutable: true`) are uncapped and excluded from automated consolidation/gardening. The destination id resolves before any write.
+Extracted knowledge goes into the existing canonical `knowledge` node (`locate` finds the canonical node and section headings first), synthesised into its prose via `upsert_section` or `edit_body` rather than appended as a dated entry; otherwise into a new `knowledge` note linked under the relevant `index` or domain. `knowledge` bodies are bounded at `<= 8,000` B and `index` routers at `<= 8,000` B. Authored `work` documents are uncapped and left out of automatic consolidation (see `specs/pkb-type-taxonomy.md`). The destination id resolves before any write.
 
 Before deleting the source, the destination write has succeeded and every link other nodes hold to the source is rerouted. If either step fails, halt and leave the source intact.
 
@@ -236,7 +236,7 @@ When cleaning, consolidating, or evaluating candidate nodes, an agent applies th
    - *Test*: Did the user explicitly ask for this record, or this category of record, to be kept in the PKB?
    - *Coverage*: **A transcript the user asked for** (e.g. verbatim session transcripts, meeting records, or worked reviews the user directed to be kept in the PKB).
    - *Disposition*: **Archive** (`status: archived`). Kept in place in the PKB, excluded from default search and hydration, reachable on explicit request (`tiers`).
-2. **Immutable evidence node cited by a current note?**
+2. **Evidence node cited by a current note?**
    - *Test*: Is this node an evidentiary record, benchmark dataset, evaluation corpus, failure catalog, or discovery report cited by a living, canonical knowledge note, spec, or active task?
    - *Coverage*: **An evidence node cited by a current note** (e.g. empirical data, evaluation suites, or historical failure surveys underpinning an active claim).
    - *Disposition*: **Archive** (`status: archived`). Kept in place in the PKB under `status: archived` to preserve incoming wikilinks and primary-source citations without surfacing as current doctrine in default search. Not deleted while an active note cites it.

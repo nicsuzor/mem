@@ -14,7 +14,7 @@ tags:
 
 # PKB Type Taxonomy: Unified Node Classification
 
-The PKB uses a **7-primitive mechanical type system** (`VALID_NODE_TYPES`): every document participates in indexing, size gating, curation immutability, routing, and task/flow computation through one of seven canonical node types, with deterministic load-time normalization collapsing legacy frontmatter aliases.
+The PKB uses a **7-primitive mechanical type system** (`VALID_NODE_TYPES`): every document participates in indexing, size gating, consolidation, routing, and task/flow computation through one of seven canonical node types, with deterministic load-time normalization collapsing legacy frontmatter aliases.
 
 ## Seven Mechanical Primitives
 
@@ -22,7 +22,7 @@ The PKB uses a **7-primitive mechanical type system** (`VALID_NODE_TYPES`): ever
 | --- | --- | --- |
 | `index` | Map-of-content router traversed first by `locate()` | Knowledge tier; `<= 8,000` B body limit (`INDEX_MAX_BYTES`) |
 | `knowledge` | Synthesised evergreen factual notes (canonical truth) | Knowledge tier; `<= 8,000` B body limit (`KNOWLEDGE_MAX_BYTES`); updated via `upsert_section` / `edit_body` |
-| `work` | Authored long-form artifacts (`manuscript`, `grant`, `review`, `case`, `spec`, `audit-report`, `template`, `paper`) with optional `genre` | Uncapped size; flagged `immutable: true` against automated consolidation/gardening |
+| `work` | Authored long-form artifacts (`manuscript`, `grant`, `review`, `case`, `spec`, `audit-report`, `template`, `paper`) with optional `genre` | Uncapped size. Automatic consolidation and merging leave `work` notes alone: they are never merged into another note, and links inside them are not rewritten when other notes merge, so authored writing is not rewritten by tidying. Ordinary edits are unaffected. Decided by type alone. |
 | `contact` | Structured person/organization records (`name`, `kind`, `email`, `org`, `role`, `phone`, `url`, `handle`, `orcid`) | Knowledge tier |
 | `task` | Actionable work containers and deliverables (`ACTIONABLE_TYPES = ["task"]`) | Optional `parent` (root-level containers or parented leaves); actionable task statuses |
 | `target` | Out-of-tree strategic destination / outcome (`STRATEGIC_TARGET_TYPES = ["target"]`) | Never a structural parent, never parented; carries open-ended finite `worth` |
@@ -36,7 +36,7 @@ Behavioural rules, operational constraints, and standing doctrine about agent or
 
 - **`index`**: `index`
 - **`knowledge`**: `knowledge`, `note`, `notes`, `memory`, `insight`, `observation`, `exploration`, `reference`, `article`, `reading-guide`, `talk`, `prototype`
-- **`work`** (`immutable: true`): `work`, `document`, `review`, `review-notes`, `peer-review`, `case`, `spec`, `design`, `audit-report`, `audit`, `template`, `instructions`, `role`, `agent`, `bundle`, `manuscript`, `grant`, `paper` (unrecognized legacy strings also default safely to `work`)
+- **`work`**: `work`, `document`, `review`, `review-notes`, `peer-review`, `case`, `spec`, `design`, `audit-report`, `audit`, `template`, `instructions`, `role`, `agent`, `bundle`, `manuscript`, `grant`, `paper` (unrecognized legacy strings also default safely to `work`)
 - **`contact`**: `contact`, `person`, `org`, `organization`, `organisation`
 - **`task`**: `task`, `pr`, `learn`, `epic`, `bug`, `feature`, `action`, `subproject`, `milestone`, `project`, `subtask`
 - **`target`**: `target`, `goal`, `capability`

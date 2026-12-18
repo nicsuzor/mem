@@ -99,7 +99,7 @@ The primary canonical node types in the PKB (`VALID_NODE_TYPES` in `src/graph.rs
 | ------------ | ----------- |
 | **index**    | Bounded (`<= 8,000` B) map-of-content router traversed first by `locate()` |
 | **knowledge**| Bounded (`<= 8,000` B) evergreen factual knowledge (absorbs legacy `note`, `memory`, `insight`, `observation`, `exploration`, `reference`, `article`, `reading-guide`, `talk`, `prototype`) |
-| **work**     | Uncapped authored long-form documents (`manuscript`, `grant`, `review`, `case`, `spec`, `audit-report`, `paper`, `template` via optional `genre`), flagged `immutable: true` to automated curation |
+| **work**     | Uncapped authored long-form documents (`manuscript`, `grant`, `review`, `case`, `spec`, `audit-report`, `paper`, `template` via optional `genre`); left out of automatic consolidation (`specs/pkb-type-taxonomy.md`) |
 | **contact**  | Structured person/organisation records (`name`, `kind`, `email`, `org`, `role`, `phone`, `url`, `handle`, `orcid`) |
 | **task**     | Actionable work item or container (`ACTIONABLE_TYPES = ["task"]`, `CLAIMABLE_TYPES = ["task"]`). Absorbs legacy `epic`, `pr`, `learn`, `bug`, `feature`, `action`, `subproject`, `milestone`, `project`. Accepts optional `parent` (root-level tasks permitted without parent) |
 | **target**   | Strategic destination or milestone (`STRATEGIC_TARGET_TYPES = ["target"]`). Out of the work tree — never a parent, never parented. Subsumes `goal` and `capability`. Carries open-ended finite `worth` (`n.is_finite()`) |

@@ -327,7 +327,7 @@ Create and maintain knowledge artifacts. Notes, memories, insights.
 
 **Routing**: Documents auto-route to subdirectories by type (`tasks/`, `targets/`, `works/`, `contacts/`, `logs/`, `daily/` when `genre: daily`, `[<project>/]workflows/` when `work` + `genre: template`, else `notes/`).
 
-**Size Bounds & Immutability**: `index` documents enforce `<= 8,000` B bodies and `knowledge` documents enforce `<= 8,000` B bodies across `create`, `create_memory`, `update_document`, `update_body`, `edit_body`, and `upsert_section`. `work` documents are uncapped and flagged `immutable: true` against automated consolidation/gardening.
+**Size Bounds**: `index` documents enforce `<= 8,000` B bodies and `knowledge` documents enforce `<= 8,000` B bodies across `create`, `create_memory`, `update_document`, `update_body`, `edit_body`, and `upsert_section`. `work` documents are uncapped.
 
 **Batch Deletion** (`delete`): Accepts either a single `id` or a list of `ids`. When passed a list of `ids`, one call attempts to delete all specified documents, updating the graph and vector index for each. Missing or invalid IDs are reported with individual failure outcomes without aborting the deletion of valid IDs in the list.
 
