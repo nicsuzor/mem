@@ -1263,18 +1263,12 @@ impl PkbSearchServer {
         existing_verdict_id: Option<&str>,
         record_to: Option<&std::path::Path>,
     ) -> Result<Option<VerifiedOutcome>, McpError> {
-        let (doc_body, doc_fm) = if let Some(d) = doc {
-            (d.body.as_str(), d.frontmatter.as_ref())
-        } else {
-            ("", None)
-        };
-        let (ask, acceptance, standard_of_proof) =
-            crate::verifier::extract_task_fields(label, doc_body, doc_fm);
+        let doc_body = doc.map_or("", |d| d.body.as_str());
+        let (ask, acceptance) = crate::verifier::extract_task_fields(label, doc_body);
         let req = crate::verifier::VerifierRequest {
             task_id: node_id.to_string(),
             ask,
             acceptance,
-            standard_of_proof,
             summary: summary.to_string(),
             artifacts: artifacts.to_vec(),
             claims: summary.to_string(),
@@ -2126,7 +2120,6 @@ impl PkbSearchServer {
                 artifacts: Vec<String>,
                 ask: String,
                 acceptance: String,
-                standard_of_proof: String,
             },
             Existing {
                 id: String,
@@ -2141,7 +2134,6 @@ impl PkbSearchServer {
                 artifacts: Vec<String>,
                 ask: String,
                 acceptance: String,
-                standard_of_proof: String,
             },
         }
 
@@ -2183,10 +2175,9 @@ impl PkbSearchServer {
                         }
                     }
                 }
-                let (ask, acceptance, standard_of_proof) = crate::verifier::extract_task_fields(
+                let (ask, acceptance) = crate::verifier::extract_task_fields(
                     &draft.title,
                     draft.body.as_deref().unwrap_or(""),
-                    None,
                 );
                 let artifacts = crate::verifier::collect_artifacts(pr_url, branch, issue_url, None);
                 ReleaseTarget::Adhoc {
@@ -2194,7 +2185,6 @@ impl PkbSearchServer {
                     artifacts,
                     ask,
                     acceptance,
-                    standard_of_proof,
                 }
             }
             Some(ref id) => {
@@ -2330,13 +2320,8 @@ impl PkbSearchServer {
                     }
                 }
 
-                let (doc_body, doc_fm) = if let Some(ref d) = doc {
-                    (d.body.as_str(), d.frontmatter.as_ref())
-                } else {
-                    ("", None)
-                };
-                let (ask, acceptance, standard_of_proof) =
-                    crate::verifier::extract_task_fields(&label, doc_body, doc_fm);
+                let doc_body = doc.as_ref().map_or("", |d| d.body.as_str());
+                let (ask, acceptance) = crate::verifier::extract_task_fields(&label, doc_body);
 
                 ReleaseTarget::Existing {
                     id: id.clone(),
@@ -2351,7 +2336,6 @@ impl PkbSearchServer {
                     artifacts,
                     ask,
                     acceptance,
-                    standard_of_proof,
                 }
             }
         };
@@ -2374,19 +2358,17 @@ impl PkbSearchServer {
         let mut preverified_outcome: Option<VerifiedOutcome> = None;
 
         if let Some(verifier_url) = verifier_url_opt {
-            let (task_id_for_req, ask, acceptance, sop, artifacts, existing_vid, display_id) =
+            let (task_id_for_req, ask, acceptance, artifacts, existing_vid, display_id) =
                 match &target {
                     ReleaseTarget::Adhoc {
                         draft,
                         artifacts,
                         ask,
                         acceptance,
-                        standard_of_proof,
                     } => (
                         draft.task_id.clone(),
                         ask.clone(),
                         acceptance.clone(),
-                        standard_of_proof.clone(),
                         artifacts.clone(),
                         None,
                         draft.task_id.clone(),
@@ -2397,14 +2379,12 @@ impl PkbSearchServer {
                         artifacts,
                         ask,
                         acceptance,
-                        standard_of_proof,
                         existing_verdict_id,
                         ..
                     } => (
                         node_id.clone(),
                         ask.clone(),
                         acceptance.clone(),
-                        standard_of_proof.clone(),
                         artifacts.clone(),
                         existing_verdict_id.clone(),
                         id.clone(),
@@ -2415,7 +2395,6 @@ impl PkbSearchServer {
                 task_id: task_id_for_req,
                 ask,
                 acceptance,
-                standard_of_proof: sop,
                 summary: summary.to_string(),
                 artifacts: artifacts.clone(),
                 claims: validated_claims.unwrap_or_else(|| summary.to_string()),
