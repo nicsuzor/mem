@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.6](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.5...mem-v2.0.0-pre.6) (2026-12-19)
+
+
+### Bug Fixes
+
+* **embeddings:** give a text the same vector whatever it is batched with on the int8 model ([#919](https://github.com/nicsuzor/mem/issues/919)) ([1bdb90c](https://github.com/nicsuzor/mem/commit/1bdb90ccb3d48892f4c2b3b3bdc4abf4e99d9c9f))
+* **verifier:** stop sending standard_of_proof on release ([#917](https://github.com/nicsuzor/mem/issues/917)) ([64d6876](https://github.com/nicsuzor/mem/commit/64d68766e0b8eb0b6733f32ab750bea4c544cc83))
+
+
+### Miscellaneous
+
+* scrub internal identifiers and private paths; audit immutable removal ([b407dcd](https://github.com/nicsuzor/mem/commit/b407dcd903090cc049d0d6a1ac636d5a1345c318))
+
 ## [2.0.0-pre.5](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.4...mem-v2.0.0-pre.5) (2026-12-18)
 
 
