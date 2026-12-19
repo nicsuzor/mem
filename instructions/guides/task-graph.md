@@ -35,7 +35,8 @@ The worker doing a task leaves its `## Ask` and `## Acceptance` as written, beca
 
 - A new task starts in `inbox`. The server treats a leaf task with acceptance items and no unmet dependencies as ready by itself, so set `ready` or `queued` only on purpose; both need a `project`. `claim_task` sets `in_progress`.
 - `review` means waiting on the user, with the groundwork and a recommendation written in the body.
-- `release_task` sets `done`, `review`, `cancelled`, `partial` or `failed`, with a `summary`; give a `reason` for anything but `done`. Update the body first, since `done` is checked against the ticked items in it. With verification on, a `done` release may show `settling` while it is checked.
+- `release_task` sets `done`, `review`, `cancelled`, `partial` or `failed`, with a `summary`; give a `reason` for anything but `done`. Update the body first, since `done` is checked against the ticked items in it. With verification on, `done` defaults to two-phase async `settling` (`wait: false`, HTTP `202`): exit immediately after `202` while the verifier settles `task.done` or `task.remanded` out-of-band.
+- Track lifecycle events with `feed(since_seq, project, task_id)` (or post via `post_comment`); read `feed` with `since_seq` on turns and check-ins rather than polling in loops.
 - Age alone is never a reason to cancel or delete a task. Sending an old, untouched task back to `inbox` for re-triage is not cancelling it.
 
 ## Conventions
