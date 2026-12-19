@@ -895,7 +895,11 @@ impl GraphStore {
     /// (pagerank, children/subtasks inverses) stays consistent until the
     /// background rebuild refreshes them.
     /// Caller is expected to hold the graph write lock.
-    pub fn upsert_node_in_place(&mut self, mut new_node: GraphNode, pkb_root: &Path) -> Vec<String> {
+    pub fn upsert_node_in_place(
+        &mut self,
+        mut new_node: GraphNode,
+        pkb_root: &Path,
+    ) -> Vec<String> {
         // Resolve canonical absolute path once, mirroring the build pipeline.
         if new_node.canonical_abs_path.is_none() && !new_node.path.as_os_str().is_empty() {
             let full_path = if new_node.path.is_absolute() {
@@ -929,8 +933,14 @@ impl GraphStore {
         // Capture the old parent, old dependencies, and old id before consuming `prior`.
         let old_parent_id: Option<String> = prior.as_ref().and_then(|n| n.parent.clone());
         let old_node_id: Option<String> = prior.as_ref().map(|n| n.id.clone());
-        let old_depends_on: Vec<String> = prior.as_ref().map(|n| n.depends_on.clone()).unwrap_or_default();
-        let old_soft_depends_on: Vec<String> = prior.as_ref().map(|n| n.soft_depends_on.clone()).unwrap_or_default();
+        let old_depends_on: Vec<String> = prior
+            .as_ref()
+            .map(|n| n.depends_on.clone())
+            .unwrap_or_default();
+        let old_soft_depends_on: Vec<String> = prior
+            .as_ref()
+            .map(|n| n.soft_depends_on.clone())
+            .unwrap_or_default();
 
         let mut affected_nodes: Vec<String> = vec![new_node.id.clone()];
         if let Some(ref old_nid) = old_node_id {
@@ -980,16 +990,20 @@ impl GraphStore {
 
         // Canonicalize new_node depends_on and soft_depends_on references
         for dep in new_node.depends_on.iter_mut() {
-            if let Some(canon) = self.resolution_map.get(&dep.to_lowercase()).or_else(|| {
-                self.nodes.get(dep.as_str()).map(|n| &n.id)
-            }) {
+            if let Some(canon) = self
+                .resolution_map
+                .get(&dep.to_lowercase())
+                .or_else(|| self.nodes.get(dep.as_str()).map(|n| &n.id))
+            {
                 *dep = canon.clone();
             }
         }
         for sdep in new_node.soft_depends_on.iter_mut() {
-            if let Some(canon) = self.resolution_map.get(&sdep.to_lowercase()).or_else(|| {
-                self.nodes.get(sdep.as_str()).map(|n| &n.id)
-            }) {
+            if let Some(canon) = self
+                .resolution_map
+                .get(&sdep.to_lowercase())
+                .or_else(|| self.nodes.get(sdep.as_str()).map(|n| &n.id))
+            {
                 *sdep = canon.clone();
             }
         }
@@ -1059,7 +1073,9 @@ impl GraphStore {
                 .unwrap_or_else(|| old_dep.clone());
             if !new_node.depends_on.contains(&canon_old) && !new_node.depends_on.contains(old_dep) {
                 if let Some(dep_node) = self.nodes.get_mut(&canon_old) {
-                    dep_node.blocks.retain(|b| b != &new_node.id && b != old_nid);
+                    dep_node
+                        .blocks
+                        .retain(|b| b != &new_node.id && b != old_nid);
                     affected_nodes.push(canon_old);
                 }
             }
@@ -1108,9 +1124,13 @@ impl GraphStore {
                 .get(&old_sdep.to_lowercase())
                 .cloned()
                 .unwrap_or_else(|| old_sdep.clone());
-            if !new_node.soft_depends_on.contains(&canon_old) && !new_node.soft_depends_on.contains(old_sdep) {
+            if !new_node.soft_depends_on.contains(&canon_old)
+                && !new_node.soft_depends_on.contains(old_sdep)
+            {
                 if let Some(dep_node) = self.nodes.get_mut(&canon_old) {
-                    dep_node.soft_blocks.retain(|b| b != &new_node.id && b != old_nid);
+                    dep_node
+                        .soft_blocks
+                        .retain(|b| b != &new_node.id && b != old_nid);
                     affected_nodes.push(canon_old);
                 }
             }
@@ -1122,7 +1142,8 @@ impl GraphStore {
                 .get(&new_sdep.to_lowercase())
                 .cloned()
                 .unwrap_or_else(|| new_sdep.clone());
-            if !old_soft_depends_on.contains(&canon_new) && !old_soft_depends_on.contains(new_sdep) {
+            if !old_soft_depends_on.contains(&canon_new) && !old_soft_depends_on.contains(new_sdep)
+            {
                 if let Some(dep_node) = self.nodes.get_mut(&canon_new) {
                     if !dep_node.soft_blocks.contains(&new_node.id) {
                         dep_node.soft_blocks.push(new_node.id.clone());
@@ -2369,7 +2390,11 @@ impl GraphStore {
         nodes.len()
     }
 
-    fn build_export_edges(&self, structural_edges: &[Edge], kept_ids: &HashSet<&str>) -> Vec<ExportEdge> {
+    fn build_export_edges(
+        &self,
+        structural_edges: &[Edge],
+        kept_ids: &HashSet<&str>,
+    ) -> Vec<ExportEdge> {
         let mut out: Vec<ExportEdge> = Vec::new();
         let mut seen_flow: HashSet<(String, String, EdgeType)> = HashSet::new();
 
@@ -2443,13 +2468,8 @@ impl GraphStore {
         project: Option<&str>,
         include_done: bool,
     ) -> Result<String> {
-        let (json, _, _) = self.output_json_filtered_with_salience(
-            focus,
-            max_depth,
-            project,
-            include_done,
-            None,
-        )?;
+        let (json, _, _) =
+            self.output_json_filtered_with_salience(focus, max_depth, project, include_done, None)?;
         Ok(json)
     }
 
@@ -2588,7 +2608,11 @@ impl GraphStore {
             roots,
             cliff: cliff_list,
         };
-        Ok((serde_json::to_string_pretty(&graph)?, node_count, edge_count))
+        Ok((
+            serde_json::to_string_pretty(&graph)?,
+            node_count,
+            edge_count,
+        ))
     }
 
     /// Full graph as JSON — all task nodes and their edges.
@@ -3236,7 +3260,10 @@ fn compute_inverses(
         if node.depends_on_raw.is_empty() && !node.depends_on.is_empty() && node.blocks.is_empty() {
             node.depends_on_raw = node.depends_on.clone();
         }
-        if node.soft_depends_on_raw.is_empty() && !node.soft_depends_on.is_empty() && node.soft_blocks.is_empty() {
+        if node.soft_depends_on_raw.is_empty()
+            && !node.soft_depends_on.is_empty()
+            && node.soft_blocks.is_empty()
+        {
             node.soft_depends_on_raw = node.soft_depends_on.clone();
         }
         if node.children_raw.is_empty() && !node.children.is_empty() && node.parent.is_none() {
@@ -5112,7 +5139,7 @@ mod tests {
 
     #[test]
     fn test_blocker_resolution_case_insensitive() {
-                // Blocker task has lowercase id: "myproj-11112222", status: "done"
+        // Blocker task has lowercase id: "myproj-11112222", status: "done"
         // Downstream tasks reference it with mixed case: "myProj-11112222" or uppercase
         let docs = vec![
             make_doc(
@@ -5193,12 +5220,8 @@ mod tests {
 
         // 3. Blocks relationship symmetry is populated on the blocker
         let upstream = graph.resolve("myproj-11112222").unwrap();
-        assert!(upstream
-            .blocks
-            .contains(&"myproj-33334444".to_string()));
-        assert!(upstream
-            .blocks
-            .contains(&"myproj-55556666".to_string()));
+        assert!(upstream.blocks.contains(&"myproj-33334444".to_string()));
+        assert!(upstream.blocks.contains(&"myproj-55556666".to_string()));
 
         // 4. Depends_on relationship on downstream task is canonicalized
         let downstream_a = graph.resolve("myproj-33334444").unwrap();
@@ -6652,7 +6675,10 @@ mod tests {
             &[],
         );
 
-        let store = GraphStore::build(&[project_node, task_node], Path::new("/tmp/test-pkb-sample"));
+        let store = GraphStore::build(
+            &[project_node, task_node],
+            Path::new("/tmp/test-pkb-sample"),
+        );
         let container = store
             .get_node("demo-legacy-1")
             .expect("container should exist");
@@ -7506,8 +7532,24 @@ mod tests {
             Some("comp-y1"),
             &[],
         );
-        let doc_orphan_a = make_doc("notes/oa.md", "Orphan A", "note", "active", "orphan-a", None, &[]);
-        let doc_orphan_b = make_doc("notes/ob.md", "Orphan B", "note", "active", "orphan-b", None, &[]);
+        let doc_orphan_a = make_doc(
+            "notes/oa.md",
+            "Orphan A",
+            "note",
+            "active",
+            "orphan-a",
+            None,
+            &[],
+        );
+        let doc_orphan_b = make_doc(
+            "notes/ob.md",
+            "Orphan B",
+            "note",
+            "active",
+            "orphan-b",
+            None,
+            &[],
+        );
 
         let base_docs = vec![
             doc_a,
@@ -7531,14 +7573,24 @@ mod tests {
                 (
                     n.id.clone(),
                     n.flow.as_ref().and_then(|f| f.gain).map(f64::to_bits),
-                    n.flow.as_ref().and_then(|f| f.loss_averted).map(f64::to_bits),
-                    n.flow.as_ref().and_then(|f| f.decision_value).map(f64::to_bits),
+                    n.flow
+                        .as_ref()
+                        .and_then(|f| f.loss_averted)
+                        .map(f64::to_bits),
+                    n.flow
+                        .as_ref()
+                        .and_then(|f| f.decision_value)
+                        .map(f64::to_bits),
                     n.pagerank.to_bits(),
                     n.betweenness.to_bits(),
                 )
             })
             .collect();
-        let base_orphans: Vec<String> = baseline.orphans().into_iter().map(|n| n.id.clone()).collect();
+        let base_orphans: Vec<String> = baseline
+            .orphans()
+            .into_iter()
+            .map(|n| n.id.clone())
+            .collect();
         let base_components = baseline.connected_components();
         let base_neighbors: Vec<String> = baseline
             .get_neighbors("node-beta")
@@ -7547,7 +7599,8 @@ mod tests {
             .collect();
 
         // Check salience ordering determinism under score ties
-        let mut sal = crate::salience::SalienceStore::new(crate::salience::SalienceConfig::default());
+        let mut sal =
+            crate::salience::SalienceStore::new(crate::salience::SalienceConfig::default());
         let now = chrono::Utc::now();
         for id in ["z-doc", "a-doc", "m-doc", "b-doc"] {
             sal.set_initial_score(id, 0.5, now);
@@ -7578,16 +7631,29 @@ mod tests {
                         (
                             n.id.clone(),
                             n.flow.as_ref().and_then(|f| f.gain).map(f64::to_bits),
-                            n.flow.as_ref().and_then(|f| f.loss_averted).map(f64::to_bits),
-                            n.flow.as_ref().and_then(|f| f.decision_value).map(f64::to_bits),
+                            n.flow
+                                .as_ref()
+                                .and_then(|f| f.loss_averted)
+                                .map(f64::to_bits),
+                            n.flow
+                                .as_ref()
+                                .and_then(|f| f.decision_value)
+                                .map(f64::to_bits),
                             n.pagerank.to_bits(),
                             n.betweenness.to_bits(),
                         )
                     })
                     .collect();
-                assert_eq!(cur_flow, base_flow, "flow/centrality mismatch at trial {trial}");
-                let cur_orphans: Vec<String> = g.orphans().into_iter().map(|n| n.id.clone()).collect();
-                assert_eq!(cur_orphans, base_orphans, "orphans order mismatch at trial {trial}");
+                assert_eq!(
+                    cur_flow, base_flow,
+                    "flow/centrality mismatch at trial {trial}"
+                );
+                let cur_orphans: Vec<String> =
+                    g.orphans().into_iter().map(|n| n.id.clone()).collect();
+                assert_eq!(
+                    cur_orphans, base_orphans,
+                    "orphans order mismatch at trial {trial}"
+                );
                 assert_eq!(
                     g.connected_components(),
                     base_components,
@@ -7604,11 +7670,16 @@ mod tests {
                 );
             }
 
-            let mut sal2 = crate::salience::SalienceStore::new(crate::salience::SalienceConfig::default());
+            let mut sal2 =
+                crate::salience::SalienceStore::new(crate::salience::SalienceConfig::default());
             for id in ["b-doc", "z-doc", "a-doc", "m-doc"] {
                 sal2.set_initial_score(id, 0.5, now);
             }
-            assert_eq!(sal2.top_salient(10), sal_baseline, "salience order must be deterministic on ties");
+            assert_eq!(
+                sal2.top_salient(10),
+                sal_baseline,
+                "salience order must be deterministic on ties"
+            );
             assert_eq!(
                 sal2.iter_scores(),
                 sal.iter_scores(),

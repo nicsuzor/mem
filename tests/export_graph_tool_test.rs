@@ -26,7 +26,10 @@ fn test_export_graph_tool_is_registered_read_only_with_expected_params() {
 
     let desc = tool.description.as_deref().unwrap_or("").to_lowercase();
     assert!(desc.contains("dot"), "description must mention DOT: {desc}");
-    assert!(desc.contains("digraph"), "description must mention digraph syntax: {desc}");
+    assert!(
+        desc.contains("digraph"),
+        "description must mention digraph syntax: {desc}"
+    );
 
     let schema_str = serde_json::to_string(&tool.input_schema).unwrap();
     for param in ["format", "focus", "max_depth", "project", "include_done"] {
@@ -152,9 +155,18 @@ fn test_export_graph_json_emits_display_rank_and_no_retired_ranking_fields() {
         "t_valued.md",
         "---\nid: t_valued\ntitle: Valued\ntype: task\nstatus: ready\nlinks:\n  - to: targ_x\n    label: serves\n    quantum: 0.5\n---\nB\n",
     );
-    w("t_plain.md", "---\nid: t_plain\ntitle: Plain\ntype: task\nstatus: ready\n---\nB\n");
-    w("t_other.md", "---\nid: t_other\ntitle: Other\ntype: task\nstatus: in_progress\n---\nB\n");
-    w("t_done.md", "---\nid: t_done\ntitle: Done\ntype: task\nstatus: done\n---\nB\n");
+    w(
+        "t_plain.md",
+        "---\nid: t_plain\ntitle: Plain\ntype: task\nstatus: ready\n---\nB\n",
+    );
+    w(
+        "t_other.md",
+        "---\nid: t_other\ntitle: Other\ntype: task\nstatus: in_progress\n---\nB\n",
+    );
+    w(
+        "t_done.md",
+        "---\nid: t_done\ntitle: Done\ntype: task\nstatus: done\n---\nB\n",
+    );
     w(
         "t_sw.md",
         "---\nid: t_sw\ntitle: SW Node\ntype: task\nstatus: ready\nstanding_weight: 0.8\n---\nB\n",
@@ -189,9 +201,17 @@ fn test_export_graph_json_emits_display_rank_and_no_retired_ranking_fields() {
         .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
         .collect();
     let parsed: Value = serde_json::from_str(&text).unwrap();
-    assert!(parsed.get("focus").is_none(), "retired `focus` list must not be emitted");
+    assert!(
+        parsed.get("focus").is_none(),
+        "retired `focus` list must not be emitted"
+    );
     let nodes = parsed["nodes"].as_array().unwrap();
-    let by_id = |id: &str| nodes.iter().find(|n| n["id"] == id).unwrap_or_else(|| panic!("{id} missing"));
+    let by_id = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n["id"] == id)
+            .unwrap_or_else(|| panic!("{id} missing"))
+    };
 
     let retired = [
         "focus_score",
@@ -224,7 +244,10 @@ fn test_export_graph_json_emits_display_rank_and_no_retired_ranking_fields() {
     // Retained display fields for the dashboard: uncertainty and target_ancestors
     let uncert_node = by_id("t_uncert");
     let uncert_val = uncert_node["uncertainty"].as_f64().unwrap();
-    assert!((uncert_val - 0.6).abs() < 1e-4, "uncertainty must be emitted for dashboard: {uncert_node}");
+    assert!(
+        (uncert_val - 0.6).abs() < 1e-4,
+        "uncertainty must be emitted for dashboard: {uncert_node}"
+    );
 
     let parented_node = by_id("t_parented");
     assert_eq!(
@@ -302,7 +325,10 @@ fn test_export_graph_bounded_subgraph_weights_serves_polarity_salience_and_file_
         .collect();
     let parsed: Value = serde_json::from_str(&sub_text).unwrap();
     let nodes = parsed["nodes"].as_array().unwrap();
-    let helps_node = nodes.iter().find(|n| n["id"] == "t_helps").expect("t_helps in subgraph");
+    let helps_node = nodes
+        .iter()
+        .find(|n| n["id"] == "t_helps")
+        .expect("t_helps in subgraph");
     assert!(
         helps_node["salience"].as_f64().unwrap_or(0.0) > 0.0,
         "export_graph node must carry salience: {helps_node}"
@@ -341,7 +367,9 @@ fn test_export_graph_bounded_subgraph_weights_serves_polarity_salience_and_file_
         .collect();
     let serves_dot_line = dot_text
         .lines()
-        .find(|line| line.contains("\"t_helps\" -> \"goal_main\"") && line.contains("label=\"serves\""))
+        .find(|line| {
+            line.contains("\"t_helps\" -> \"goal_main\"") && line.contains("label=\"serves\"")
+        })
         .expect("DOT export must contain t_helps -> goal_main serves edge");
     let pkb_weight_val: f64 = serves_dot_line
         .split("pkb_weight=")
@@ -378,7 +406,9 @@ fn test_export_graph_bounded_subgraph_weights_serves_polarity_salience_and_file_
     );
     let unbounded_err = lserver
         .dispatch_tool_sync("export_graph", &serde_json::json!({"format": "json"}))
-        .expect_err("large unbounded full-graph JSON dump must require format='file' or focus/project");
+        .expect_err(
+            "large unbounded full-graph JSON dump must require format='file' or focus/project",
+        );
     assert!(
         unbounded_err.message.contains("file"),
         "error should direct caller to format='file': {}",
@@ -391,7 +421,10 @@ fn test_export_graph_bounded_subgraph_weights_serves_polarity_salience_and_file_
     let ptr = file_res.structured_content.unwrap();
     assert_eq!(ptr["format"].as_str(), Some("file"));
     let exported_path = std::path::PathBuf::from(ptr["path"].as_str().unwrap());
-    assert!(exported_path.is_file(), "exported pointer path must exist on disk");
+    assert!(
+        exported_path.is_file(),
+        "exported pointer path must exist on disk"
+    );
     let file_json: Value =
         serde_json::from_str(&std::fs::read_to_string(&exported_path).unwrap()).unwrap();
     assert_eq!(file_json["nodes"].as_array().unwrap().len(), 110);

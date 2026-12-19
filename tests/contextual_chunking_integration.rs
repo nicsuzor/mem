@@ -1,6 +1,4 @@
-use mem::chunker::{
-    chunk_document, chunk_markdown_clean, DocumentRecord, CHUNK_TARGET_CHARS,
-};
+use mem::chunker::{chunk_document, chunk_markdown_clean, DocumentRecord, CHUNK_TARGET_CHARS};
 use mem::pkb::PkbDocument;
 use mem::vectordb::VectorStore;
 use std::path::{Path, PathBuf};
@@ -15,9 +13,18 @@ fn make_doc(
 ) -> PkbDocument {
     let mut fm = serde_json::Map::new();
     fm.insert("id".to_string(), serde_json::Value::String(id.to_string()));
-    fm.insert("title".to_string(), serde_json::Value::String(title.to_string()));
-    fm.insert("type".to_string(), serde_json::Value::String(doc_type.to_string()));
-    fm.insert("status".to_string(), serde_json::Value::String("active".to_string()));
+    fm.insert(
+        "title".to_string(),
+        serde_json::Value::String(title.to_string()),
+    );
+    fm.insert(
+        "type".to_string(),
+        serde_json::Value::String(doc_type.to_string()),
+    );
+    fm.insert(
+        "status".to_string(),
+        serde_json::Value::String("active".to_string()),
+    );
 
     PkbDocument {
         path: PathBuf::from(path),
@@ -44,15 +51,24 @@ fn test_corpus_rechunking_contextual_headers_and_bm25_search() {
     let mut body = String::new();
     body.push_str("# Section 1: Ingestion\n\n");
     for i in 0..15 {
-        body.push_str(&format!("Line {:02} about fast stream parsing with zero copies.\n", i));
+        body.push_str(&format!(
+            "Line {:02} about fast stream parsing with zero copies.\n",
+            i
+        ));
     }
     body.push_str("\n## Subsection 1.1: Kafka Workers\n\n");
     for i in 0..15 {
-        body.push_str(&format!("Line {:02} detailing consumer group balancing and heartbeats.\n", i));
+        body.push_str(&format!(
+            "Line {:02} detailing consumer group balancing and heartbeats.\n",
+            i
+        ));
     }
     body.push_str("\n# Section 2: Storage\n\n");
     for i in 0..15 {
-        body.push_str(&format!("Line {:02} describing persistent LSM trees and WAL flush mechanics.\n", i));
+        body.push_str(&format!(
+            "Line {:02} describing persistent LSM trees and WAL flush mechanics.\n",
+            i
+        ));
     }
 
     let doc = make_doc(
@@ -66,23 +82,33 @@ fn test_corpus_rechunking_contextual_headers_and_bm25_search() {
 
     // Chunk using chunk_document
     let doc_chunks = chunk_document(&doc.title, doc.doc_type.as_deref(), &doc.body);
-    assert!(doc_chunks.len() >= 2, "Document must split into multiple chunks");
+    assert!(
+        doc_chunks.len() >= 2,
+        "Document must split into multiple chunks"
+    );
 
     // Verify AC2: Every chunk has contextual header prepended
     for chunk in &doc_chunks {
         assert!(
-            chunk.text.starts_with("Data Pipeline Architecture | knowledge"),
+            chunk
+                .text
+                .starts_with("Data Pipeline Architecture | knowledge"),
             "Chunk text missing expected header prefix: {}",
             chunk.text
         );
         // Clean body does NOT contain the synthetic header
         assert!(
-            !chunk.body.contains("Data Pipeline Architecture | knowledge"),
+            !chunk
+                .body
+                .contains("Data Pipeline Architecture | knowledge"),
             "Clean chunk body should not contain synthetic header: {}",
             chunk.body
         );
         // Start and end offsets slice accurately into body
-        assert_eq!(&body[chunk.start_offset..chunk.end_offset].trim(), &chunk.body);
+        assert_eq!(
+            &body[chunk.start_offset..chunk.end_offset].trim(),
+            &chunk.body
+        );
     }
 
     // Verify chunk texts and synthetic vectors in store
@@ -117,7 +143,10 @@ fn test_corpus_rechunking_contextual_headers_and_bm25_search() {
 
     // Search for body term "LSM"
     let lsm_hits = store.search_bm25("LSM", 10, root, None, None, Some("knowledge"), None);
-    assert!(!lsm_hits.is_empty(), "BM25 should match body token with type filter");
+    assert!(
+        !lsm_hits.is_empty(),
+        "BM25 should match body token with type filter"
+    );
     assert_eq!(lsm_hits[0].id, "doc_pipeline");
 
     // Verify AC3: Multi-chunk max-pooling dense score and best-chunk snippet selection
@@ -131,12 +160,16 @@ fn test_corpus_rechunking_contextual_headers_and_bm25_search() {
 
     // Verify snippet does not contain the synthetic contextual header
     assert!(
-        !top_result.snippet.contains("Data Pipeline Architecture | knowledge"),
+        !top_result
+            .snippet
+            .contains("Data Pipeline Architecture | knowledge"),
         "Snippet must not duplicate synthetic header: {}",
         top_result.snippet
     );
     assert!(
-        !top_result.chunk_text.contains("Data Pipeline Architecture | knowledge"),
+        !top_result
+            .chunk_text
+            .contains("Data Pipeline Architecture | knowledge"),
         "Clean chunk_text must not contain synthetic header: {}",
         top_result.chunk_text
     );
@@ -204,7 +237,11 @@ fn test_line_boundary_and_overlap_constraints() {
     for chunk in &chunks {
         // Line-boundary check: each line in the chunk body must be a complete line
         for line in chunk.body.lines() {
-            assert!(line.starts_with("Line "), "Line was truncated mid-line: {}", line);
+            assert!(
+                line.starts_with("Line "),
+                "Line was truncated mid-line: {}",
+                line
+            );
         }
         // Size bounds check
         assert!(chunk.body.len() <= CHUNK_TARGET_CHARS + 250);

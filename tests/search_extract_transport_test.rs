@@ -65,8 +65,11 @@ fn create_seeded_pkb() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let note = format!(
         "---\nid: note-hydrogen-extract\ntitle: Hydrogen Extract Transport Fixture\ntype: note\ntags:\n  - transport-test\n---\n\n{body}"
     );
-    std::fs::write(pkb_root.join("notes").join("note-hydrogen-extract.md"), note)
-        .expect("write seeded note");
+    std::fs::write(
+        pkb_root.join("notes").join("note-hydrogen-extract.md"),
+        note,
+    )
+    .expect("write seeded note");
 
     let db_path = pkb_root.join("test_vectors.bin");
 
@@ -272,7 +275,9 @@ fn test_search_default_format_extract_and_single_wire_copy_over_mcp_stdio() {
             let extract = hit
                 .get("extract")
                 .and_then(|v| v.as_str())
-                .unwrap_or_else(|| panic!("detail={detail} hit[{idx}] missing string extract: {hit}"));
+                .unwrap_or_else(|| {
+                    panic!("detail={detail} hit[{idx}] missing string extract: {hit}")
+                });
             assert!(
                 !extract.is_empty(),
                 "detail={detail} hit[{idx}] extract must be non-empty"

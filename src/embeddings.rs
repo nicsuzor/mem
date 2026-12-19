@@ -445,10 +445,7 @@ fn download_models_into_for_device(
     download_artifact_list(models_dir, &files)
 }
 
-fn download_artifact_list(
-    models_dir: &std::path::Path,
-    files: &[(&str, String)],
-) -> Result<()> {
+fn download_artifact_list(models_dir: &std::path::Path, files: &[(&str, String)]) -> Result<()> {
     std::fs::create_dir_all(models_dir)?;
 
     let pid = std::process::id();
@@ -1026,23 +1023,29 @@ impl SessionPool {
             bail!("Tokenizer file not found: {:?}", config.tokenizer_path);
         }
         if let Some(tok_name) = config.tokenizer_path.file_name().and_then(|n| n.to_str()) {
-            crate::model_manifest::verify_asset(&config.tokenizer_path, tok_name)
-                .with_context(|| {
+            crate::model_manifest::verify_asset(&config.tokenizer_path, tok_name).with_context(
+                || {
                     format!(
                         "Tokenizer asset verification failed for {:?}",
                         config.tokenizer_path
                     )
-                })?;
+                },
+            )?;
         }
         if let Some(model_name) = config.model_path.file_name().and_then(|n| n.to_str()) {
-            crate::model_manifest::verify_asset(&config.model_path, model_name)
-                .with_context(|| format!("Model asset verification failed for {:?}", config.model_path))?;
+            crate::model_manifest::verify_asset(&config.model_path, model_name).with_context(
+                || {
+                    format!(
+                        "Model asset verification failed for {:?}",
+                        config.model_path
+                    )
+                },
+            )?;
             if model_name == "model.onnx" {
                 let data_path = config.model_path.with_file_name("model.onnx_data");
-                crate::model_manifest::verify_asset(&data_path, "model.onnx_data")
-                    .with_context(|| {
-                        format!("Model data asset verification failed for {data_path:?}")
-                    })?;
+                crate::model_manifest::verify_asset(&data_path, "model.onnx_data").with_context(
+                    || format!("Model data asset verification failed for {data_path:?}"),
+                )?;
             }
         }
 
@@ -1130,7 +1133,9 @@ impl SessionPool {
         };
         let mut initial_sessions = vec![Arc::new(Mutex::new(session))];
         if !using_gpu && max_sess > 1 {
-            let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+            let cores = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4);
             let sess_threads = if override_threads > 0 {
                 override_threads
             } else {
@@ -1143,7 +1148,9 @@ impl SessionPool {
                     .map(|i| {
                         s.spawn(move || {
                             Session::builder()
-                                .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3))
+                                .and_then(|b| {
+                                    b.with_optimization_level(GraphOptimizationLevel::Level3)
+                                })
                                 .and_then(|b| b.with_intra_threads(sess_threads))
                                 .and_then(|b| b.commit_from_file(model_path))
                                 .map_err(|e| (i + 1, e))
@@ -1350,7 +1357,9 @@ impl SessionPool {
                     .map(|i| {
                         s.spawn(move || {
                             Session::builder()
-                                .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3))
+                                .and_then(|b| {
+                                    b.with_optimization_level(GraphOptimizationLevel::Level3)
+                                })
                                 .and_then(|b| b.with_intra_threads(sess_threads))
                                 .and_then(|b| b.commit_from_file(model_path))
                                 .map_err(|e| (i + 1, e))
@@ -1381,10 +1390,7 @@ impl SessionPool {
         *sessions = initial_sessions;
 
         self.gpu_mode.store(false, Ordering::Relaxed);
-        tracing::info!(
-            "Now using CPU parallel mode (up to {} sessions)",
-            max_sess
-        );
+        tracing::info!("Now using CPU parallel mode (up to {} sessions)", max_sess);
         Ok(())
     }
 
@@ -1678,9 +1684,8 @@ impl Embedder {
         self.override_threads = threads;
         self.override_batch_size = batch_size;
         if self.is_dummy && sessions > 0 {
-            *self.dummy_sessions.write() = (0..sessions)
-                .map(|_| Arc::new(Mutex::new(())))
-                .collect();
+            *self.dummy_sessions.write() =
+                (0..sessions).map(|_| Arc::new(Mutex::new(()))).collect();
         }
         self
     }
@@ -1735,7 +1740,9 @@ impl Embedder {
             .next()
             .unwrap_or_else(|| vec![0.0; EMBEDDING_DIM]);
 
-        self.query_cache.lock().insert(text.to_string(), res.clone());
+        self.query_cache
+            .lock()
+            .insert(text.to_string(), res.clone());
         crate::otel::call_metrics::CallMetrics::record_embed_duration(start.elapsed());
         Ok(res)
     }
@@ -1882,7 +1889,8 @@ impl Embedder {
             }
             if guard.is_none() && !acquire_timeout.is_zero() {
                 let _waiter = WaiterGuard::new(&self.liveness.active_waiters);
-                let idx = pool.next_bg_session_idx.fetch_add(1, Ordering::Relaxed) % candidates.len();
+                let idx =
+                    pool.next_bg_session_idx.fetch_add(1, Ordering::Relaxed) % candidates.len();
                 guard = candidates[idx].try_lock_for(acquire_timeout);
             }
             use opentelemetry::trace::Span;
@@ -1897,7 +1905,8 @@ impl Embedder {
             &self.liveness.max_hold_ms,
             &self.liveness.next_hold_id,
         );
-        let res = self.run_single_batch_with_session(texts, pool, self.config.max_length, &mut session)?;
+        let res =
+            self.run_single_batch_with_session(texts, pool, self.config.max_length, &mut session)?;
         self.liveness.record_embed_success();
         crate::otel::call_metrics::CallMetrics::record_embed_duration(start.elapsed());
         Ok(Some(res))
@@ -2132,7 +2141,12 @@ impl Embedder {
         if texts.len() > 1 && self.model_file_name() == "model_quantized.onnx" {
             let mut all = Vec::with_capacity(texts.len());
             for text in texts {
-                all.extend(self.run_single_batch_with_session(&[*text], pool, token_cap, session)?);
+                all.extend(self.run_single_batch_with_session(
+                    &[*text],
+                    pool,
+                    token_cap,
+                    session,
+                )?);
             }
             return Ok(all);
         }
@@ -3056,7 +3070,10 @@ After the code.";
 
         // Step 1: Simulate interrupted download (leaves .part file, dest does not exist)
         std::fs::write(&tmp, b"incomplete payload").unwrap();
-        assert!(!dest.exists(), "Interrupted download must not leave final destination file");
+        assert!(
+            !dest.exists(),
+            "Interrupted download must not leave final destination file"
+        );
         assert!(tmp.exists(), "Interrupted download leaves .part file");
 
         // Step 2: Simulate subsequent run logic from download_models()
@@ -3075,8 +3092,14 @@ After the code.";
         std::fs::rename(&tmp, &dest).unwrap();
 
         // 2e. Assert final destination exists with full payload, tmp is gone
-        assert!(dest.exists(), "Destination file must exist after successful rename");
-        assert!(!tmp.exists(), "Temp .part file must no longer exist after rename");
+        assert!(
+            dest.exists(),
+            "Destination file must exist after successful rename"
+        );
+        assert!(
+            !tmp.exists(),
+            "Temp .part file must no longer exist after rename"
+        );
         assert_eq!(std::fs::read(&dest).unwrap(), full_payload);
     }
 
@@ -3410,14 +3433,15 @@ After the code.";
                 "/BAAI/bge-m3/resolve/main/onnx/tokenizer.json",
             ]
         );
-        assert_eq!(auto_gpu_cfg.model_path, auto_gpu_dir.path().join("model.onnx"));
+        assert_eq!(
+            auto_gpu_cfg.model_path,
+            auto_gpu_dir.path().join("model.onnx")
+        );
         assert!(part_files_in(auto_gpu_dir.path()).is_empty());
 
         let auto_cpu_dir = tempfile::tempdir().unwrap();
-        let (base_url_cpu, server_cpu) = spawn_mock_hf_server(vec![
-            (b"baai-quantized", None),
-            (b"baai-tokenizer", None),
-        ]);
+        let (base_url_cpu, server_cpu) =
+            spawn_mock_hf_server(vec![(b"baai-quantized", None), (b"baai-tokenizer", None)]);
         let mut auto_cpu_cfg = EmbeddingConfig::for_dir(auto_cpu_dir.path(), ModelVariant::Auto);
         auto_cpu_cfg
             .ensure_files_with_gpu(ModelVariant::Auto, false, &base_url_cpu, false)
@@ -3516,10 +3540,8 @@ After the code.";
 
         // 6. Online Quantized auto-downloads model_quantized.onnx + tokenizer.json (never fp32)
         let quant_online_dir = tempfile::tempdir().unwrap();
-        let (base_url_q, server_q) = spawn_mock_hf_server(vec![
-            (b"q-int8", None),
-            (b"q-tok", None),
-        ]);
+        let (base_url_q, server_q) =
+            spawn_mock_hf_server(vec![(b"q-int8", None), (b"q-tok", None)]);
         let mut online_quantized =
             EmbeddingConfig::for_dir(quant_online_dir.path(), ModelVariant::Quantized);
         online_quantized
@@ -3548,7 +3570,10 @@ After the code.";
             .ensure_files(ModelVariant::Fp16, false, &base_url_rev)
             .expect("reverse non-clobber fp16 download should succeed");
         let rev_paths = server_rev.join().expect("join mock server rev");
-        assert_eq!(rev_paths, vec!["/Xenova/bge-m3/resolve/main/tokenizer.json"]);
+        assert_eq!(
+            rev_paths,
+            vec!["/Xenova/bge-m3/resolve/main/tokenizer.json"]
+        );
         assert_eq!(
             std::fs::read(reverse_dir.path().join("model_fp16.onnx")).unwrap(),
             b"existing-fp16"
@@ -3951,8 +3976,14 @@ After the code.";
         let config = EmbeddingConfig::from_env();
         std::env::remove_var("AOPS_MODEL_PATH");
 
-        assert_eq!(config.model_path, temp_dir.path().join("model_quantized.onnx"));
-        assert_eq!(config.tokenizer_path, temp_dir.path().join("tokenizer.json"));
+        assert_eq!(
+            config.model_path,
+            temp_dir.path().join("model_quantized.onnx")
+        );
+        assert_eq!(
+            config.tokenizer_path,
+            temp_dir.path().join("tokenizer.json")
+        );
     }
 
     #[test]
@@ -4049,7 +4080,11 @@ After the code.";
             .encode_batch(vec![prefixed.as_str()], true)
             .expect("fixed tokenization failed");
 
-        assert_eq!(encodings[0].get_ids().len(), 512, "Fixed padding must produce 512 tokens");
+        assert_eq!(
+            encodings[0].get_ids().len(),
+            512,
+            "Fixed padding must produce 512 tokens"
+        );
 
         let mut input_ids = vec![0i64; 512];
         let mut attention = vec![0i64; 512];
@@ -4129,7 +4164,10 @@ After the code.";
             "the quick brown fox jumps over the lazy dog near the river bank ".repeat(40)
         );
 
-        let alone = embedder.encode_batch(&[short]).expect("encode alone").remove(0);
+        let alone = embedder
+            .encode_batch(&[short])
+            .expect("encode alone")
+            .remove(0);
         let batched = embedder
             .encode_batch(&[short, long.as_str()])
             .expect("encode batched")
@@ -4661,7 +4699,9 @@ vectors in `VectorStore` and fuses dense similarity with lexical BM25 scores.";
 
         let cfg = EmbeddingConfig::for_dir(dir.path(), ModelVariant::Fp32);
         let err = match SessionPool::new(&cfg, 1, 1) {
-            Ok(_) => panic!("corrupt tokenizer.json must fail manifest verification before ORT load"),
+            Ok(_) => {
+                panic!("corrupt tokenizer.json must fail manifest verification before ORT load")
+            }
             Err(e) => format!("{e:#}"),
         };
         assert!(
@@ -4693,7 +4733,9 @@ vectors in `VectorStore` and fuses dense similarity with lexical BM25 scores.";
         std::thread::sleep(std::time::Duration::from_millis(30));
 
         let t0 = std::time::Instant::now();
-        let q = embedder.encode_query("urgent foreground query").expect("fg encode_query");
+        let q = embedder
+            .encode_query("urgent foreground query")
+            .expect("fg encode_query");
         let fg_elapsed = t0.elapsed();
         assert_eq!(q.len(), EMBEDDING_DIM);
 
@@ -4728,7 +4770,9 @@ vectors in `VectorStore` and fuses dense similarity with lexical BM25 scores.";
         std::thread::sleep(std::time::Duration::from_millis(25));
 
         let t0 = std::time::Instant::now();
-        let q = embedder.encode_query("priority fg query").expect("fg encode_query");
+        let q = embedder
+            .encode_query("priority fg query")
+            .expect("fg encode_query");
         let fg_elapsed = t0.elapsed();
         assert_eq!(q.len(), EMBEDDING_DIM);
 

@@ -406,7 +406,10 @@ fn test_create_task_missing_parent_error_message() {
             "type": "task"
         }),
     );
-    assert!(ok_task.is_ok(), "create_task with canonical type=task without parent must succeed: {ok_task:?}");
+    assert!(
+        ok_task.is_ok(),
+        "create_task with canonical type=task without parent must succeed: {ok_task:?}"
+    );
 }
 
 #[test]

@@ -1,8 +1,8 @@
 use mem::flow::{
     build_explanation, clean_num, compute_decision_value, compute_flow, compute_routes,
-    from_export_json, FlowEdge, FlowEffect, FlowInput, FlowState, FlowStatus,
-    CLIFF_BUFFER_DAYS, DEFAULT_EFFORT_DAYS, DEFAULT_QUANTUM, NEEDS_QUANTUM, PART_OF_QUANTUM,
-    ROUTE_CAP, SETTLES_QUANTUM,
+    from_export_json, FlowEdge, FlowEffect, FlowInput, FlowState, FlowStatus, CLIFF_BUFFER_DAYS,
+    DEFAULT_EFFORT_DAYS, DEFAULT_QUANTUM, NEEDS_QUANTUM, PART_OF_QUANTUM, ROUTE_CAP,
+    SETTLES_QUANTUM,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -29,7 +29,10 @@ fn load_expected() -> BTreeMap<String, (f64, f64)> {
         .into_iter()
         .map(|(k, v)| {
             let gain = v.get("gain").and_then(|x| x.as_f64()).unwrap_or(0.0);
-            let loss = v.get("loss_averted").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let loss = v
+                .get("loss_averted")
+                .and_then(|x| x.as_f64())
+                .unwrap_or(0.0);
             (k, (gain, loss))
         })
         .collect()
@@ -43,7 +46,11 @@ fn test_t_parity_1147_fixture_rows() {
     let (input, _) = load_fixture(Some(PART_OF_QUANTUM));
     let expected = load_expected();
 
-    assert_eq!(expected.len(), 1147, "expected fixture must have 1,147 rows");
+    assert_eq!(
+        expected.len(),
+        1147,
+        "expected fixture must have 1,147 rows"
+    );
 
     let outputs = compute_flow(&input);
     assert_eq!(
@@ -132,7 +139,10 @@ fn test_t_fail_flow_failure_is_null_and_local() {
     assert_eq!(out_x.flow_status, FlowStatus::SaturatedLoop);
     assert!(out_x.gain.is_none());
     assert!(out_x.loss_averted.is_none());
-    assert_eq!(out_x.loop_nodes, Some(vec!["L1".to_string(), "L2".to_string()]));
+    assert_eq!(
+        out_x.loop_nodes,
+        Some(vec!["L1".to_string(), "L2".to_string()])
+    );
 
     // Y feeds unpriced saturated loop -> R12 checked first -> 0 / 0 / 0, ok
     let out_y = &outputs["Y"];
@@ -160,7 +170,9 @@ fn test_flow_inv01_parallel_prerequisites_full_worth() {
     let pre: Vec<String> = input
         .edges
         .iter()
-        .filter(|e| e.dst == b && e.label == "needs" && input.state.get(&e.src) == Some(&FlowState::Open))
+        .filter(|e| {
+            e.dst == b && e.label == "needs" && input.state.get(&e.src) == Some(&FlowState::Open)
+        })
         .map(|e| e.src.clone())
         .collect();
 
@@ -258,11 +270,7 @@ fn test_flow_inv03_one_source_once_two_add() {
 #[test]
 fn test_flow_inv04_reinforcing_loop_bounded() {
     let (input, _) = load_fixture(None);
-    let loop_nodes = [
-        "syn_loop_1",
-        "syn_loop_2",
-        "syn_loop_3",
-    ];
+    let loop_nodes = ["syn_loop_1", "syn_loop_2", "syn_loop_3"];
 
     // Closed loop
     let mut g_closed = input.clone();
@@ -302,7 +310,9 @@ fn test_flow_inv05_blocked_passes_worth() {
     let pre: Vec<String> = input
         .edges
         .iter()
-        .filter(|e| e.dst == b && e.label == "needs" && input.state.get(&e.src) == Some(&FlowState::Open))
+        .filter(|e| {
+            e.dst == b && e.label == "needs" && input.state.get(&e.src) == Some(&FlowState::Open)
+        })
         .map(|e| e.src.clone())
         .collect();
 
@@ -387,7 +397,8 @@ fn test_flow_inv10_decision_value() {
         for val in g.worth.values_mut() {
             *val *= scale;
         }
-        g.edges.retain(|e| !(e.dst == d && (e.src == a || e.src == b) && e.label == "part_of"));
+        g.edges
+            .retain(|e| !(e.dst == d && (e.src == a || e.src == b) && e.label == "part_of"));
         let d_out_edges: Vec<FlowEdge> = g
             .edges
             .iter()
@@ -490,7 +501,9 @@ fn test_flow_inv12_routes_explain() {
     let tr = compute_routes(&input, &outputs[node], node);
     let targ = "syn_targ_gamma";
     assert!(tr.contains_key(targ));
-    let loop_extra = tr[targ].loop_extra.expect("expected loop extra on synthetic loop");
+    let loop_extra = tr[targ]
+        .loop_extra
+        .expect("expected loop extra on synthetic loop");
     assert!((loop_extra - 0.125).abs() < 1e-4);
 }
 
@@ -501,10 +514,16 @@ fn test_flow_inv13_calibration_cases_synthetic_fixture() {
     let outputs = compute_flow(&input);
 
     // Case 2: unlinked leaves carry 0.0 on synthetic fixture
-    assert_eq!(clean_num(outputs["syn_task_unlinked_1"].gain.unwrap_or(0.0)), 0.0);
+    assert_eq!(
+        clean_num(outputs["syn_task_unlinked_1"].gain.unwrap_or(0.0)),
+        0.0
+    );
 
     // Case 4: syn_task_child_last carries 0.0 (unlinked to priced targets under part_of 0.0)
-    assert_eq!(clean_num(outputs["syn_task_child_last"].gain.unwrap_or(0.0)), 0.0);
+    assert_eq!(
+        clean_num(outputs["syn_task_child_last"].gain.unwrap_or(0.0)),
+        0.0
+    );
 
     // Case 6: syn_task_multi_route carries 0.80 direct contribution to priced targets
     let p_gain = outputs["syn_task_multi_route"].gain.unwrap_or(0.0);
@@ -517,7 +536,11 @@ fn test_flow_inv13_calibration_cases_synthetic_fixture() {
 #[test]
 fn test_flow_inv14_negative_target_symmetry() {
     let (input, _) = load_fixture(None);
-    let safety_nodes = ["syn_task_safety_1", "syn_task_multi_route", "syn_task_safety_2"];
+    let safety_nodes = [
+        "syn_task_safety_1",
+        "syn_task_multi_route",
+        "syn_task_safety_2",
+    ];
     let w_orig = compute_flow(&input);
 
     // Positive target
@@ -571,11 +594,7 @@ fn test_flow_inv15_gain_and_loss_not_netted() {
 #[test]
 fn test_flow_inv16_harmful_loop_settles() {
     let (input, _) = load_fixture(None);
-    let loop_nodes = [
-        "syn_loop_1",
-        "syn_loop_2",
-        "syn_loop_3",
-    ];
+    let loop_nodes = ["syn_loop_1", "syn_loop_2", "syn_loop_3"];
 
     // Live quantum harms closing edge
     let mut g_harm = input.clone();
@@ -649,7 +668,9 @@ fn test_flow_cost_budget() {
 
     // Price all targets at 0.35
     for (id, st) in &input.state {
-        if *st == FlowState::Open && (id.starts_with("syn_targ") || id.starts_with("targ_") || id.starts_with("targ-")) {
+        if *st == FlowState::Open
+            && (id.starts_with("syn_targ") || id.starts_with("targ_") || id.starts_with("targ-"))
+        {
             input.worth.insert(id.clone(), 0.35);
         }
     }
@@ -659,7 +680,10 @@ fn test_flow_cost_budget() {
     compute_decision_value(&input, &mut outputs);
     let elapsed = t0.elapsed();
 
-    println!("compute_flow + compute_decision_value elapsed: {:?}", elapsed);
+    println!(
+        "compute_flow + compute_decision_value elapsed: {:?}",
+        elapsed
+    );
     assert!(
         elapsed.as_secs_f64() < 0.25,
         "Scenario B cost exceeded 0.25s budget: {:?}",

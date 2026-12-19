@@ -236,7 +236,10 @@ fn cli_tasks_tree_sibling_order_matches_display_order() {
     let tree_ids = ordered_tree_ids(dir.path(), &FLOW_KNOWN, &[]);
     let flat_ids = ordered_ids(dir.path(), &FLOW_KNOWN, &[]);
     assert_eq!(tree_ids, vec!["t-cliff", "t-high", "t-low"]);
-    assert_eq!(tree_ids, flat_ids, "tree view must match flat view ordering");
+    assert_eq!(
+        tree_ids, flat_ids,
+        "tree view must match flat view ordering"
+    );
 }
 
 /// An EXPLICIT `--sort` key is honoured: `--sort id` orders by id ascending,
@@ -272,7 +275,10 @@ fn cli_tasks_default_order_is_deterministic() {
     seed_flow_parity(dir.path());
     let first = ordered_ids(dir.path(), &FLOW_KNOWN, &[]);
     let second = ordered_ids(dir.path(), &FLOW_KNOWN, &[]);
-    assert_eq!(first, second, "repeated default `pkb tasks` calls must agree");
+    assert_eq!(
+        first, second,
+        "repeated default `pkb tasks` calls must agree"
+    );
     assert_eq!(first.len(), 3, "all three seeded tasks should appear");
 }
 
@@ -302,12 +308,18 @@ fn cli_and_mcp_display_order_parity() {
     );
 
     // 3. MCP list_tasks ready order (JSON)
-    let doc_p = mem::pkb::parse_file_relative(&dir.path().join("projects/p.md"), dir.path()).unwrap();
-    let doc_ta = mem::pkb::parse_file_relative(&dir.path().join("targets/tg-a.md"), dir.path()).unwrap();
-    let doc_tb = mem::pkb::parse_file_relative(&dir.path().join("targets/tg-b.md"), dir.path()).unwrap();
-    let doc_th = mem::pkb::parse_file_relative(&dir.path().join("tasks/t-high.md"), dir.path()).unwrap();
-    let doc_tl = mem::pkb::parse_file_relative(&dir.path().join("tasks/t-low.md"), dir.path()).unwrap();
-    let doc_tc = mem::pkb::parse_file_relative(&dir.path().join("tasks/t-cliff.md"), dir.path()).unwrap();
+    let doc_p =
+        mem::pkb::parse_file_relative(&dir.path().join("projects/p.md"), dir.path()).unwrap();
+    let doc_ta =
+        mem::pkb::parse_file_relative(&dir.path().join("targets/tg-a.md"), dir.path()).unwrap();
+    let doc_tb =
+        mem::pkb::parse_file_relative(&dir.path().join("targets/tg-b.md"), dir.path()).unwrap();
+    let doc_th =
+        mem::pkb::parse_file_relative(&dir.path().join("tasks/t-high.md"), dir.path()).unwrap();
+    let doc_tl =
+        mem::pkb::parse_file_relative(&dir.path().join("tasks/t-low.md"), dir.path()).unwrap();
+    let doc_tc =
+        mem::pkb::parse_file_relative(&dir.path().join("tasks/t-cliff.md"), dir.path()).unwrap();
 
     let graph = mem::graph_store::GraphStore::build(
         &[doc_p, doc_ta, doc_tb, doc_th, doc_tl, doc_tc],
@@ -326,7 +338,10 @@ fn cli_and_mcp_display_order_parity() {
     );
 
     let res = server
-        .dispatch_tool_sync("list_tasks", &serde_json::json!({"status": "ready", "format": "json"}))
+        .dispatch_tool_sync(
+            "list_tasks",
+            &serde_json::json!({"status": "ready", "format": "json"}),
+        )
         .unwrap();
     let text: String = res
         .content
@@ -341,7 +356,11 @@ fn cli_and_mcp_display_order_parity() {
 
     let mcp_ids: Vec<String> = tasks_arr
         .iter()
-        .filter_map(|t| t.get("id").and_then(|id| id.as_str()).map(|s| s.to_string()))
+        .filter_map(|t| {
+            t.get("id")
+                .and_then(|id| id.as_str())
+                .map(|s| s.to_string())
+        })
         .collect();
 
     assert_eq!(
@@ -435,10 +454,7 @@ fn test_no_output_sums_worth() {
     let doc_c1 = mem::pkb::parse_file_relative(&root.join("tasks/child-1.md"), root).unwrap();
     let doc_c2 = mem::pkb::parse_file_relative(&root.join("tasks/child-2.md"), root).unwrap();
 
-    let graph = mem::graph_store::GraphStore::build(
-        &[doc_ta, doc_tb, doc_p, doc_c1, doc_c2],
-        root,
-    );
+    let graph = mem::graph_store::GraphStore::build(&[doc_ta, doc_tb, doc_p, doc_c1, doc_c2], root);
     let store = mem::vectordb::VectorStore::new(3);
     let embedder = mem::embeddings::Embedder::new_dummy();
     let db_path = root.join("db.bin");

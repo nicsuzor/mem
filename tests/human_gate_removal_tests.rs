@@ -114,7 +114,8 @@ fn test_review_task_is_never_claimable_as_ready_work() {
     fs::write(
         root.join("tasks/ready-task.md"),
         "---\nid: ready-task\ntitle: \"Ready for pickup\"\ntype: task\nstatus: ready\n---\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     let graph = GraphStore::build_from_directory(root);
     let ready_ids: Vec<String> = graph.ready_tasks().iter().map(|n| n.id.clone()).collect();

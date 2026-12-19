@@ -213,7 +213,9 @@ fn format_hydrate_line(item: &HydrateItem, raw_extract: &str) -> String {
         String::new()
     };
     let escaped_body = match item.heading.as_deref().filter(|h| !h.trim().is_empty()) {
-        Some(h) if !raw_extract.is_empty() => format!("[{}] {}", xml_escape(h), xml_escape(raw_extract)),
+        Some(h) if !raw_extract.is_empty() => {
+            format!("[{}] {}", xml_escape(h), xml_escape(raw_extract))
+        }
         Some(h) => format!("[{}]", xml_escape(h)),
         None => xml_escape(raw_extract),
     };
@@ -343,26 +345,20 @@ impl PkbSearchServer {
         };
         let max_items = match args.get("max_items") {
             None | Some(JsonValue::Null) => HYDRATE_DEFAULT_MAX_ITEMS,
-            Some(v) => (v
-                .as_u64()
-                .filter(|&n| n >= 1)
-                .ok_or_else(|| McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from("Invalid 'max_items': expected positive integer"),
-                    data: None,
-                })? as usize)
+            Some(v) => (v.as_u64().filter(|&n| n >= 1).ok_or_else(|| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from("Invalid 'max_items': expected positive integer"),
+                data: None,
+            })? as usize)
                 .min(HYDRATE_MAX_ITEMS_CAP),
         };
         let max_chars = match args.get("max_chars") {
             None | Some(JsonValue::Null) => HYDRATE_DEFAULT_MAX_CHARS,
-            Some(v) => (v
-                .as_u64()
-                .filter(|&n| n >= 1)
-                .ok_or_else(|| McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from("Invalid 'max_chars': expected positive integer"),
-                    data: None,
-                })? as usize)
+            Some(v) => (v.as_u64().filter(|&n| n >= 1).ok_or_else(|| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from("Invalid 'max_chars': expected positive integer"),
+                data: None,
+            })? as usize)
                 .min(HYDRATE_MAX_CHARS_CAP),
         };
         let caller_ctx = args
@@ -379,7 +375,8 @@ impl PkbSearchServer {
             .map(String::from);
 
         let query_truncated = raw_prompt.len() > HYDRATE_QUERY_MAX_BYTES;
-        let query_slice_end = raw_prompt.floor_char_boundary(HYDRATE_QUERY_MAX_BYTES.min(raw_prompt.len()));
+        let query_slice_end =
+            raw_prompt.floor_char_boundary(HYDRATE_QUERY_MAX_BYTES.min(raw_prompt.len()));
         let query = &raw_prompt[..query_slice_end];
         let trimmed = query.trim();
 
@@ -435,8 +432,7 @@ impl PkbSearchServer {
         if trimmed.is_empty() {
             return Ok(build_abstain("filler", false, "none", None, None));
         }
-        let is_bare_slash =
-            trimmed.starts_with('/') && !trimmed.chars().any(char::is_whitespace);
+        let is_bare_slash = trimmed.starts_with('/') && !trimmed.chars().any(char::is_whitespace);
         if is_bare_slash {
             return Ok(build_abstain("slash", false, "none", None, None));
         }
@@ -494,7 +490,13 @@ impl PkbSearchServer {
             .filter(|n| !n.path.as_os_str().is_empty())
             .count();
         if graph_doc_count > 0 && store.is_empty() {
-            return Ok(build_abstain("index_empty", true, "none", Some(embed_ms), None));
+            return Ok(build_abstain(
+                "index_empty",
+                true,
+                "none",
+                Some(embed_ms),
+                None,
+            ));
         }
         let now = self.salience_store.read().clock().now();
 
@@ -606,7 +608,9 @@ impl PkbSearchServer {
             }
             if let Some(ref id) = entry.id {
                 if let Some(node) = graph.get_node(id) {
-                    if node_passes_hydrate_policy(node, &self.pkb_root, now) && !pinned_ids.contains(&node.id) {
+                    if node_passes_hydrate_policy(node, &self.pkb_root, now)
+                        && !pinned_ids.contains(&node.id)
+                    {
                         pinned_ids.push(node.id.clone());
                     }
                 }
@@ -647,9 +651,7 @@ impl PkbSearchServer {
             let as_at = node.and_then(|n| n.as_at.clone());
             let maturity = node.and_then(|n| n.maturity.clone());
             let confidence = node.and_then(|n| n.confidence);
-            let superseded_by = node
-                .map(|n| n.superseded_by.clone())
-                .unwrap_or_default();
+            let superseded_by = node.map(|n| n.superseded_by.clone()).unwrap_or_default();
             let conflict_warnings = node
                 .map(|n| Self::collect_conflict_warnings(&graph, &n.id))
                 .unwrap_or_default();
@@ -832,7 +834,10 @@ mod tests {
         let embedder = Arc::new(crate::embeddings::Embedder::new_dummy());
         let dim = embedder.encode_query("seed").unwrap().len();
         let store = Arc::new(RwLock::new(crate::vectordb::VectorStore::new(dim)));
-        let graph = Arc::new(RwLock::new(crate::graph_store::GraphStore::build(&[], root)));
+        let graph = Arc::new(RwLock::new(crate::graph_store::GraphStore::build(
+            &[],
+            root,
+        )));
         PkbSearchServer::new(store, embedder, root.to_path_buf(), root.join("db"), graph)
     }
 
@@ -935,8 +940,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let server = make_seeded_server(dir.path());
         let today = server.salience_store.read().clock().now().date_naive();
-        let recent_daily = (today - chrono::Duration::days(3)).format("%Y-%m-%d").to_string();
-        let stale_daily = (today - chrono::Duration::days(30)).format("%Y-%m-%d").to_string();
+        let recent_daily = (today - chrono::Duration::days(3))
+            .format("%Y-%m-%d")
+            .to_string();
+        let stale_daily = (today - chrono::Duration::days(30))
+            .format("%Y-%m-%d")
+            .to_string();
 
         let query_str = "Explain hydration beacon protocol for done-item-0192";
 
@@ -1034,8 +1043,14 @@ mod tests {
             .filter_map(|i| i["id"].as_str())
             .collect();
         // Pinned closed task + valid daily + xml note appear; excluded never appear
-        assert!(ids.contains(&"done-item-0192"), "pinned closed task missing: {ids:?}");
-        assert!(ids.contains(&"gate-daily-ok"), "recent daily missing: {ids:?}");
+        assert!(
+            ids.contains(&"done-item-0192"),
+            "pinned closed task missing: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"gate-daily-ok"),
+            "recent daily missing: {ids:?}"
+        );
         assert!(ids.contains(&"gate-xml-005"), "xml note missing: {ids:?}");
         for blocked in [
             "gate-arch-001",
@@ -1046,12 +1061,21 @@ mod tests {
             "gate-archfolder-007",
             "gate-sensfolder-008",
         ] {
-            assert!(!ids.contains(&blocked), "{blocked} must be gated out: {ids:?}");
+            assert!(
+                !ids.contains(&blocked),
+                "{blocked} must be gated out: {ids:?}"
+            );
         }
 
         // Closed task carries status label; XML characters are escaped
-        assert!(brief1.contains("· status done"), "closed task status missing:\n{brief1}");
-        assert!(!brief1.contains("<script>"), "raw XML must be escaped:\n{brief1}");
+        assert!(
+            brief1.contains("· status done"),
+            "closed task status missing:\n{brief1}"
+        );
+        assert!(
+            !brief1.contains("<script>"),
+            "raw XML must be escaped:\n{brief1}"
+        );
         assert!(brief1.contains("&lt;script&gt; &amp; &apos;quotes&apos;"));
         assert!(brief1.contains("&lt;pkb-context&gt; injection"));
 
@@ -1197,8 +1221,14 @@ mod tests {
             if count == 0 {
                 assert!(rendered.is_empty(), "count==0 must return empty brief");
             } else {
-                assert!(rendered.starts_with("<pkb-context "), "bad open: {rendered}");
-                assert!(rendered.ends_with("</pkb-context>"), "unclosed tag at cap={cap}: {rendered}");
+                assert!(
+                    rendered.starts_with("<pkb-context "),
+                    "bad open: {rendered}"
+                );
+                assert!(
+                    rendered.ends_with("</pkb-context>"),
+                    "unclosed tag at cap={cap}: {rendered}"
+                );
             }
         }
     }

@@ -100,27 +100,38 @@ fn test_daily_note_recency_decay_formula() {
     // Age 14 days: exp(-1) = 0.3678794 -> 0.85 + 0.15 * 0.3678794 = 0.9051819
     let decay_14 = mem::salience::daily_recency_decay("2026-10-04", t0).unwrap();
     let expected_14 = 0.85 + 0.15 * (-1.0_f64).exp();
-    assert!((decay_14 - expected_14).abs() < 1e-6, "expected {expected_14}, got {decay_14}");
+    assert!(
+        (decay_14 - expected_14).abs() < 1e-6,
+        "expected {expected_14}, got {decay_14}"
+    );
 
     // Age 28 days: exp(-2) = 0.1353353 -> 0.85 + 0.15 * 0.1353353 = 0.8703003
     let decay_28 = mem::salience::daily_recency_decay("2026-09-20", t0).unwrap();
     let expected_28 = 0.85 + 0.15 * (-2.0_f64).exp();
-    assert!((decay_28 - expected_28).abs() < 1e-6, "expected {expected_28}, got {decay_28}");
+    assert!(
+        (decay_28 - expected_28).abs() < 1e-6,
+        "expected {expected_28}, got {decay_28}"
+    );
 
     // Asymptotic bound: age 365 days approaches 0.85
     let decay_year = mem::salience::daily_recency_decay("2025-10-18", t0).unwrap();
-    assert!((0.85..0.85001).contains(&decay_year), "expected ~0.85, got {decay_year}");
+    assert!(
+        (0.85..0.85001).contains(&decay_year),
+        "expected ~0.85, got {decay_year}"
+    );
 
     // Also supports underscore dates e.g. "2026_10_18"
     let decay_underscore = mem::salience::daily_recency_decay("2026_10_18", t0).unwrap();
     assert!((decay_underscore - 1.0).abs() < 1e-6);
 
     // Document recency decay helper handles daily doc_type
-    let d_factor = mem::salience::document_recency_decay(Some("daily"), Some("2026-10-04"), None, t0);
+    let d_factor =
+        mem::salience::document_recency_decay(Some("daily"), Some("2026-10-04"), None, t0);
     assert!((d_factor - expected_14).abs() < 1e-6);
 
     // Task docs are immune to recency decay per pkb-rules §5
-    let task_factor = mem::salience::document_recency_decay(Some("task"), None, Some("2025-01-01T00:00:00Z"), t0);
+    let task_factor =
+        mem::salience::document_recency_decay(Some("task"), None, Some("2025-01-01T00:00:00Z"), t0);
     assert_eq!(task_factor, 1.0);
 }
 
@@ -178,16 +189,30 @@ fn test_no_prior_moves_below_floor_item_above_floor() {
 
     // Test item at or above floor: correctly boosted and bounded
     let score_above = 0.50;
-    let boosted = mem::salience::apply_priors_with_floor(score_above, floor, recency_1, max_read_boost);
-    assert!((boosted - 0.60).abs() < 1e-5, "expected 0.60, got {boosted}");
+    let boosted =
+        mem::salience::apply_priors_with_floor(score_above, floor, recency_1, max_read_boost);
+    assert!(
+        (boosted - 0.60).abs() < 1e-5,
+        "expected 0.60, got {boosted}"
+    );
     assert!(boosted >= floor);
 
     // Near ceiling softly saturates below 1.0 (<= 0.990)
     let score_high = 0.95;
-    let boosted_high = mem::salience::apply_priors_with_floor(score_high, floor, recency_1, max_read_boost);
-    assert!(boosted_high < 1.0, "boosted_high ({boosted_high}) must not saturate at 1.0");
-    assert!(boosted_high <= 0.990, "boosted_high ({boosted_high}) must be <= 0.990");
-    assert!(boosted_high > 0.900, "boosted_high ({boosted_high}) must be > 0.900");
+    let boosted_high =
+        mem::salience::apply_priors_with_floor(score_high, floor, recency_1, max_read_boost);
+    assert!(
+        boosted_high < 1.0,
+        "boosted_high ({boosted_high}) must not saturate at 1.0"
+    );
+    assert!(
+        boosted_high <= 0.990,
+        "boosted_high ({boosted_high}) must be <= 0.990"
+    );
+    assert!(
+        boosted_high > 0.900,
+        "boosted_high ({boosted_high}) must be > 0.900"
+    );
 }
 
 #[test]
@@ -205,9 +230,18 @@ fn test_apply_priors_preserves_score_delta_above_floor() {
     let out2 = mem::salience::apply_priors_with_floor(s2, floor, recency, read_boost);
     let out3 = mem::salience::apply_priors_with_floor(s3, floor, recency, read_boost);
 
-    assert!(out1 < out2, "out1 ({out1}) must be strictly less than out2 ({out2})");
-    assert!(out2 < out3, "out2 ({out2}) must be strictly less than out3 ({out3})");
-    assert!(out3 <= 0.990, "out3 ({out3}) must not exceed soft ceiling 0.990");
+    assert!(
+        out1 < out2,
+        "out1 ({out1}) must be strictly less than out2 ({out2})"
+    );
+    assert!(
+        out2 < out3,
+        "out2 ({out2}) must be strictly less than out3 ({out3})"
+    );
+    assert!(
+        out3 <= 0.990,
+        "out3 ({out3}) must not exceed soft ceiling 0.990"
+    );
     assert!(out1 >= floor, "out1 must meet or exceed floor");
     assert!(out2 >= floor, "out2 must meet or exceed floor");
     assert!(out3 >= floor, "out3 must meet or exceed floor");
@@ -235,7 +269,9 @@ fn test_doc_type_immunity_with_date_and_modified() {
     let old_mod = "2020-01-01T00:00:00Z";
 
     // All actionable/strategic types are immune even when carrying date and modified fields
-    for immune_type in &["task", "epic", "target", "project", "TASK", "EPIC", "Target", "Project"] {
+    for immune_type in &[
+        "task", "epic", "target", "project", "TASK", "EPIC", "Target", "Project",
+    ] {
         let decay = mem::salience::document_recency_decay(
             Some(immune_type),
             Some(old_date),
@@ -256,7 +292,10 @@ fn test_doc_type_immunity_with_date_and_modified() {
         t0,
     );
     let expected_30 = 0.85 + 0.15 * (-1.0_f64).exp();
-    assert!((note_decay - expected_30).abs() < 1e-4, "got {note_decay}, expected {expected_30}");
+    assert!(
+        (note_decay - expected_30).abs() < 1e-4,
+        "got {note_decay}, expected {expected_30}"
+    );
 }
 
 #[test]
@@ -272,5 +311,3 @@ fn test_floor_clamp_guard() {
     let s2 = mem::salience::apply_priors_with_floor(0.5, 1.5, recency_1, boost_1);
     assert_eq!(s2, 0.5); // score < clamped floor (1.0) -> attenuated
 }
-
-

@@ -174,8 +174,8 @@ pub fn batch_merge(
     let best_intent = canonical.intent.unwrap_or(4);
     let mut children_to_reparent: Vec<String> = Vec::new();
     let mut backlinks_to_update: Vec<(String, String)> = Vec::new(); // (node_id, field) to repoint
-    // Source ids successfully archived — appended to the canonical node's
-    // own `supersedes` list below (superseded_by is computed).
+                                                                     // Source ids successfully archived — appended to the canonical node's
+                                                                     // own `supersedes` list below (superseded_by is computed).
     let mut merged_ids_for_supersedes: Vec<String> = Vec::new();
     // Resolved sources, archived only after the cycle check passes so a
     // rejected merge writes nothing.
@@ -234,7 +234,11 @@ pub fn batch_merge(
             if other.contributes_to.iter().any(|ct| ct.to == node.id) {
                 backlinks_to_update.push((other.id.clone(), "contributes_to".to_string()));
             }
-            if other.links.iter().any(|l| l.to.as_deref() == Some(&node.id) || l.from.as_deref() == Some(&node.id)) {
+            if other
+                .links
+                .iter()
+                .any(|l| l.to.as_deref() == Some(&node.id) || l.from.as_deref() == Some(&node.id))
+            {
                 backlinks_to_update.push((other.id.clone(), "links".to_string()));
             }
         }
@@ -592,7 +596,10 @@ pub fn batch_merge(
                         val
                     })
                     .collect();
-                updates.insert("contributes_to".to_string(), serde_json::Value::Array(new_ct));
+                updates.insert(
+                    "contributes_to".to_string(),
+                    serde_json::Value::Array(new_ct),
+                );
             }
             if fields.contains("links") {
                 let new_links: Vec<serde_json::Value> = node

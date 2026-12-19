@@ -21,7 +21,9 @@ fn get_id_regex() -> &'static regex::Regex {
 // ── Diagnostic types ─────────────────────────────────────────────────────
 
 /// Severity level for lint diagnostics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
     /// Auto-fixable style issue
@@ -43,7 +45,9 @@ impl std::fmt::Display for Severity {
 }
 
 /// Fix authority for lint diagnostics (specs/graph-lint.md §4, §8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentFix {
     Yes,
@@ -472,9 +476,8 @@ fn extract_daily_date_flexible(
         if let Some(c) = dashed.captures(s.trim()) {
             return Some(c[1].to_string());
         }
-        let compact = COMPACT.get_or_init(|| {
-            regex::Regex::new(r"^(\d{4})(\d{2})(\d{2})(?:[^0-9]|$)").unwrap()
-        });
+        let compact = COMPACT
+            .get_or_init(|| regex::Regex::new(r"^(\d{4})(\d{2})(\d{2})(?:[^0-9]|$)").unwrap());
         if let Some(c) = compact.captures(s.trim()) {
             let month: u32 = c[2].parse().ok()?;
             let day: u32 = c[3].parse().ok()?;
@@ -493,9 +496,7 @@ fn extract_daily_date_flexible(
     if let Some(d) = fm.get("id").and_then(|v| v.as_str()).and_then(from_str) {
         return Some(d);
     }
-    fm.get("title")
-        .and_then(|v| v.as_str())
-        .and_then(from_str)
+    fm.get("title").and_then(|v| v.as_str()).and_then(from_str)
 }
 
 /// Extract normalized tag strings from frontmatter `tags`.
@@ -847,7 +848,8 @@ fn check_frontmatter(
     }
 
     let node_type = fm.get("type").and_then(|v| v.as_str()).unwrap_or("");
-    let is_task_type = !node_type.is_empty() && graph::TASK_TYPES.contains(&resolve_type_alias(node_type));
+    let is_task_type =
+        !node_type.is_empty() && graph::TASK_TYPES.contains(&resolve_type_alias(node_type));
 
     // Required: type
     if let Some(t) = fm.get("type").and_then(|v| v.as_str()) {
@@ -1142,7 +1144,11 @@ fn check_frontmatter(
         }
         if let Some(arr) = fm.get("contributes_to").and_then(|v| v.as_array()) {
             for item in arr {
-                if let Some(target) = item.as_str().or_else(|| item.get("to").or_else(|| item.get("id")).and_then(|v| v.as_str())) {
+                if let Some(target) = item.as_str().or_else(|| {
+                    item.get("to")
+                        .or_else(|| item.get("id"))
+                        .and_then(|v| v.as_str())
+                }) {
                     if !known_ids.contains(target) {
                         diags.push(Diagnostic::edge(
                             Severity::Warning,
@@ -1311,7 +1317,9 @@ fn check_frontmatter(
     } else {
         resolve_type_alias(node_type)
     };
-    let body_bytes = crate::document_crud::extract_body_content(content).trim().len();
+    let body_bytes = crate::document_crud::extract_body_content(content)
+        .trim()
+        .len();
     if canonical_type == "index" && body_bytes > graph::INDEX_MAX_BYTES {
         diags.push(Diagnostic::simple(
             Severity::Warning,
@@ -1349,7 +1357,7 @@ fn check_frontmatter(
                 false,
             ));
         }
-// task-no-parent is retired under the flow model (specs/graph-lint.md §7, S7, U9)
+        // task-no-parent is retired under the flow model (specs/graph-lint.md §7, S7, U9)
 
         // Triage lint: missing acceptance criteria (demoted from scoring proxy in Phase 3)
         if node_type == "task" && !graph::detect_acceptance_criteria(content) {
@@ -1376,7 +1384,10 @@ fn check_frontmatter(
             diags.push(Diagnostic::node(
                 Severity::Warning,
                 "flow-legacy-field",
-                format!("Legacy field '{}' is deprecated under the flow model", leg_key),
+                format!(
+                    "Legacy field '{}' is deprecated under the flow model",
+                    leg_key
+                ),
                 node_id,
                 AgentFix::No,
             ));
@@ -1390,7 +1401,10 @@ fn check_frontmatter(
                         diags.push(Diagnostic::node(
                             Severity::Warning,
                             "flow-legacy-field",
-                            format!("Legacy field '{}' on link is deprecated under the flow model", leg_key),
+                            format!(
+                                "Legacy field '{}' on link is deprecated under the flow model",
+                                leg_key
+                            ),
                             node_id,
                             AgentFix::No,
                         ));
@@ -1461,7 +1475,8 @@ fn check_frontmatter(
 
     // 5.7: Deadlines
     let raw_due = fm.get("due");
-    let has_due = raw_due.is_some_and(|v| !v.is_null() && v.as_str().is_some_and(|s| !s.trim().is_empty()));
+    let has_due =
+        raw_due.is_some_and(|v| !v.is_null() && v.as_str().is_some_and(|s| !s.trim().is_empty()));
     let raw_class = fm.get("deadline_class");
 
     if is_open_node && has_due && (raw_class.is_none() || raw_class.unwrap().is_null()) {
@@ -1491,7 +1506,10 @@ fn check_frontmatter(
                     diags.push(Diagnostic::node(
                         Severity::Error,
                         "flow-deadline-class-invalid",
-                        format!("Invalid deadline_class '{}': must be fake, soft, or hard", s),
+                        format!(
+                            "Invalid deadline_class '{}': must be fake, soft, or hard",
+                            s
+                        ),
                         node_id,
                         AgentFix::No,
                     ));
@@ -1559,8 +1577,16 @@ fn check_frontmatter(
                     let target_id = to_val.or(from_val).unwrap_or("");
                     let label_val = obj.get("label");
                     let raw_label_str = label_val.and_then(|v| v.as_str()).unwrap_or("");
-                    let edge_from = if from_val.is_some() { target_id.to_string() } else { node_id.to_string() };
-                    let edge_to = if from_val.is_some() { node_id.to_string() } else { target_id.to_string() };
+                    let edge_from = if from_val.is_some() {
+                        target_id.to_string()
+                    } else {
+                        node_id.to_string()
+                    };
+                    let edge_to = if from_val.is_some() {
+                        node_id.to_string()
+                    } else {
+                        target_id.to_string()
+                    };
 
                     // Self edge
                     if (!edge_from.is_empty() && edge_from == edge_to)
@@ -1599,7 +1625,10 @@ fn check_frontmatter(
                             diags.push(Diagnostic {
                                 severity: Severity::Error,
                                 rule: "flow-edge-label-invalid",
-                                message: format!("Edge label '{}' has whitespace padding", label_str),
+                                message: format!(
+                                    "Edge label '{}' has whitespace padding",
+                                    label_str
+                                ),
                                 line: None,
                                 fixable: true,
                                 agent_fix: AgentFix::Yes,
@@ -1630,7 +1659,10 @@ fn check_frontmatter(
                                 diags.push(Diagnostic::edge(
                                     Severity::Error,
                                     "flow-edge-effect-invalid",
-                                    format!("Invalid edge effect '{}': must be helps or harms", eff_str),
+                                    format!(
+                                        "Invalid edge effect '{}': must be helps or harms",
+                                        eff_str
+                                    ),
                                     &edge_from,
                                     &edge_to,
                                     raw_label_str,
@@ -1645,7 +1677,10 @@ fn check_frontmatter(
                                     diags.push(Diagnostic::edge(
                                         Severity::Warning,
                                         "flow-edge-effect-ignored",
-                                        format!("Effect 'harms' is ignored on '{}' edge", norm_label),
+                                        format!(
+                                            "Effect 'harms' is ignored on '{}' edge",
+                                            norm_label
+                                        ),
                                         &edge_from,
                                         &edge_to,
                                         raw_label_str,
@@ -1704,7 +1739,9 @@ fn check_frontmatter(
                             diags.push(Diagnostic::edge(
                                 Severity::Error,
                                 "flow-edge-negative",
-                                format!("Negative probability {p_num}; probability cannot be negative"),
+                                format!(
+                                    "Negative probability {p_num}; probability cannot be negative"
+                                ),
                                 &edge_from,
                                 &edge_to,
                                 raw_label_str,
@@ -1718,7 +1755,9 @@ fn check_frontmatter(
                                 diags.push(Diagnostic::edge(
                                     Severity::Error,
                                     "flow-edge-negative",
-                                    format!("Negative probability {n}; probability cannot be negative"),
+                                    format!(
+                                        "Negative probability {n}; probability cannot be negative"
+                                    ),
                                     &edge_from,
                                     &edge_to,
                                     raw_label_str,
@@ -1744,11 +1783,18 @@ fn check_frontmatter(
                             if let Some(s) = q_val.as_str() {
                                 let trimmed = s.trim();
                                 if s != trimmed {
-                                    if crate::graph::parse_quantum_word_or_float(&serde_json::json!(trimmed)).is_ok() {
+                                    if crate::graph::parse_quantum_word_or_float(
+                                        &serde_json::json!(trimmed),
+                                    )
+                                    .is_ok()
+                                    {
                                         diags.push(Diagnostic {
                                             severity: Severity::Error,
                                             rule: "flow-edge-quantum-invalid",
-                                            message: format!("quantum '{}' has whitespace padding", s),
+                                            message: format!(
+                                                "quantum '{}' has whitespace padding",
+                                                s
+                                            ),
                                             line: None,
                                             fixable: true,
                                             agent_fix: AgentFix::Yes,
@@ -1769,7 +1815,9 @@ fn check_frontmatter(
                                             AgentFix::Propose,
                                         ));
                                     }
-                                } else if let Err(e) = crate::graph::parse_quantum_word_or_float(q_val) {
+                                } else if let Err(e) =
+                                    crate::graph::parse_quantum_word_or_float(q_val)
+                                {
                                     diags.push(Diagnostic::edge(
                                         Severity::Error,
                                         "flow-edge-quantum-invalid",
@@ -1785,7 +1833,9 @@ fn check_frontmatter(
                                     diags.push(Diagnostic::edge(
                                         Severity::Error,
                                         "flow-edge-quantum-invalid",
-                                        format!("quantum {n} out of range; expected float 0.0..=1.0"),
+                                        format!(
+                                            "quantum {n} out of range; expected float 0.0..=1.0"
+                                        ),
                                         &edge_from,
                                         &edge_to,
                                         raw_label_str,
@@ -1822,11 +1872,18 @@ fn check_frontmatter(
                             if let Some(s) = p_val.as_str() {
                                 let trimmed = s.trim();
                                 if s != trimmed {
-                                    if crate::graph::parse_probability_word_or_float(&serde_json::json!(trimmed)).is_ok() {
+                                    if crate::graph::parse_probability_word_or_float(
+                                        &serde_json::json!(trimmed),
+                                    )
+                                    .is_ok()
+                                    {
                                         diags.push(Diagnostic {
                                             severity: Severity::Error,
                                             rule: "flow-edge-probability-invalid",
-                                            message: format!("probability '{}' has whitespace padding", s),
+                                            message: format!(
+                                                "probability '{}' has whitespace padding",
+                                                s
+                                            ),
                                             line: None,
                                             fixable: true,
                                             agent_fix: AgentFix::Yes,
@@ -1847,7 +1904,9 @@ fn check_frontmatter(
                                             AgentFix::Propose,
                                         ));
                                     }
-                                } else if let Err(e) = crate::graph::parse_probability_word_or_float(p_val) {
+                                } else if let Err(e) =
+                                    crate::graph::parse_probability_word_or_float(p_val)
+                                {
                                     diags.push(Diagnostic::edge(
                                         Severity::Error,
                                         "flow-edge-probability-invalid",
@@ -1887,7 +1946,8 @@ fn check_frontmatter(
                     // Provenance: set_by
                     if let Some(set_by_val) = obj.get("set_by") {
                         if let Some(s) = set_by_val.as_str() {
-                            let valid_set_by = ["nic", "agent-proposed", "migrated", "unattributed"];
+                            let valid_set_by =
+                                ["nic", "agent-proposed", "migrated", "unattributed"];
                             if !valid_set_by.contains(&s) {
                                 diags.push(Diagnostic::edge(
                                     Severity::Error,
@@ -1899,7 +1959,10 @@ fn check_frontmatter(
                                     AgentFix::No,
                                 ));
                             } else if s == "agent-proposed" {
-                                let just = obj.get("justification").and_then(|v| v.as_str()).unwrap_or("");
+                                let just = obj
+                                    .get("justification")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
                                 if just.trim().is_empty() {
                                     diags.push(Diagnostic::edge(
                                         Severity::Warning,
@@ -1943,7 +2006,11 @@ fn check_frontmatter(
     if let Some(arr) = fm.get("contributes_to").and_then(|v| v.as_array()) {
         for item in arr {
             if let Some(obj) = item.as_object() {
-                let to_id = obj.get("to").or_else(|| obj.get("id")).and_then(|v| v.as_str()).unwrap_or("");
+                let to_id = obj
+                    .get("to")
+                    .or_else(|| obj.get("id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 if to_id == node_id && !node_id.is_empty() {
                     diags.push(Diagnostic::edge(
                         Severity::Error,
@@ -1955,7 +2022,9 @@ fn check_frontmatter(
                         AgentFix::No,
                     ));
                 }
-                let has_stated = obj.get("stated_weight").is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()));
+                let has_stated = obj.get("stated_weight").is_some_and(|v| {
+                    !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty())
+                });
                 let has_q = obj.get("quantum").is_some_and(|v| !v.is_null());
                 if !has_stated && !has_q && !to_id.is_empty() {
                     diags.push(Diagnostic::edge(
@@ -1971,7 +2040,6 @@ fn check_frontmatter(
             }
         }
     }
-
 }
 
 fn check_markdown_body(content: &str, diags: &mut Vec<Diagnostic>) {
@@ -2437,7 +2505,12 @@ fn apply_fixes(
                     }
                     if let Some(s) = obj.get("quantum").and_then(|v| v.as_str()) {
                         let trimmed = s.trim();
-                        if s != trimmed && crate::graph::parse_quantum_word_or_float(&serde_json::json!(trimmed)).is_ok() {
+                        if s != trimmed
+                            && crate::graph::parse_quantum_word_or_float(&serde_json::json!(
+                                trimmed
+                            ))
+                            .is_ok()
+                        {
                             let patterns = [
                                 format!("quantum: \"{}\"", s),
                                 format!("quantum: '{}'", s),
@@ -2445,7 +2518,8 @@ fn apply_fixes(
                             ];
                             for p in &patterns {
                                 if result.contains(p) {
-                                    result = result.replacen(p, &format!("quantum: {}", trimmed), 1);
+                                    result =
+                                        result.replacen(p, &format!("quantum: {}", trimmed), 1);
                                     break;
                                 }
                             }
@@ -2453,7 +2527,12 @@ fn apply_fixes(
                     }
                     if let Some(s) = obj.get("probability").and_then(|v| v.as_str()) {
                         let trimmed = s.trim();
-                        if s != trimmed && crate::graph::parse_probability_word_or_float(&serde_json::json!(trimmed)).is_ok() {
+                        if s != trimmed
+                            && crate::graph::parse_probability_word_or_float(&serde_json::json!(
+                                trimmed
+                            ))
+                            .is_ok()
+                        {
                             let patterns = [
                                 format!("probability: \"{}\"", s),
                                 format!("probability: '{}'", s),
@@ -2461,7 +2540,8 @@ fn apply_fixes(
                             ];
                             for p in &patterns {
                                 if result.contains(p) {
-                                    result = result.replacen(p, &format!("probability: {}", trimmed), 1);
+                                    result =
+                                        result.replacen(p, &format!("probability: {}", trimmed), 1);
                                     break;
                                 }
                             }
@@ -2828,7 +2908,6 @@ fn apply_fixes(
 
 // ── Batch lint engine ────────────────────────────────────────────────────
 
-
 /// Largest product of edge strengths round any simple cycle in a small component (specs/graph-lint.md §5.5).
 pub fn cycle_product(
     edges: &[crate::flow::FlowEdge],
@@ -3133,11 +3212,7 @@ pub fn known_ids_cache_path(pkb_root: &Path) -> PathBuf {
 /// Check all wikilinks in `content` against `known_ids`.
 /// Reports any link whose target does not resolve to an id, alias, permalink, title, or filename.
 /// Ignores wikilink syntax inside code fences (``` and ~~~) and inline backticks.
-pub fn check_wikilinks(
-    content: &str,
-    known_ids: &HashSet<String>,
-    diags: &mut Vec<Diagnostic>,
-) {
+pub fn check_wikilinks(content: &str, known_ids: &HashSet<String>, diags: &mut Vec<Diagnostic>) {
     static WIKILINK_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = WIKILINK_RE.get_or_init(|| regex::Regex::new(r"\[\[(.*?)\]\]").unwrap());
 
@@ -3156,7 +3231,10 @@ pub fn check_wikilinks(
         if let Some(ref state) = in_fence {
             if indent <= 3 {
                 let fence_bytes = trimmed_start.as_bytes();
-                let count = fence_bytes.iter().take_while(|&&b| b == state.fence_char).count();
+                let count = fence_bytes
+                    .iter()
+                    .take_while(|&&b| b == state.fence_char)
+                    .count();
                 if count >= state.fence_len {
                     let rest = trimmed_start[count..].trim();
                     if rest.is_empty() {
@@ -3176,7 +3254,10 @@ pub fn check_wikilinks(
                 if count >= 3 {
                     let rest = &trimmed_start[count..];
                     if fence_char != b'`' || !rest.contains('`') {
-                        in_fence = Some(FenceState { fence_char, fence_len: count });
+                        in_fence = Some(FenceState {
+                            fence_char,
+                            fence_len: count,
+                        });
                         continue;
                     }
                 }
@@ -3330,16 +3411,18 @@ pub fn lint_directory_with_cap_scoped(
         // Self-parents (id == parent) — degenerate cycle of length 1.
         for node_id in &self_loops {
             if let Some(path) = id_to_path.get(node_id) {
-                diag_map.entry(path.clone()).or_insert_with(|| Diagnostic::node(
-                    Severity::Error,
-                    "parent-cycle",
-                    format!(
+                diag_map.entry(path.clone()).or_insert_with(|| {
+                    Diagnostic::node(
+                        Severity::Error,
+                        "parent-cycle",
+                        format!(
                         "Node '{}' lists itself as its own parent. Parent/child must be acyclic.",
                         node_id
                     ),
-                    node_id,
-                    AgentFix::No,
-                ));
+                        node_id,
+                        AgentFix::No,
+                    )
+                });
             }
         }
 
@@ -3509,7 +3592,8 @@ pub fn lint_directory_with_cap_scoped(
         }
 
         let nodes: Vec<&crate::graph::GraphNode> = parsed_docs.iter().map(|(_, n)| n).collect();
-        let (flow_edges, _) = crate::graph_store::resolve_flow_edges_from_nodes(nodes.iter().copied());
+        let (flow_edges, _) =
+            crate::graph_store::resolve_flow_edges_from_nodes(nodes.iter().copied());
 
         let get_state = |id: &str| -> FlowState {
             node_by_id
@@ -3524,18 +3608,21 @@ pub fn lint_directory_with_cap_scoped(
             let dst_st = get_state(&e.dst);
             if src_st == FlowState::Open && dst_st == FlowState::Gone {
                 if let Some(path) = id_to_path.get(&e.src) {
-                    extra_diags.entry(path.clone()).or_default().push(Diagnostic::edge(
-                        Severity::Warning,
-                        "flow-edge-to-cancelled",
-                        format!(
-                            "Open work '{}' has an edge to cancelled node '{}' ({})",
-                            e.src, e.dst, e.label
-                        ),
-                        &e.src,
-                        &e.dst,
-                        e.label.to_string(),
-                        AgentFix::No,
-                    ));
+                    extra_diags
+                        .entry(path.clone())
+                        .or_default()
+                        .push(Diagnostic::edge(
+                            Severity::Warning,
+                            "flow-edge-to-cancelled",
+                            format!(
+                                "Open work '{}' has an edge to cancelled node '{}' ({})",
+                                e.src, e.dst, e.label
+                            ),
+                            &e.src,
+                            &e.dst,
+                            e.label.to_string(),
+                            AgentFix::No,
+                        ));
                 }
             }
         }
@@ -3549,20 +3636,23 @@ pub fn lint_directory_with_cap_scoped(
             if edges.len() > 1 {
                 if let Some(path) = id_to_path.get(src) {
                     let labels: Vec<String> = edges.iter().map(|e| e.label.to_string()).collect();
-                    extra_diags.entry(path.clone()).or_default().push(Diagnostic::edge(
-                        Severity::Warning,
-                        "flow-edge-duplicate",
-                        format!(
-                            "Multiple edges between '{}' and '{}': [{}]",
+                    extra_diags
+                        .entry(path.clone())
+                        .or_default()
+                        .push(Diagnostic::edge(
+                            Severity::Warning,
+                            "flow-edge-duplicate",
+                            format!(
+                                "Multiple edges between '{}' and '{}': [{}]",
+                                src,
+                                dst,
+                                labels.join(", ")
+                            ),
                             src,
                             dst,
-                            labels.join(", ")
-                        ),
-                        src,
-                        dst,
-                        labels[0].clone(),
-                        AgentFix::No,
-                    ));
+                            labels[0].clone(),
+                            AgentFix::No,
+                        ));
                 }
             }
         }
@@ -3576,7 +3666,10 @@ pub fn lint_directory_with_cap_scoped(
         }
         for node in &nodes {
             if get_state(&node.id) == FlowState::Open {
-                let alts = alt_incoming_count.get(node.id.as_str()).copied().unwrap_or(0);
+                let alts = alt_incoming_count
+                    .get(node.id.as_str())
+                    .copied()
+                    .unwrap_or(0);
                 if alts == 1 {
                     if let Some(path) = id_to_path.get(&node.id) {
                         extra_diags.entry(path.clone()).or_default().push(Diagnostic::node(
@@ -3648,18 +3741,21 @@ pub fn lint_directory_with_cap_scoped(
             let cycle_prod = cycle_product(&flow_input.edges, &flow_input.state, comp);
             for node_id in comp {
                 if let Some(path) = id_to_path.get(node_id) {
-                    extra_diags.entry(path.clone()).or_default().push(Diagnostic::node(
-                        Severity::Error,
-                        "flow-loop-saturated",
-                        format!(
+                    extra_diags
+                        .entry(path.clone())
+                        .or_default()
+                        .push(Diagnostic::node(
+                            Severity::Error,
+                            "flow-loop-saturated",
+                            format!(
                             "Node '{}' is part of a saturated loop [{}] with cycle product {:.2}",
                             node_id,
                             comp.join(", "),
                             cycle_prod
                         ),
-                        node_id,
-                        AgentFix::No,
-                    ));
+                            node_id,
+                            AgentFix::No,
+                        ));
                 }
             }
         }
@@ -3740,13 +3836,16 @@ pub fn lint_directory_with_cap_scoped(
             let reaches_priced = cone.iter().any(|u| flow_input.worth.contains_key(u));
             if !reaches_priced {
                 if let Some(path) = id_to_path.get(*v) {
-                    extra_diags.entry(path.clone()).or_default().push(Diagnostic::node(
-                        Severity::Style,
-                        "flow-no-route",
-                        format!("Open node '{}' has no route to a priced target", v),
-                        *v,
-                        AgentFix::Propose,
-                    ));
+                    extra_diags
+                        .entry(path.clone())
+                        .or_default()
+                        .push(Diagnostic::node(
+                            Severity::Style,
+                            "flow-no-route",
+                            format!("Open node '{}' has no route to a priced target", v),
+                            *v,
+                            AgentFix::Propose,
+                        ));
                 }
             }
         }
@@ -3769,7 +3868,9 @@ pub fn lint_directory_with_cap_scoped(
                 .filter(|u| target_ids.contains(u.as_str()))
                 .collect();
             if targets_in_cone.len() == 1 {
-                *only_route_count.entry(targets_in_cone[0].clone()).or_default() += 1;
+                *only_route_count
+                    .entry(targets_in_cone[0].clone())
+                    .or_default() += 1;
             }
         }
 
@@ -3826,7 +3927,6 @@ pub fn lint_directory_with_cap_scoped(
 
     (results, summary)
 }
-
 
 /// Rename an ID across the entire PKB — updates frontmatter reference fields
 /// (parent, depends_on, soft_depends_on, blocks, soft_blocks, supersedes) and
@@ -3899,7 +3999,10 @@ fn add_alias_to_frontmatter(content: &str, old_id: &str) -> String {
         Some(idx) => {
             let after = lines[idx]["alias:".len()..].trim().to_string();
             if after.starts_with('[') && after.ends_with(']') {
-                let inner = after[1..after.len() - 1].trim().trim_end_matches(',').trim();
+                let inner = after[1..after.len() - 1]
+                    .trim()
+                    .trim_end_matches(',')
+                    .trim();
                 lines[idx] = if inner.is_empty() {
                     format!("alias: [{}]", old_id)
                 } else {
@@ -4120,7 +4223,10 @@ pub fn validate_git_commit_attribution(
 ) -> Result<(), String> {
     let has_nic = changed_links_set_by.contains(&"nic");
     if has_nic && context.is_agent_context() {
-        return Err("Agent git commit cannot write set_by: nic; must be agent-proposed or migrated".to_string());
+        return Err(
+            "Agent git commit cannot write set_by: nic; must be agent-proposed or migrated"
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -5015,10 +5121,15 @@ Body.\n",
     #[test]
     fn lint_flow_target_unpriced() {
         // G1: An open target with no worth yields one flow-target-unpriced warning with agent_fix: propose; pricing it removes the warning
-        let unpriced = "---\nid: targ_test\ntitle: Test Target\ntype: target\nstatus: active\n---\n\nBody\n";
+        let unpriced =
+            "---\nid: targ_test\ntitle: Test Target\ntype: target\nstatus: active\n---\n\nBody\n";
         let diags = lint_str(unpriced);
         let unpriced_diag = diags.iter().find(|d| d.rule == "flow-target-unpriced");
-        assert!(unpriced_diag.is_some(), "Expected flow-target-unpriced, got: {:?}", diags);
+        assert!(
+            unpriced_diag.is_some(),
+            "Expected flow-target-unpriced, got: {:?}",
+            diags
+        );
         let d = unpriced_diag.unwrap();
         assert_eq!(d.severity, Severity::Warning);
         assert_eq!(d.agent_fix, AgentFix::Propose);
@@ -5033,17 +5144,35 @@ Body.\n",
     fn lint_flow_worth_invalid() {
         // G2: non-finite / unrecognized worth yields flow-worth-invalid; finite floats & anchor words pass
         for invalid in &["not_an_anchor", ".nan", ".inf", "-.inf"] {
-            let content = format!("---\nid: targ_test\ntitle: Target\ntype: target\nworth: {}\n---\n\nBody\n", invalid);
+            let content = format!(
+                "---\nid: targ_test\ntitle: Target\ntype: target\nworth: {}\n---\n\nBody\n",
+                invalid
+            );
             let diags = lint_str(&content);
             let d = diags.iter().find(|d| d.rule == "flow-worth-invalid");
-            assert!(d.is_some(), "Expected flow-worth-invalid for {}, got: {:?}", invalid, diags);
+            assert!(
+                d.is_some(),
+                "Expected flow-worth-invalid for {}, got: {:?}",
+                invalid,
+                diags
+            );
             assert_eq!(d.unwrap().severity, Severity::Error);
             assert_eq!(d.unwrap().agent_fix, AgentFix::No);
         }
-        for valid in &["-10.0", "-1.5", "-1.0", "0.0", "0.5", "1.0", "6", "50.0", "high"] {
-            let content = format!("---\nid: targ_test\ntitle: Target\ntype: target\nworth: {}\n---\n\nBody\n", valid);
+        for valid in &[
+            "-10.0", "-1.5", "-1.0", "0.0", "0.5", "1.0", "6", "50.0", "high",
+        ] {
+            let content = format!(
+                "---\nid: targ_test\ntitle: Target\ntype: target\nworth: {}\n---\n\nBody\n",
+                valid
+            );
             let diags = lint_str(&content);
-            assert!(!diags.iter().any(|d| d.rule == "flow-worth-invalid"), "Expected valid for {}, got: {:?}", valid, diags);
+            assert!(
+                !diags.iter().any(|d| d.rule == "flow-worth-invalid"),
+                "Expected valid for {}, got: {:?}",
+                valid,
+                diags
+            );
         }
     }
 
@@ -5053,7 +5182,11 @@ Body.\n",
         let content = "---\nid: task_test\ntitle: Task\ntype: task\nstatus: active\nworth: 0.6\n---\n\nBody\n";
         let diags = lint_str(content);
         let d = diags.iter().find(|d| d.rule == "flow-worth-not-target");
-        assert!(d.is_some(), "Expected flow-worth-not-target, got: {:?}", diags);
+        assert!(
+            d.is_some(),
+            "Expected flow-worth-not-target, got: {:?}",
+            diags
+        );
         assert_eq!(d.unwrap().severity, Severity::Error);
         assert_eq!(d.unwrap().agent_fix, AgentFix::No);
     }
@@ -5064,19 +5197,28 @@ Body.\n",
         // label: Serves yields no diagnostic; label: "serves " yields an error whose agent_fix is yes
         let blocks_content = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: blocks\n---\n\nBody\n";
         let diags1 = lint_str(blocks_content);
-        let d1 = diags1.iter().find(|d| d.rule == "flow-edge-label-invalid").unwrap();
+        let d1 = diags1
+            .iter()
+            .find(|d| d.rule == "flow-edge-label-invalid")
+            .unwrap();
         assert_eq!(d1.severity, Severity::Error);
         assert_eq!(d1.agent_fix, AgentFix::No);
 
         let neg_effect = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    effect: negative\n---\n\nBody\n";
         let diags2 = lint_str(neg_effect);
-        let d2 = diags2.iter().find(|d| d.rule == "flow-edge-effect-invalid").unwrap();
+        let d2 = diags2
+            .iter()
+            .find(|d| d.rule == "flow-edge-effect-invalid")
+            .unwrap();
         assert_eq!(d2.severity, Severity::Error);
         assert_eq!(d2.agent_fix, AgentFix::No);
 
         let neg_quantum = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: -0.3\n---\n\nBody\n";
         let diags3 = lint_str(neg_quantum);
-        let d3 = diags3.iter().find(|d| d.rule == "flow-edge-negative").unwrap();
+        let d3 = diags3
+            .iter()
+            .find(|d| d.rule == "flow-edge-negative")
+            .unwrap();
         assert_eq!(d3.severity, Severity::Error);
         assert_eq!(d3.agent_fix, AgentFix::No);
 
@@ -5086,7 +5228,10 @@ Body.\n",
 
         let serves_padded = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: \"serves \"\n    quantum: 0.5\n---\n\nBody\n";
         let diags5 = lint_str(serves_padded);
-        let d5 = diags5.iter().find(|d| d.rule == "flow-edge-label-invalid").unwrap();
+        let d5 = diags5
+            .iter()
+            .find(|d| d.rule == "flow-edge-label-invalid")
+            .unwrap();
         assert_eq!(d5.severity, Severity::Error);
         assert_eq!(d5.agent_fix, AgentFix::Yes);
         assert!(d5.fixable);
@@ -5098,7 +5243,11 @@ Body.\n",
         let content = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: settles\n    effect: harms\n---\n\nBody\n";
         let diags = lint_str(content);
         let d = diags.iter().find(|d| d.rule == "flow-edge-effect-ignored");
-        assert!(d.is_some(), "Expected flow-edge-effect-ignored, got: {:?}", diags);
+        assert!(
+            d.is_some(),
+            "Expected flow-edge-effect-ignored, got: {:?}",
+            diags
+        );
         assert_eq!(d.unwrap().severity, Severity::Warning);
         assert_eq!(d.unwrap().agent_fix, AgentFix::No);
     }
@@ -5111,18 +5260,31 @@ Body.\n",
             let content = format!("---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: {}\n---\n\nBody\n", bad_q);
             let diags = lint_str(&content);
             let d = diags.iter().find(|d| d.rule == "flow-edge-quantum-invalid");
-            assert!(d.is_some(), "Expected flow-edge-quantum-invalid for {}, got: {:?}", bad_q, diags);
+            assert!(
+                d.is_some(),
+                "Expected flow-edge-quantum-invalid for {}, got: {:?}",
+                bad_q,
+                diags
+            );
             assert_eq!(d.unwrap().severity, Severity::Error);
         }
 
         let good_q = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: Most\n---\n\nBody\n";
         let diags_good = lint_str(good_q);
-        assert!(!diags_good.iter().any(|d| d.rule == "flow-edge-quantum-invalid"));
+        assert!(!diags_good
+            .iter()
+            .any(|d| d.rule == "flow-edge-quantum-invalid"));
 
         let bad_p = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: 0.5\n    probability: 85%\n---\n\nBody\n";
         let diags_p = lint_str(bad_p);
-        let dp = diags_p.iter().find(|d| d.rule == "flow-edge-probability-invalid");
-        assert!(dp.is_some(), "Expected flow-edge-probability-invalid, got: {:?}", diags_p);
+        let dp = diags_p
+            .iter()
+            .find(|d| d.rule == "flow-edge-probability-invalid");
+        assert!(
+            dp.is_some(),
+            "Expected flow-edge-probability-invalid, got: {:?}",
+            diags_p
+        );
         assert_eq!(dp.unwrap().severity, Severity::Error);
     }
 
@@ -5144,14 +5306,24 @@ Body.\n",
         let bad_set_by = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: 0.5\n    set_by: ida\n---\n\nBody\n";
         let diags1 = lint_str(bad_set_by);
         let d1 = diags1.iter().find(|d| d.rule == "flow-edge-set-by-invalid");
-        assert!(d1.is_some(), "Expected flow-edge-set-by-invalid, got: {:?}", diags1);
+        assert!(
+            d1.is_some(),
+            "Expected flow-edge-set-by-invalid, got: {:?}",
+            diags1
+        );
         assert_eq!(d1.unwrap().severity, Severity::Error);
         assert_eq!(d1.unwrap().agent_fix, AgentFix::No);
 
         let no_just = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: 0.5\n    set_by: agent-proposed\n---\n\nBody\n";
         let diags2 = lint_str(no_just);
-        let d2 = diags2.iter().find(|d| d.rule == "flow-edge-proposal-unjustified");
-        assert!(d2.is_some(), "Expected flow-edge-proposal-unjustified, got: {:?}", diags2);
+        let d2 = diags2
+            .iter()
+            .find(|d| d.rule == "flow-edge-proposal-unjustified");
+        assert!(
+            d2.is_some(),
+            "Expected flow-edge-proposal-unjustified, got: {:?}",
+            diags2
+        );
         assert_eq!(d2.unwrap().severity, Severity::Warning);
         assert_eq!(d2.unwrap().agent_fix, AgentFix::No);
     }
@@ -5176,18 +5348,37 @@ Body.\n",
         std::fs::write(
             tmp.path().join("t_canc.md"),
             "---\nid: t_canc\ntitle: TCanc\ntype: task\nstatus: cancelled\n---\n\nBody\n",
-        ).unwrap();
+        )
+        .unwrap();
 
         let (results, _) = lint_directory(tmp.path(), false, true);
 
-        let t1_res = results.iter().find(|r| r.path.file_name().unwrap() == "t1.md").unwrap();
-        assert!(t1_res.diagnostics.iter().any(|d| d.rule == "flow-edge-dangling"));
+        let t1_res = results
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "t1.md")
+            .unwrap();
+        assert!(t1_res
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "flow-edge-dangling"));
 
-        let t2_res = results.iter().find(|r| r.path.file_name().unwrap() == "t2.md").unwrap();
-        assert!(!t2_res.diagnostics.iter().any(|d| d.rule == "flow-edge-to-cancelled"));
+        let t2_res = results
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "t2.md")
+            .unwrap();
+        assert!(!t2_res
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "flow-edge-to-cancelled"));
 
-        let t3_res = results.iter().find(|r| r.path.file_name().unwrap() == "t3.md").unwrap();
-        assert!(t3_res.diagnostics.iter().any(|d| d.rule == "flow-edge-to-cancelled"));
+        let t3_res = results
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "t3.md")
+            .unwrap();
+        assert!(t3_res
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "flow-edge-to-cancelled"));
     }
 
     #[test]
@@ -5196,7 +5387,11 @@ Body.\n",
         let self_edge = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t1\n    label: serves\n    quantum: 0.5\n---\n\nBody\n";
         let diags1 = lint_str(self_edge);
         let d_self = diags1.iter().find(|d| d.rule == "flow-edge-self");
-        assert!(d_self.is_some(), "Expected flow-edge-self, got: {:?}", diags1);
+        assert!(
+            d_self.is_some(),
+            "Expected flow-edge-self, got: {:?}",
+            diags1
+        );
         assert_eq!(d_self.unwrap().severity, Severity::Error);
 
         let tmp = tempfile::tempdir().unwrap();
@@ -5207,12 +5402,25 @@ Body.\n",
         std::fs::write(
             tmp.path().join("t2.md"),
             "---\nid: t2\ntitle: T2\ntype: task\nstatus: active\n---\n\nBody\n",
-        ).unwrap();
+        )
+        .unwrap();
 
         let (results, _) = lint_directory(tmp.path(), false, true);
-        let t1_res = results.iter().find(|r| r.path.file_name().unwrap() == "t1.md").unwrap();
-        let dups: Vec<_> = t1_res.diagnostics.iter().filter(|d| d.rule == "flow-edge-duplicate").collect();
-        assert_eq!(dups.len(), 1, "Expected exactly 1 flow-edge-duplicate, got: {:?}", dups);
+        let t1_res = results
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "t1.md")
+            .unwrap();
+        let dups: Vec<_> = t1_res
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == "flow-edge-duplicate")
+            .collect();
+        assert_eq!(
+            dups.len(),
+            1,
+            "Expected exactly 1 flow-edge-duplicate, got: {:?}",
+            dups
+        );
         assert_eq!(dups[0].severity, Severity::Warning);
     }
 
@@ -5234,8 +5442,16 @@ Body.\n",
         let (results, _) = lint_directory(tmp.path(), false, true);
         for r in &results {
             assert!(!r.diagnostics.iter().any(|d| d.rule == "dep-hard-cycle"));
-            let d = r.diagnostics.iter().find(|d| d.rule == "flow-loop-saturated");
-            assert!(d.is_some(), "Expected flow-loop-saturated on {:?}, got: {:?}", r.path, r.diagnostics);
+            let d = r
+                .diagnostics
+                .iter()
+                .find(|d| d.rule == "flow-loop-saturated");
+            assert!(
+                d.is_some(),
+                "Expected flow-loop-saturated on {:?}, got: {:?}",
+                r.path,
+                r.diagnostics
+            );
             assert_eq!(d.unwrap().severity, Severity::Error);
         }
 
@@ -5243,10 +5459,14 @@ Body.\n",
         std::fs::write(
             tmp.path().join("n2.md"),
             "---\nid: n2\ntitle: N2\ntype: task\nstatus: done\ndepends_on:\n  - n1\n---\n\nBody\n",
-        ).unwrap();
+        )
+        .unwrap();
         let (results2, _) = lint_directory(tmp.path(), false, true);
         for r in &results2 {
-            assert!(!r.diagnostics.iter().any(|d| d.rule == "flow-loop-saturated"));
+            assert!(!r
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == "flow-loop-saturated"));
             assert!(!r.diagnostics.iter().any(|d| d.rule == "dep-hard-cycle"));
             assert!(r.diagnostics.iter().any(|d| d.rule == "flow-loop"));
         }
@@ -5271,8 +5491,12 @@ Body.\n",
 
         let (results, _) = lint_directory(tmp.path(), false, true);
         for r in &results {
-            assert!(!r.diagnostics.iter().any(|d| d.severity == Severity::Error && (d.rule.contains("cycle") || d.rule.contains("loop"))));
-            assert!(r.diagnostics.iter().any(|d| d.rule == "flow-loop" && d.severity == Severity::Style));
+            assert!(!r.diagnostics.iter().any(|d| d.severity == Severity::Error
+                && (d.rule.contains("cycle") || d.rule.contains("loop"))));
+            assert!(r
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == "flow-loop" && d.severity == Severity::Style));
         }
     }
 
@@ -5290,10 +5514,21 @@ Body.\n",
         ).unwrap();
 
         let (results, _) = lint_directory(tmp.path(), false, true);
-        let n1_res = results.iter().find(|r| r.path.file_name().unwrap() == "n1.md").unwrap();
-        let loop_diag = n1_res.diagnostics.iter().find(|d| d.rule == "flow-loop").unwrap();
+        let n1_res = results
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "n1.md")
+            .unwrap();
+        let loop_diag = n1_res
+            .diagnostics
+            .iter()
+            .find(|d| d.rule == "flow-loop")
+            .unwrap();
         assert_eq!(loop_diag.severity, Severity::Style);
-        assert!(loop_diag.message.contains("0.50"), "Expected 0.50 in message, got: {}", loop_diag.message);
+        assert!(
+            loop_diag.message.contains("0.50"),
+            "Expected 0.50 in message, got: {}",
+            loop_diag.message
+        );
     }
 
     #[test]
@@ -5315,11 +5550,23 @@ Body.\n",
         ).unwrap();
 
         let (results, _) = lint_directory_with_cap(tmp.path(), false, true, 1);
-        let h1_res = results.iter().find(|r| r.path.file_name().unwrap() == "h1.md").unwrap();
-        assert!(h1_res.diagnostics.iter().any(|d| d.rule == "flow-loop-no-convergence"));
+        let h1_res = results
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "h1.md")
+            .unwrap();
+        assert!(h1_res
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "flow-loop-no-convergence"));
 
-        let outside_res = results.iter().find(|r| r.path.file_name().unwrap() == "outside.md").unwrap();
-        assert!(outside_res.diagnostics.iter().any(|d| d.rule == "flow-edge-dangling"));
+        let outside_res = results
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "outside.md")
+            .unwrap();
+        assert!(outside_res
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "flow-edge-dangling"));
     }
 
     #[test]
@@ -5330,7 +5577,8 @@ Body.\n",
         std::fs::write(
             tmp.path().join("dec.md"),
             "---\nid: dec\ntitle: Decision\ntype: task\nstatus: active\n---\n\nBody\n",
-        ).unwrap();
+        )
+        .unwrap();
         std::fs::write(
             tmp.path().join("opt1.md"),
             "---\nid: opt1\ntitle: Option 1\ntype: task\nstatus: active\nlinks:\n  - to: dec\n    label: alternative\n---\n\nBody\n",
@@ -5341,11 +5589,23 @@ Body.\n",
         ).unwrap();
 
         let (results, _) = lint_directory(tmp.path(), false, true);
-        let dec_res = results.iter().find(|r| r.path.file_name().unwrap() == "dec.md").unwrap();
-        assert!(dec_res.diagnostics.iter().any(|d| d.rule == "flow-decision-one-option"));
+        let dec_res = results
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "dec.md")
+            .unwrap();
+        assert!(dec_res
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "flow-decision-one-option"));
 
-        let settler_res = results.iter().find(|r| r.path.file_name().unwrap() == "settler.md").unwrap();
-        assert!(settler_res.diagnostics.iter().any(|d| d.rule == "flow-settles-no-decision"));
+        let settler_res = results
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "settler.md")
+            .unwrap();
+        assert!(settler_res
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "flow-settles-no-decision"));
 
         // Adding second option
         std::fs::write(
@@ -5354,26 +5614,45 @@ Body.\n",
         ).unwrap();
 
         let (results2, _) = lint_directory(tmp.path(), false, true);
-        let dec_res2 = results2.iter().find(|r| r.path.file_name().unwrap() == "dec.md").unwrap();
-        assert!(!dec_res2.diagnostics.iter().any(|d| d.rule == "flow-decision-one-option"));
+        let dec_res2 = results2
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "dec.md")
+            .unwrap();
+        assert!(!dec_res2
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "flow-decision-one-option"));
 
-        let settler_res2 = results2.iter().find(|r| r.path.file_name().unwrap() == "settler.md").unwrap();
-        assert!(!settler_res2.diagnostics.iter().any(|d| d.rule == "flow-settles-no-decision"));
+        let settler_res2 = results2
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "settler.md")
+            .unwrap();
+        assert!(!settler_res2
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "flow-settles-no-decision"));
     }
 
     #[test]
     fn lint_flow_deadlines() {
         // G16: An open node with due and no class yields flow-deadline-unclassed (warning, propose);
         // firm yields an error; Hard yields no diagnostic; a class with no due yields a warning
-        let unclassed = "---\nid: t1\ntitle: T1\ntype: task\nstatus: active\ndue: 2026-12-31\n---\n\nBody\n";
+        let unclassed =
+            "---\nid: t1\ntitle: T1\ntype: task\nstatus: active\ndue: 2026-12-31\n---\n\nBody\n";
         let d1 = lint_str(unclassed);
-        let diag1 = d1.iter().find(|d| d.rule == "flow-deadline-unclassed").unwrap();
+        let diag1 = d1
+            .iter()
+            .find(|d| d.rule == "flow-deadline-unclassed")
+            .unwrap();
         assert_eq!(diag1.severity, Severity::Warning);
         assert_eq!(diag1.agent_fix, AgentFix::Propose);
 
         let firm = "---\nid: t1\ntitle: T1\ntype: task\nstatus: active\ndue: 2026-12-31\ndeadline_class: firm\n---\n\nBody\n";
         let d2 = lint_str(firm);
-        let diag2 = d2.iter().find(|d| d.rule == "flow-deadline-class-invalid").unwrap();
+        let diag2 = d2
+            .iter()
+            .find(|d| d.rule == "flow-deadline-class-invalid")
+            .unwrap();
         assert_eq!(diag2.severity, Severity::Error);
 
         let hard = "---\nid: t1\ntitle: T1\ntype: task\nstatus: active\ndue: 2026-12-31\ndeadline_class: Hard\n---\n\nBody\n";
@@ -5382,7 +5661,10 @@ Body.\n",
 
         let no_due = "---\nid: t1\ntitle: T1\ntype: task\nstatus: active\ndeadline_class: hard\n---\n\nBody\n";
         let d4 = lint_str(no_due);
-        let diag4 = d4.iter().find(|d| d.rule == "flow-deadline-class-no-due").unwrap();
+        let diag4 = d4
+            .iter()
+            .find(|d| d.rule == "flow-deadline-class-no-due")
+            .unwrap();
         assert_eq!(diag4.severity, Severity::Warning);
     }
 
@@ -5393,15 +5675,23 @@ Body.\n",
         std::fs::write(
             tmp.path().join("isolated.md"),
             "---\nid: isolated_node\ntitle: Isolated\ntype: task\nstatus: active\n---\n\nBody\n",
-        ).unwrap();
+        )
+        .unwrap();
         std::fs::write(
             tmp.path().join("target.md"),
             "---\nid: targ_main\ntitle: Target\ntype: target\nstatus: active\nworth: 1.0\n---\n\nBody\n",
         ).unwrap();
 
         let (results, _) = lint_directory(tmp.path(), false, true);
-        let iso_res = results.iter().find(|r| r.path.file_name().unwrap() == "isolated.md").unwrap();
-        let d = iso_res.diagnostics.iter().find(|d| d.rule == "flow-no-route").unwrap();
+        let iso_res = results
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "isolated.md")
+            .unwrap();
+        let d = iso_res
+            .diagnostics
+            .iter()
+            .find(|d| d.rule == "flow-no-route")
+            .unwrap();
         assert_eq!(d.severity, Severity::Style);
         assert_eq!(d.agent_fix, AgentFix::Propose);
     }
@@ -5414,7 +5704,8 @@ Body.\n",
         std::fs::write(
             tmp.path().join("noparent.md"),
             "---\nid: noparent\ntitle: No Parent\ntype: task\nstatus: active\n---\n\nBody\n",
-        ).unwrap();
+        )
+        .unwrap();
         std::fs::write(
             tmp.path().join("dangling_parent.md"),
             "---\nid: dang_p\ntitle: Dangling Parent\ntype: task\nstatus: active\nparent: missing_p\n---\n\nBody\n",
@@ -5435,14 +5726,35 @@ Body.\n",
         let (results, _) = lint_directory(tmp.path(), false, true);
         for r in &results {
             for d in &r.diagnostics {
-                assert_ne!(d.rule, "dep-hard-cycle", "dep-hard-cycle must not be emitted");
-                assert_ne!(d.rule, "task-no-parent", "task-no-parent must not be emitted");
-                assert_ne!(d.rule, "ref-broken-parent", "ref-broken-parent must not be emitted");
+                assert_ne!(
+                    d.rule, "dep-hard-cycle",
+                    "dep-hard-cycle must not be emitted"
+                );
+                assert_ne!(
+                    d.rule, "task-no-parent",
+                    "task-no-parent must not be emitted"
+                );
+                assert_ne!(
+                    d.rule, "ref-broken-parent",
+                    "ref-broken-parent must not be emitted"
+                );
             }
         }
-        let b_res = results.iter().find(|r| r.path.file_name().unwrap() == "blocks_test.md").unwrap();
-        let broken_deps: Vec<_> = b_res.diagnostics.iter().filter(|d| d.rule == "ref-broken-dep").collect();
-        assert_eq!(broken_deps.len(), 1, "Expected 1 ref-broken-dep (blocks only; supersedes allows deleted targets), got: {:?}", broken_deps);
+        let b_res = results
+            .iter()
+            .find(|r| r.path.file_name().unwrap() == "blocks_test.md")
+            .unwrap();
+        let broken_deps: Vec<_> = b_res
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == "ref-broken-dep")
+            .collect();
+        assert_eq!(
+            broken_deps.len(),
+            1,
+            "Expected 1 ref-broken-dep (blocks only; supersedes allows deleted targets), got: {:?}",
+            broken_deps
+        );
     }
 
     #[test]
@@ -5463,8 +5775,16 @@ Body.\n",
 
         let unvalued = "---\nid: t2\ntitle: T2\ntype: target\nstatus: active\n---\n\nBody\n";
         let fixed2 = fix_str(unvalued);
-        assert!(!fixed2.contains("worth:"), "Must not invent worth: {}", fixed2);
-        assert!(!fixed2.contains("deadline_class:"), "Must not invent deadline_class: {}", fixed2);
+        assert!(
+            !fixed2.contains("worth:"),
+            "Must not invent worth: {}",
+            fixed2
+        );
+        assert!(
+            !fixed2.contains("deadline_class:"),
+            "Must not invent deadline_class: {}",
+            fixed2
+        );
     }
 
     #[test]
@@ -5477,7 +5797,11 @@ Body.\n",
         let (results, _) = lint_directory(tmp.path(), false, true);
         let res = results.iter().find(|r| r.path == file_path).unwrap();
         assert!(
-            res.diagnostics.iter().filter(|d| d.rule == "fm-retired-key").count() == 2
+            res.diagnostics
+                .iter()
+                .filter(|d| d.rule == "fm-retired-key")
+                .count()
+                == 2
                 && !res.diagnostics.iter().any(|d| d.rule == "fm-unknown-key"),
             "expected two fm-retired-key diagnostics and no fm-unknown-key, got: {:?}",
             res.diagnostics
@@ -5487,11 +5811,20 @@ Body.\n",
         let (_, fixes) = lint_directory(tmp.path(), true, true);
         assert!(fixes.files_fixed > 0, "expected fix to be applied");
         let fixed_content = std::fs::read_to_string(&file_path).unwrap();
-        assert!(!fixed_content.contains("follow_up_tasks"), "follow_up_tasks must be removed");
-        assert!(!fixed_content.contains("immutable"), "immutable must be removed");
+        assert!(
+            !fixed_content.contains("follow_up_tasks"),
+            "follow_up_tasks must be removed"
+        );
+        assert!(
+            !fixed_content.contains("immutable"),
+            "immutable must be removed"
+        );
         assert!(!fixed_content.contains("task_1"), "task_1 must be removed");
         assert!(!fixed_content.contains("task_2"), "task_2 must be removed");
-        assert!(fixed_content.contains("Body content."), "body content preserved");
+        assert!(
+            fixed_content.contains("Body content."),
+            "body content preserved"
+        );
     }
 
     #[test]
@@ -5501,7 +5834,8 @@ Body.\n",
         std::fs::write(
             tmp.path().join("file_one.md"),
             "---\nid: target_id_1\ntitle: Alpha Title\ntype: note\n---\n\nAlpha body.\n",
-        ).unwrap();
+        )
+        .unwrap();
         // 2. Note with alias
         std::fs::write(
             tmp.path().join("file_two.md"),
@@ -5516,7 +5850,8 @@ Body.\n",
         std::fs::write(
             tmp.path().join("plain_file.md"),
             "---\nid: target_id_4\ntitle: Delta Title\ntype: note\n---\n\nDelta body.\n",
-        ).unwrap();
+        )
+        .unwrap();
 
         // 5. Source file referencing target by id, alias, permalink, title, filename, and broken ones
         let source_content = r#"---
@@ -5544,7 +5879,10 @@ Broken links:
         std::fs::write(&source_path, source_content).unwrap();
 
         let (results, _) = lint_directory(tmp.path(), false, true);
-        let source_res = results.iter().find(|r| r.path == source_path).expect("source.md results");
+        let source_res = results
+            .iter()
+            .find(|r| r.path == source_path)
+            .expect("source.md results");
 
         let broken_wikilink_diags: Vec<_> = source_res
             .diagnostics
@@ -5561,21 +5899,49 @@ Broken links:
         );
 
         // Check each diagnostic details: rule, severity, line number, message naming link
-        let d1 = broken_wikilink_diags.iter().find(|d| d.line == Some(17)).expect("broken on line 17");
+        let d1 = broken_wikilink_diags
+            .iter()
+            .find(|d| d.line == Some(17))
+            .expect("broken on line 17");
         assert_eq!(d1.severity, Severity::Warning);
-        assert!(d1.message.contains("[[nonexistent_id]]"), "message should name link: {}", d1.message);
+        assert!(
+            d1.message.contains("[[nonexistent_id]]"),
+            "message should name link: {}",
+            d1.message
+        );
 
-        let d2 = broken_wikilink_diags.iter().find(|d| d.line == Some(18)).expect("broken on line 18");
+        let d2 = broken_wikilink_diags
+            .iter()
+            .find(|d| d.line == Some(18))
+            .expect("broken on line 18");
         assert_eq!(d2.severity, Severity::Warning);
-        assert!(d2.message.contains("[[broken_with_alias|Display Text]]"), "message should name link: {}", d2.message);
+        assert!(
+            d2.message.contains("[[broken_with_alias|Display Text]]"),
+            "message should name link: {}",
+            d2.message
+        );
 
-        let d3 = broken_wikilink_diags.iter().find(|d| d.line == Some(19)).expect("broken on line 19");
+        let d3 = broken_wikilink_diags
+            .iter()
+            .find(|d| d.line == Some(19))
+            .expect("broken on line 19");
         assert_eq!(d3.severity, Severity::Warning);
-        assert!(d3.message.contains("[[broken_with_heading#Heading]]"), "message should name link: {}", d3.message);
+        assert!(
+            d3.message.contains("[[broken_with_heading#Heading]]"),
+            "message should name link: {}",
+            d3.message
+        );
 
-        let d4 = broken_wikilink_diags.iter().find(|d| d.line == Some(20)).expect("broken on line 20");
+        let d4 = broken_wikilink_diags
+            .iter()
+            .find(|d| d.line == Some(20))
+            .expect("broken on line 20");
         assert_eq!(d4.severity, Severity::Warning);
-        assert!(d4.message.contains("[[]]"), "message should name link: {}", d4.message);
+        assert!(
+            d4.message.contains("[[]]"),
+            "message should name link: {}",
+            d4.message
+        );
     }
 
     #[test]
@@ -5638,7 +6004,8 @@ Real broken link that must be reported:
             std::fs::write(
                 root.join(format!("note_{i}.md")),
                 format!("---\nid: note_{i}\ntitle: Note {i}\ntype: note\n---\n\nBody {i}\n"),
-            ).unwrap();
+            )
+            .unwrap();
         }
 
         // 2. Initial build: cold start reads all 5 files and creates cache
@@ -5658,7 +6025,10 @@ Real broken link that must be reported:
         // 3. Second run with unchanged files: 0 files read (full cache hit)
         let (ids2, scanned2, read2) = build_known_ids_with_stats(root);
         assert_eq!(scanned2, 5);
-        assert_eq!(read2, 0, "Second run with no changes must read 0 files (full cache hit)");
+        assert_eq!(
+            read2, 0,
+            "Second run with no changes must read 0 files (full cache hit)"
+        );
         assert_eq!(ids1, ids2);
 
         // 4. Modify 1 file: only that 1 file is read, other 4 are cache hits
@@ -5670,7 +6040,10 @@ Real broken link that must be reported:
 
         let (ids3, scanned3, read3) = build_known_ids_with_stats(root);
         assert_eq!(scanned3, 5);
-        assert_eq!(read3, 1, "Only the 1 modified file should be read; 4 remain cache hits");
+        assert_eq!(
+            read3, 1,
+            "Only the 1 modified file should be read; 4 remain cache hits"
+        );
         assert!(ids3.contains("new alias"));
         assert!(ids3.contains("updated title one"));
 
@@ -5693,7 +6066,13 @@ Real broken link that must be reported:
         }
 
         for i in 0..300 {
-            let sub = if i < 100 { "tasks" } else if i < 200 { "notes" } else { "knowledge" };
+            let sub = if i < 100 {
+                "tasks"
+            } else if i < 200 {
+                "notes"
+            } else {
+                "knowledge"
+            };
             let file_path = root.join(sub).join(format!("doc_{i:04}.md"));
             let content = format!(
                 "---\nid: doc_{i:04}\ntitle: Document {i:04}\ntype: note\naliases:\n  - Alias {i:04}\n---\n\n## Content for document {i:04}\n\nReferences [[doc_0001]] and [[doc_0002]].\n"
@@ -5781,8 +6160,14 @@ Real broken link that must be reported:
         assert!(fixed_a.contains("status: archived"), "got:\n{fixed_a}");
         assert!(!fixed_a.contains("tier:"), "got:\n{fixed_a}");
         assert!(!fixed_a.contains("onenote-import"), "got:\n{fixed_a}");
-        assert!(fixed_a.contains("- reference"), "non-legacy tag must stay: {fixed_a}");
-        assert!(fixed_a.ends_with(body_a), "body bytes must stay identical: {fixed_a:?}");
+        assert!(
+            fixed_a.contains("- reference"),
+            "non-legacy tag must stay: {fixed_a}"
+        );
+        assert!(
+            fixed_a.ends_with(body_a),
+            "body bytes must stay identical: {fixed_a:?}"
+        );
 
         std::fs::write(&path_a, &fixed_a).unwrap();
         let reparsed = crate::pkb::parse_file(&path_a).unwrap();
@@ -5801,7 +6186,10 @@ Real broken link that must be reported:
 
         // Second pass must be completely idempotent
         let second = lint_file_scoped(&path_a, FixScope::Tier, None, None, None);
-        assert!(second.fixed_content.is_none(), "second pass must be a no-op");
+        assert!(
+            second.fixed_content.is_none(),
+            "second pass must be a no-op"
+        );
         assert!(!second
             .diagnostics
             .iter()
@@ -5838,7 +6226,10 @@ Real broken link that must be reported:
         assert!(fixed_c.contains("date: 2026-11-24"), "got:\n{fixed_c}");
         std::fs::write(&path_c, &fixed_c).unwrap();
         let second_c = lint_file_scoped(&path_c, FixScope::Tier, None, None, None);
-        assert!(second_c.fixed_content.is_none(), "daily fix must be idempotent");
+        assert!(
+            second_c.fixed_content.is_none(),
+            "daily fix must be idempotent"
+        );
         assert!(!second_c
             .diagnostics
             .iter()
@@ -5858,7 +6249,10 @@ Real broken link that must be reported:
         let fixed = lint_file_scoped(&path, FixScope::Tier, None, None, None)
             .fixed_content
             .expect("expected legacy tier/tag cleanup on template");
-        assert!(fixed.contains("type: template"), "template must never retype to log:\n{fixed}");
+        assert!(
+            fixed.contains("type: template"),
+            "template must never retype to log:\n{fixed}"
+        );
         assert!(!fixed.contains("tier:"), "got:\n{fixed}");
         assert!(fixed.contains("tags: [workflow]"), "got:\n{fixed}");
     }
@@ -5884,9 +6278,18 @@ Real broken link that must be reported:
         assert_eq!(files_mod, 2);
 
         let updated = std::fs::read_to_string(&note_path).unwrap();
-        assert!(updated.contains("id: new-note-id"), "id must be updated:\n{updated}");
-        assert!(updated.contains("tags: [alpha]"), "other frontmatter must stay intact:\n{updated}");
-        assert!(updated.contains("- old-note-id"), "old_id must be recorded in alias:\n{updated}");
+        assert!(
+            updated.contains("id: new-note-id"),
+            "id must be updated:\n{updated}"
+        );
+        assert!(
+            updated.contains("tags: [alpha]"),
+            "other frontmatter must stay intact:\n{updated}"
+        );
+        assert!(
+            updated.contains("- old-note-id"),
+            "old_id must be recorded in alias:\n{updated}"
+        );
 
         let parsed = crate::pkb::parse_file(&note_path).unwrap();
         let aliases = parsed.extract_aliases();
@@ -5898,7 +6301,9 @@ Real broken link that must be reported:
             .filter_map(|p| crate::pkb::parse_file(&p))
             .collect();
         let graph = crate::graph_store::GraphStore::build(&docs, dir.path());
-        let resolved = graph.resolve("old-note-id").expect("old_id must resolve via alias");
+        let resolved = graph
+            .resolve("old-note-id")
+            .expect("old_id must resolve via alias");
         assert_eq!(resolved.id, "new-note-id");
         assert_eq!(
             graph.resolve("new-note-id").map(|n| n.id.as_str()),
@@ -5944,18 +6349,17 @@ Real broken link that must be reported:
         .unwrap();
         rename_id(dir3.path(), "old-3", "new-3").unwrap();
         let text3 = std::fs::read_to_string(&p3).unwrap();
-        assert!(text3.contains("  - old-3\ntitle: Block"), "indentation and order:\n{text3}");
+        assert!(
+            text3.contains("  - old-3\ntitle: Block"),
+            "indentation and order:\n{text3}"
+        );
         let doc3 = crate::pkb::parse_file(&p3).unwrap();
         assert_eq!(doc3.extract_aliases(), vec!["b1", "b2", "old-3"]);
 
         // 4. Already present in `alias` -> no duplicate
         let dir4 = tempfile::tempdir().unwrap();
         let p4 = dir4.path().join("dup-alias.md");
-        std::fs::write(
-            &p4,
-            "---\nid: old-4\nalias: [keep, old-4]\n---\n\nBody.\n",
-        )
-        .unwrap();
+        std::fs::write(&p4, "---\nid: old-4\nalias: [keep, old-4]\n---\n\nBody.\n").unwrap();
         rename_id(dir4.path(), "old-4", "new-4").unwrap();
         let doc4 = crate::pkb::parse_file(&p4).unwrap();
         assert_eq!(doc4.extract_aliases(), vec!["keep", "old-4"]);
@@ -5963,14 +6367,13 @@ Real broken link that must be reported:
         // 5. Already present in `aliases` -> no duplicate and no extra `alias:` added
         let dir5 = tempfile::tempdir().unwrap();
         let p5 = dir5.path().join("dup-aliases.md");
-        std::fs::write(
-            &p5,
-            "---\nid: old-5\naliases: [old-5]\n---\n\nBody.\n",
-        )
-        .unwrap();
+        std::fs::write(&p5, "---\nid: old-5\naliases: [old-5]\n---\n\nBody.\n").unwrap();
         rename_id(dir5.path(), "old-5", "new-5").unwrap();
         let text5 = std::fs::read_to_string(&p5).unwrap();
-        assert!(!text5.contains("\nalias:"), "must not add alias when old_id is in aliases:\n{text5}");
+        assert!(
+            !text5.contains("\nalias:"),
+            "must not add alias when old_id is in aliases:\n{text5}"
+        );
         let doc5 = crate::pkb::parse_file(&p5).unwrap();
         assert_eq!(doc5.extract_aliases(), vec!["old-5"]);
     }
@@ -5987,9 +6390,13 @@ Real broken link that must be reported:
         let over_body = "a".repeat(8_001);
 
         let idx_ok = format!("---\nid: idx-ok\ntitle: Index OK\ntype: index\n---\n\n{ok_body}\n");
-        let idx_over = format!("---\nid: idx-over\ntitle: Index Over\ntype: index\n---\n\n{over_body}\n");
-        let know_ok = format!("---\nid: know-ok\ntitle: Knowledge OK\ntype: knowledge\n---\n\n{ok_body}\n");
-        let know_over = format!("---\nid: know-over\ntitle: Knowledge Over\ntype: knowledge\n---\n\n{over_body}\n");
+        let idx_over =
+            format!("---\nid: idx-over\ntitle: Index Over\ntype: index\n---\n\n{over_body}\n");
+        let know_ok =
+            format!("---\nid: know-ok\ntitle: Knowledge OK\ntype: knowledge\n---\n\n{ok_body}\n");
+        let know_over = format!(
+            "---\nid: know-over\ntitle: Knowledge Over\ntype: knowledge\n---\n\n{over_body}\n"
+        );
 
         std::fs::write(&idx_ok_path, &idx_ok).unwrap();
         std::fs::write(&idx_over_path, &idx_over).unwrap();
@@ -6004,19 +6411,25 @@ Real broken link that must be reported:
 
         let idx_over_diags = lint_file(&idx_over_path, false, None, None, None).diagnostics;
         assert!(
-            idx_over_diags.iter().any(|d| d.rule == "doc-index-too-large"),
+            idx_over_diags
+                .iter()
+                .any(|d| d.rule == "doc-index-too-large"),
             "8,001 B index must trigger doc-index-too-large: {idx_over_diags:?}"
         );
 
         let know_ok_diags = lint_file(&know_ok_path, false, None, None, None).diagnostics;
         assert!(
-            !know_ok_diags.iter().any(|d| d.rule == "doc-knowledge-too-large"),
+            !know_ok_diags
+                .iter()
+                .any(|d| d.rule == "doc-knowledge-too-large"),
             "8,000 B knowledge must not trigger doc-knowledge-too-large: {know_ok_diags:?}"
         );
 
         let know_over_diags = lint_file(&know_over_path, false, None, None, None).diagnostics;
         assert!(
-            know_over_diags.iter().any(|d| d.rule == "doc-knowledge-too-large"),
+            know_over_diags
+                .iter()
+                .any(|d| d.rule == "doc-knowledge-too-large"),
             "8,001 B knowledge must trigger doc-knowledge-too-large: {know_over_diags:?}"
         );
     }

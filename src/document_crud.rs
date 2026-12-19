@@ -1064,11 +1064,13 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
         fm.push_str(&format!("project: {}\n", project));
     }
 
-    if let Some(role) = fields.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        fm.push_str(&format!(
-            "role: \"{}\"\n",
-            yaml_escape_double_quoted(role)
-        ));
+    if let Some(role) = fields
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        fm.push_str(&format!("role: \"{}\"\n", yaml_escape_double_quoted(role)));
     }
 
     if !fields.tags.is_empty() {
@@ -1988,7 +1990,9 @@ pub(crate) fn ensure_not_settling_on_disk(path: &Path) -> Result<()> {
 /// Special handling: if `updates` contains a `body` or `content` key, the value
 /// is written to the markdown body section (after `---`) rather than frontmatter.
 pub fn update_document(path: &Path, updates: HashMap<String, serde_json::Value>) -> Result<()> {
-    with_path_lock(path, || update_document_inner(path, updates, None, false, false))
+    with_path_lock(path, || {
+        update_document_inner(path, updates, None, false, false)
+    })
 }
 
 /// Internal helper for `release_task` / `complete_task` / `update_task` to atomically
@@ -2712,7 +2716,11 @@ fn looks_like_yaml_frontmatter(raw_fm: &str) -> bool {
             continue;
         }
         // Indented continuation / sequence item
-        if raw_line.starts_with(' ') || raw_line.starts_with('\t') || trimmed == "-" || trimmed.starts_with("- ") {
+        if raw_line.starts_with(' ')
+            || raw_line.starts_with('\t')
+            || trimmed == "-"
+            || trimmed.starts_with("- ")
+        {
             continue;
         }
         // Top-level YAML key: `ident:` where ident matches [A-Za-z_][A-Za-z0-9_-]*
@@ -3331,10 +3339,16 @@ pub fn edit_body(
     dry_run: bool,
 ) -> Result<EditBodyResult> {
     with_path_lock(path, || {
-        edit_body_with_transform(path, preserve_frontmatter, expected_modified, dry_run, |content| {
-            let res = crate::udiff::apply_diff(content, diff).map_err(anyhow::Error::from)?;
-            Ok((res.new_content, res.hunks_applied))
-        })
+        edit_body_with_transform(
+            path,
+            preserve_frontmatter,
+            expected_modified,
+            dry_run,
+            |content| {
+                let res = crate::udiff::apply_diff(content, diff).map_err(anyhow::Error::from)?;
+                Ok((res.new_content, res.hunks_applied))
+            },
+        )
     })
 }
 
@@ -3349,10 +3363,16 @@ pub fn edit_body_exact(
     dry_run: bool,
 ) -> Result<EditBodyResult> {
     with_path_lock(path, || {
-        edit_body_with_transform(path, preserve_frontmatter, expected_modified, dry_run, |content| {
-            let updated = apply_exact_or_section_edit(content, old_str, new_str, section)?;
-            Ok((updated, 1))
-        })
+        edit_body_with_transform(
+            path,
+            preserve_frontmatter,
+            expected_modified,
+            dry_run,
+            |content| {
+                let updated = apply_exact_or_section_edit(content, old_str, new_str, section)?;
+                Ok((updated, 1))
+            },
+        )
     })
 }
 
@@ -3797,164 +3817,166 @@ fn rewrite_body_inner(
         );
     }
 
-    let (new_content, body_chars_before, body_chars_after, modified, diff, doc_id) = if !preserve_frontmatter {
-        // No frontmatter to key a precondition off in this mode — CAS is
-        // meaningless here, same as today's behaviour.
-        let body_chars_before = file_content.len();
-        let new_content = format!("{}\n", trimmed_body);
-        ensure_verdict_id_unchanged(&file_content, &new_content)?;
-        if file_content_status_is_settling(&new_content) {
-            return Err(anyhow::Error::new(ValidationError(
-                "'settling' is a server-managed lifecycle status and cannot be set manually."
-                    .to_string(),
-            )));
-        }
-        let body_chars_after = new_content.len();
-        let doc_id = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("document")
-            .to_string();
-        let diff = crate::udiff::generate_unified_diff(&file_content, &new_content, Some(&doc_id));
-        (
-            new_content,
-            body_chars_before,
-            body_chars_after,
-            String::new(),
-            diff,
-            doc_id,
-        )
-    } else {
-        let matter = Matter::<YAML>::new();
-        let parsed = matter.parse(&file_content);
+    let (new_content, body_chars_before, body_chars_after, modified, diff, doc_id) =
+        if !preserve_frontmatter {
+            // No frontmatter to key a precondition off in this mode — CAS is
+            // meaningless here, same as today's behaviour.
+            let body_chars_before = file_content.len();
+            let new_content = format!("{}\n", trimmed_body);
+            ensure_verdict_id_unchanged(&file_content, &new_content)?;
+            if file_content_status_is_settling(&new_content) {
+                return Err(anyhow::Error::new(ValidationError(
+                    "'settling' is a server-managed lifecycle status and cannot be set manually."
+                        .to_string(),
+                )));
+            }
+            let body_chars_after = new_content.len();
+            let doc_id = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("document")
+                .to_string();
+            let diff =
+                crate::udiff::generate_unified_diff(&file_content, &new_content, Some(&doc_id));
+            (
+                new_content,
+                body_chars_before,
+                body_chars_after,
+                String::new(),
+                diff,
+                doc_id,
+            )
+        } else {
+            let matter = Matter::<YAML>::new();
+            let parsed = matter.parse(&file_content);
 
-        let body_chars_before = parsed.content.len();
+            let body_chars_before = parsed.content.len();
 
-        let mut fm: serde_json::Map<String, serde_json::Value> = parsed
-            .data
-            .as_ref()
-            .and_then(|d| d.deserialize::<serde_json::Value>().ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
+            let mut fm: serde_json::Map<String, serde_json::Value> = parsed
+                .data
+                .as_ref()
+                .and_then(|d| d.deserialize::<serde_json::Value>().ok())
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
 
-        if fm.is_empty() {
-            match extract_raw_frontmatter(&file_content) {
-                RawFrontmatter::Unterminated => {
-                    anyhow::bail!(
+            if fm.is_empty() {
+                match extract_raw_frontmatter(&file_content) {
+                    RawFrontmatter::Unterminated => {
+                        anyhow::bail!(
                         "Refusing to rewrite body of {}: frontmatter opens with '---' but has no valid closing '---' delimiter. \
                          Restore the frontmatter from server truth (or fix it by hand) before rewriting.",
                         path.display()
                     );
-                }
-                RawFrontmatter::Present(raw) if !raw.trim().is_empty() => {
-                    if let Some(dup) = first_duplicate_top_level_key(&raw) {
-                        anyhow::bail!(
+                    }
+                    RawFrontmatter::Present(raw) if !raw.trim().is_empty() => {
+                        if let Some(dup) = first_duplicate_top_level_key(&raw) {
+                            anyhow::bail!(
                             "Refusing to rewrite body of {}: frontmatter has a duplicate top-level key '{}'",
                             path.display(),
                             dup
                         );
-                    }
-                    match serde_yaml::from_str::<serde_json::Value>(&raw) {
-                        Ok(serde_json::Value::Object(map)) if !map.is_empty() => {
-                            fm = map;
                         }
-                        Ok(serde_json::Value::Null) | Ok(serde_json::Value::Object(_)) => {}
-                        _ => {
-                            anyhow::bail!(
+                        match serde_yaml::from_str::<serde_json::Value>(&raw) {
+                            Ok(serde_json::Value::Object(map)) if !map.is_empty() => {
+                                fm = map;
+                            }
+                            Ok(serde_json::Value::Null) | Ok(serde_json::Value::Object(_)) => {}
+                            _ => {
+                                anyhow::bail!(
                                 "Refusing to rewrite body of {}: existing frontmatter could not be parsed. \
                                  Restore the frontmatter from server truth (or fix it by hand) before rewriting.",
                                 path.display()
                             );
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
 
-        if let Some(expected) = expected_modified {
-            let actual = fm.get("modified").and_then(|v| v.as_str()).unwrap_or("");
-            let actual_lm = fm.get("last_modified").and_then(|v| v.as_str());
-            if actual != expected && actual_lm != Some(expected) {
-                return Err(StaleWrite {
-                    expected_modified: expected.to_string(),
-                    actual_modified: actual.to_string(),
+            if let Some(expected) = expected_modified {
+                let actual = fm.get("modified").and_then(|v| v.as_str()).unwrap_or("");
+                let actual_lm = fm.get("last_modified").and_then(|v| v.as_str());
+                if actual != expected && actual_lm != Some(expected) {
+                    return Err(StaleWrite {
+                        expected_modified: expected.to_string(),
+                        actual_modified: actual.to_string(),
+                    }
+                    .into());
                 }
-                .into());
             }
-        }
 
-        let new_modified = chrono::Utc::now().to_rfc3339();
-        if let Some(doc_type) = fm.get("type").and_then(|v| v.as_str()) {
-            validate_primitive_body_size(doc_type, trimmed_body)?;
-        }
-        fm.insert(
-            "modified".to_string(),
-            serde_json::Value::String(new_modified.clone()),
-        );
-        fm.remove("last_modified");
+            let new_modified = chrono::Utc::now().to_rfc3339();
+            if let Some(doc_type) = fm.get("type").and_then(|v| v.as_str()) {
+                validate_primitive_body_size(doc_type, trimmed_body)?;
+            }
+            fm.insert(
+                "modified".to_string(),
+                serde_json::Value::String(new_modified.clone()),
+            );
+            fm.remove("last_modified");
 
-        let doc_id = fm
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| {
-                path.file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("document")
-                    .to_string()
-            });
+            let doc_id = fm
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    path.file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("document")
+                        .to_string()
+                });
 
-        let old_body = parsed
-            .content
-            .trim_start_matches(['\r', '\n'])
-            .trim_end_matches('\n');
-        let old_body_str = if old_body.is_empty() {
-            String::new()
-        } else {
-            format!("{}\n", old_body)
-        };
-        let new_body = trimmed_body
-            .trim_start_matches(['\r', '\n'])
-            .trim_end_matches('\n');
-        let new_body_str = if new_body.is_empty() {
-            String::new()
-        } else {
-            format!("{}\n", new_body)
-        };
-        let diff =
-            crate::udiff::generate_unified_diff(&old_body_str, &new_body_str, Some(&doc_id));
+            let old_body = parsed
+                .content
+                .trim_start_matches(['\r', '\n'])
+                .trim_end_matches('\n');
+            let old_body_str = if old_body.is_empty() {
+                String::new()
+            } else {
+                format!("{}\n", old_body)
+            };
+            let new_body = trimmed_body
+                .trim_start_matches(['\r', '\n'])
+                .trim_end_matches('\n');
+            let new_body_str = if new_body.is_empty() {
+                String::new()
+            } else {
+                format!("{}\n", new_body)
+            };
+            let diff =
+                crate::udiff::generate_unified_diff(&old_body_str, &new_body_str, Some(&doc_id));
 
-        let yaml = serde_yaml::to_string(&fm).context("Failed to serialize frontmatter")?;
-        let body_chars_after = trimmed_body.len();
-        let new_content = format!("---\n{}---\n\n{}\n", yaml, trimmed_body);
-        // Mechanical single-frontmatter post-condition check before touching disk
-        match split_raw_frontmatter_and_body(&new_content) {
-            SplitFrontmatter::Present(_, remaining_body) => {
-                let trimmed_rem = remaining_body.trim_start_matches([' ', '\t', '\r', '\n']);
-                if extract_body_content(trimmed_rem).len() != trimmed_rem.len() {
-                    anyhow::bail!(
+            let yaml = serde_yaml::to_string(&fm).context("Failed to serialize frontmatter")?;
+            let body_chars_after = trimmed_body.len();
+            let new_content = format!("---\n{}---\n\n{}\n", yaml, trimmed_body);
+            // Mechanical single-frontmatter post-condition check before touching disk
+            match split_raw_frontmatter_and_body(&new_content) {
+                SplitFrontmatter::Present(_, remaining_body) => {
+                    let trimmed_rem = remaining_body.trim_start_matches([' ', '\t', '\r', '\n']);
+                    if extract_body_content(trimmed_rem).len() != trimmed_rem.len() {
+                        anyhow::bail!(
                         "Refusing to rewrite body of {}: duplicate frontmatter block detected after body extraction",
                         path.display()
                     );
+                    }
                 }
-            }
-            _ => {
-                anyhow::bail!(
+                _ => {
+                    anyhow::bail!(
                     "Refusing to rewrite body of {}: serialized document missing single frontmatter block",
                     path.display()
                 );
+                }
             }
-        }
-        (
-            new_content,
-            body_chars_before,
-            body_chars_after,
-            new_modified,
-            diff,
-            doc_id,
-        )
-    };
+            (
+                new_content,
+                body_chars_before,
+                body_chars_after,
+                new_modified,
+                diff,
+                doc_id,
+            )
+        };
 
     atomic_write_file(path, &new_content, "rewrite_body")?;
 
@@ -4085,12 +4107,8 @@ fn upsert_section_inner(
     }
 
     let (new_body, created) = if find_section_content_span(&parsed.content, clean_heading).is_ok() {
-        let edited = apply_exact_or_section_edit(
-            &parsed.content,
-            None,
-            content,
-            Some(clean_heading),
-        )?;
+        let edited =
+            apply_exact_or_section_edit(&parsed.content, None, content, Some(clean_heading))?;
         (edited, false)
     } else {
         let heading_line = format_new_heading_line(heading, clean_heading);
@@ -4543,7 +4561,10 @@ fn convert_document_inner(
     let fm_str = |k: &str| fm.get(k).and_then(|v| v.as_str()).map(String::from);
     let old_type = fm_str("type");
     let old_status = fm_str("status");
-    if old_status.as_deref().is_some_and(|s| s.trim() == "settling") {
+    if old_status
+        .as_deref()
+        .is_some_and(|s| s.trim() == "settling")
+    {
         return Err(settling_lock_error(abs_path));
     }
     let old_title = fm_str("title").unwrap_or_else(|| title.to_string());
@@ -4552,11 +4573,7 @@ fn convert_document_inner(
         Some(t) => {
             if !crate::graph::is_valid_node_type(t) {
                 let valid_types = crate::graph::VALID_NODE_TYPES.join(", ");
-                anyhow::bail!(
-                    "Invalid node type: {}. Must be one of: {}",
-                    t,
-                    valid_types
-                );
+                anyhow::bail!("Invalid node type: {}. Must be one of: {}", t, valid_types);
             }
             t.to_string()
         }
@@ -4633,10 +4650,7 @@ fn convert_document_inner(
         updates.insert("status".to_string(), serde_json::json!(new_status));
     }
     if moved {
-        let new_stem = new_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
+        let new_stem = new_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         let mut existing_all = Vec::new();
         for key in ["alias", "aliases"] {
             if let Some(arr) = fm.get(key).and_then(|v| v.as_array()) {
@@ -4659,9 +4673,7 @@ fn convert_document_inner(
         };
         let mut added = false;
         if let Some(old_stem) = abs_path.file_stem().and_then(|s| s.to_str()) {
-            if old_stem != id
-                && old_stem != new_stem
-                && !existing_all.iter().any(|a| a == old_stem)
+            if old_stem != id && old_stem != new_stem && !existing_all.iter().any(|a| a == old_stem)
             {
                 aliases.push(old_stem.to_string());
                 existing_all.push(old_stem.to_string());
@@ -5160,7 +5172,8 @@ fn extract_daily_date_from_id(id: &str) -> Option<String> {
     if let Some(cap) = re_dash.captures(id) {
         return Some(cap[1].to_string());
     }
-    let re_compact = RE_COMPACT.get_or_init(|| regex::Regex::new(r"^(\d{4})(\d{2})(\d{2})-daily$").unwrap());
+    let re_compact =
+        RE_COMPACT.get_or_init(|| regex::Regex::new(r"^(\d{4})(\d{2})(\d{2})-daily$").unwrap());
     re_compact
         .captures(id)
         .map(|cap| format!("{}-{}-{}", &cap[1], &cap[2], &cap[3]))
@@ -8907,7 +8920,9 @@ pub struct MergeNodeSummary {
     pub modified_paths: Vec<PathBuf>,
 }
 
-fn frontmatter_excluded_from_consolidation(fm: &serde_json::Map<String, serde_json::Value>) -> bool {
+fn frontmatter_excluded_from_consolidation(
+    fm: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
     let norm_type = fm
         .get("type")
         .and_then(|v| v.as_str())
@@ -8992,10 +9007,7 @@ pub fn merge_node(
         if let Some(file_id) = fm.get("id").and_then(|v| v.as_str()) {
             if source_set.contains(file_id) {
                 if file_is_work {
-                    anyhow::bail!(
-                        "Cannot merge authored 'work' source node '{}'",
-                        file_id
-                    );
+                    anyhow::bail!("Cannot merge authored 'work' source node '{}'", file_id);
                 }
                 source_paths.insert(file_id.to_string(), file_path.clone());
                 // Don't update reference fields in source files —
@@ -9692,9 +9704,10 @@ pub fn expand_special_update_keys(
         let mut links_changed = false;
 
         if let Some(remove_links_val) = updates_map.get("_remove_links") {
-            validate_remove_links_value(remove_links_val)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let remove_arr = remove_links_val.as_array().expect("checked by validate_remove_links_value");
+            validate_remove_links_value(remove_links_val).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let remove_arr = remove_links_val
+                .as_array()
+                .expect("checked by validate_remove_links_value");
             let selectors: Vec<RawLinkIdentity> =
                 remove_arr.iter().filter_map(raw_link_identity).collect();
             let before_len = updated_links.len();
@@ -9745,10 +9758,7 @@ pub fn expand_special_update_keys(
         }
 
         if links_changed {
-            effective.insert(
-                "links".to_string(),
-                serde_json::Value::Array(updated_links),
-            );
+            effective.insert("links".to_string(), serde_json::Value::Array(updated_links));
         }
     }
 
@@ -9824,8 +9834,14 @@ mod additional_tests {
         )
         .unwrap();
         let doc_text = std::fs::read_to_string(&doc_path).unwrap();
-        assert!(!doc_text.contains("\nalias:"), "create_document must not write alias: {doc_text}");
-        assert!(!doc_text.contains("\npermalink:"), "create_document must not write redundant permalink: {doc_text}");
+        assert!(
+            !doc_text.contains("\nalias:"),
+            "create_document must not write alias: {doc_text}"
+        );
+        assert!(
+            !doc_text.contains("\npermalink:"),
+            "create_document must not write redundant permalink: {doc_text}"
+        );
 
         let doc_task_path = create_document(
             root,
@@ -9838,7 +9854,10 @@ mod additional_tests {
         )
         .unwrap();
         let doc_task_text = std::fs::read_to_string(&doc_task_path).unwrap();
-        assert!(doc_task_text.contains("\nstatus: inbox\n"), "create_document(task) must default status to inbox: {doc_task_text}");
+        assert!(
+            doc_task_text.contains("\nstatus: inbox\n"),
+            "create_document(task) must default status to inbox: {doc_task_text}"
+        );
 
         let daily_path = create_document(
             root,
@@ -9852,7 +9871,10 @@ mod additional_tests {
         )
         .unwrap();
         let daily_text = std::fs::read_to_string(&daily_path).unwrap();
-        assert!(daily_text.contains("\ndate: 2026-12-07\n"), "create_document(daily log) must write date: {daily_text}");
+        assert!(
+            daily_text.contains("\ndate: 2026-12-07\n"),
+            "create_document(daily log) must write date: {daily_text}"
+        );
 
         let task_path = create_task(
             root,
@@ -9865,8 +9887,14 @@ mod additional_tests {
         )
         .unwrap();
         let task_text = std::fs::read_to_string(&task_path).unwrap();
-        assert!(!task_text.contains("\nalias:"), "create_task must not write alias: {task_text}");
-        assert!(!task_text.contains("\npermalink:"), "create_task must not write redundant permalink: {task_text}");
+        assert!(
+            !task_text.contains("\nalias:"),
+            "create_task must not write alias: {task_text}"
+        );
+        assert!(
+            !task_text.contains("\npermalink:"),
+            "create_task must not write redundant permalink: {task_text}"
+        );
 
         let mem_path = create_memory(
             root,
@@ -9878,8 +9906,14 @@ mod additional_tests {
         )
         .unwrap();
         let mem_text = std::fs::read_to_string(&mem_path).unwrap();
-        assert!(!mem_text.contains("\nalias:"), "create_memory must not write alias: {mem_text}");
-        assert!(!mem_text.contains("\npermalink:"), "create_memory must not write redundant permalink: {mem_text}");
+        assert!(
+            !mem_text.contains("\nalias:"),
+            "create_memory must not write alias: {mem_text}"
+        );
+        assert!(
+            !mem_text.contains("\npermalink:"),
+            "create_memory must not write redundant permalink: {mem_text}"
+        );
 
         let tpl_path = claim_template_instance(
             root,
@@ -9892,13 +9926,25 @@ mod additional_tests {
         )
         .unwrap();
         let tpl_text = std::fs::read_to_string(&tpl_path).unwrap();
-        assert!(!tpl_text.contains("\nalias:"), "claim_template_instance must not write alias: {tpl_text}");
-        assert!(!tpl_text.contains("\npermalink:"), "claim_template_instance must not write redundant permalink: {tpl_text}");
+        assert!(
+            !tpl_text.contains("\nalias:"),
+            "claim_template_instance must not write alias: {tpl_text}"
+        );
+        assert!(
+            !tpl_text.contains("\npermalink:"),
+            "claim_template_instance must not write redundant permalink: {tpl_text}"
+        );
 
         ensure_adhoc_sessions_root(root).unwrap();
         let adhoc_text = std::fs::read_to_string(root.join("projects/adhoc-sessions.md")).unwrap();
-        assert!(!adhoc_text.contains("\nalias:"), "ensure_adhoc_sessions_root must not write alias: {adhoc_text}");
-        assert!(adhoc_text.contains("\npermalink: adhoc-sessions\n"), "ensure_adhoc_sessions_root must keep distinct permalink: {adhoc_text}");
+        assert!(
+            !adhoc_text.contains("\nalias:"),
+            "ensure_adhoc_sessions_root must not write alias: {adhoc_text}"
+        );
+        assert!(
+            adhoc_text.contains("\npermalink: adhoc-sessions\n"),
+            "ensure_adhoc_sessions_root must keep distinct permalink: {adhoc_text}"
+        );
     }
 
     #[test]
@@ -9927,8 +9973,14 @@ mod additional_tests {
         )
         .unwrap();
         let text = std::fs::read_to_string(&res.new_path).unwrap();
-        assert!(text.contains("old_custom_name"), "alias must preserve old stem: {text}");
-        assert!(!text.contains("- note-1234\n"), "alias must not include self id: {text}");
+        assert!(
+            text.contains("old_custom_name"),
+            "alias must preserve old stem: {text}"
+        );
+        assert!(
+            !text.contains("- note-1234\n"),
+            "alias must not include self id: {text}"
+        );
 
         // Case 2: old stem equals id -> no alias field written
         let same_stem_path = root.join("notes/note-5678.md");
@@ -9950,14 +10002,21 @@ mod additional_tests {
         )
         .unwrap();
         let text2 = std::fs::read_to_string(&res2.new_path).unwrap();
-        assert!(!text2.contains("\nalias:"), "when old_stem == id, alias must not be written: {text2}");
+        assert!(
+            !text2.contains("\nalias:"),
+            "when old_stem == id, alias must not be written: {text2}"
+        );
     }
 
     #[test]
     fn update_document_id_rename_preserves_old_id_in_alias() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("node.md");
-        std::fs::write(&path, "---\nid: old-node-id\ntitle: Node\ntype: note\n---\n\nBody.\n").unwrap();
+        std::fs::write(
+            &path,
+            "---\nid: old-node-id\ntitle: Node\ntype: note\n---\n\nBody.\n",
+        )
+        .unwrap();
 
         let mut updates = HashMap::new();
         updates.insert("id".to_string(), serde_json::json!("new-node-id"));
@@ -9965,7 +10024,10 @@ mod additional_tests {
 
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("id: new-node-id"), "{text}");
-        assert!(text.contains("old-node-id"), "old id must be preserved in alias: {text}");
+        assert!(
+            text.contains("old-node-id"),
+            "old id must be preserved in alias: {text}"
+        );
     }
 
     #[test]

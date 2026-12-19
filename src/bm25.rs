@@ -30,24 +30,197 @@ const PHRASE_PROXIMITY_WEIGHT: f32 = 0.50;
 /// Standard English stopword list for lexical retrieval.
 static ENGLISH_STOPWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     let words = [
-        "a", "about", "above", "after", "again", "against", "all", "am", "an", "and", "any", "are",
-        "aren't", "arent", "as", "at", "be", "because", "been", "before", "being", "below", "between",
-        "both", "but", "by", "can't", "cant", "cannot", "could", "couldn't", "couldnt", "did", "didn't",
-        "didnt", "do", "does", "doesn't", "doesnt", "doing", "don't", "dont", "down", "during", "each",
-        "few", "for", "from", "further", "had", "hadn't", "hadnt", "has", "hasn't", "hasnt", "have",
-        "haven't", "havent", "having", "he", "he'd", "he'll", "he's", "her", "here", "here's", "hers",
-        "herself", "him", "himself", "his", "how", "how's", "i", "i'd", "i'll", "i'm", "i've", "if",
-        "in", "into", "is", "isn't", "isnt", "it", "it's", "its", "itself", "let's", "me", "more",
-        "most", "mustn't", "mustnt", "my", "myself", "no", "nor", "not", "of", "off", "on", "once",
-        "only", "or", "other", "ought", "our", "ours", "ourselves", "out", "over", "own", "same",
-        "shan't", "shant", "she", "she'd", "she'll", "she's", "should", "shouldn't", "shouldnt", "so",
-        "some", "such", "than", "that", "that's", "the", "their", "theirs", "them", "themselves", "then",
-        "there", "there's", "these", "they", "they'd", "they'll", "they're", "they've", "this", "those",
-        "through", "to", "too", "under", "until", "up", "very", "was", "wasn't", "wasnt", "we", "we'd",
-        "we'll", "we're", "we've", "were", "weren't", "werent", "what", "what's", "when", "when's",
-        "where", "where's", "which", "while", "who", "who's", "whom", "why", "why's", "with", "won't",
-        "wont", "would", "wouldn't", "wouldnt", "you", "you'd", "you'll", "you're", "you've", "your",
-        "yours", "yourself", "yourselves",
+        "a",
+        "about",
+        "above",
+        "after",
+        "again",
+        "against",
+        "all",
+        "am",
+        "an",
+        "and",
+        "any",
+        "are",
+        "aren't",
+        "arent",
+        "as",
+        "at",
+        "be",
+        "because",
+        "been",
+        "before",
+        "being",
+        "below",
+        "between",
+        "both",
+        "but",
+        "by",
+        "can't",
+        "cant",
+        "cannot",
+        "could",
+        "couldn't",
+        "couldnt",
+        "did",
+        "didn't",
+        "didnt",
+        "do",
+        "does",
+        "doesn't",
+        "doesnt",
+        "doing",
+        "don't",
+        "dont",
+        "down",
+        "during",
+        "each",
+        "few",
+        "for",
+        "from",
+        "further",
+        "had",
+        "hadn't",
+        "hadnt",
+        "has",
+        "hasn't",
+        "hasnt",
+        "have",
+        "haven't",
+        "havent",
+        "having",
+        "he",
+        "he'd",
+        "he'll",
+        "he's",
+        "her",
+        "here",
+        "here's",
+        "hers",
+        "herself",
+        "him",
+        "himself",
+        "his",
+        "how",
+        "how's",
+        "i",
+        "i'd",
+        "i'll",
+        "i'm",
+        "i've",
+        "if",
+        "in",
+        "into",
+        "is",
+        "isn't",
+        "isnt",
+        "it",
+        "it's",
+        "its",
+        "itself",
+        "let's",
+        "me",
+        "more",
+        "most",
+        "mustn't",
+        "mustnt",
+        "my",
+        "myself",
+        "no",
+        "nor",
+        "not",
+        "of",
+        "off",
+        "on",
+        "once",
+        "only",
+        "or",
+        "other",
+        "ought",
+        "our",
+        "ours",
+        "ourselves",
+        "out",
+        "over",
+        "own",
+        "same",
+        "shan't",
+        "shant",
+        "she",
+        "she'd",
+        "she'll",
+        "she's",
+        "should",
+        "shouldn't",
+        "shouldnt",
+        "so",
+        "some",
+        "such",
+        "than",
+        "that",
+        "that's",
+        "the",
+        "their",
+        "theirs",
+        "them",
+        "themselves",
+        "then",
+        "there",
+        "there's",
+        "these",
+        "they",
+        "they'd",
+        "they'll",
+        "they're",
+        "they've",
+        "this",
+        "those",
+        "through",
+        "to",
+        "too",
+        "under",
+        "until",
+        "up",
+        "very",
+        "was",
+        "wasn't",
+        "wasnt",
+        "we",
+        "we'd",
+        "we'll",
+        "we're",
+        "we've",
+        "were",
+        "weren't",
+        "werent",
+        "what",
+        "what's",
+        "when",
+        "when's",
+        "where",
+        "where's",
+        "which",
+        "while",
+        "who",
+        "who's",
+        "whom",
+        "why",
+        "why's",
+        "with",
+        "won't",
+        "wont",
+        "would",
+        "wouldn't",
+        "wouldnt",
+        "you",
+        "you'd",
+        "you'll",
+        "you're",
+        "you've",
+        "your",
+        "yours",
+        "yourself",
+        "yourselves",
     ];
     words.into_iter().collect()
 });
@@ -1027,11 +1200,27 @@ mod tests {
             "content",
         );
 
-        let tasks = idx.search("optimization", 5, Path::new("/pkb"), None, None, Some("task"), None);
+        let tasks = idx.search(
+            "optimization",
+            5,
+            Path::new("/pkb"),
+            None,
+            None,
+            Some("task"),
+            None,
+        );
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].id, "doc1");
 
-        let notes = idx.search("optimization", 5, Path::new("/pkb"), None, None, Some("!task"), None);
+        let notes = idx.search(
+            "optimization",
+            5,
+            Path::new("/pkb"),
+            None,
+            None,
+            Some("!task"),
+            None,
+        );
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].id, "doc2");
     }
@@ -1039,14 +1228,26 @@ mod tests {
     #[test]
     fn test_strip_wikilink_brackets() {
         assert_eq!(strip_wikilink_brackets("[[doc_33334444]]"), "doc_33334444");
-        assert_eq!(strip_wikilink_brackets("[[doc_33334444|My Title]]"), "doc_33334444 My Title");
-        assert_eq!(strip_wikilink_brackets("[[doc_33334444#section]]"), "doc_33334444 section");
-        assert_eq!(strip_wikilink_brackets("[[doc_33334444#section|My Title]]"), "doc_33334444 My Title");
+        assert_eq!(
+            strip_wikilink_brackets("[[doc_33334444|My Title]]"),
+            "doc_33334444 My Title"
+        );
+        assert_eq!(
+            strip_wikilink_brackets("[[doc_33334444#section]]"),
+            "doc_33334444 section"
+        );
+        assert_eq!(
+            strip_wikilink_brackets("[[doc_33334444#section|My Title]]"),
+            "doc_33334444 My Title"
+        );
         assert_eq!(
             strip_wikilink_brackets("See [[doc_33334444]] and [[item_55556666]] for details"),
             "See doc_33334444 and item_55556666 for details"
         );
-        assert_eq!(strip_wikilink_brackets("plain text without brackets"), "plain text without brackets");
+        assert_eq!(
+            strip_wikilink_brackets("plain text without brackets"),
+            "plain text without brackets"
+        );
     }
 
     #[test]
@@ -1097,10 +1298,25 @@ mod tests {
             "academicops academicops academicops tools and workflows for research teams.",
         );
 
-        let results = idx.search("[[doc_33334444]]", 5, Path::new("/pkb"), None, None, None, None);
+        let results = idx.search(
+            "[[doc_33334444]]",
+            5,
+            Path::new("/pkb"),
+            None,
+            None,
+            None,
+            None,
+        );
         assert!(!results.is_empty());
-        assert_eq!(results[0].id, "doc_33334444", "Bracketed ID query [[doc_33334444]] must rank target document #1");
-        assert!(results[0].score > 0.0 && results[0].score < 100.0, "BM25 must return pure Okapi BM25 scores without +1000 inflation; got {}", results[0].score);
+        assert_eq!(
+            results[0].id, "doc_33334444",
+            "Bracketed ID query [[doc_33334444]] must rank target document #1"
+        );
+        assert!(
+            results[0].score > 0.0 && results[0].score < 100.0,
+            "BM25 must return pure Okapi BM25 scores without +1000 inflation; got {}",
+            results[0].score
+        );
         assert!(results[0].matched_terms >= 1);
     }
 
@@ -1139,7 +1355,15 @@ mod tests {
             "Referenced tasks: item_55556666, item_55556666, item_55556666 in sprint review.",
         );
 
-        let results = idx.search("item_55556666", 5, Path::new("/pkb"), None, None, None, None);
+        let results = idx.search(
+            "item_55556666",
+            5,
+            Path::new("/pkb"),
+            None,
+            None,
+            None,
+            None,
+        );
         assert_eq!(results.len(), 2);
         for r in &results {
             assert!(

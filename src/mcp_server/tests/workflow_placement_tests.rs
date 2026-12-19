@@ -220,7 +220,11 @@ fn write_note(root: &Path, rel: &str, extra: &str) -> PathBuf {
 fn convert_to_template_without_project_lands_in_workflows() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let old = write_note(root, "notes/wf-weekly-review_weekly_review.md", "genre: template\n");
+    let old = write_note(
+        root,
+        "notes/wf-weekly-review_weekly_review.md",
+        "genre: template\n",
+    );
     let server = make_server(root);
 
     let out = json_of(

@@ -110,7 +110,9 @@ pub fn word_quantum(word: Option<&str>, multiplier: Option<f64>) -> Option<f64> 
             .filter(|v| v.is_finite() && (0.0..=1.0).contains(v)),
     };
 
-    let has_m = multiplier.map(|m| m.is_finite() && m >= 0.0).unwrap_or(false);
+    let has_m = multiplier
+        .map(|m| m.is_finite() && m >= 0.0)
+        .unwrap_or(false);
     if base_q.is_none() && !has_m {
         return None;
     }
@@ -167,7 +169,8 @@ fn find_odds_in_body(body: &str) -> Option<f64> {
     let lines: Vec<&str> = body.lines().collect();
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        let is_odds_heading = (trimmed.starts_with('#') && trimmed.to_lowercase().ends_with("odds"))
+        let is_odds_heading = (trimmed.starts_with('#')
+            && trimmed.to_lowercase().ends_with("odds"))
             || trimmed.eq_ignore_ascii_case("## odds")
             || trimmed.eq_ignore_ascii_case("# odds")
             || trimmed.eq_ignore_ascii_case("### odds");
@@ -487,12 +490,11 @@ pub fn patch_file_text(
                                 let prob = ct_obj
                                     .get("probability")
                                     .and_then(|v| {
-                                        v.as_f64().or_else(|| {
-                                            v.as_str().and_then(word_probability)
-                                        })
+                                        v.as_f64().or_else(|| v.as_str().and_then(word_probability))
                                     })
                                     .unwrap_or_else(|| {
-                                        let just = ct_obj.get("justification").and_then(|v| v.as_str());
+                                        let just =
+                                            ct_obj.get("justification").and_then(|v| v.as_str());
                                         extract_prose_odds(just, Some(body))
                                     });
                                 let prob_str = if (prob - 1.0).abs() < 1e-6 {
@@ -814,10 +816,7 @@ pub fn revert_flow_migration(pkb_root: &Path, ledger_path: &Path) -> Result<Reve
 }
 
 /// Inspect migration status, drift, and statusless tasks.
-pub fn status_flow_migration(
-    pkb_root: &Path,
-    ledger_path: Option<&Path>,
-) -> Result<StatusReport> {
+pub fn status_flow_migration(pkb_root: &Path, ledger_path: Option<&Path>) -> Result<StatusReport> {
     let gs = GraphStore::build_from_directory(pkb_root);
 
     // Look for active ledger

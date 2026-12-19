@@ -268,10 +268,9 @@ impl FilterSet {
         }
 
         // Orphan: no parent AND no project
-        if self.orphan == Some(true)
-            && (node.parent.is_some() || node.project.is_some()) {
-                return false;
-            }
+        if self.orphan == Some(true) && (node.parent.is_some() || node.project.is_some()) {
+            return false;
+        }
 
         // Title contains (case-insensitive)
         if let Some(ref needle) = self.title_contains {
@@ -390,7 +389,8 @@ fn is_older_than(date_str: Option<&str>, now: NaiveDate, days: u64) -> bool {
         dt.date_naive()
     } else if let Ok(d) = NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
         d
-    } else if let Ok(d) = NaiveDate::parse_from_str(&date_str[..date_str.floor_char_boundary(10)], "%Y-%m-%d")
+    } else if let Ok(d) =
+        NaiveDate::parse_from_str(&date_str[..date_str.floor_char_boundary(10)], "%Y-%m-%d")
     {
         d
     } else {

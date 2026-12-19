@@ -3711,11 +3711,8 @@ async fn main() -> Result<()> {
                 // Stateless MCP Streamable HTTP mode (2026-07-28, 2025-11-25, 2025-06-18)
                 let ct = tokio_util::sync::CancellationToken::new();
                 eprintln!("   Allowed Host headers: {:?}", allowed_hosts);
-                let app = mem::mcp_server::build_http_router(
-                    server.clone(),
-                    ct.clone(),
-                    allowed_hosts,
-                );
+                let app =
+                    mem::mcp_server::build_http_router(server.clone(), ct.clone(), allowed_hosts);
 
                 let addr: std::net::SocketAddr = format!("{host}:{port}").parse()?;
                 let listener = tokio::net::TcpListener::bind(addr).await?;

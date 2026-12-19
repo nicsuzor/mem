@@ -17,11 +17,7 @@
 
 /// PKB roots as they appear on the machines the PKB is replicated to.
 /// Each entry must be followed by `/` + a path segment to count as a hit.
-pub const KNOWN_PKB_ROOTS: &[&str] = &[
-    "~/brain",
-    "$HOME/brain",
-    "/data/brain",
-];
+pub const KNOWN_PKB_ROOTS: &[&str] = &["~/brain", "$HOME/brain", "/data/brain"];
 
 /// Matches `/home/<user>/brain` or `/Users/<user>/brain` for any single valid
 /// username segment, so no specific person's home directory is hardcoded.

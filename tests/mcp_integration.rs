@@ -106,7 +106,8 @@ fn create_test_pkb() -> (tempfile::TempDir, PathBuf, PathBuf) {
 
     // Seed a sample task so task/graph queries return non-empty data if inspected
     let sample_task = "---\nid: task-test-01\ntitle: Sample Integration Task\ntype: task\nstatus: ready\npriority: 2\n---\n\nSample test body.";
-    std::fs::write(pkb_root.join("tasks").join("task-test-01.md"), sample_task).expect("write sample task");
+    std::fs::write(pkb_root.join("tasks").join("task-test-01.md"), sample_task)
+        .expect("write sample task");
 
     let db_path = pkb_root.join("test_vectors.bin");
     (temp_dir, pkb_root, db_path)
@@ -291,7 +292,9 @@ fn spawn_http_mcp(mut cmd: Command) -> (Child, u16) {
         let mut line = String::new();
         let mut sent = false;
         while let Ok(bytes) = reader.read_line(&mut line) {
-            if bytes == 0 { break; }
+            if bytes == 0 {
+                break;
+            }
             stderr_lines_clone.lock().unwrap().push(line.clone());
             if !sent {
                 if let Some(idx) = line.find("Starting MCP HTTP/SSE server on http://") {
@@ -571,7 +574,10 @@ fn http_call_tool(port: u16, id: u64, tool: &str, args: Value) -> Value {
 #[test]
 fn test_stdio_discover() {
     let responses = stdio_session(&[discover_request(1)]);
-    assert!(!responses.is_empty(), "no response from stdio server/discover");
+    assert!(
+        !responses.is_empty(),
+        "no response from stdio server/discover"
+    );
 
     let result = &responses[0];
     assert!(
@@ -587,7 +593,13 @@ fn test_stdio_discover() {
     );
     assert_eq!(
         result["result"]["supportedVersions"],
-        json!(["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]),
+        json!([
+            "2026-07-28",
+            "2025-11-25",
+            "2025-06-18",
+            "2025-03-26",
+            "2024-11-05"
+        ]),
         "unexpected supportedVersions: {result}"
     );
 }
@@ -844,8 +856,13 @@ fn test_http_server_starts() {
 #[test]
 fn test_http_discover() {
     let server = HttpServer::start();
-    let (status, headers, body) =
-        http_post_mcp(server.port, &discover_request(1), "server/discover", None, &[]);
+    let (status, headers, body) = http_post_mcp(
+        server.port,
+        &discover_request(1),
+        "server/discover",
+        None,
+        &[],
+    );
 
     assert_eq!(status, 200, "discover status {status}. Body:\n{body}");
 
@@ -868,7 +885,13 @@ fn test_http_discover() {
     );
     assert_eq!(
         result["supportedVersions"],
-        json!(["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]),
+        json!([
+            "2026-07-28",
+            "2025-11-25",
+            "2025-06-18",
+            "2025-03-26",
+            "2024-11-05"
+        ]),
         "unexpected supportedVersions: {result}"
     );
     assert_eq!(result["ttlMs"].as_u64(), Some(300_000));
@@ -902,9 +925,16 @@ fn test_http_initialize_negotiates_every_supported_protocol_era() {
                 "clientInfo": {"name": "integration-test", "version": "0.1"}
             }),
         );
-        let (status, _, body) =
-            http_post_route(server.port, "/mcp", &request, &[("Mcp-Method", "initialize")]);
-        assert_eq!(status, 200, "initialize {version} must return 200; body={body}");
+        let (status, _, body) = http_post_route(
+            server.port,
+            "/mcp",
+            &request,
+            &[("Mcp-Method", "initialize")],
+        );
+        assert_eq!(
+            status, 200,
+            "initialize {version} must return 200; body={body}"
+        );
         let msg: Value = serde_json::from_str(&body).expect("valid JSON initialize response");
         assert!(
             msg.get("error").is_none(),
@@ -932,7 +962,13 @@ fn test_http_initialize_negotiates_every_supported_protocol_era() {
     let versions = msg["result"]["supportedVersions"]
         .as_array()
         .expect("supportedVersions array");
-    for version in ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
+    for version in [
+        "2026-07-28",
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05",
+    ] {
         assert!(
             versions.iter().any(|v| v == version),
             "supportedVersions must list {version}: {msg}"
@@ -962,7 +998,12 @@ fn test_http_legacy_initialize_and_duplicate_routes_rejected() {
     );
 
     // Duplicate stateless/sessionless routes must not exist (404)
-    for removed_route in ["/mcp/stateless", "/mcp/sessionless", "/stateless", "/sessionless"] {
+    for removed_route in [
+        "/mcp/stateless",
+        "/mcp/sessionless",
+        "/stateless",
+        "/sessionless",
+    ] {
         let (st, _, _) = http_post_route(
             server.port,
             removed_route,
@@ -1123,8 +1164,13 @@ fn test_http_prompts_list_and_get() {
     let server = HttpServer::start();
 
     // 1. prompts/list over stateless HTTP
-    let (status, _, body) =
-        http_post_mcp(server.port, &prompts_list_request(2), "prompts/list", None, &[]);
+    let (status, _, body) = http_post_mcp(
+        server.port,
+        &prompts_list_request(2),
+        "prompts/list",
+        None,
+        &[],
+    );
     assert_eq!(status, 200, "prompts/list returned {status}: {body}");
 
     let msg: Value = serde_json::from_str(&body).expect("valid JSON from prompts/list");
@@ -1167,8 +1213,13 @@ fn test_http_prompts_list_and_get() {
 fn test_http_resources_list_and_read() {
     let server = HttpServer::start();
 
-    let (status, _, body) =
-        http_post_mcp(server.port, &resources_list_request(2), "resources/list", None, &[]);
+    let (status, _, body) = http_post_mcp(
+        server.port,
+        &resources_list_request(2),
+        "resources/list",
+        None,
+        &[],
+    );
     assert_eq!(status, 200, "resources/list returned {status}: {body}");
 
     let msg: Value = serde_json::from_str(&body).expect("valid JSON from resources/list");
@@ -1186,7 +1237,10 @@ fn test_http_resources_list_and_read() {
     );
     assert_eq!(status, 200, "resources/read returned {status}: {body}");
     let msg: Value = serde_json::from_str(&body).expect("valid JSON from resources/read");
-    assert_eq!(msg["result"]["contents"][0]["uri"], "pkb://workflows/curation");
+    assert_eq!(
+        msg["result"]["contents"][0]["uri"],
+        "pkb://workflows/curation"
+    );
     assert_eq!(msg["result"]["contents"][0]["mimeType"], "text/markdown");
     assert!(msg["result"]["contents"][0]["text"]
         .as_str()
@@ -1199,7 +1253,10 @@ fn test_http_resources_list_and_read() {
         Some("pkb://unknown"),
         &[],
     );
-    assert_eq!(status, 200, "JSON-RPC error expected in HTTP 200 body: {body}");
+    assert_eq!(
+        status, 200,
+        "JSON-RPC error expected in HTTP 200 body: {body}"
+    );
     let msg: Value = serde_json::from_str(&body).expect("valid JSON error from resources/read");
     assert_eq!(msg["error"]["code"], json!(-32602));
 }
@@ -1231,10 +1288,19 @@ fn test_http_error_missing_protocol_metadata_and_missing_session_id() {
         Some("graph_stats"),
         &[],
     );
-    assert_eq!(status, 200, "JSON-RPC response expected; status={status}, body={body}");
+    assert_eq!(
+        status, 200,
+        "JSON-RPC response expected; status={status}, body={body}"
+    );
     let resp: Value = serde_json::from_str(&body).expect("valid JSON-RPC response");
-    assert!(resp.get("result").is_some(), "expected result without session_id: {resp}");
-    assert!(server.is_alive(), "server crashed after call without session_id");
+    assert!(
+        resp.get("result").is_some(),
+        "expected result without session_id: {resp}"
+    );
+    assert!(
+        server.is_alive(),
+        "server crashed after call without session_id"
+    );
 }
 
 #[test]
@@ -1316,7 +1382,8 @@ fn test_http_seeded_search_returns_seeded_doc() {
     // meaningfully without it.
     let pkb_root_str = pkb_root.to_string_lossy().to_string();
     let db_path_str = db_path.to_string_lossy().to_string();
-    let reindex = Command::new(pkb_binary()).env_remove("PKB_MCP_URL")
+    let reindex = Command::new(pkb_binary())
+        .env_remove("PKB_MCP_URL")
         .args([
             "--pkb-root",
             &pkb_root_str,
@@ -1387,8 +1454,6 @@ fn test_http_seeded_search_returns_seeded_doc() {
             json!({"query": unique_phrase, "limit": 5}),
         )
     })();
-
-
 
     child.kill().ok();
     child.wait().ok();
@@ -1652,7 +1717,10 @@ fn test_http2_concurrent_multiplexed_tool_calls() {
             let url = url.clone();
             tasks.push(tokio::spawn(async move {
                 let (name, req) = match i % 4 {
-                    0 => ("pkb_status", tool_call_request(100 + i, "pkb_status", json!({}))),
+                    0 => (
+                        "pkb_status",
+                        tool_call_request(100 + i, "pkb_status", json!({})),
+                    ),
                     1 => (
                         "pkb_get_task",
                         tool_call_request(100 + i, "pkb_get_task", json!({"id": "task-test-01"})),
@@ -1734,7 +1802,9 @@ fn test_phases_1_to_3_concurrency_and_contracts() {
         let list_text = list_resp.text().await.unwrap();
         let list_json: Value = serde_json::from_str(&list_text).expect("parse list json");
 
-        let tools = list_json["result"]["tools"].as_array().expect("tools array");
+        let tools = list_json["result"]["tools"]
+            .as_array()
+            .expect("tools array");
         assert_eq!(tools.len(), 23, "Contract: exactly 23 published tools");
         assert_eq!(
             list_json["result"]["ttlMs"].as_u64(),
@@ -1762,7 +1832,11 @@ fn test_phases_1_to_3_concurrency_and_contracts() {
             .header("MCP-Protocol-Version", "2026-07-28")
             .header("Mcp-Method", "tools/call")
             .header("Mcp-Name", "pkb_search")
-            .body(tool_call_request(3, "pkb_search", json!({"query": "nonexistent_term_xyz_123"})))
+            .body(tool_call_request(
+                3,
+                "pkb_search",
+                json!({"query": "nonexistent_term_xyz_123"}),
+            ))
             .send()
             .await
             .unwrap();
@@ -1780,7 +1854,11 @@ fn test_phases_1_to_3_concurrency_and_contracts() {
             .header("MCP-Protocol-Version", "2026-07-28")
             .header("Mcp-Method", "tools/call")
             .header("Mcp-Name", "pkb_get_task")
-            .body(tool_call_request(4, "pkb_get_task", json!({"ids": ["task-test-01", "missing-task-id"]})))
+            .body(tool_call_request(
+                4,
+                "pkb_get_task",
+                json!({"ids": ["task-test-01", "missing-task-id"]}),
+            ))
             .send()
             .await
             .unwrap();
@@ -1802,10 +1880,14 @@ fn test_phases_1_to_3_concurrency_and_contracts() {
             .header("MCP-Protocol-Version", "2026-07-28")
             .header("Mcp-Method", "tools/call")
             .header("Mcp-Name", "pkb_list_tasks")
-            .body(tool_call_request(5, "pkb_list_tasks", json!({
-                "fields": ["body_excerpt", "relationship_summary"],
-                "budget_ms": 5000
-            })))
+            .body(tool_call_request(
+                5,
+                "pkb_list_tasks",
+                json!({
+                    "fields": ["body_excerpt", "relationship_summary"],
+                    "budget_ms": 5000
+                }),
+            ))
             .send()
             .await
             .unwrap();
@@ -1850,9 +1932,10 @@ fn test_phases_1_to_3_concurrency_and_contracts() {
 
 fn http_get_route(port: u16, route: &str) -> (u16, String) {
     use std::io::{Read, Write};
-    let mut stream = std::net::TcpStream::connect(format!("127.0.0.1:{port}"))
-        .expect("connect to HTTP server");
-    let req = format!("GET {route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let mut stream =
+        std::net::TcpStream::connect(format!("127.0.0.1:{port}")).expect("connect to HTTP server");
+    let req =
+        format!("GET {route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).unwrap();
     let mut resp = String::new();
     stream.read_to_string(&mut resp).unwrap();
@@ -1908,7 +1991,12 @@ fn test_http_health_endpoint_index_empty_and_single_writer_lock() {
     assert_eq!(health_json["vector_count"], 0);
 
     // 2. Search on index_empty returns JSON-RPC error containing "index_empty:"
-    let search_resp = http_call_tool(port, 10, "search", json!({"query": "Sample Integration Task"}));
+    let search_resp = http_call_tool(
+        port,
+        10,
+        "search",
+        json!({"query": "Sample Integration Task"}),
+    );
     let err_msg = search_resp["error"]["message"]
         .as_str()
         .unwrap_or_else(|| panic!("expected index_empty JSON-RPC error, got: {search_resp}"));
@@ -2105,7 +2193,10 @@ fn test_http2_post_mcp_traceparent_00_and_01_end_to_end_export() {
         assert_eq!(resp_00.version(), reqwest::Version::HTTP_2);
         assert_eq!(resp_00.status(), reqwest::StatusCode::OK);
         let json_00: Value = serde_json::from_str(&resp_00.text().await.unwrap()).unwrap();
-        assert!(json_00.get("result").is_some(), "expected result on -00: {json_00}");
+        assert!(
+            json_00.get("result").is_some(),
+            "expected result on -00: {json_00}"
+        );
 
         let trace_01 = "20202020202020202020202020202020";
         let parent_01 = "2020202020202022";
@@ -2148,7 +2239,10 @@ fn test_http2_post_mcp_traceparent_00_and_01_end_to_end_export() {
         assert_eq!(resp_01.version(), reqwest::Version::HTTP_2);
         assert_eq!(resp_01.status(), reqwest::StatusCode::OK);
         let json_01: Value = serde_json::from_str(&resp_01.text().await.unwrap()).unwrap();
-        assert!(json_01.get("result").is_some(), "expected result on -01: {json_01}");
+        assert!(
+            json_01.get("result").is_some(),
+            "expected result on -01: {json_01}"
+        );
 
         ct.cancel();
         let _ = srv_handle.await;
@@ -2156,7 +2250,9 @@ fn test_http2_post_mcp_traceparent_00_and_01_end_to_end_export() {
         let spans = exporter.get_finished_spans().expect("exported spans");
         let s00 = spans
             .iter()
-            .find(|s| s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_00)
+            .find(|s| {
+                s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_00
+            })
             .expect("exported -00 mcp.get_task_status span");
         assert_eq!(s00.parent_span_id.to_string(), parent_00);
         let s00_attrs: HashMap<&str, &opentelemetry::Value> = s00
@@ -2164,15 +2260,32 @@ fn test_http2_post_mcp_traceparent_00_and_01_end_to_end_export() {
             .iter()
             .map(|kv| (kv.key.as_str(), &kv.value))
             .collect();
-        assert_eq!(s00_attrs.get("trace.parent_sampled"), Some(&&opentelemetry::Value::Bool(false)));
-        assert_eq!(s00_attrs.get("mcp.protocol.version").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("2026-07-28")));
-        assert_eq!(s00_attrs.get("gen_ai.operation.name").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("execute_tool")));
-        assert_eq!(s00_attrs.get("mcp.method.name").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("tools/call")));
-        assert_eq!(s00_attrs.get("session.id").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("h2-sess-00")));
+        assert_eq!(
+            s00_attrs.get("trace.parent_sampled"),
+            Some(&&opentelemetry::Value::Bool(false))
+        );
+        assert_eq!(
+            s00_attrs.get("mcp.protocol.version").map(|v| v.as_str()),
+            Some(std::borrow::Cow::Borrowed("2026-07-28"))
+        );
+        assert_eq!(
+            s00_attrs.get("gen_ai.operation.name").map(|v| v.as_str()),
+            Some(std::borrow::Cow::Borrowed("execute_tool"))
+        );
+        assert_eq!(
+            s00_attrs.get("mcp.method.name").map(|v| v.as_str()),
+            Some(std::borrow::Cow::Borrowed("tools/call"))
+        );
+        assert_eq!(
+            s00_attrs.get("session.id").map(|v| v.as_str()),
+            Some(std::borrow::Cow::Borrowed("h2-sess-00"))
+        );
 
         let s01 = spans
             .iter()
-            .find(|s| s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_01)
+            .find(|s| {
+                s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_01
+            })
             .expect("exported -01 mcp.get_task_status span");
         assert_eq!(s01.parent_span_id.to_string(), parent_01);
         let s01_attrs: HashMap<&str, &opentelemetry::Value> = s01
@@ -2180,9 +2293,18 @@ fn test_http2_post_mcp_traceparent_00_and_01_end_to_end_export() {
             .iter()
             .map(|kv| (kv.key.as_str(), &kv.value))
             .collect();
-        assert_eq!(s01_attrs.get("trace.parent_sampled"), Some(&&opentelemetry::Value::Bool(true)));
-        assert_eq!(s01_attrs.get("mcp.protocol.version").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("2026-07-28")));
-        assert_eq!(s01_attrs.get("session.id").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("h2-sess-01")));
+        assert_eq!(
+            s01_attrs.get("trace.parent_sampled"),
+            Some(&&opentelemetry::Value::Bool(true))
+        );
+        assert_eq!(
+            s01_attrs.get("mcp.protocol.version").map(|v| v.as_str()),
+            Some(std::borrow::Cow::Borrowed("2026-07-28"))
+        );
+        assert_eq!(
+            s01_attrs.get("session.id").map(|v| v.as_str()),
+            Some(std::borrow::Cow::Borrowed("h2-sess-01"))
+        );
 
         for s in &spans {
             assert_ne!(
@@ -2511,5 +2633,3 @@ fn test_http2_stateless_protocol_version_negotiation_and_discover() {
         assert_eq!(call_body["result"]["resultType"], "complete");
     });
 }
-
-

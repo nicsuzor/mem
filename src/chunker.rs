@@ -175,8 +175,11 @@ impl DocumentRecord {
 
     /// Compute max-pooled score over chunks: `s_raw^dense(q, d) = max_i cos(e(q), e(c_i))`.
     pub fn max_pool_score(&self, query_vec: &[f32]) -> (f32, usize) {
-        let chunk_vecs: Vec<Vec<f32>> =
-            self.chunks.iter().filter_map(|c| c.vector.clone()).collect();
+        let chunk_vecs: Vec<Vec<f32>> = self
+            .chunks
+            .iter()
+            .filter_map(|c| c.vector.clone())
+            .collect();
         max_pool_dense_score(query_vec, &chunk_vecs)
     }
 
@@ -496,9 +499,18 @@ mod tests {
         assert_eq!(stack.heading_path(), Some("H1_new".to_string()));
 
         // 6. Test parsing headings and ignoring non-headings / code fences
-        assert_eq!(parse_atx_heading("# Heading 1"), Some((1, "Heading 1".to_string())));
-        assert_eq!(parse_atx_heading("## Subheading ##"), Some((2, "Subheading".to_string())));
-        assert_eq!(parse_atx_heading("### Deep level"), Some((3, "Deep level".to_string())));
+        assert_eq!(
+            parse_atx_heading("# Heading 1"),
+            Some((1, "Heading 1".to_string()))
+        );
+        assert_eq!(
+            parse_atx_heading("## Subheading ##"),
+            Some((2, "Subheading".to_string()))
+        );
+        assert_eq!(
+            parse_atx_heading("### Deep level"),
+            Some((3, "Deep level".to_string()))
+        );
         assert_eq!(parse_atx_heading("#123 not a heading"), None);
         assert_eq!(parse_atx_heading("#tag"), None);
         assert_eq!(parse_atx_heading("Regular paragraph"), None);
@@ -525,7 +537,11 @@ mod tests {
             );
             // Verify chunks split on line boundaries: every line must start with "Line "
             for line in chunk.body.lines() {
-                assert!(line.starts_with("Line "), "Line was split mid-line: {}", line);
+                assert!(
+                    line.starts_with("Line "),
+                    "Line was split mid-line: {}",
+                    line
+                );
             }
         }
 
@@ -543,7 +559,8 @@ mod tests {
     fn test_heading_attachment() {
         // Document where a heading appears near the 1400-char boundary (total 1480 chars > 1400)
         let prefix = "P".repeat(1350);
-        let body = format!("{prefix}\n\n## Important Section\n\nThis is the content of the section.");
+        let body =
+            format!("{prefix}\n\n## Important Section\n\nThis is the content of the section.");
 
         let chunks = chunk_document("Title", Some("task"), &body);
         assert!(chunks.len() >= 2);
@@ -557,7 +574,9 @@ mod tests {
 
         // Chunk 1 must contain the heading and its paragraph
         assert!(chunks[1].body.contains("## Important Section"));
-        assert!(chunks[1].body.contains("This is the content of the section."));
+        assert!(chunks[1]
+            .body
+            .contains("This is the content of the section."));
         assert_eq!(chunks[1].heading_path.as_deref(), Some("Important Section"));
     }
 
@@ -579,7 +598,10 @@ mod tests {
         let md = "# Overview\n\nThis is overview text.";
         let chunks = chunk_document("Doc", Some("knowledge"), md);
         assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0].text, "Doc | knowledge | Overview\n\n# Overview\n\nThis is overview text.");
+        assert_eq!(
+            chunks[0].text,
+            "Doc | knowledge | Overview\n\n# Overview\n\nThis is overview text."
+        );
         assert_eq!(chunks[0].body, "# Overview\n\nThis is overview text.");
     }
 
@@ -623,7 +645,12 @@ mod tests {
             },
         ];
 
-        let record = DocumentRecord::new("doc-1".to_string(), "Doc".to_string(), Some("task".to_string()), chunks);
+        let record = DocumentRecord::new(
+            "doc-1".to_string(),
+            "Doc".to_string(),
+            Some("task".to_string()),
+            chunks,
+        );
         assert_eq!(record.vector, vec![0.5, 0.5, 0.0]);
 
         // Query aligned with v2 (database migrations)

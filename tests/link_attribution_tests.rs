@@ -6,6 +6,7 @@
 //! - AC3: The `demo-task-1` to `demo-target-1` link no longer reads back as Nic's.
 //! - AC4: Full suite green; the PR maps each AC to its evidence.
 
+use mem::embeddings::Embedder;
 use mem::graph::{GraphNode, LinkSetBy};
 use mem::graph_store::GraphStore;
 use mem::lint::{
@@ -14,7 +15,6 @@ use mem::lint::{
 use mem::mcp_server::PkbSearchServer;
 use mem::pkb::PkbDocument;
 use mem::vectordb::VectorStore;
-use mem::embeddings::Embedder;
 use parking_lot::RwLock;
 use rmcp::model::ErrorCode;
 use serde_json::json;
@@ -94,13 +94,7 @@ fn setup_test_pkb() -> (PkbSearchServer, TempDir, Arc<RwLock<GraphStore>>) {
     let embedder = Arc::new(Embedder::new_dummy());
     let db_path = root.join("pkb_vectors.bin");
 
-    let server = PkbSearchServer::new(
-        store,
-        embedder,
-        root.to_path_buf(),
-        db_path,
-        graph.clone(),
-    );
+    let server = PkbSearchServer::new(store, embedder, root.to_path_buf(), db_path, graph.clone());
 
     (server, tmp, graph)
 }
@@ -153,7 +147,7 @@ fn test_ac1_unattributed_link_does_not_read_as_nic_in_graph_node() {
     let node = GraphNode::from_pkb_document(&doc);
     assert_eq!(node.links.len(), 1);
     let link = &node.links[0];
-    
+
     // AC1: Link stored with no author must NOT read back as Nic's
     assert_ne!(
         link.set_by,
@@ -216,20 +210,24 @@ fn test_ac1_unattributed_link_in_graph_store_and_read_views() {
         .expect("get_task must succeed");
     let json_text = res.content[0].as_text().unwrap().text.as_str();
     let task_val: serde_json::Value = serde_json::from_str(json_text).unwrap();
-    let links = task_val.get("links_out").and_then(|v| v.as_array()).unwrap();
+    let links = task_val
+        .get("links_out")
+        .and_then(|v| v.as_array())
+        .unwrap();
     let mcp_link = links
         .iter()
         .find(|l| l.get("to").and_then(|v| v.as_str()) == Some("demo-target-1"))
         .expect("link to demo-target-1 in get_task");
-    let set_by = mcp_link.get("set_by").and_then(|v| v.as_str()).unwrap_or("missing");
+    let set_by = mcp_link
+        .get("set_by")
+        .and_then(|v| v.as_str())
+        .unwrap_or("missing");
     assert_ne!(
-        set_by,
-        "nic",
+        set_by, "nic",
         "AC1 violation: get_task read view attributed link to nic!"
     );
     assert_eq!(
-        set_by,
-        "unattributed",
+        set_by, "unattributed",
         "AC1 failure: get_task read view must return 'unattributed'"
     );
 
@@ -358,7 +356,9 @@ fn test_ac2_route2_agent_cannot_attribute_nic() {
     let err = res_create.unwrap_err();
     assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
     assert!(
-        err.message.contains("Agents cannot attribute links to nic; use set_by: 'agent-proposed' with justification"),
+        err.message.contains(
+            "Agents cannot attribute links to nic; use set_by: 'agent-proposed' with justification"
+        ),
         "Expected error message instructing agent-proposed with justification, got: {}",
         err.message
     );
@@ -385,8 +385,11 @@ fn test_ac2_route2_agent_cannot_attribute_nic() {
     let err_update = res_update.unwrap_err();
     assert_eq!(err_update.code, ErrorCode::INVALID_PARAMS);
     assert!(
-        err_update.message.contains("Agents cannot attribute links to nic"),
-        "Got: {}", err_update.message
+        err_update
+            .message
+            .contains("Agents cannot attribute links to nic"),
+        "Got: {}",
+        err_update.message
     );
 
     // 3. Agent create document with set_by: nic must fail
@@ -625,15 +628,20 @@ fn test_ac3_unattributed_link_not_nic() {
         .expect("get_task on demo-task-1 must succeed");
     let json_text = res.content[0].as_text().unwrap().text.as_str();
     let task_val: serde_json::Value = serde_json::from_str(json_text).unwrap();
-    let links = task_val.get("links_out").and_then(|v| v.as_array()).unwrap();
+    let links = task_val
+        .get("links_out")
+        .and_then(|v| v.as_array())
+        .unwrap();
     let mcp_link = links
         .iter()
         .find(|l| l.get("to").and_then(|v| v.as_str()) == Some("demo-target-1"))
         .expect("link to demo-target-1 in get_task");
-    let set_by = mcp_link.get("set_by").and_then(|v| v.as_str()).unwrap_or("missing");
+    let set_by = mcp_link
+        .get("set_by")
+        .and_then(|v| v.as_str())
+        .unwrap_or("missing");
     assert_ne!(
-        set_by,
-        "nic",
+        set_by, "nic",
         "AC3 VIOLATION: get_task returns set_by: 'nic' for demo-task-1 link"
     );
     assert_eq!(set_by, "unattributed");
@@ -707,8 +715,8 @@ async fn test_stateless_client_info_dashboard_attribution() {
             None,
         )
         .await;
-    let spoofed_res = spoofed
-        .expect("SEP-1303 returns CallToolResult(isError=true) for validation errors");
+    let spoofed_res =
+        spoofed.expect("SEP-1303 returns CallToolResult(isError=true) for validation errors");
     assert_eq!(
         spoofed_res.is_error,
         Some(true),
@@ -848,7 +856,8 @@ async fn test_r27_execute_tool_call_rejects_args_client_and_args_meta_spoofing()
         "io.modelcontextprotocol/clientInfo".to_string(),
         json!({ "name": "claude-code", "version": "2.1.0" }),
     );
-    let non_dash_meta = rmcp::model::RequestMetaObject(rmcp::model::MetaObject(non_dash_proto_meta));
+    let non_dash_meta =
+        rmcp::model::RequestMetaObject(rmcp::model::MetaObject(non_dash_proto_meta));
     let mixed_spoof = server
         .execute_tool_call(
             "create_task",

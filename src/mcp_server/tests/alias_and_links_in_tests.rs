@@ -50,7 +50,9 @@ This is the body.
         .handle_get_document(&json!({"id": "my-alias-note"}))
         .expect("get_document by alias must succeed");
 
-    let structured = res.structured_content.expect("must return structured content");
+    let structured = res
+        .structured_content
+        .expect("must return structured content");
     assert_eq!(
         structured["id"], "note-canon-1",
         "AC1: Single get_document by alias must return canonical ID"
@@ -85,8 +87,12 @@ aliases:
         .handle_get_document(&json!({"ids": ["batch-alias-note"]}))
         .expect("batch get_document by alias must succeed");
 
-    let structured = res.structured_content.expect("must return structured content");
-    let items = structured["items"].as_array().expect("items must be an array");
+    let structured = res
+        .structured_content
+        .expect("must return structured content");
+    let items = structured["items"]
+        .as_array()
+        .expect("items must be an array");
     assert_eq!(items.len(), 1);
     assert_eq!(
         items[0]["id"], "note-canon-batch",
@@ -121,7 +127,9 @@ alias: task-shortcut-alias
     let single_res = server
         .handle_get_task(&json!({"id": "task-shortcut-alias"}))
         .expect("get_task by alias must succeed");
-    let single_val = single_res.structured_content.expect("must return structured content");
+    let single_val = single_res
+        .structured_content
+        .expect("must return structured content");
     assert_eq!(
         single_val["id"], "task-canon-alias",
         "AC1: Single get_task by alias must return canonical ID"
@@ -131,8 +139,12 @@ alias: task-shortcut-alias
     let batch_res = server
         .handle_get_task(&json!({"ids": ["task-shortcut-alias"]}))
         .expect("batch get_task by alias must succeed");
-    let batch_val = batch_res.structured_content.expect("must return structured content");
-    let items = batch_val["items"].as_array().expect("items must be an array");
+    let batch_val = batch_res
+        .structured_content
+        .expect("must return structured content");
+    let items = batch_val["items"]
+        .as_array()
+        .expect("items must be an array");
     assert_eq!(items.len(), 1);
     assert_eq!(
         items[0]["id"], "task-canon-alias",
@@ -173,7 +185,9 @@ type: note
     let res = server
         .handle_get_document(&json!({"id": "note-target-wikilink"}))
         .expect("get_document should succeed");
-    let val = res.structured_content.expect("must return structured content");
+    let val = res
+        .structured_content
+        .expect("must return structured content");
 
     let links_in = val
         .get("links_in")
@@ -247,7 +261,9 @@ depends_on:
     let res = server
         .handle_get_document(&json!({"id": "note-dep-target"}))
         .expect("get_document should succeed");
-    let val = res.structured_content.expect("must return structured content");
+    let val = res
+        .structured_content
+        .expect("must return structured content");
 
     let links_in = val
         .get("links_in")

@@ -100,7 +100,10 @@ pub fn is_task_node(node: &GraphNode) -> bool {
     }
     node.id.starts_with("task-")
         || (node.status.is_some()
-            && matches!(node.node_type.as_deref(), None | Some("task") | Some("target")))
+            && matches!(
+                node.node_type.as_deref(),
+                None | Some("task") | Some("target")
+            ))
 }
 
 pub struct LspServer {
@@ -1540,7 +1543,12 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn make_test_node(id: &str, label: &str, node_type: Option<&str>, status: Option<&str>) -> GraphNode {
+    fn make_test_node(
+        id: &str,
+        label: &str,
+        node_type: Option<&str>,
+        status: Option<&str>,
+    ) -> GraphNode {
         GraphNode {
             id: id.to_string(),
             label: label.to_string(),
@@ -1579,18 +1587,30 @@ mod tests {
         assert!(preview.contains("[$(check) Done](command:mem.completeTask?%5B%22task-foo%22%5D)"));
         assert!(preview.contains("[$(play) Ready](command:mem.readyTask?%5B%22task-foo%22%5D)"));
         assert!(preview.contains("[$(inbox) Queue](command:mem.queueTask?%5B%22task-foo%22%5D)"));
-        assert!(preview.contains("[$(debug-pause) Pause](command:mem.pauseTask?%5B%22task-foo%22%5D)"));
+        assert!(
+            preview.contains("[$(debug-pause) Pause](command:mem.pauseTask?%5B%22task-foo%22%5D)")
+        );
         assert!(preview.contains("[$(close) Cancel](command:mem.cancelTask?%5B%22task-foo%22%5D)"));
-        assert!(preview.contains("[$(sync~spin) Start](command:mem.startTask?%5B%22task-foo%22%5D)"));
-        assert!(preview.contains("[$(go-to-file) Open](command:mem.openReference?%5B%22task-foo%22%5D)"));
-        assert!(preview.contains("[$(type-hierarchy-sub) Subtree](command:mem.showSubtree?%5B%22task-foo%22%5D)"));
+        assert!(
+            preview.contains("[$(sync~spin) Start](command:mem.startTask?%5B%22task-foo%22%5D)")
+        );
+        assert!(preview
+            .contains("[$(go-to-file) Open](command:mem.openReference?%5B%22task-foo%22%5D)"));
+        assert!(preview.contains(
+            "[$(type-hierarchy-sub) Subtree](command:mem.showSubtree?%5B%22task-foo%22%5D)"
+        ));
 
         // Placement: Top quick actions must sit ABOVE metadata bar ($(checklist) task)
-        let header_idx = preview.find("### Foo Task (`task-foo`)").expect("Header missing");
+        let header_idx = preview
+            .find("### Foo Task (`task-foo`)")
+            .expect("Header missing");
         let actions_idx = preview.find("[$(check) Done]").expect("Actions missing");
         let meta_idx = preview.find("$(checklist) task").expect("Metadata missing");
         assert!(header_idx < actions_idx, "Header must precede actions");
-        assert!(actions_idx < meta_idx, "Top quick actions must sit above metadata bar");
+        assert!(
+            actions_idx < meta_idx,
+            "Top quick actions must sit above metadata bar"
+        );
     }
 
     #[test]
@@ -1603,8 +1623,11 @@ mod tests {
         let fake_path = pkb_root.join("notes").join("concept-bar.md");
         let preview = server.format_hover_preview(&note_node, &fake_path);
 
-        assert!(preview.contains("[$(go-to-file) Open](command:mem.openReference?%5B%22concept-bar%22%5D)"));
-        assert!(preview.contains("[$(type-hierarchy-sub) Subtree](command:mem.showSubtree?%5B%22concept-bar%22%5D)"));
+        assert!(preview
+            .contains("[$(go-to-file) Open](command:mem.openReference?%5B%22concept-bar%22%5D)"));
+        assert!(preview.contains(
+            "[$(type-hierarchy-sub) Subtree](command:mem.showSubtree?%5B%22concept-bar%22%5D)"
+        ));
         assert!(!preview.contains("command:mem.completeTask?"));
         assert!(!preview.contains("command:mem.readyTask?"));
         assert!(!preview.contains("command:mem.cancelTask?"));
@@ -1613,10 +1636,17 @@ mod tests {
         assert!(!preview.contains("command:mem.pauseTask?"));
 
         // Non-task top actions must also sit above metadata
-        let header_idx = preview.find("### Bar Concept (`concept-bar`)").expect("Header missing");
-        let actions_idx = preview.find("[$(go-to-file) Open]").expect("Actions missing");
+        let header_idx = preview
+            .find("### Bar Concept (`concept-bar`)")
+            .expect("Header missing");
+        let actions_idx = preview
+            .find("[$(go-to-file) Open]")
+            .expect("Actions missing");
         let meta_idx = preview.find("$(note) note").expect("Metadata missing");
         assert!(header_idx < actions_idx, "Header must precede actions");
-        assert!(actions_idx < meta_idx, "Top navigation actions must sit above metadata bar");
+        assert!(
+            actions_idx < meta_idx,
+            "Top navigation actions must sit above metadata bar"
+        );
     }
 }

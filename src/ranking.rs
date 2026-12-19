@@ -195,7 +195,20 @@ fn is_identifier_query_token(raw_token: &str, is_single_token: bool) -> bool {
     let tok = raw_token.trim_matches(|c: char| {
         matches!(
             c,
-            '.' | ',' | ':' | ';' | '!' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | '`'
+            '.' | ','
+                | ':'
+                | ';'
+                | '!'
+                | '?'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '"'
+                | '\''
+                | '`'
         )
     });
     if tok.is_empty() {
@@ -820,9 +833,7 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                 } else {
                     None
                 };
-                let needs_override = canonical
-                    .as_deref()
-                    .is_some_and(|cid| cid != r.id)
+                let needs_override = canonical.as_deref().is_some_and(|cid| cid != r.id)
                     || fallback_type.is_some()
                     || fallback_mod.is_some();
                 if needs_override {
@@ -996,8 +1007,8 @@ pub fn score_post_hybrid_candidate(
     } else {
         // Do not call soft_knee_ceiling here so offline/caller paths that pass
         // fused scores never double-compress scores.
-        ((base_score as f64) * recency_decay * read_boost)
-            .clamp(floor_clamped.min(0.990), 0.990) as f32
+        ((base_score as f64) * recency_decay * read_boost).clamp(floor_clamped.min(0.990), 0.990)
+            as f32
     };
 
     PostHybridScore {
@@ -1068,7 +1079,13 @@ pub fn type_filter_explicitly_requests(type_filter: Option<&str>, target_type: &
             || (target_type.eq_ignore_ascii_case("log")
                 && matches!(
                     bare.to_ascii_lowercase().as_str(),
-                    "daily" | "transcript" | "session-log" | "session_log" | "verbatim-log" | "verbatim_log" | "meeting"
+                    "daily"
+                        | "transcript"
+                        | "session-log"
+                        | "session_log"
+                        | "verbatim-log"
+                        | "verbatim_log"
+                        | "meeting"
                 ))
     })
 }
@@ -1122,12 +1139,7 @@ pub fn collapse_repetitive_series(
     results: Vec<SearchResult>,
     type_filter: Option<&str>,
 ) -> Vec<SearchResult> {
-    collapse_repetitive_series_by(
-        results,
-        type_filter,
-        |r| r.doc_type.as_deref(),
-        |r| r.score,
-    )
+    collapse_repetitive_series_by(results, type_filter, |r| r.doc_type.as_deref(), |r| r.score)
 }
 
 #[cfg(test)]
@@ -1165,8 +1177,20 @@ mod tests {
         ];
         let bm25_res = vec![];
 
-        let fused = fuse_tm2c2(vec_res, bm25_res, "garbage search", &config, None, &(), None, 10);
-        assert!(fused.is_empty(), "Garbage query with max_dense < 0.55 and max_lex == 0 must return empty");
+        let fused = fuse_tm2c2(
+            vec_res,
+            bm25_res,
+            "garbage search",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+        assert!(
+            fused.is_empty(),
+            "Garbage query with max_dense < 0.55 and max_lex == 0 must return empty"
+        );
     }
 
     #[test]
@@ -1175,8 +1199,21 @@ mod tests {
         let vec_res = vec![make_result("doc_1", "Good match", 0.60, None)];
         let bm25_res = vec![];
 
-        let fused = fuse_tm2c2(vec_res, bm25_res, "search query", &config, None, &(), None, 10);
-        assert_eq!(fused.len(), 1, "Dense match >= 0.55 must pass silence floor");
+        let fused = fuse_tm2c2(
+            vec_res,
+            bm25_res,
+            "search query",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+        assert_eq!(
+            fused.len(),
+            1,
+            "Dense match >= 0.55 must pass silence floor"
+        );
         assert_eq!(fused[0].id, "doc_1");
     }
 
@@ -1186,8 +1223,21 @@ mod tests {
         let vec_res = vec![make_result("doc_1", "Low match", 0.20, None)];
         let bm25_res = vec![make_result("doc_2", "Lexical match", 5.2, None)];
 
-        let fused = fuse_tm2c2(vec_res, bm25_res, "search query", &config, None, &(), None, 10);
-        assert_eq!(fused.len(), 2, "Positive lexical score must pass silence floor");
+        let fused = fuse_tm2c2(
+            vec_res,
+            bm25_res,
+            "search query",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+        assert_eq!(
+            fused.len(),
+            2,
+            "Positive lexical score must pass silence floor"
+        );
     }
 
     #[test]
@@ -1205,7 +1255,16 @@ mod tests {
         let vec_res = vec![make_result("doc_single", "Single Dense", 0.75, None)];
         let bm25_res = vec![];
 
-        let fused = fuse_tm2c2(vec_res, bm25_res, "prose query for doc", &config, None, &(), None, 10);
+        let fused = fuse_tm2c2(
+            vec_res,
+            bm25_res,
+            "prose query for doc",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
         assert_eq!(fused.len(), 1);
         // Single candidate with surviving dense modality sets s_norm = 1.0
         // s_fused = 1.0 (surviving modality), M_struct = 1.0, then soft-knee ceiling
@@ -1222,7 +1281,16 @@ mod tests {
         lex_hit.matched_terms = 3;
         let bm25_res = vec![lex_hit];
 
-        let fused = fuse_tm2c2(vec_res, bm25_res, "prose query for doc", &config, None, &(), None, 10);
+        let fused = fuse_tm2c2(
+            vec_res,
+            bm25_res,
+            "prose query for doc",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
         assert_eq!(fused.len(), 1);
         // A normalised 1.0 is a non-identity hit, so it passes through the
         // soft-knee ceiling (search.md §7.1): never 1.000.
@@ -1235,7 +1303,16 @@ mod tests {
         let vec_res = vec![make_result("doc_both", "Both Legs", 0.85, None)];
         let bm25_res = vec![make_result("doc_both", "Both Legs", 12.0, None)];
 
-        let fused = fuse_tm2c2(vec_res, bm25_res, "prose query", &config, None, &(), None, 10);
+        let fused = fuse_tm2c2(
+            vec_res,
+            bm25_res,
+            "prose query",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
         assert_eq!(fused.len(), 1);
         // A normalised 1.0 is a non-identity hit, so it passes through the
         // soft-knee ceiling (search.md §7.1): never 1.000.
@@ -1254,7 +1331,16 @@ mod tests {
             make_result("doc_b", "Doc B", 2.0, None),
         ];
 
-        let fused = fuse_tm2c2(vec_res, bm25_res, "test query", &config, None, &(), None, 10);
+        let fused = fuse_tm2c2(
+            vec_res,
+            bm25_res,
+            "test query",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
         assert_eq!(fused.len(), 2);
         // doc_a has max in both (s_norm_dense=1.0, s_norm_lex=1.0) -> fused = 1.0 before the soft-knee ceiling
         // doc_b has min in both (s_norm_dense=0.0, s_norm_lex=0.0) -> fused = 0.0
@@ -1271,7 +1357,9 @@ mod tests {
         let config = RankingConfig::default();
         // Explicit wikilink (even > 3 words)
         assert!(is_identifier_query("[[doc_alpha]]"));
-        assert!(is_identifier_query("please inspect [[doc_alpha]] right now"));
+        assert!(is_identifier_query(
+            "please inspect [[doc_alpha]] right now"
+        ));
         // Underscore token
         assert!(is_identifier_query("doc_p1_m1a"));
         assert_eq!(compute_alpha("doc_p1_m1a", &config), ALPHA_IDENTIFIER);
@@ -1306,12 +1394,18 @@ mod tests {
         let config = RankingConfig::default();
         // Prose queries (> 3 tokens always prose even if tokens have underscores/acronyms)
         assert!(!is_identifier_query("how does search ranking work"));
-        assert_eq!(compute_alpha("how does search ranking work", &config), ALPHA_PROSE);
+        assert_eq!(
+            compute_alpha("how does search ranking work", &config),
+            ALPHA_PROSE
+        );
         assert!(!is_identifier_query("how does VectorStore ONNX work"));
 
         // <= 3 tokens with all lowercase and no special chars
         assert!(!is_identifier_query("search ranking pipeline"));
-        assert_eq!(compute_alpha("search ranking pipeline", &config), ALPHA_PROSE);
+        assert_eq!(
+            compute_alpha("search ranking pipeline", &config),
+            ALPHA_PROSE
+        );
 
         // Hyphenated lowercase English words must NOT route as identifier queries
         assert!(!is_identifier_query("in-session"));
@@ -1338,12 +1432,36 @@ mod tests {
         ];
 
         // 1. Prose query (alpha = 0.65 -> dense favored)
-        let fused_prose = fuse_tm2c2(vec_res.clone(), bm25_res.clone(), "how to search documents", &config, None, &(), None, 10);
-        assert_eq!(fused_prose[0].id, "doc_sem", "Prose query must favor dense modality");
+        let fused_prose = fuse_tm2c2(
+            vec_res.clone(),
+            bm25_res.clone(),
+            "how to search documents",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+        assert_eq!(
+            fused_prose[0].id, "doc_sem",
+            "Prose query must favor dense modality"
+        );
 
         // 2. Identifier query (alpha = 0.35 -> lex favored)
-        let fused_id = fuse_tm2c2(vec_res, bm25_res, "doc_lex_id", &config, None, &(), None, 10);
-        assert_eq!(fused_id[0].id, "doc_lex", "Identifier query must favor lexical modality");
+        let fused_id = fuse_tm2c2(
+            vec_res,
+            bm25_res,
+            "doc_lex_id",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+        assert_eq!(
+            fused_id[0].id, "doc_lex",
+            "Identifier query must favor lexical modality"
+        );
     }
 
     // ── AC4: Multiplicative structural priors M_struct ──
@@ -1354,11 +1472,20 @@ mod tests {
         let aliases = vec!["p1-m1a".to_string(), "ranking-core".to_string()];
 
         // Match exact ID
-        assert_eq!(compute_m_id("doc_p1_m1a", "doc_p1_m1a", &path, &aliases), 2.0);
+        assert_eq!(
+            compute_m_id("doc_p1_m1a", "doc_p1_m1a", &path, &aliases),
+            2.0
+        );
         // Case-insensitive ID match
-        assert_eq!(compute_m_id("DOC_P1_M1A", "doc_p1_m1a", &path, &aliases), 2.0);
+        assert_eq!(
+            compute_m_id("DOC_P1_M1A", "doc_p1_m1a", &path, &aliases),
+            2.0
+        );
         // Match filename
-        assert_eq!(compute_m_id("doc_p1_m1a.md", "other_id", &path, &aliases), 2.0);
+        assert_eq!(
+            compute_m_id("doc_p1_m1a.md", "other_id", &path, &aliases),
+            2.0
+        );
         // Match filename stem
         assert_eq!(compute_m_id("doc_p1_m1a", "other_id", &path, &aliases), 2.0);
         // Match alias
@@ -1424,11 +1551,25 @@ mod tests {
     #[test]
     fn test_m_struct_overall_bounds() {
         // Min possible M_struct = 1.0 (no id match) * 0.30 (cancelled) * 1.0 (deg+ 0) = 0.30
-        let min_m_struct = compute_m_struct("query", "doc_x", &PathBuf::from("x.md"), &[], Some("cancelled"), 0);
+        let min_m_struct = compute_m_struct(
+            "query",
+            "doc_x",
+            &PathBuf::from("x.md"),
+            &[],
+            Some("cancelled"),
+            0,
+        );
         assert!((min_m_struct - 0.30).abs() < 1e-5);
 
         // Max possible M_struct = 2.0 (id match) * 1.05 (ready) * 1.08 (deg+ >= 20) = 2.268
-        let max_m_struct = compute_m_struct("doc_x", "doc_x", &PathBuf::from("doc_x.md"), &[], Some("ready"), 25);
+        let max_m_struct = compute_m_struct(
+            "doc_x",
+            "doc_x",
+            &PathBuf::from("doc_x.md"),
+            &[],
+            Some("ready"),
+            25,
+        );
         assert!((max_m_struct - 2.268).abs() < 1e-4);
 
         assert!(min_m_struct >= 0.30);
@@ -1445,15 +1586,26 @@ mod tests {
             make_result("doc_regular", "Regular Doc", 0.70, None),
         ];
 
-        let hook: TemporalAccessHook = Arc::new(|r: &SearchResult| {
-            if r.id == "doc_boosted" {
-                1.5
-            } else {
-                1.0
-            }
-        });
+        let hook: TemporalAccessHook = Arc::new(
+            |r: &SearchResult| {
+                if r.id == "doc_boosted" {
+                    1.5
+                } else {
+                    1.0
+                }
+            },
+        );
 
-        let fused = fuse_tm2c2(vec_res, vec![], "test search", &config, None, &(), Some(&hook), 10);
+        let fused = fuse_tm2c2(
+            vec_res,
+            vec![],
+            "test search",
+            &config,
+            None,
+            &(),
+            Some(&hook),
+            10,
+        );
         assert_eq!(fused[0].id, "doc_boosted");
     }
 
@@ -1469,7 +1621,10 @@ mod tests {
 
         let fused = fuse_tm2c2(vec_res, vec![], "test query", &config, None, &(), None, 10);
         assert_eq!(fused.len(), 2);
-        assert_eq!(fused[0].id, "doc_a", "Equal score must break ties alphabetically by ID");
+        assert_eq!(
+            fused[0].id, "doc_a",
+            "Equal score must break ties alphabetically by ID"
+        );
         assert_eq!(fused[1].id, "doc_z");
     }
 
@@ -1493,14 +1648,39 @@ mod tests {
 
         let vec_res = vec![competitor.clone(), target.clone()];
         let bm25_res = vec![
-            make_result("item_55556666", target.title.as_str(), 1005.0, Some("ready")),
-            make_result("doc_semantic", competitor.title.as_str(), 5.0, Some("active")),
+            make_result(
+                "item_55556666",
+                target.title.as_str(),
+                1005.0,
+                Some("ready"),
+            ),
+            make_result(
+                "doc_semantic",
+                competitor.title.as_str(),
+                5.0,
+                Some("active"),
+            ),
         ];
 
-        let fused = fuse_tm2c2(vec_res, bm25_res, "item_55556666", &config, None, &(), None, 10);
+        let fused = fuse_tm2c2(
+            vec_res,
+            bm25_res,
+            "item_55556666",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
         assert!(!fused.is_empty());
-        assert_eq!(fused[0].id, "item_55556666", "Exact ID match must be ranked #1 in hybrid retrieval");
-        assert!(fused[0].score >= EXACT_ID_HYBRID_BOOST, "Exact ID match must receive dominant anchor boost");
+        assert_eq!(
+            fused[0].id, "item_55556666",
+            "Exact ID match must be ranked #1 in hybrid retrieval"
+        );
+        assert!(
+            fused[0].score >= EXACT_ID_HYBRID_BOOST,
+            "Exact ID match must receive dominant anchor boost"
+        );
         if fused.len() > 1 {
             assert!(fused[0].score > fused[1].score);
         }
@@ -1510,17 +1690,44 @@ mod tests {
     fn test_wikilink_bracketed_exact_id_in_hybrid_fusion() {
         let config = RankingConfig::default();
         let target = make_result("doc_33334444", "System Architecture", 0.10, Some("active"));
-        let competitor = make_result("academicops_guide", "academicops overview", 0.90, Some("active"));
+        let competitor = make_result(
+            "academicops_guide",
+            "academicops overview",
+            0.90,
+            Some("active"),
+        );
 
         let vec_res = vec![competitor.clone(), target.clone()];
         let bm25_res = vec![
-            make_result("doc_33334444", target.title.as_str(), 1005.0, Some("active")),
-            make_result("academicops_guide", competitor.title.as_str(), 10.0, Some("active")),
+            make_result(
+                "doc_33334444",
+                target.title.as_str(),
+                1005.0,
+                Some("active"),
+            ),
+            make_result(
+                "academicops_guide",
+                competitor.title.as_str(),
+                10.0,
+                Some("active"),
+            ),
         ];
 
-        let fused = fuse_tm2c2(vec_res, bm25_res, "[[doc_33334444]]", &config, None, &(), None, 10);
+        let fused = fuse_tm2c2(
+            vec_res,
+            bm25_res,
+            "[[doc_33334444]]",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
         assert!(!fused.is_empty());
-        assert_eq!(fused[0].id, "doc_33334444", "Bracketed ID query must rank target #1 in hybrid retrieval");
+        assert_eq!(
+            fused[0].id, "doc_33334444",
+            "Bracketed ID query must rank target #1 in hybrid retrieval"
+        );
         assert!(fused[0].score >= EXACT_ID_HYBRID_BOOST);
     }
 
@@ -1528,26 +1735,71 @@ mod tests {
     fn test_exact_id_scores_one_prose_hits_sub_one() {
         // C2: Searching by exact ID returns score: 1.000. Searching topical prose returns top hits with score <= 0.990.
         let config = RankingConfig::default();
-        let target = make_result("doc_search_ranking", "Search Ranking and Fusion", 0.10, Some("active"));
-        let competitor = make_result("doc_semantic", "Search Ranking in Practice", 0.95, Some("active"));
+        let target = make_result(
+            "doc_search_ranking",
+            "Search Ranking and Fusion",
+            0.10,
+            Some("active"),
+        );
+        let competitor = make_result(
+            "doc_semantic",
+            "Search Ranking in Practice",
+            0.95,
+            Some("active"),
+        );
 
         let vec_res = vec![competitor.clone(), target.clone()];
         let bm25_res = vec![
-            make_result("doc_search_ranking", target.title.as_str(), 1005.0, Some("active")),
-            make_result("doc_semantic", competitor.title.as_str(), 5.0, Some("active")),
+            make_result(
+                "doc_search_ranking",
+                target.title.as_str(),
+                1005.0,
+                Some("active"),
+            ),
+            make_result(
+                "doc_semantic",
+                competitor.title.as_str(),
+                5.0,
+                Some("active"),
+            ),
         ];
 
         // 1. Exact ID query returns 1.000
-        let fused_exact = fuse_tm2c2(vec_res.clone(), bm25_res.clone(), "doc_search_ranking", &config, None, &(), None, 10);
+        let fused_exact = fuse_tm2c2(
+            vec_res.clone(),
+            bm25_res.clone(),
+            "doc_search_ranking",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
         assert!(!fused_exact.is_empty());
         assert_eq!(fused_exact[0].id, "doc_search_ranking");
-        assert_eq!(fused_exact[0].score, 1.0, "Exact ID query must score exactly 1.000");
+        assert_eq!(
+            fused_exact[0].score, 1.0,
+            "Exact ID query must score exactly 1.000"
+        );
 
         // 2. Topical prose query returns <= 0.990
-        let fused_prose = fuse_tm2c2(vec_res, bm25_res, "search ranking in distributed systems", &config, None, &(), None, 10);
+        let fused_prose = fuse_tm2c2(
+            vec_res,
+            bm25_res,
+            "search ranking in distributed systems",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
         assert!(!fused_prose.is_empty());
         for hit in &fused_prose {
-            assert!(hit.score <= 0.990, "Topical prose hits must be <= 0.990; got {}", hit.score);
+            assert!(
+                hit.score <= 0.990,
+                "Topical prose hits must be <= 0.990; got {}",
+                hit.score
+            );
         }
     }
 
@@ -1705,10 +1957,12 @@ mod tests {
         use chrono::{TimeZone, Utc};
 
         let now = Utc.with_ymd_and_hms(2026, 11, 18, 12, 0, 0).unwrap();
-        let mut memory_doc = make_result("doc_alpha", "Synthetic Memory Note", 0.50, Some("active"));
+        let mut memory_doc =
+            make_result("doc_alpha", "Synthetic Memory Note", 0.50, Some("active"));
         memory_doc.doc_type = Some("memory".to_string());
 
-        let mut task_doc = make_result("task_beta", "Unrelated Synthetic Item", 0.50, Some("ready"));
+        let mut task_doc =
+            make_result("task_beta", "Unrelated Synthetic Item", 0.50, Some("ready"));
         task_doc.doc_type = Some("task".to_string());
 
         // Without title overlap, memory doc receives 0.15 type_boost over task doc.
@@ -1736,15 +1990,8 @@ mod tests {
         assert!(s_mem.final_score > s_task.final_score);
 
         // Exact ID match pins final_score to 1.0 regardless of raw score.
-        let s_exact = score_post_hybrid_candidate(
-            "task_beta",
-            &task_doc,
-            None,
-            None,
-            None,
-            now,
-            0.0,
-        );
+        let s_exact =
+            score_post_hybrid_candidate("task_beta", &task_doc, None, None, None, now, 0.0);
         assert!(s_exact.is_exact_id);
         assert_eq!(s_exact.final_score, 1.0);
 
@@ -1767,7 +2014,10 @@ mod tests {
     fn test_title_match_boost_bounded_max_denominator_and_stemmed() {
         // 1-word stub matching 1 token of a 5-word query receives only (1/5)*0.25 = 0.05 (1.05x)
         let stub_boost = title_match_boost("alpha beta gamma delta epsilon", "alpha");
-        assert!((stub_boost - 0.05).abs() < 1e-6, "expected 0.05, got {stub_boost}");
+        assert!(
+            (stub_boost - 0.05).abs() < 1e-6,
+            "expected 0.05, got {stub_boost}"
+        );
 
         // Stemmed exact coverage receives full TITLE_BOOST_WEIGHT = 0.25
         let stemmed_boost = title_match_boost(
@@ -1782,10 +2032,20 @@ mod tests {
         // In fusion, a 1-word stub with lower base relevance loses to a substantive multi-term note
         let config = RankingConfig::default();
         let vec_res = vec![
-            make_result("doc_substantive", "Alpha Beta Gamma Delta Notes", 0.90, Some("active")),
+            make_result(
+                "doc_substantive",
+                "Alpha Beta Gamma Delta Notes",
+                0.90,
+                Some("active"),
+            ),
             make_result("doc_stub", "Alpha", 0.72, Some("active")),
         ];
-        let mut lex_sub = make_result("doc_substantive", "Alpha Beta Gamma Delta Notes", 14.0, Some("active"));
+        let mut lex_sub = make_result(
+            "doc_substantive",
+            "Alpha Beta Gamma Delta Notes",
+            14.0,
+            Some("active"),
+        );
         lex_sub.matched_terms = 4;
         let mut lex_stub = make_result("doc_stub", "Alpha", 9.0, Some("active"));
         lex_stub.matched_terms = 1;
@@ -1800,17 +2060,28 @@ mod tests {
             None,
             10,
         );
-        assert_eq!(fused[0].id, "doc_substantive", "1-word stub must lose to substantive multi-term note");
+        assert_eq!(
+            fused[0].id, "doc_substantive",
+            "1-word stub must lose to substantive multi-term note"
+        );
     }
 
     #[test]
     fn test_extract_exact_id_candidates_and_matches_doc_identity() {
-        let cands = extract_exact_id_candidates("check [[doc_001#sec|Alias]] and item_1234 doc-48219034 notes brain");
+        let cands = extract_exact_id_candidates(
+            "check [[doc_001#sec|Alias]] and item_1234 doc-48219034 notes brain",
+        );
         assert!(cands.iter().any(|c| c == "doc_001"));
         assert!(cands.iter().any(|c| c == "item_1234"));
         assert!(cands.iter().any(|c| c == "doc-48219034"));
-        assert!(!cands.iter().any(|c| c == "notes"), "plain word must not be extracted as sub-token ID");
-        assert!(!cands.iter().any(|c| c == "brain"), "plain word must not be extracted as sub-token ID");
+        assert!(
+            !cands.iter().any(|c| c == "notes"),
+            "plain word must not be extracted as sub-token ID"
+        );
+        assert!(
+            !cands.iter().any(|c| c == "brain"),
+            "plain word must not be extracted as sub-token ID"
+        );
 
         let single = extract_exact_id_candidates("wf-example");
         assert_eq!(single, vec!["wf-example"]);
@@ -1827,13 +2098,23 @@ mod tests {
             Some("doc_001_guide"),
             &[],
         ));
-        assert!(!matches_doc_identity("other", "doc_001", Some("doc_001_guide"), &[]));
+        assert!(!matches_doc_identity(
+            "other",
+            "doc_001",
+            Some("doc_001_guide"),
+            &[]
+        ));
     }
 
     #[test]
     fn test_single_soft_knee_ceiling_not_double_compressed() {
         let config = RankingConfig::default();
-        let vec_res = vec![make_result("doc_high", "Unrelated Title", 0.90, Some("ready"))];
+        let vec_res = vec![make_result(
+            "doc_high",
+            "Unrelated Title",
+            0.90,
+            Some("ready"),
+        )];
         let fused = fuse_tm2c2(vec_res, vec![], "prose query", &config, None, &(), None, 10);
         // Single surviving candidate: s_fused = 1.0, m_status("ready") = 1.05, soft_knee_ceiling(1.05)
         let expected = crate::salience::soft_knee_ceiling(1.05) as f32;
@@ -1908,7 +2189,10 @@ mod tests {
             None,
             10,
         );
-        assert!(sub_floor.is_empty(), "max_dense 0.54 < 0.55 with no lex must return empty");
+        assert!(
+            sub_floor.is_empty(),
+            "max_dense 0.54 < 0.55 with no lex must return empty"
+        );
 
         // 2. 5-word no-answer query hitting only 1 incidental BM25 term is silenced
         let mut one_term_lex = make_result("doc_incidental", "Quantum overview", 8.0, None);
@@ -1942,8 +2226,14 @@ mod tests {
             10,
         );
         assert_eq!(surviving[0].id, "doc_real_lex");
-        let noise_hit = surviving.iter().find(|r| r.id == "doc_dense_noise").unwrap();
-        assert_eq!(noise_hit.score, 0.0, "sub-floor dense noise must have s_norm_dense = 0.0");
+        let noise_hit = surviving
+            .iter()
+            .find(|r| r.id == "doc_dense_noise")
+            .unwrap();
+        assert_eq!(
+            noise_hit.score, 0.0,
+            "sub-floor dense noise must have s_norm_dense = 0.0"
+        );
 
         // 4. Exact-ID bypasses silence floor even when max_dense < 0.55 and max_lex == 0
         let exact = fuse_tm2c2(
@@ -2057,7 +2347,10 @@ mod tests {
         // Negation filter (!task) does NOT exempt daily/transcript
         let negated = collapse_repetitive_series(items.clone(), Some("!task"));
         assert_eq!(
-            negated.iter().filter(|r| r.doc_type.as_deref() == Some("daily")).count(),
+            negated
+                .iter()
+                .filter(|r| r.doc_type.as_deref() == Some("daily"))
+                .count(),
             MAX_REPETITIVE_SERIES_SLOTS
         );
 

@@ -54,7 +54,9 @@ fn test_create_document_rejects_non_task_child_of_task() {
                 "type": doc_type,
                 "parent": "task-parent",
             }))
-            .expect_err(&format!("expected {doc_type} under task-parent to be refused"));
+            .expect_err(&format!(
+                "expected {doc_type} under task-parent to be refused"
+            ));
         assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
         let msg = err.message.to_string();
         assert!(

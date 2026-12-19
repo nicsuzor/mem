@@ -210,9 +210,18 @@ fn test_t_i17_fixture_inv17_nodes() {
             items.push(item);
         }
 
-        let hard_item = items.iter().find(|i| i.id == "syn_task_hard_cliff").unwrap();
-        let fake_item = items.iter().find(|i| i.id == "syn_task_fake_cliff").unwrap();
-        let soft_item = items.iter().find(|i| i.id == "syn_task_soft_cliff").unwrap();
+        let hard_item = items
+            .iter()
+            .find(|i| i.id == "syn_task_hard_cliff")
+            .unwrap();
+        let fake_item = items
+            .iter()
+            .find(|i| i.id == "syn_task_fake_cliff")
+            .unwrap();
+        let soft_item = items
+            .iter()
+            .find(|i| i.id == "syn_task_soft_cliff")
+            .unwrap();
 
         assert_eq!(
             hard_item.on_cliff, exp_hard_cliff,
@@ -262,7 +271,8 @@ fn test_t_i6_flow_output_byte_identical_under_every_sort_and_buffer() {
                 .map(|n| {
                     let id = n["id"].as_str().unwrap();
                     let due_str = n.get("due").and_then(|v| v.as_str());
-                    let due = due_str.and_then(|s| NaiveDate::parse_from_str(&s[..10], "%Y-%m-%d").ok());
+                    let due =
+                        due_str.and_then(|s| NaiveDate::parse_from_str(&s[..10], "%Y-%m-%d").ok());
                     let effort = resolve_effort_days(n.get("effort").and_then(|v| v.as_str()));
                     let flow = original_flow.get(id);
 
@@ -364,8 +374,24 @@ fn test_t_nosum_no_output_sums_worth() {
 
     // 2. Check TaskSummaryCounts
     let today = NaiveDate::from_ymd_opt(2026, 10, 5).unwrap();
-    let item1 = DisplayItem::new("child1", Some(&flow_outputs["child1"]), None, None, 3, today, 7);
-    let item2 = DisplayItem::new("child2", Some(&flow_outputs["child2"]), None, None, 3, today, 7);
+    let item1 = DisplayItem::new(
+        "child1",
+        Some(&flow_outputs["child1"]),
+        None,
+        None,
+        3,
+        today,
+        7,
+    );
+    let item2 = DisplayItem::new(
+        "child2",
+        Some(&flow_outputs["child2"]),
+        None,
+        None,
+        3,
+        today,
+        7,
+    );
     let mut ready_set = HashSet::new();
     ready_set.insert("child1".to_string());
     ready_set.insert("child2".to_string());
@@ -672,15 +698,15 @@ fn test_display_cmp_tiers_and_ties() {
     assert_eq!(
         ids,
         vec![
-            "cliff_early",           // Tier 1: earlier due
-            "cliff_later",           // Tier 1: later due
-            "tied_sum_high_gain",    // Tier 2: sum 3.0, gain 2.5
-            "high_sum",              // Tier 2: sum 3.0, gain 2.0
-            "tied_all_high_dec",     // Tier 2: sum 3.0, gain 1.5, decision 0.5
-            "tied_gain_high_loss",   // Tier 2: sum 3.0, gain 1.5, decision 0.0
-            "loop_error",            // Tier 3a: error / null figures
-            "zero_a",                // Tier 3b: all zero, id ASC
-            "zero_b",                // Tier 3b: all zero, id ASC
+            "cliff_early",         // Tier 1: earlier due
+            "cliff_later",         // Tier 1: later due
+            "tied_sum_high_gain",  // Tier 2: sum 3.0, gain 2.5
+            "high_sum",            // Tier 2: sum 3.0, gain 2.0
+            "tied_all_high_dec",   // Tier 2: sum 3.0, gain 1.5, decision 0.5
+            "tied_gain_high_loss", // Tier 2: sum 3.0, gain 1.5, decision 0.0
+            "loop_error",          // Tier 3a: error / null figures
+            "zero_a",              // Tier 3b: all zero, id ASC
+            "zero_b",              // Tier 3b: all zero, id ASC
         ]
     );
 }
@@ -732,8 +758,8 @@ fn test_draw_distribution_matches_exploitation_rate() {
     };
 
     let item_a = DisplayItem::new("item_a", Some(&flow_a), None, None, 3, today, 7);
-    let item_b = DisplayItem::new("item_b", Some(&flow_b), None, None, 3, today, 7)
-        .with_uncertainty(0.5);
+    let item_b =
+        DisplayItem::new("item_b", Some(&flow_b), None, None, 3, today, 7).with_uncertainty(0.5);
     let item_c = DisplayItem::new("item_c", Some(&flow_c), None, None, 3, today, 7);
 
     let items = vec![item_a, item_b, item_c];
@@ -741,28 +767,59 @@ fn test_draw_distribution_matches_exploitation_rate() {
     // 1. Pure exploitation (rate = 1.0): 100% of probability mass on item_a (only node with positive surplus)
     let dist_exploit = compute_draw_distribution(&items, &DrawConfig::new(1.0));
     assert_eq!(dist_exploit.len(), 3);
-    let p_a = dist_exploit.iter().find(|(id, _)| id == "item_a").unwrap().1;
-    let p_b = dist_exploit.iter().find(|(id, _)| id == "item_b").unwrap().1;
-    let p_c = dist_exploit.iter().find(|(id, _)| id == "item_c").unwrap().1;
+    let p_a = dist_exploit
+        .iter()
+        .find(|(id, _)| id == "item_a")
+        .unwrap()
+        .1;
+    let p_b = dist_exploit
+        .iter()
+        .find(|(id, _)| id == "item_b")
+        .unwrap()
+        .1;
+    let p_c = dist_exploit
+        .iter()
+        .find(|(id, _)| id == "item_c")
+        .unwrap()
+        .1;
     assert_eq!(p_a, 1.0);
     assert_eq!(p_b, 0.0);
     assert_eq!(p_c, 0.0);
 
     // 2. Default exploitation rate (0.85): 85% exploit + 15% explore
     let dist_default = compute_draw_distribution(&items, &DrawConfig::default());
-    let p_a_def = dist_default.iter().find(|(id, _)| id == "item_a").unwrap().1;
-    let p_b_def = dist_default.iter().find(|(id, _)| id == "item_b").unwrap().1;
-    let p_c_def = dist_default.iter().find(|(id, _)| id == "item_c").unwrap().1;
+    let p_a_def = dist_default
+        .iter()
+        .find(|(id, _)| id == "item_a")
+        .unwrap()
+        .1;
+    let p_b_def = dist_default
+        .iter()
+        .find(|(id, _)| id == "item_b")
+        .unwrap()
+        .1;
+    let p_c_def = dist_default
+        .iter()
+        .find(|(id, _)| id == "item_c")
+        .unwrap()
+        .1;
     assert!(p_a_def > 0.85); // Receives 0.85 + its share of 0.15 explore
-    assert!(p_b_def > 0.0);  // Receives exploration weight from EVPI + uncertainty
-    assert!(p_c_def > 0.0);  // Receives non-zero exploration baseline floor
+    assert!(p_b_def > 0.0); // Receives exploration weight from EVPI + uncertainty
+    assert!(p_c_def > 0.0); // Receives non-zero exploration baseline floor
     let sum: f64 = dist_default.iter().map(|(_, p)| p).sum();
     assert!((sum - 1.0).abs() < 1e-6, "probabilities must sum to 1.0");
 
     // 3. Lower exploitation rate (0.50): shifts probability mass toward exploratory items
     let dist_explore = compute_draw_distribution(&items, &DrawConfig::new(0.50));
-    let p_b_50 = dist_explore.iter().find(|(id, _)| id == "item_b").unwrap().1;
-    assert!(p_b_50 > p_b_def, "lowering exploitation rate increases exploratory probability");
+    let p_b_50 = dist_explore
+        .iter()
+        .find(|(id, _)| id == "item_b")
+        .unwrap()
+        .1;
+    assert!(
+        p_b_50 > p_b_def,
+        "lowering exploitation rate increases exploratory probability"
+    );
 }
 
 /// Acceptance 3: Tests show sampling produces a distribution over items, not a fixed order.
@@ -802,10 +859,26 @@ fn test_draw_sampling_distribution_not_fixed_order() {
         loop_nodes: None,
     };
 
-    let item_1 = DisplayItem::new("task_proven_high", Some(&flow_high), None, None, 3, today, 7);
+    let item_1 = DisplayItem::new(
+        "task_proven_high",
+        Some(&flow_high),
+        None,
+        None,
+        3,
+        today,
+        7,
+    );
     let item_2 = DisplayItem::new("task_moderate", Some(&flow_med), None, None, 3, today, 7);
-    let item_3 = DisplayItem::new("task_uncertain_probe", Some(&flow_probe), None, None, 3, today, 7)
-        .with_uncertainty(0.8);
+    let item_3 = DisplayItem::new(
+        "task_uncertain_probe",
+        Some(&flow_probe),
+        None,
+        None,
+        3,
+        today,
+        7,
+    )
+    .with_uncertainty(0.8);
 
     let items = vec![item_1, item_2, item_3];
     let config = DrawConfig::new(0.80).with_cliff_first(false);
@@ -864,6 +937,8 @@ fn test_draw_sampling_distribution_not_fixed_order() {
             break;
         }
     }
-    assert!(found_different_order, "sampled orders must vary across trials");
+    assert!(
+        found_different_order,
+        "sampled orders must vary across trials"
+    );
 }
-

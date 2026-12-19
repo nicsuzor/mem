@@ -402,8 +402,14 @@ fn convert_document_rename_adds_old_stem_alias_and_resolves_via_old_name() {
     let old_stem = format!("{id}_original_note_name");
     let old_rel = format!("notes/{old_stem}.md");
     let created_fm = frontmatter(&root.join(&old_rel));
-    assert!(created_fm.get("alias").is_none(), "new note must have no alias: {created_fm:?}");
-    assert!(created_fm.get("permalink").is_none(), "new note must have no redundant permalink: {created_fm:?}");
+    assert!(
+        created_fm.get("alias").is_none(),
+        "new note must have no alias: {created_fm:?}"
+    );
+    assert!(
+        created_fm.get("permalink").is_none(),
+        "new note must have no redundant permalink: {created_fm:?}"
+    );
 
     // 2. Rename/convert to task with a new title and slug
     let converted = server
@@ -419,9 +425,13 @@ fn convert_document_rename_adds_old_stem_alias_and_resolves_via_old_name() {
         .expect("convert_document must return structured_content");
     let new_rel = conv_val["path"].as_str().unwrap().to_string();
     let new_fm = frontmatter(&root.join(&new_rel));
-    let aliases = new_fm["alias"].as_array().expect("rename must record old_stem in alias");
+    let aliases = new_fm["alias"]
+        .as_array()
+        .expect("rename must record old_stem in alias");
     assert!(
-        aliases.iter().any(|v| v.as_str() == Some(old_stem.as_str())),
+        aliases
+            .iter()
+            .any(|v| v.as_str() == Some(old_stem.as_str())),
         "alias must include old_stem {old_stem}: {aliases:?}"
     );
     assert!(
@@ -430,11 +440,11 @@ fn convert_document_rename_adds_old_stem_alias_and_resolves_via_old_name() {
     );
 
     // 3. Resolution by old_stem still works and returns the canonical ID
-    let resolved = server.handle_get_document(&json!({ "id": old_stem })).unwrap();
+    let resolved = server
+        .handle_get_document(&json!({ "id": old_stem }))
+        .unwrap();
     let res_val = resolved
         .structured_content
         .expect("get_document must return structured_content");
     assert_eq!(res_val["id"].as_str(), Some(id.as_str()));
 }
-
-

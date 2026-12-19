@@ -237,9 +237,7 @@ pub fn graph_stats(graph: &GraphStore) -> GraphStats {
 
         // Intent
         let intent = node.intent.unwrap_or(4);
-        *intent_distribution
-            .entry(intent.to_string())
-            .or_insert(0) += 1;
+        *intent_distribution.entry(intent.to_string()).or_insert(0) += 1;
 
         // Type
         *type_distribution.entry(node_type.to_string()).or_insert(0) += 1;
@@ -268,10 +266,12 @@ pub fn graph_stats(graph: &GraphStore) -> GraphStats {
         }
 
         // Flat tasks: actionable nodes with no parent AND no children
-        if node.parent.is_none() && node.children.is_empty()
-            && ACTIONABLE_FLAT_TYPES.contains(&node_type) {
-                flat_tasks += 1;
-            }
+        if node.parent.is_none()
+            && node.children.is_empty()
+            && ACTIONABLE_FLAT_TYPES.contains(&node_type)
+        {
+            flat_tasks += 1;
+        }
 
         // Stale check
         let date_str = node.modified.as_deref().or(node.created.as_deref());
@@ -301,10 +301,9 @@ pub fn graph_stats(graph: &GraphStore) -> GraphStats {
         // Projects without goals: traverse full parent chain for goal ancestor.
         // DEAD METRIC — see the note on total_projects above; node_type is
         // never "project" post-retirement.
-        if node_type == "project"
-            && !has_ancestor_of_type(graph, node, &["goal"]) {
-                projects_without_goals += 1;
-            }
+        if node_type == "project" && !has_ancestor_of_type(graph, node, &["goal"]) {
+            projects_without_goals += 1;
+        }
     }
 
     // Detect dependency cycles via Tarjan's SCC
@@ -354,7 +353,8 @@ fn parse_age_days(date_str: &str, now: chrono::NaiveDate) -> Option<i64> {
     } else if let Ok(d) = chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
         d
     } else if date_str.len() >= 10 {
-        chrono::NaiveDate::parse_from_str(&date_str[..date_str.floor_char_boundary(10)], "%Y-%m-%d").ok()?
+        chrono::NaiveDate::parse_from_str(&date_str[..date_str.floor_char_boundary(10)], "%Y-%m-%d")
+            .ok()?
     } else {
         return None;
     };

@@ -445,7 +445,9 @@ async fn test_every_tool_enforces_declared_required_fields() {
 
         // Calling with an empty object {} fails with SEP-1303 CallToolResult(isError=true)
         let empty_args = json!({});
-        let result = server.execute_tool_call(name, &empty_args, None, None).await;
+        let result = server
+            .execute_tool_call(name, &empty_args, None, None)
+            .await;
 
         let is_rejected = match &result {
             Ok(res) => res.is_error == Some(true),
@@ -603,7 +605,10 @@ async fn test_every_tool_rejects_when_any_required_field_is_missing() {
             .unwrap()
             .insert("session_id".to_string(), json!("test-session"));
 
-        let check_rejected = |res: Result<rmcp::model::CallToolResult, rmcp::ErrorData>, req_field: &str, case_desc: &str| -> Option<String> {
+        let check_rejected = |res: Result<rmcp::model::CallToolResult, rmcp::ErrorData>,
+                              req_field: &str,
+                              case_desc: &str|
+         -> Option<String> {
             match res {
                 Ok(r) if r.is_error == Some(true) => None,
                 Ok(_) => Some(format!(
@@ -660,7 +665,9 @@ async fn test_every_tool_rejects_when_any_required_field_is_missing() {
                 let result_empty = server
                     .execute_tool_call(name, &serde_json::Value::Object(empty_args), None, None)
                     .await;
-                if let Some(msg) = check_rejected(result_empty, req_field, "empty (empty string/array/object)") {
+                if let Some(msg) =
+                    check_rejected(result_empty, req_field, "empty (empty string/array/object)")
+                {
                     failures.push(msg);
                 }
             }

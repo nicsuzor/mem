@@ -113,7 +113,9 @@ Hub body.
         .arg("HEAD")
         .output()
         .unwrap();
-    let snapshot_sha = String::from_utf8_lossy(&snapshot_head.stdout).trim().to_string();
+    let snapshot_sha = String::from_utf8_lossy(&snapshot_head.stdout)
+        .trim()
+        .to_string();
 
     // Apply migration
     let ledger = apply_flow_migration(root).expect("apply failed");
@@ -159,8 +161,14 @@ Hub body.
     );
 
     // Byte-identical checks
-    assert_eq!(fs::read_to_string(root.join("target.md")).unwrap(), target_content);
-    assert_eq!(fs::read_to_string(root.join("task.md")).unwrap(), task_content);
+    assert_eq!(
+        fs::read_to_string(root.join("target.md")).unwrap(),
+        target_content
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("task.md")).unwrap(),
+        task_content
+    );
     let original_hub = r#"---
 id: hub-1
 title: Respond to prospective PhD students
@@ -174,7 +182,10 @@ contributes_to:
 Hub body.
 "#
     .to_string();
-    assert_eq!(fs::read_to_string(root.join("hub.md")).unwrap(), original_hub);
+    assert_eq!(
+        fs::read_to_string(root.join("hub.md")).unwrap(),
+        original_hub
+    );
 }
 
 #[test]
@@ -395,7 +406,10 @@ Task body.
         .join(format!("{}.json", ledger.migration));
     let revert_rep = revert_flow_migration(root, &ledger_path).expect("revert failed");
     assert_eq!(revert_rep.files_reverted, 2);
-    assert_eq!(fs::read_to_string(root.join("task.md")).unwrap(), task_content);
+    assert_eq!(
+        fs::read_to_string(root.join("task.md")).unwrap(),
+        task_content
+    );
 }
 
 #[test]
@@ -564,7 +578,10 @@ fn test_extract_prose_odds_unit() {
     // Fallback to 1.0 when absent
     assert_eq!(extract_prose_odds(None, None), 1.0);
     assert_eq!(
-        extract_prose_odds(Some("No odds mentioned here"), Some("Plain body without odds")),
+        extract_prose_odds(
+            Some("No odds mentioned here"),
+            Some("Plain body without odds")
+        ),
         1.0
     );
 }
@@ -624,7 +641,9 @@ Improbable. No success rate is published and applicant is first-time.
     );
     assert!(new_task.contains("set_by: migrated"));
     // Markdown body preserved untouched
-    assert!(new_task.contains("## Odds\n\nImprobable. No success rate is published and applicant is first-time."));
+    assert!(new_task.contains(
+        "## Odds\n\nImprobable. No success rate is published and applicant is first-time."
+    ));
 
     // Verify revert cleanly restores byte-identical content
     let ledger_path = root
@@ -633,8 +652,14 @@ Improbable. No success rate is published and applicant is first-time.
         .join(format!("{}.json", ledger.migration));
     let rep = revert_flow_migration(root, &ledger_path).expect("revert failed");
     assert_eq!(rep.files_reverted, 2);
-    assert_eq!(fs::read_to_string(root.join("target.md")).unwrap(), target_content);
-    assert_eq!(fs::read_to_string(root.join("task.md")).unwrap(), task_content);
+    assert_eq!(
+        fs::read_to_string(root.join("target.md")).unwrap(),
+        target_content
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("task.md")).unwrap(),
+        task_content
+    );
 }
 
 #[test]
@@ -645,4 +670,3 @@ fn test_generate_dry_run_report_runs() {
     assert!(report.contains("## 1. Edge kinds"));
     assert!(report.contains("## 5. Flow on the migrated graph"));
 }
-

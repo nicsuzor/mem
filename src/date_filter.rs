@@ -3,10 +3,7 @@ use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DateParseError {
-    InvalidFormat {
-        param: &'static str,
-        value: String,
-    },
+    InvalidFormat { param: &'static str, value: String },
 }
 
 impl fmt::Display for DateParseError {
@@ -119,7 +116,9 @@ pub fn parse_modified_instant(m: &str) -> Option<DateTime<Utc>> {
 
     // 3. Try date-only (10 chars, assume UTC 00:00:00)
     if trimmed.len() >= 10 {
-        if let Ok(d) = NaiveDate::parse_from_str(&trimmed[..trimmed.floor_char_boundary(10)], "%Y-%m-%d") {
+        if let Ok(d) =
+            NaiveDate::parse_from_str(&trimmed[..trimmed.floor_char_boundary(10)], "%Y-%m-%d")
+        {
             return d.and_hms_opt(0, 0, 0).map(|ndt| ndt.and_utc());
         }
     }

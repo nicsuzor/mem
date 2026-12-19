@@ -1158,9 +1158,11 @@ impl PkbSearchServer {
             "\n\n## Verifier Critique\n\n**{now}** — `{label}`\n\n{}\n",
             lines.join("\n\n")
         );
-        if let Err(e) =
-            crate::document_crud::append_raw_block_unchecked(abs_path, &block, "release_task_rejected")
-        {
+        if let Err(e) = crate::document_crud::append_raw_block_unchecked(
+            abs_path,
+            &block,
+            "release_task_rejected",
+        ) {
             tracing::warn!(error = %e, "failed to record verifier critique on task");
         }
     }
@@ -1233,13 +1235,13 @@ impl PkbSearchServer {
                     Self::record_critique_on_task(p, "UNAVAILABLE", &lines);
                 }
                 Err(McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(format!(
-                    "{} Task \"{display_id}\" was NOT accepted as done. {}",
-                    CHECK_COULD_NOT_RUN,
-                    findings.join("; ")
-                )),
-                data: None,
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from(format!(
+                        "{} Task \"{display_id}\" was NOT accepted as done. {}",
+                        CHECK_COULD_NOT_RUN,
+                        findings.join("; ")
+                    )),
+                    data: None,
                 })
             }
             Err(crate::verifier::VerifierError::TransportOrParse(msg)) => Err(McpError {
@@ -2406,17 +2408,15 @@ impl PkbSearchServer {
                     crate::document_crud::ensure_not_settling_on_disk(abs_path)
                         .map_err(|e| Self::write_error_to_mcp("release task", e))?;
                 }
-                if let Some(outcome) =
-                    Self::run_release_verifier(
-                        &verifier_url,
-                        &verifier_req,
-                        &display_id,
-                        match &target {
-                            ReleaseTarget::Existing { abs_path, .. } => Some(abs_path.as_path()),
-                            ReleaseTarget::Adhoc { .. } => None,
-                        },
-                    )?
-                {
+                if let Some(outcome) = Self::run_release_verifier(
+                    &verifier_url,
+                    &verifier_req,
+                    &display_id,
+                    match &target {
+                        ReleaseTarget::Existing { abs_path, .. } => Some(abs_path.as_path()),
+                        ReleaseTarget::Adhoc { .. } => None,
+                    },
+                )? {
                     if let Some(ref existing) = existing_vid {
                         if existing != &outcome.verdict_id {
                             return Err(McpError {

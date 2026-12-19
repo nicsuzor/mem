@@ -20,11 +20,7 @@ fn seed_pkb_with_cancelled_dep() -> (tempfile::TempDir, std::path::PathBuf) {
     fs::create_dir_all(root.join("tasks")).unwrap();
     fs::create_dir_all(root.join("projects")).unwrap();
 
-    fs::write(
-        root.join("polecat.yaml"),
-        "projects:\n  aops: {}\n",
-    )
-    .unwrap();
+    fs::write(root.join("polecat.yaml"), "projects:\n  aops: {}\n").unwrap();
 
     let proj_path = root.join("projects/proj-root.md");
     fs::write(
@@ -190,7 +186,10 @@ fn test_nested_tasks_reports_unblocked_for_cancelled_dep() {
         None
     }
 
-    let tasks = val.get("tasks").and_then(|v| v.as_array()).expect("tasks array must exist");
+    let tasks = val
+        .get("tasks")
+        .and_then(|v| v.as_array())
+        .expect("tasks array must exist");
     let mut found_node = None;
     for root in tasks {
         if let Some(found) = find_in_tree(root, "task-dep") {
@@ -431,5 +430,10 @@ fn test_transitive_blocking_does_not_propagate_through_cancelled_task() {
     let val: serde_json::Value = serde_json::from_str(text).unwrap();
 
     assert_eq!(val.get("blocked").and_then(|v| v.as_bool()), Some(false));
-    assert_eq!(val.get("display").and_then(|d| d.get("ready")).and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(
+        val.get("display")
+            .and_then(|d| d.get("ready"))
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
 }

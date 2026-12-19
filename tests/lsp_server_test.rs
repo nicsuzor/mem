@@ -1350,7 +1350,6 @@ Plain note body.
     assert!(!hover_text.contains("command:mem.pauseTask?"));
 }
 
-
 #[test]
 fn test_inlay_hints_shows_target_title_status_and_weight() {
     let dir = tempdir().unwrap();
@@ -1496,7 +1495,11 @@ fn test_semantic_tokens_status_and_type_colouring() {
         SemanticTokensResult::Partial(p) => p.data,
     };
 
-    assert_eq!(tokens.len(), 5, "Expected 5 semantic tokens for 5 wikilinks");
+    assert_eq!(
+        tokens.len(),
+        5,
+        "Expected 5 semantic tokens for 5 wikilinks"
+    );
 
     let legend = LspServer::semantic_tokens_legend();
     let ready_type_idx = legend
@@ -1777,7 +1780,12 @@ fn test_code_lens_ignores_body_id_heuristic() {
     // If body 'id: task-real' were matched, dispatch argument would be "task-real"
     let dispatch_lens = lenses
         .iter()
-        .find(|l| l.command.as_ref().map(|c| c.title == "Dispatch").unwrap_or(false))
+        .find(|l| {
+            l.command
+                .as_ref()
+                .map(|c| c.title == "Dispatch")
+                .unwrap_or(false)
+        })
         .expect("Dispatch lens must exist");
     let dispatch_args = dispatch_lens
         .command

@@ -223,11 +223,7 @@ impl GraphFreshnessTracker {
         let mut clean = PathBuf::new();
         for comp in rel.components() {
             let s = comp.as_os_str().to_string_lossy();
-            if s.starts_with('.')
-                || matches!(
-                    s.as_ref(),
-                    "node_modules" | "__pycache__" | "target"
-                )
+            if s.starts_with('.') || matches!(s.as_ref(), "node_modules" | "__pycache__" | "target")
             {
                 return None;
             }
@@ -658,7 +654,11 @@ impl PkbSearchServer {
             .embedder
             .max_mutex_hold_ms()
             .max(self.reranker.max_mutex_hold_ms());
-        (active_waiters, last_successful_embed_age_ms, max_mutex_hold_ms)
+        (
+            active_waiters,
+            last_successful_embed_age_ms,
+            max_mutex_hold_ms,
+        )
     }
 
     /// Compute server health and readiness status for `GET /health`.
@@ -1005,13 +1005,8 @@ impl PkbSearchServer {
             let s = self.acquire_store_read();
             (s.len(), s.count_docs_missing_embeddings())
         };
-        let outcome = Self::compute_reindex_outcome(
-            scanned,
-            parsed,
-            parsed,
-            vector_count,
-            empty_embeddings,
-        );
+        let outcome =
+            Self::compute_reindex_outcome(scanned, parsed, parsed, vector_count, empty_embeddings);
         *self.last_reindex.write() = ReindexStatus {
             timestamp: chrono::Utc::now().to_rfc3339(),
             outcome,
@@ -1056,7 +1051,8 @@ impl PkbSearchServer {
         &self,
         doc: &crate::pkb::PkbDocument,
     ) -> Vec<String> {
-        self.freshness.record_internal_upsert(&doc.path, &doc.file_hash);
+        self.freshness
+            .record_internal_upsert(&doc.path, &doc.file_hash);
         let node = crate::graph::GraphNode::from_pkb_document(doc);
         let patched_id = node.id.clone();
 
@@ -1102,7 +1098,8 @@ impl PkbSearchServer {
         docs: Vec<crate::pkb::PkbDocument>,
     ) -> Vec<String> {
         for doc in &docs {
-            self.freshness.record_internal_upsert(&doc.path, &doc.file_hash);
+            self.freshness
+                .record_internal_upsert(&doc.path, &doc.file_hash);
         }
         let _t = std::time::Instant::now();
         let newly_ready = {
@@ -1842,7 +1839,10 @@ impl PkbSearchServer {
                 queued_count += 1;
             }
         }
-        tracing::info!("reconcile_empty_embeddings: queued {} documents for re-embedding", queued_count);
+        tracing::info!(
+            "reconcile_empty_embeddings: queued {} documents for re-embedding",
+            queued_count
+        );
         queued_count
     }
 
@@ -1919,7 +1919,8 @@ impl PkbSearchServer {
                 {
                     let mut store_write = self.store.write();
                     store_write.set_doc_aliases_map_only(&doc_id, aliases);
-                    store_write.apply_prepared(crate::vectordb::PreparedUpsert::MetadataOnly(patch));
+                    store_write
+                        .apply_prepared(crate::vectordb::PreparedUpsert::MetadataOnly(patch));
                 }
                 tracing::debug!(
                     target: "perf::vector",
@@ -1946,16 +1947,15 @@ impl PkbSearchServer {
                     return;
                 }
                 let patch = crate::vectordb::VectorStore::prepare_metadata_patch(doc);
-                let apply_res = self
-                    .store
-                    .write()
-                    .apply_prepared_with_aliases_checked(
-                        crate::vectordb::PreparedUpsert::MetadataOnly(patch.clone()),
-                        &doc_id,
-                        aliases,
-                    );
+                let apply_res = self.store.write().apply_prepared_with_aliases_checked(
+                    crate::vectordb::PreparedUpsert::MetadataOnly(patch.clone()),
+                    &doc_id,
+                    aliases,
+                );
                 if let Err(e) = apply_res {
-                    tracing::error!("Duplicate ID check failed on metadata patch: {e}; skipping embed queue");
+                    tracing::error!(
+                        "Duplicate ID check failed on metadata patch: {e}; skipping embed queue"
+                    );
                     return;
                 }
                 if let Err(e) = crate::vectordb::VectorStore::append_wal_record(
@@ -2012,16 +2012,15 @@ impl PkbSearchServer {
                     consolidated_at: doc.consolidated_at.clone(),
                 };
                 let wal_record = crate::vectordb::WalRecord::Upsert(Box::new(entry.clone()));
-                let apply_res = self
-                    .store
-                    .write()
-                    .apply_prepared_with_aliases_checked(
-                        crate::vectordb::PreparedUpsert::Full(Box::new(entry)),
-                        &doc_id,
-                        aliases,
-                    );
+                let apply_res = self.store.write().apply_prepared_with_aliases_checked(
+                    crate::vectordb::PreparedUpsert::Full(Box::new(entry)),
+                    &doc_id,
+                    aliases,
+                );
                 if let Err(e) = apply_res {
-                    tracing::error!("Duplicate ID check failed on skeleton insert: {e}; skipping embed queue");
+                    tracing::error!(
+                        "Duplicate ID check failed on skeleton insert: {e}; skipping embed queue"
+                    );
                     return;
                 }
                 if let Err(e) =
@@ -2056,7 +2055,8 @@ impl PkbSearchServer {
             return InlineEmbedOutcome::FallbackNeeded;
         }
         let is_new = existing_entry.is_none();
-        let acquire_timeout = std::time::Duration::from_millis(Self::INLINE_EMBED_ACQUIRE_TIMEOUT_MS);
+        let acquire_timeout =
+            std::time::Duration::from_millis(Self::INLINE_EMBED_ACQUIRE_TIMEOUT_MS);
 
         match crate::vectordb::VectorStore::try_prepare_upsert_inline(
             doc,
@@ -2185,11 +2185,10 @@ impl PkbSearchServer {
                         tracing::error!("background embed: Failed to append to WAL: {e}");
                     }
                     let aliases = doc.extract_aliases();
-                    if let Err(e) = store.write().apply_prepared_with_aliases_checked(
-                        prepared,
-                        &doc_id,
-                        aliases,
-                    ) {
+                    if let Err(e) = store
+                        .write()
+                        .apply_prepared_with_aliases_checked(prepared, &doc_id, aliases)
+                    {
                         tracing::error!("background embed: duplicate ID check failed: {e}");
                     }
                     tracing::debug!(
@@ -2595,360 +2594,364 @@ impl PkbSearchServer {
 
         tokio::task::spawn_blocking(move || {
             tracing::dispatcher::with_default(&caller_dispatch, || {
-            use opentelemetry::trace::{TraceContextExt, Tracer};
-            crate::otel::call_metrics::CallMetrics::start_recording();
+                use opentelemetry::trace::{TraceContextExt, Tracer};
+                crate::otel::call_metrics::CallMetrics::start_recording();
 
-            let _caller_tracing_guard = caller_tracing_span.entered();
-            let _caller_otel_guard = if caller_otel_cx.span().span_context().is_valid() {
-                Some(caller_otel_cx.attach())
-            } else {
-                None
-            };
+                let _caller_tracing_guard = caller_tracing_span.entered();
+                let _caller_otel_guard = if caller_otel_cx.span().span_context().is_valid() {
+                    Some(caller_otel_cx.attach())
+                } else {
+                    None
+                };
 
-            let parent_cx = client_context
-                .parent_context
-                .unwrap_or_else(opentelemetry::Context::current);
+                let parent_cx = client_context
+                    .parent_context
+                    .unwrap_or_else(opentelemetry::Context::current);
 
-            let tracer = opentelemetry::global::tracer("mem");
+                let tracer = opentelemetry::global::tracer("mem");
 
-            let mut builder = tracer
-                .span_builder(format!("mcp.{}", canonical_name_task))
-                .with_kind(opentelemetry::trace::SpanKind::Server);
+                let mut builder = tracer
+                    .span_builder(format!("mcp.{}", canonical_name_task))
+                    .with_kind(opentelemetry::trace::SpanKind::Server);
 
-            let project_name = crate::otel::config::OtelConfig::resolve_project_name();
-            let mut attrs = vec![
-                opentelemetry::KeyValue::new("openinference.span.kind", "TOOL"),
-                opentelemetry::KeyValue::new("openinference.project.name", project_name.clone()),
-                opentelemetry::KeyValue::new("project.name", project_name),
-                opentelemetry::KeyValue::new("tool.name", canonical_name_task.clone()),
-                opentelemetry::KeyValue::new("gen_ai.operation.name", "execute_tool"),
-                opentelemetry::KeyValue::new("gen_ai.tool.name", canonical_name_task.clone()),
-                opentelemetry::KeyValue::new("mcp.method.name", "tools/call"),
-                opentelemetry::KeyValue::new("mcp.tool.name", canonical_name_task.clone()),
-                opentelemetry::KeyValue::new(
-                    "aops.session.source",
-                    client_context.session_source.as_str(),
-                ),
-            ];
+                let project_name = crate::otel::config::OtelConfig::resolve_project_name();
+                let mut attrs = vec![
+                    opentelemetry::KeyValue::new("openinference.span.kind", "TOOL"),
+                    opentelemetry::KeyValue::new(
+                        "openinference.project.name",
+                        project_name.clone(),
+                    ),
+                    opentelemetry::KeyValue::new("project.name", project_name),
+                    opentelemetry::KeyValue::new("tool.name", canonical_name_task.clone()),
+                    opentelemetry::KeyValue::new("gen_ai.operation.name", "execute_tool"),
+                    opentelemetry::KeyValue::new("gen_ai.tool.name", canonical_name_task.clone()),
+                    opentelemetry::KeyValue::new("mcp.method.name", "tools/call"),
+                    opentelemetry::KeyValue::new("mcp.tool.name", canonical_name_task.clone()),
+                    opentelemetry::KeyValue::new(
+                        "aops.session.source",
+                        client_context.session_source.as_str(),
+                    ),
+                ];
 
-            if parent_cx.span().span_context().is_valid() {
+                if parent_cx.span().span_context().is_valid() {
+                    attrs.push(opentelemetry::KeyValue::new(
+                        "trace.parent_sampled",
+                        parent_cx.span().span_context().is_sampled(),
+                    ));
+                }
+                if let Some(ref sid) = client_context.session_id {
+                    attrs.push(opentelemetry::KeyValue::new("session.id", sid.clone()));
+                    attrs.push(opentelemetry::KeyValue::new(
+                        "gen_ai.conversation.id",
+                        sid.clone(),
+                    ));
+                }
+                if let Some(ref aid) = client_context.agent_id {
+                    attrs.push(opentelemetry::KeyValue::new("agent.id", aid.clone()));
+                }
+                if let Some(ref pid) = client_context.prompt_id {
+                    attrs.push(opentelemetry::KeyValue::new("prompt.id", pid.clone()));
+                }
+                if let Some(ref caller) = client_context.caller {
+                    attrs.push(opentelemetry::KeyValue::new("caller", caller.clone()));
+                }
+                if let Some(ref proto_ver) = client_context.mcp_protocol_version {
+                    attrs.push(opentelemetry::KeyValue::new(
+                        "mcp.protocol.version",
+                        proto_ver.clone(),
+                    ));
+                }
+                if let Some(ref cname) = client_context.client_name {
+                    attrs.push(opentelemetry::KeyValue::new("client.name", cname.clone()));
+                    attrs.push(opentelemetry::KeyValue::new(
+                        "mcp.client.name",
+                        cname.clone(),
+                    ));
+                }
+                if let Some(ref cver) = client_context.client_version {
+                    attrs.push(opentelemetry::KeyValue::new("client.version", cver.clone()));
+                    attrs.push(opentelemetry::KeyValue::new(
+                        "mcp.client.version",
+                        cver.clone(),
+                    ));
+                }
+                if let Some(ref fua) = client_context.forwarded_user_agent {
+                    attrs.push(opentelemetry::KeyValue::new(
+                        "user_agent.original",
+                        fua.clone(),
+                    ));
+                }
+                if let Some(ref ts) = client_context.tracestate {
+                    attrs.push(opentelemetry::KeyValue::new("trace.tracestate", ts.clone()));
+                }
+                if let Some(ref root_conv) = client_context.antigravity_root_conversation_id {
+                    attrs.push(opentelemetry::KeyValue::new(
+                        "antigravity.google/root_conversation_id",
+                        root_conv.clone(),
+                    ));
+                }
+                if let Some(ref conv) = client_context.antigravity_conversation_id {
+                    attrs.push(opentelemetry::KeyValue::new(
+                        "antigravity.google/conversation_id",
+                        conv.clone(),
+                    ));
+                }
+                for (bk, bv) in &client_context.baggage_entries {
+                    attrs.push(opentelemetry::KeyValue::new(
+                        format!("baggage.{bk}"),
+                        bv.clone(),
+                    ));
+                }
+                if is_unattributed {
+                    attrs.push(opentelemetry::KeyValue::new("aops.session.missing", true));
+                }
+                if let Some(ref tid) = client_context.task_id {
+                    attrs.push(opentelemetry::KeyValue::new(
+                        "tag.tags",
+                        format!("[\"task:{}\"]", tid),
+                    ));
+                }
+
+                let used_legacy_session_arg = args
+                    .as_object()
+                    .is_some_and(|m| m.contains_key("session_id"));
+                if used_legacy_session_arg {
+                    attrs.push(opentelemetry::KeyValue::new(
+                        "mcp.deprecated.session_id",
+                        true,
+                    ));
+                    opentelemetry::global::meter("mem-mcp")
+                        .u64_counter("mcp.deprecated.session_id")
+                        .build()
+                        .add(
+                            1,
+                            &[opentelemetry::KeyValue::new(
+                                "mcp.tool.name",
+                                canonical_name_task.clone(),
+                            )],
+                        );
+                }
+
+                let input_str = serde_json::to_string(&args).unwrap_or_default();
+                let (truncated_input, input_truncated) =
+                    Self::truncate_span_value_with_flag(input_str);
+                attrs.push(opentelemetry::KeyValue::new("input.value", truncated_input));
                 attrs.push(opentelemetry::KeyValue::new(
-                    "trace.parent_sampled",
-                    parent_cx.span().span_context().is_sampled(),
+                    "input.mime_type",
+                    "application/json",
                 ));
-            }
-            if let Some(ref sid) = client_context.session_id {
-                attrs.push(opentelemetry::KeyValue::new("session.id", sid.clone()));
                 attrs.push(opentelemetry::KeyValue::new(
-                    "gen_ai.conversation.id",
-                    sid.clone(),
+                    "mcp.input.truncated",
+                    input_truncated,
                 ));
-            }
-            if let Some(ref aid) = client_context.agent_id {
-                attrs.push(opentelemetry::KeyValue::new("agent.id", aid.clone()));
-            }
-            if let Some(ref pid) = client_context.prompt_id {
-                attrs.push(opentelemetry::KeyValue::new("prompt.id", pid.clone()));
-            }
-            if let Some(ref caller) = client_context.caller {
-                attrs.push(opentelemetry::KeyValue::new("caller", caller.clone()));
-            }
-            if let Some(ref proto_ver) = client_context.mcp_protocol_version {
-                attrs.push(opentelemetry::KeyValue::new(
-                    "mcp.protocol.version",
-                    proto_ver.clone(),
-                ));
-            }
-            if let Some(ref cname) = client_context.client_name {
-                attrs.push(opentelemetry::KeyValue::new("client.name", cname.clone()));
-                attrs.push(opentelemetry::KeyValue::new("mcp.client.name", cname.clone()));
-            }
-            if let Some(ref cver) = client_context.client_version {
-                attrs.push(opentelemetry::KeyValue::new("client.version", cver.clone()));
-                attrs.push(opentelemetry::KeyValue::new("mcp.client.version", cver.clone()));
-            }
-            if let Some(ref fua) = client_context.forwarded_user_agent {
-                attrs.push(opentelemetry::KeyValue::new("user_agent.original", fua.clone()));
-            }
-            if let Some(ref ts) = client_context.tracestate {
-                attrs.push(opentelemetry::KeyValue::new("trace.tracestate", ts.clone()));
-            }
-            if let Some(ref root_conv) = client_context.antigravity_root_conversation_id {
-                attrs.push(opentelemetry::KeyValue::new(
-                    "antigravity.google/root_conversation_id",
-                    root_conv.clone(),
-                ));
-            }
-            if let Some(ref conv) = client_context.antigravity_conversation_id {
-                attrs.push(opentelemetry::KeyValue::new(
-                    "antigravity.google/conversation_id",
-                    conv.clone(),
-                ));
-            }
-            for (bk, bv) in &client_context.baggage_entries {
-                attrs.push(opentelemetry::KeyValue::new(
-                    format!("baggage.{bk}"),
-                    bv.clone(),
-                ));
-            }
-            if is_unattributed {
-                attrs.push(opentelemetry::KeyValue::new("aops.session.missing", true));
-            }
-            if let Some(ref tid) = client_context.task_id {
-                attrs.push(opentelemetry::KeyValue::new(
-                    "tag.tags",
-                    format!("[\"task:{}\"]", tid),
-                ));
-            }
 
-            let used_legacy_session_arg = args
-                .as_object()
-                .is_some_and(|m| m.contains_key("session_id"));
-            if used_legacy_session_arg {
-                attrs.push(opentelemetry::KeyValue::new(
-                    "mcp.deprecated.session_id",
-                    true,
-                ));
-                opentelemetry::global::meter("mem-mcp")
-                    .u64_counter("mcp.deprecated.session_id")
-                    .build()
-                    .add(
-                        1,
-                        &[opentelemetry::KeyValue::new(
-                            "mcp.tool.name",
-                            canonical_name_task.clone(),
-                        )],
-                    );
-            }
+                builder = builder.with_attributes(attrs);
 
-            let input_str = serde_json::to_string(&args).unwrap_or_default();
-            let (truncated_input, input_truncated) =
-                Self::truncate_span_value_with_flag(input_str);
-            attrs.push(opentelemetry::KeyValue::new("input.value", truncated_input));
-            attrs.push(opentelemetry::KeyValue::new(
-                "input.mime_type",
-                "application/json",
-            ));
-            attrs.push(opentelemetry::KeyValue::new(
-                "mcp.input.truncated",
-                input_truncated,
-            ));
+                let span = tracer.build_with_context(builder, &parent_cx);
+                let cx = parent_cx.with_span(span);
+                let _guard = cx.clone().attach();
 
-            builder = builder.with_attributes(attrs);
-
-            let span = tracer.build_with_context(builder, &parent_cx);
-            let cx = parent_cx.with_span(span);
-            let _guard = cx.clone().attach();
-
-            let (clean_args, _) = strip_envelope_and_legacy_keys(&args);
-            let dispatch_cx = DispatchCallerContext {
-                session_id: client_context.session_id.clone(),
-                is_dashboard: client_context.client_name.as_deref() == Some(DASHBOARD_CLIENT),
-            };
-            let _caller_guard = CallerContextGuard::enter(dispatch_cx);
-            let res = match this_task.dispatch_tool_sync(&canonical_name_task, &clean_args) {
-                Ok(ok) => Ok(ok),
-                Err(e) if e.code == ErrorCode::INVALID_PARAMS => {
-                    let mut err_res = CallToolResult::error(vec![ContentBlock::text(e.message)]);
-                    if let Some(data) = e.data {
-                        err_res.structured_content = Some(data);
+                let (clean_args, _) = strip_envelope_and_legacy_keys(&args);
+                let dispatch_cx = DispatchCallerContext {
+                    session_id: client_context.session_id.clone(),
+                    is_dashboard: client_context.client_name.as_deref() == Some(DASHBOARD_CLIENT),
+                };
+                let _caller_guard = CallerContextGuard::enter(dispatch_cx);
+                let res = match this_task.dispatch_tool_sync(&canonical_name_task, &clean_args) {
+                    Ok(ok) => Ok(ok),
+                    Err(e) if e.code == ErrorCode::INVALID_PARAMS => {
+                        let mut err_res =
+                            CallToolResult::error(vec![ContentBlock::text(e.message)]);
+                        if let Some(data) = e.data {
+                            err_res.structured_content = Some(data);
+                        }
+                        Ok(err_res)
                     }
-                    Ok(err_res)
-                }
-                Err(e) => Err(e),
-            };
+                    Err(e) => Err(e),
+                };
 
-            let metrics =
-                crate::otel::call_metrics::CallMetrics::finish_recording().unwrap_or_default();
+                let metrics =
+                    crate::otel::call_metrics::CallMetrics::finish_recording().unwrap_or_default();
 
-            // Add output attributes (single-counted structured_content when present)
-            let is_error = res
-                .as_ref()
-                .map_or(true, |r| r.is_error == Some(true));
-            let output_str = match &res {
-                Ok(r) => match &r.structured_content {
-                    Some(sc) => serde_json::to_string(sc).unwrap_or_default(),
-                    None => serde_json::to_string(r).unwrap_or_default(),
-                },
-                Err(e) => serde_json::to_string(e).unwrap_or_default(),
-            };
-            let response_bytes = output_str.len();
-            let (truncated_output, output_truncated) =
-                Self::truncate_span_value_with_flag(output_str);
+                // Add output attributes (single-counted structured_content when present)
+                let is_error = res.as_ref().map_or(true, |r| r.is_error == Some(true));
+                let output_str = match &res {
+                    Ok(r) => match &r.structured_content {
+                        Some(sc) => serde_json::to_string(sc).unwrap_or_default(),
+                        None => serde_json::to_string(r).unwrap_or_default(),
+                    },
+                    Err(e) => serde_json::to_string(e).unwrap_or_default(),
+                };
+                let response_bytes = output_str.len();
+                let (truncated_output, output_truncated) =
+                    Self::truncate_span_value_with_flag(output_str);
 
-            let current_span = cx.span();
+                let current_span = cx.span();
 
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "output.value",
-                truncated_output,
-            ));
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "output.mime_type",
-                "application/json",
-            ));
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "mcp.output.truncated",
-                output_truncated,
-            ));
-
-            // Required per-call attributes
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "result_bytes",
-                response_bytes as i64,
-            ));
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "result-bytes",
-                response_bytes as i64,
-            ));
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "mcp.response_bytes",
-                response_bytes as i64,
-            ));
-            let estimated_tokens = (response_bytes / 4) as i64;
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "mcp.estimated_prompt_tokens",
-                estimated_tokens,
-            ));
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "estimated_prompt_tokens",
-                estimated_tokens,
-            ));
-
-            if let Some(detail) = args.get("detail").and_then(|v| v.as_str()) {
                 current_span.set_attribute(opentelemetry::KeyValue::new(
-                    "mcp.detail_level",
-                    detail.to_string(),
-                ));
-            }
-
-            let has_fields = args.get("fields").is_some_and(|f| {
-                f.as_array().is_some_and(|a| !a.is_empty())
-                    || f.as_str().is_some_and(|s| !s.trim().is_empty())
-            }) || metrics.fields_projected;
-            if has_fields {
-                current_span.set_attribute(opentelemetry::KeyValue::new(
-                    "mcp.projected",
-                    true,
-                ));
-            }
-
-            let graph_read_wait_ms = (metrics.graph_read_wait_us as f64) / 1000.0;
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "graph.read_wait_ms",
-                graph_read_wait_ms,
-            ));
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "graph_read_wait_ms",
-                graph_read_wait_ms,
-            ));
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "graph.read.wait_ms",
-                graph_read_wait_ms,
-            ));
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "graph.read_count",
-                metrics.graph_read_count as i64,
-            ));
-
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "rebuild_flag",
-                metrics.rebuilt,
-            ));
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "ensure_graph_fresh.rebuilt",
-                metrics.rebuilt,
-            ));
-
-            let embed_time_ms = (metrics.embed_time_us as f64) / 1000.0;
-            current_span
-                .set_attribute(opentelemetry::KeyValue::new("embed_time_ms", embed_time_ms));
-            current_span
-                .set_attribute(opentelemetry::KeyValue::new("embed.time_ms", embed_time_ms));
-
-            let hybrid_search_time_ms = (metrics.hybrid_search_time_us as f64) / 1000.0;
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "hybrid_search_time_ms",
-                hybrid_search_time_ms,
-            ));
-            current_span.set_attribute(opentelemetry::KeyValue::new(
-                "hybrid_search.time_ms",
-                hybrid_search_time_ms,
-            ));
-
-            if let Some(ref st) = metrics.search_telemetry {
-                let result_ids_json =
-                    serde_json::to_string(&st.result_ids).unwrap_or_else(|_| "[]".to_string());
-                // Untruncated complete ordered JSON array of returned hit IDs.
-                current_span.set_attribute(opentelemetry::KeyValue::new(
-                    "search.result_ids",
-                    result_ids_json,
+                    "output.value",
+                    truncated_output,
                 ));
                 current_span.set_attribute(opentelemetry::KeyValue::new(
-                    "search.result_count",
-                    st.result_count as i64,
+                    "output.mime_type",
+                    "application/json",
                 ));
                 current_span.set_attribute(opentelemetry::KeyValue::new(
-                    "search.abstained",
-                    st.abstained,
+                    "mcp.output.truncated",
+                    output_truncated,
+                ));
+
+                // Required per-call attributes
+                current_span.set_attribute(opentelemetry::KeyValue::new(
+                    "result_bytes",
+                    response_bytes as i64,
                 ));
                 current_span.set_attribute(opentelemetry::KeyValue::new(
-                    "search.reranker_loaded",
-                    st.reranker_loaded,
+                    "result-bytes",
+                    response_bytes as i64,
                 ));
                 current_span.set_attribute(opentelemetry::KeyValue::new(
-                    "search.degraded",
-                    st.degraded,
+                    "mcp.response_bytes",
+                    response_bytes as i64,
                 ));
-                if let Some(embed_ms) = st.stage_embed_ms {
+                let estimated_tokens = (response_bytes / 4) as i64;
+                current_span.set_attribute(opentelemetry::KeyValue::new(
+                    "mcp.estimated_prompt_tokens",
+                    estimated_tokens,
+                ));
+                current_span.set_attribute(opentelemetry::KeyValue::new(
+                    "estimated_prompt_tokens",
+                    estimated_tokens,
+                ));
+
+                if let Some(detail) = args.get("detail").and_then(|v| v.as_str()) {
                     current_span.set_attribute(opentelemetry::KeyValue::new(
-                        "search.stage.embed_ms",
-                        embed_ms,
+                        "mcp.detail_level",
+                        detail.to_string(),
                     ));
                 }
-                if let Some(retrieve_ms) = st.stage_retrieve_ms {
-                    current_span.set_attribute(opentelemetry::KeyValue::new(
-                        "search.stage.retrieve_ms",
-                        retrieve_ms,
-                    ));
-                }
-                if let Some(total_ms) = st.stage_total_ms {
-                    current_span.set_attribute(opentelemetry::KeyValue::new(
-                        "search.stage.total_ms",
-                        total_ms,
-                    ));
-                }
-                if let Some(ref caller) = st.caller {
-                    current_span.set_attribute(opentelemetry::KeyValue::new(
-                        "caller",
-                        caller.clone(),
-                    ));
-                }
-                if let Some(ref surface) = st.surface {
-                    current_span.set_attribute(opentelemetry::KeyValue::new(
-                        "surface",
-                        surface.clone(),
-                    ));
-                }
-                if let Some(ref pk) = st.prompt_kind {
-                    current_span.set_attribute(opentelemetry::KeyValue::new(
-                        "prompt_kind",
-                        pk.clone(),
-                    ));
-                }
-            }
 
-            if is_error {
-                current_span.set_status(opentelemetry::trace::Status::Error {
-                    description: std::borrow::Cow::Borrowed("Tool error"),
-                });
-            } else {
-                current_span.set_status(opentelemetry::trace::Status::Ok);
-            }
-            current_span.end();
+                let has_fields = args.get("fields").is_some_and(|f| {
+                    f.as_array().is_some_and(|a| !a.is_empty())
+                        || f.as_str().is_some_and(|s| !s.trim().is_empty())
+                }) || metrics.fields_projected;
+                if has_fields {
+                    current_span.set_attribute(opentelemetry::KeyValue::new("mcp.projected", true));
+                }
 
-            drop(_guard);
+                let graph_read_wait_ms = (metrics.graph_read_wait_us as f64) / 1000.0;
+                current_span.set_attribute(opentelemetry::KeyValue::new(
+                    "graph.read_wait_ms",
+                    graph_read_wait_ms,
+                ));
+                current_span.set_attribute(opentelemetry::KeyValue::new(
+                    "graph_read_wait_ms",
+                    graph_read_wait_ms,
+                ));
+                current_span.set_attribute(opentelemetry::KeyValue::new(
+                    "graph.read.wait_ms",
+                    graph_read_wait_ms,
+                ));
+                current_span.set_attribute(opentelemetry::KeyValue::new(
+                    "graph.read_count",
+                    metrics.graph_read_count as i64,
+                ));
 
-            let _ = tx.send((res, response_bytes, is_error));
+                current_span.set_attribute(opentelemetry::KeyValue::new(
+                    "rebuild_flag",
+                    metrics.rebuilt,
+                ));
+                current_span.set_attribute(opentelemetry::KeyValue::new(
+                    "ensure_graph_fresh.rebuilt",
+                    metrics.rebuilt,
+                ));
+
+                let embed_time_ms = (metrics.embed_time_us as f64) / 1000.0;
+                current_span
+                    .set_attribute(opentelemetry::KeyValue::new("embed_time_ms", embed_time_ms));
+                current_span
+                    .set_attribute(opentelemetry::KeyValue::new("embed.time_ms", embed_time_ms));
+
+                let hybrid_search_time_ms = (metrics.hybrid_search_time_us as f64) / 1000.0;
+                current_span.set_attribute(opentelemetry::KeyValue::new(
+                    "hybrid_search_time_ms",
+                    hybrid_search_time_ms,
+                ));
+                current_span.set_attribute(opentelemetry::KeyValue::new(
+                    "hybrid_search.time_ms",
+                    hybrid_search_time_ms,
+                ));
+
+                if let Some(ref st) = metrics.search_telemetry {
+                    let result_ids_json =
+                        serde_json::to_string(&st.result_ids).unwrap_or_else(|_| "[]".to_string());
+                    // Untruncated complete ordered JSON array of returned hit IDs.
+                    current_span.set_attribute(opentelemetry::KeyValue::new(
+                        "search.result_ids",
+                        result_ids_json,
+                    ));
+                    current_span.set_attribute(opentelemetry::KeyValue::new(
+                        "search.result_count",
+                        st.result_count as i64,
+                    ));
+                    current_span.set_attribute(opentelemetry::KeyValue::new(
+                        "search.abstained",
+                        st.abstained,
+                    ));
+                    current_span.set_attribute(opentelemetry::KeyValue::new(
+                        "search.reranker_loaded",
+                        st.reranker_loaded,
+                    ));
+                    current_span.set_attribute(opentelemetry::KeyValue::new(
+                        "search.degraded",
+                        st.degraded,
+                    ));
+                    if let Some(embed_ms) = st.stage_embed_ms {
+                        current_span.set_attribute(opentelemetry::KeyValue::new(
+                            "search.stage.embed_ms",
+                            embed_ms,
+                        ));
+                    }
+                    if let Some(retrieve_ms) = st.stage_retrieve_ms {
+                        current_span.set_attribute(opentelemetry::KeyValue::new(
+                            "search.stage.retrieve_ms",
+                            retrieve_ms,
+                        ));
+                    }
+                    if let Some(total_ms) = st.stage_total_ms {
+                        current_span.set_attribute(opentelemetry::KeyValue::new(
+                            "search.stage.total_ms",
+                            total_ms,
+                        ));
+                    }
+                    if let Some(ref caller) = st.caller {
+                        current_span
+                            .set_attribute(opentelemetry::KeyValue::new("caller", caller.clone()));
+                    }
+                    if let Some(ref surface) = st.surface {
+                        current_span.set_attribute(opentelemetry::KeyValue::new(
+                            "surface",
+                            surface.clone(),
+                        ));
+                    }
+                    if let Some(ref pk) = st.prompt_kind {
+                        current_span
+                            .set_attribute(opentelemetry::KeyValue::new("prompt_kind", pk.clone()));
+                    }
+                }
+
+                if is_error {
+                    current_span.set_status(opentelemetry::trace::Status::Error {
+                        description: std::borrow::Cow::Borrowed("Tool error"),
+                    });
+                } else {
+                    current_span.set_status(opentelemetry::trace::Status::Ok);
+                }
+                current_span.end();
+
+                drop(_guard);
+
+                let _ = tx.send((res, response_bytes, is_error));
             });
         });
 
@@ -3480,7 +3483,7 @@ impl PkbSearchServer {
         };
 
         Ok(ReadResourceResult::new(vec![
-            ResourceContents::text(res.content, res.uri).with_mime_type("text/markdown"),
+            ResourceContents::text(res.content, res.uri).with_mime_type("text/markdown")
         ])
         .with_ttl_ms(86_400_000)
         .with_cache_scope(CacheScope::Public))
@@ -3565,9 +3568,8 @@ impl ServerHandler for PkbSearchServer {
         &self,
         request: GetPromptRequestParams,
         _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
-    ) -> impl std::future::Future<Output = Result<rmcp::model::GetPromptResponse, McpError>>
-        + Send
-        + '_ {
+    ) -> impl std::future::Future<Output = Result<rmcp::model::GetPromptResponse, McpError>> + Send + '_
+    {
         std::future::ready(
             self.handle_get_prompt(request)
                 .map(rmcp::model::GetPromptResponse::from),
@@ -3586,9 +3588,7 @@ impl ServerHandler for PkbSearchServer {
         &self,
         request: ReadResourceRequestParams,
         _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
-    ) -> impl std::future::Future<Output = Result<rmcp::model::ReadResourceResponse, McpError>>
-        + Send
-        + '_
+    ) -> impl std::future::Future<Output = Result<rmcp::model::ReadResourceResponse, McpError>> + Send + '_
     {
         std::future::ready(
             self.handle_read_resource(&request.uri)
@@ -3691,9 +3691,8 @@ pub(crate) fn extract_fallback_session_from_args(args: &JsonValue) -> Option<Str
 }
 
 pub(crate) fn effective_session_id(args: &JsonValue) -> Option<String> {
-    let from_guard = DISPATCH_CALLER_CONTEXT.with(|cell| {
-        cell.borrow().as_ref().map(|cx| cx.session_id.clone())
-    });
+    let from_guard =
+        DISPATCH_CALLER_CONTEXT.with(|cell| cell.borrow().as_ref().map(|cx| cx.session_id.clone()));
     match from_guard {
         Some(sid) => sid,
         None => extract_fallback_session_from_args(args),
@@ -3741,17 +3740,18 @@ pub(crate) fn validate_known_published_params(
 /// Whether this call came from the dashboard. Reads the dispatch caller
 /// context when inside `execute_tool_call`, or `_client` on direct handler calls.
 pub(crate) fn is_dashboard_client(args: &JsonValue) -> bool {
-    let from_guard = DISPATCH_CALLER_CONTEXT.with(|cell| {
-        cell.borrow().as_ref().map(|cx| cx.is_dashboard)
-    });
+    let from_guard =
+        DISPATCH_CALLER_CONTEXT.with(|cell| cell.borrow().as_ref().map(|cx| cx.is_dashboard));
     match from_guard {
         Some(v) => v,
         None => args.get("_client").and_then(|v| v.as_str()) == Some(DASHBOARD_CLIENT),
     }
 }
 
-
-pub(crate) fn process_tool_links(links_val: &mut JsonValue, is_dashboard: bool) -> Result<(), McpError> {
+pub(crate) fn process_tool_links(
+    links_val: &mut JsonValue,
+    is_dashboard: bool,
+) -> Result<(), McpError> {
     if let Some(links_arr) = links_val.as_array_mut() {
         for link_val in links_arr.iter_mut() {
             if let Some(obj) = link_val.as_object_mut() {
@@ -3866,9 +3866,7 @@ pub(crate) fn prepare_tool_links_updates(
     {
         return Err(McpError {
             code: ErrorCode::INVALID_PARAMS,
-            message: Cow::from(
-                "Cannot specify 'links' alongside '_add_links' or '_remove_links'.",
-            ),
+            message: Cow::from("Cannot specify 'links' alongside '_add_links' or '_remove_links'."),
             data: None,
         });
     }
@@ -3949,7 +3947,8 @@ mod index_integrity_and_health_tests {
     }
 
     #[test]
-    fn health_status_reports_unhealthy_503_when_index_empty_and_200_when_populated_or_empty_vault() {
+    fn health_status_reports_unhealthy_503_when_index_empty_and_200_when_populated_or_empty_vault()
+    {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir_all(root.join("notes")).unwrap();
@@ -4155,8 +4154,12 @@ mod index_integrity_and_health_tests {
             .expect_err("duplicate explicit id in create_memory must fail");
         assert_eq!(err_mem.code, ErrorCode::INVALID_PARAMS);
         assert!(
-            err_mem.message.contains("notes/dup-explicit-1_first_note.md")
-                && err_mem.message.contains("memories/dup-explicit-1_dup_mem.md"),
+            err_mem
+                .message
+                .contains("notes/dup-explicit-1_first_note.md")
+                && err_mem
+                    .message
+                    .contains("memories/dup-explicit-1_dup_mem.md"),
             "Error must name both paths, got: {}",
             err_mem.message
         );
@@ -4172,8 +4175,12 @@ mod index_integrity_and_health_tests {
             .expect_err("duplicate explicit id in create_task must fail");
         assert_eq!(err_task.code, ErrorCode::INVALID_PARAMS);
         assert!(
-            err_task.message.contains("notes/dup-explicit-1_first_note.md")
-                && err_task.message.contains("tasks/dup-explicit-1_dup_task.md"),
+            err_task
+                .message
+                .contains("notes/dup-explicit-1_first_note.md")
+                && err_task
+                    .message
+                    .contains("tasks/dup-explicit-1_dup_task.md"),
             "Error must name both paths, got: {}",
             err_task.message
         );
@@ -4229,7 +4236,13 @@ mod index_integrity_and_health_tests {
             .store_for_test()
             .write()
             .apply_prepared(crate::vectordb::PreparedUpsert::Full(Box::new(skeleton)));
-        assert_eq!(server.store_for_test().read().count_docs_missing_embeddings(), 1);
+        assert_eq!(
+            server
+                .store_for_test()
+                .read()
+                .count_docs_missing_embeddings(),
+            1
+        );
 
         let queued = server.reconcile_empty_embeddings();
         assert_eq!(queued, 1);
@@ -4335,7 +4348,9 @@ mod part_b_concurrency_and_freshness_tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(
             &p,
-            format!("---\nid: {id}\ntitle: \"{title}\"\ntype: note\nstatus: active\n---\n\n{body}\n"),
+            format!(
+                "---\nid: {id}\ntitle: \"{title}\"\ntype: note\nstatus: active\n---\n\n{body}\n"
+            ),
         )
         .unwrap();
         let doc = crate::pkb::parse_file_relative(&p, &server.pkb_root).unwrap();
@@ -4359,7 +4374,9 @@ mod part_b_concurrency_and_freshness_tests {
         let embedder = Arc::new(embedder);
         let graph = GraphStore::build_from_directory(root);
         let server = PkbSearchServer::new(
-            Arc::new(RwLock::new(VectorStore::new(crate::embeddings::EMBEDDING_DIM))),
+            Arc::new(RwLock::new(VectorStore::new(
+                crate::embeddings::EMBEDDING_DIM,
+            ))),
             Arc::clone(&embedder),
             root.to_path_buf(),
             root.join("pkb_vectors.bin"),
@@ -4406,7 +4423,9 @@ mod part_b_concurrency_and_freshness_tests {
         let embedder = Arc::new(embedder);
         let graph = GraphStore::build_from_directory(root);
         let server = Arc::new(PkbSearchServer::new(
-            Arc::new(RwLock::new(VectorStore::new(crate::embeddings::EMBEDDING_DIM))),
+            Arc::new(RwLock::new(VectorStore::new(
+                crate::embeddings::EMBEDDING_DIM,
+            ))),
             Arc::clone(&embedder),
             root.to_path_buf(),
             root.join("pkb_vectors.bin"),
@@ -4445,7 +4464,11 @@ mod part_b_concurrency_and_freshness_tests {
         );
         // Skeleton entry inserted + background job queued once
         assert!(
-            server.store.read().get_entry("contended-inline-1").is_some(),
+            server
+                .store
+                .read()
+                .get_entry("contended-inline-1")
+                .is_some(),
             "fallback skeleton entry must exist"
         );
 
@@ -4471,7 +4494,9 @@ mod part_b_concurrency_and_freshness_tests {
         let root = tmp.path();
         let reranker = Arc::new(crate::rerank::CrossEncoderReranker::new_dummy_loaded());
         let server = PkbSearchServer::new(
-            Arc::new(RwLock::new(VectorStore::new(crate::embeddings::EMBEDDING_DIM))),
+            Arc::new(RwLock::new(VectorStore::new(
+                crate::embeddings::EMBEDDING_DIM,
+            ))),
             Arc::new(Embedder::new_dummy()),
             root.to_path_buf(),
             root.join("pkb_vectors.bin"),
@@ -4528,11 +4553,7 @@ mod part_b_concurrency_and_freshness_tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir_all(root.join("tasks")).unwrap();
-        std::fs::write(
-            root.join("polecat.yaml"),
-            "projects:\n  proj-test: {}\n",
-        )
-        .unwrap();
+        std::fs::write(root.join("polecat.yaml"), "projects:\n  proj-test: {}\n").unwrap();
         std::fs::write(
             root.join("tasks/init.md"),
             "---\nid: init-task\ntitle: Init\ntype: task\nstatus: ready\nproject: proj-test\n---\nBody\n",
@@ -4608,11 +4629,7 @@ mod part_b_concurrency_and_freshness_tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir_all(root.join("tasks")).unwrap();
-        std::fs::write(
-            root.join("polecat.yaml"),
-            "projects:\n  proj-test: {}\n",
-        )
-        .unwrap();
+        std::fs::write(root.join("polecat.yaml"), "projects:\n  proj-test: {}\n").unwrap();
         std::fs::write(
             root.join("tasks/parent.md"),
             "---\nid: parent-task\ntitle: Parent Task\ntype: task\nstatus: in_progress\nproject: proj-test\n---\nParent body\n",
@@ -4661,8 +4678,18 @@ mod part_b_concurrency_and_freshness_tests {
         );
         assert_eq!(server.fallback_scan_count(), scans_before);
         let g = server.graph.read();
-        assert_eq!(g.get_node("parent-task").and_then(|n| n.status.as_deref()), Some("done"));
-        assert_eq!(g.get_node("child-task").and_then(|n| n.status.as_deref()), Some("done"));
-        assert_eq!(g.get_node("grandchild-task").and_then(|n| n.status.as_deref()), Some("done"));
+        assert_eq!(
+            g.get_node("parent-task").and_then(|n| n.status.as_deref()),
+            Some("done")
+        );
+        assert_eq!(
+            g.get_node("child-task").and_then(|n| n.status.as_deref()),
+            Some("done")
+        );
+        assert_eq!(
+            g.get_node("grandchild-task")
+                .and_then(|n| n.status.as_deref()),
+            Some("done")
+        );
     }
 }

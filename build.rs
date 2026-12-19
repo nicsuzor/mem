@@ -13,7 +13,13 @@ fn main() {
     // Embed short git commit SHA (with -dirty suffix if uncommitted changes exist)
     let hash = env::var("BUILD_GIT_HASH").unwrap_or_else(|_| {
         std::process::Command::new("git")
-            .args(["describe", "--always", "--dirty", "--abbrev=7", "--exclude=*"])
+            .args([
+                "describe",
+                "--always",
+                "--dirty",
+                "--abbrev=7",
+                "--exclude=*",
+            ])
             .output()
             .ok()
             .filter(|o| o.status.success())
@@ -96,7 +102,9 @@ fn generate_instructions() {
     out.push_str("    pub description: &'static str,\n");
     out.push_str("    pub content: &'static str,\n");
     out.push_str("}\n\n");
-    out.push_str(&format!("pub const INSTRUCTIONS_MD: &str = {instructions_md:?};\n\n"));
+    out.push_str(&format!(
+        "pub const INSTRUCTIONS_MD: &str = {instructions_md:?};\n\n"
+    ));
     out.push_str("pub const INSTRUCTION_RESOURCES: &[InstructionResource] = &[\n");
     for res in &resources {
         out.push_str("    InstructionResource {\n");
@@ -108,8 +116,7 @@ fn generate_instructions() {
     }
     out.push_str("];\n");
 
-    fs::write(&dest, out)
-        .unwrap_or_else(|e| panic!("Failed to write {}: {e}", dest.display()));
+    fs::write(&dest, out).unwrap_or_else(|e| panic!("Failed to write {}: {e}", dest.display()));
 }
 
 fn collect_markdown_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {

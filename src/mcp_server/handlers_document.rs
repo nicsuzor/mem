@@ -963,47 +963,23 @@ impl PkbSearchServer {
                 .get("deadline_class")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            genre: args
-                .get("genre")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            name: args
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            kind: args
-                .get("kind")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            email: args
-                .get("email")
-                .and_then(|v| v.as_str())
-                .map(String::from),
+            genre: args.get("genre").and_then(|v| v.as_str()).map(String::from),
+            name: args.get("name").and_then(|v| v.as_str()).map(String::from),
+            kind: args.get("kind").and_then(|v| v.as_str()).map(String::from),
+            email: args.get("email").and_then(|v| v.as_str()).map(String::from),
             org: args
                 .get("org")
                 .or_else(|| args.get("organization"))
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            role: args
-                .get("role")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            phone: args
-                .get("phone")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            url: args
-                .get("url")
-                .and_then(|v| v.as_str())
-                .map(String::from),
+            role: args.get("role").and_then(|v| v.as_str()).map(String::from),
+            phone: args.get("phone").and_then(|v| v.as_str()).map(String::from),
+            url: args.get("url").and_then(|v| v.as_str()).map(String::from),
             handle: args
                 .get("handle")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            orcid: args
-                .get("orcid")
-                .and_then(|v| v.as_str())
-                .map(String::from),
+            orcid: args.get("orcid").and_then(|v| v.as_str()).map(String::from),
         };
 
         // Hierarchy validation: task and target can be root-level.
@@ -1519,9 +1495,7 @@ impl PkbSearchServer {
         if diff.is_some() && (old_str.is_some() || new_str.is_some() || section.is_some()) {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(
-                    "Cannot combine 'diff' with 'old_str', 'new_str', or 'section'",
-                ),
+                message: Cow::from("Cannot combine 'diff' with 'old_str', 'new_str', or 'section'"),
                 data: None,
             });
         }
@@ -2538,7 +2512,10 @@ impl PkbSearchServer {
         self.emit_knowledge_updated(
             &canonical_id,
             None,
-            format!("{verb} section '{}' in {canonical_id}: {label}", res.heading),
+            format!(
+                "{verb} section '{}' in {canonical_id}: {label}",
+                res.heading
+            ),
         );
         let msg = format!(
             "{verb} section `## {}` in {node_type}: {} (`{canonical_id}`)\nmodified: {} ({} B)",
@@ -2658,65 +2635,62 @@ impl PkbSearchServer {
             cache.get(abs_path).and_then(|o| o.as_ref())
         }
 
-        let extract_index_refs_from_body =
-            |body: &str, node: &crate::graph::GraphNode| -> Vec<(String, String)> {
-                let mut refs: Vec<(String, String)> = Vec::new();
-                let mut seen_refs: std::collections::HashSet<(String, String)> =
-                    std::collections::HashSet::new();
-                let mut current_heading = String::new();
-                let mut in_fence = false;
-                for line in body.lines() {
-                    let trimmed = line.trim_start();
-                    if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-                        in_fence = !in_fence;
-                        continue;
+        let extract_index_refs_from_body = |body: &str,
+                                            node: &crate::graph::GraphNode|
+         -> Vec<(String, String)> {
+            let mut refs: Vec<(String, String)> = Vec::new();
+            let mut seen_refs: std::collections::HashSet<(String, String)> =
+                std::collections::HashSet::new();
+            let mut current_heading = String::new();
+            let mut in_fence = false;
+            for line in body.lines() {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                    in_fence = !in_fence;
+                    continue;
+                }
+                if !in_fence {
+                    if let Some((_lvl, title)) = crate::chunker::parse_atx_heading(line) {
+                        current_heading = title;
                     }
-                    if !in_fence {
-                        if let Some((_lvl, title)) = crate::chunker::parse_atx_heading(line) {
-                            current_heading = title;
-                        }
-                        let mut rest = line;
-                        while let Some(open) = rest.find("[[") {
-                            let after_open = &rest[open + 2..];
-                            if let Some(close) = after_open.find("]]") {
-                                let inner = &after_open[..close];
-                                let target_ref = inner
-                                    .split(['|', '#'])
-                                    .next()
-                                    .unwrap_or("")
-                                    .trim();
-                                if !target_ref.is_empty() {
-                                    let ctx = format!("{} {}", current_heading, line);
-                                    if seen_refs.insert((target_ref.to_string(), ctx.clone())) {
-                                        refs.push((target_ref.to_string(), ctx));
-                                    }
+                    let mut rest = line;
+                    while let Some(open) = rest.find("[[") {
+                        let after_open = &rest[open + 2..];
+                        if let Some(close) = after_open.find("]]") {
+                            let inner = &after_open[..close];
+                            let target_ref = inner.split(['|', '#']).next().unwrap_or("").trim();
+                            if !target_ref.is_empty() {
+                                let ctx = format!("{} {}", current_heading, line);
+                                if seen_refs.insert((target_ref.to_string(), ctx.clone())) {
+                                    refs.push((target_ref.to_string(), ctx));
                                 }
-                                rest = &after_open[close + 2..];
-                            } else {
-                                break;
                             }
+                            rest = &after_open[close + 2..];
+                        } else {
+                            break;
                         }
                     }
                 }
-                for child in &node.children {
-                    if seen_refs.insert((child.clone(), node.label.clone())) {
-                        refs.push((child.clone(), node.label.clone()));
+            }
+            for child in &node.children {
+                if seen_refs.insert((child.clone(), node.label.clone())) {
+                    refs.push((child.clone(), node.label.clone()));
+                }
+            }
+            for link in &node.links {
+                if let Some(ref target) = link.to {
+                    if seen_refs.insert((target.clone(), node.label.clone())) {
+                        refs.push((target.clone(), node.label.clone()));
                     }
                 }
-                for link in &node.links {
-                    if let Some(ref target) = link.to {
-                        if seen_refs.insert((target.clone(), node.label.clone())) {
-                            refs.push((target.clone(), node.label.clone()));
-                        }
-                    }
+            }
+            for ct in &node.contributes_to {
+                if seen_refs.insert((ct.to.clone(), node.label.clone())) {
+                    refs.push((ct.to.clone(), node.label.clone()));
                 }
-                for ct in &node.contributes_to {
-                    if seen_refs.insert((ct.to.clone(), node.label.clone())) {
-                        refs.push((ct.to.clone(), node.label.clone()));
-                    }
-                }
-                refs
-            };
+            }
+            refs
+        };
 
         let is_eligible_node = |node: &crate::graph::GraphNode| -> bool {
             !node.path.as_os_str().is_empty()
@@ -2727,10 +2701,7 @@ impl PkbSearchServer {
 
         let node_domain = |node: &crate::graph::GraphNode| -> Option<String> {
             node.project.clone().or_else(|| {
-                let rel = node
-                    .path
-                    .strip_prefix(&self.pkb_root)
-                    .unwrap_or(&node.path);
+                let rel = node.path.strip_prefix(&self.pkb_root).unwrap_or(&node.path);
                 let mut comps = rel.components();
                 match (comps.next(), comps.next()) {
                     (Some(std::path::Component::Normal(first)), Some(_)) => {
@@ -2763,13 +2734,14 @@ impl PkbSearchServer {
                 .to_string_lossy()
                 .replace('\\', "/")
                 .to_ascii_lowercase();
-            if rel_l.starts_with(&format!("{dom_l}/"))
-                || rel_l.contains(&format!("/{dom_l}/"))
-            {
+            if rel_l.starts_with(&format!("{dom_l}/")) || rel_l.contains(&format!("/{dom_l}/")) {
                 return true;
             }
             node.id.eq_ignore_ascii_case(&dom_l)
-                || node.id.to_ascii_lowercase().starts_with(&format!("{dom_l}-"))
+                || node
+                    .id
+                    .to_ascii_lowercase()
+                    .starts_with(&format!("{dom_l}-"))
         };
 
         let keyword_match_score = |text: &str| -> f64 {
@@ -2811,8 +2783,11 @@ impl PkbSearchServer {
 
         for root_idx in index_nodes {
             let root_matches_dom = domain.is_some() && matches_domain(root_idx);
-            let mut stack: Vec<(String, Vec<String>, bool)> =
-                vec![(root_idx.id.clone(), vec![root_idx.id.clone()], root_matches_dom)];
+            let mut stack: Vec<(String, Vec<String>, bool)> = vec![(
+                root_idx.id.clone(),
+                vec![root_idx.id.clone()],
+                root_matches_dom,
+            )];
             let mut visited_routers: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
 
@@ -2847,17 +2822,20 @@ impl PkbSearchServer {
                     if id_exact || router_score > 0.0 {
                         let headings = router_headings;
                         let sc = if id_exact { 50.0 } else { 2.0 + router_score };
-                        let entry = cand_map.entry(router_node.id.clone()).or_insert_with(|| LocateCand {
-                            id: router_node.id.clone(),
-                            title: router_node.label.clone(),
-                            node_type: router_node.node_type.clone(),
-                            domain: node_domain(router_node),
-                            modified: router_node.modified.clone(),
-                            headings: headings.clone(),
-                            via_index: false,
-                            routed_through: Vec::new(),
-                            score: sc,
-                        });
+                        let entry =
+                            cand_map
+                                .entry(router_node.id.clone())
+                                .or_insert_with(|| LocateCand {
+                                    id: router_node.id.clone(),
+                                    title: router_node.label.clone(),
+                                    node_type: router_node.node_type.clone(),
+                                    domain: node_domain(router_node),
+                                    modified: router_node.modified.clone(),
+                                    headings: headings.clone(),
+                                    via_index: false,
+                                    routed_through: Vec::new(),
+                                    score: sc,
+                                });
                         if sc > entry.score {
                             entry.score = sc;
                         }
@@ -2922,9 +2900,9 @@ impl PkbSearchServer {
                         10.0 + ctx_score * 3.0 + target_score * 2.0 + router_score * 0.5
                     };
 
-                    let replace = cand_map.get(&target.id).is_none_or(|prev| {
-                        (!prev.via_index) || (total_score > prev.score)
-                    });
+                    let replace = cand_map
+                        .get(&target.id)
+                        .is_none_or(|prev| (!prev.via_index) || (total_score > prev.score));
                     if replace {
                         cand_map.insert(
                             target.id.clone(),
@@ -2953,17 +2931,19 @@ impl PkbSearchServer {
                     let headings = get_file_data(&mut file_cache, &abs)
                         .map(|d| d.headings.clone())
                         .unwrap_or_default();
-                    let entry = cand_map.entry(exact.id.clone()).or_insert_with(|| LocateCand {
-                        id: exact.id.clone(),
-                        title: exact.label.clone(),
-                        node_type: exact.node_type.clone(),
-                        domain: node_domain(exact),
-                        modified: exact.modified.clone(),
-                        headings,
-                        via_index: false,
-                        routed_through: Vec::new(),
-                        score: 90.0,
-                    });
+                    let entry = cand_map
+                        .entry(exact.id.clone())
+                        .or_insert_with(|| LocateCand {
+                            id: exact.id.clone(),
+                            title: exact.label.clone(),
+                            node_type: exact.node_type.clone(),
+                            domain: node_domain(exact),
+                            modified: exact.modified.clone(),
+                            headings,
+                            via_index: false,
+                            routed_through: Vec::new(),
+                            score: 90.0,
+                        });
                     if entry.score < 90.0 {
                         entry.score = 90.0;
                     }

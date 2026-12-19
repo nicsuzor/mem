@@ -143,7 +143,9 @@ fn test_create_document_task_overlong_title_succeeds_keeps_full_title_and_bounds
             "project": "aops",
             "slug": "long_task_title",
         }))
-        .expect("creating a task via create tool with a title well over filename maximum must succeed");
+        .expect(
+            "creating a task via create tool with a title well over filename maximum must succeed",
+        );
 
     let tasks_dir = root.join("tasks");
     let mut files = fs::read_dir(&tasks_dir)

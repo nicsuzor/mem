@@ -68,16 +68,24 @@ fn test_list_documents_filter_title_substring_and_date_window() {
 
     let server = make_server(root);
 
-    let res = server.handle_list_documents(&json!({
-        "title_contains": "alpha",
-        "since": "2026-06-01",
-        "before": "2026-09-01",
-        "format": "json"
-    })).expect("handle_list_documents should succeed");
+    let res = server
+        .handle_list_documents(&json!({
+            "title_contains": "alpha",
+            "since": "2026-06-01",
+            "before": "2026-09-01",
+            "format": "json"
+        }))
+        .expect("handle_list_documents should succeed");
 
     let out = json_of(&res);
-    let items = out["documents"].as_array().expect("documents should be an array");
-    assert_eq!(items.len(), 1, "Only doc-2 should match both filters: {items:?}");
+    let items = out["documents"]
+        .as_array()
+        .expect("documents should be an array");
+    assert_eq!(
+        items.len(),
+        1,
+        "Only doc-2 should match both filters: {items:?}"
+    );
     assert_eq!(items[0]["id"], "doc-2");
     assert_eq!(items[0]["title"], "Alpha Design Spec");
 }
@@ -101,14 +109,17 @@ fn test_list_documents_returns_real_modified_time_not_null() {
     std::fs::write(
         &p2,
         "---\nid: doc-no-fm-mod\ntitle: Doc No FM Mod\ntype: note\n---\nContent\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     let server = make_server(root);
 
     // Test JSON mode
-    let res_json = server.handle_list_documents(&json!({
-        "format": "json"
-    })).expect("handle_list_documents json mode");
+    let res_json = server
+        .handle_list_documents(&json!({
+            "format": "json"
+        }))
+        .expect("handle_list_documents json mode");
 
     let out_json = json_of(&res_json);
     let items = out_json["documents"].as_array().expect("documents array");
@@ -123,7 +134,11 @@ fn test_list_documents_returns_real_modified_time_not_null() {
             mod_val
         );
         let s = mod_val.as_str().unwrap();
-        assert!(!s.is_empty(), "Document '{}' modified must not be empty", item["id"]);
+        assert!(
+            !s.is_empty(),
+            "Document '{}' modified must not be empty",
+            item["id"]
+        );
         // Verify parseable as date/timestamp
         assert!(
             crate::date_filter::parse_modified_instant(s).is_some(),
@@ -138,9 +153,11 @@ fn test_list_documents_returns_real_modified_time_not_null() {
     assert_eq!(fm_doc["modified"], "2026-07-04T08:00:00Z");
 
     // Test Markdown mode also carries non-null modified in structured payload
-    let res_md = server.handle_list_documents(&json!({
-        "format": "markdown"
-    })).expect("handle_list_documents markdown mode");
+    let res_md = server
+        .handle_list_documents(&json!({
+            "format": "markdown"
+        }))
+        .expect("handle_list_documents markdown mode");
     let out_md = json_of(&res_md);
     let md_items = out_md["documents"].as_array().expect("md documents array");
     for item in md_items {
@@ -159,20 +176,24 @@ fn test_delete_document_batch_reporting_outcomes_and_surviving_missing_id() {
     std::fs::write(
         &p1,
         "---\nid: del-1\ntitle: Delete Me One\ntype: note\n---\nBody\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     let p2 = notes_dir.join("del2.md");
     std::fs::write(
         &p2,
         "---\nid: del-2\ntitle: Delete Me Two\ntype: note\n---\nBody\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     let server = make_server(root);
 
     // Call delete with a batch including a nonexistent ID in the middle
-    let res = server.handle_delete_document(&json!({
-        "ids": ["del-1", "nonexistent-doc-id", "del-2"]
-    })).expect("batch delete should succeed and not crash on missing id");
+    let res = server
+        .handle_delete_document(&json!({
+            "ids": ["del-1", "nonexistent-doc-id", "del-2"]
+        }))
+        .expect("batch delete should succeed and not crash on missing id");
 
     let out = json_of(&res);
     assert_eq!(out["deleted_count"], 2);
@@ -213,16 +234,19 @@ fn test_convert_document_rename_note_title_and_slug_remains_reachable_by_old_id(
     std::fs::write(
         &old_path,
         "---\nid: note-123\ntitle: Original Note Title\ntype: note\n---\nValuable thoughts.\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     let server = make_server(root);
 
     // Rename note title and slug using convert_document
-    let res = server.handle_convert_document(&json!({
-        "id": "note-123",
-        "title": "Renamed Note Title",
-        "slug": "renamed_slug"
-    })).expect("handle_convert_document rename should succeed");
+    let res = server
+        .handle_convert_document(&json!({
+            "id": "note-123",
+            "title": "Renamed Note Title",
+            "slug": "renamed_slug"
+        }))
+        .expect("handle_convert_document rename should succeed");
 
     let out = json_of(&res);
     assert_eq!(out["ok"], true);
@@ -240,14 +264,19 @@ fn test_convert_document_rename_note_title_and_slug_remains_reachable_by_old_id(
     assert!(new_path.exists(), "New path must exist");
 
     let new_content = std::fs::read_to_string(&new_path).unwrap();
-    assert!(new_content.contains("title: Renamed Note Title") || new_content.contains("title: \"Renamed Note Title\""));
+    assert!(
+        new_content.contains("title: Renamed Note Title")
+            || new_content.contains("title: \"Renamed Note Title\"")
+    );
     assert!(new_content.contains("id: note-123"));
     assert!(new_content.contains("Valuable thoughts."));
 
     // Check that note stays reachable by its old id
-    let get_res = server.handle_get_document(&json!({
-        "id": "note-123"
-    })).expect("Note must remain reachable by its old id 'note-123'");
+    let get_res = server
+        .handle_get_document(&json!({
+            "id": "note-123"
+        }))
+        .expect("Note must remain reachable by its old id 'note-123'");
 
     let get_out = json_of(&get_res);
     assert_eq!(get_out["id"], "note-123");

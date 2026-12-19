@@ -120,7 +120,12 @@ pub struct SalienceEntry {
 }
 
 impl SalienceEntry {
-    pub fn new(id: String, initial_score: f64, now: DateTime<Utc>, access_type: AccessType) -> Self {
+    pub fn new(
+        id: String,
+        initial_score: f64,
+        now: DateTime<Utc>,
+        access_type: AccessType,
+    ) -> Self {
         Self {
             id,
             score: initial_score,
@@ -137,7 +142,11 @@ impl SalienceEntry {
         }
         let elapsed_seconds = (now - self.last_accessed).num_seconds().max(0) as f64;
         let elapsed_days = elapsed_seconds / 86400.0;
-        let half_life = if config.half_life_days > 0.0 { config.half_life_days } else { 7.0 };
+        let half_life = if config.half_life_days > 0.0 {
+            config.half_life_days
+        } else {
+            7.0
+        };
         let decayed = self.score * 0.5_f64.powf(elapsed_days / half_life);
         decayed.clamp(config.floor, config.ceiling)
     }
@@ -208,15 +217,16 @@ impl SalienceStore {
     pub fn record_access(&mut self, id: &str, access_type: AccessType) -> f64 {
         let now = self.clock.now();
         let config = &self.config;
-        let entry = self.entries.entry(id.to_string()).or_insert_with(|| {
-            SalienceEntry {
+        let entry = self
+            .entries
+            .entry(id.to_string())
+            .or_insert_with(|| SalienceEntry {
                 id: id.to_string(),
                 score: config.floor,
                 last_accessed: now,
                 access_count: 0,
                 last_access_type: None,
-            }
-        });
+            });
 
         let current_decayed = if entry.access_count == 0 {
             config.floor
@@ -239,7 +249,11 @@ impl SalienceStore {
     }
 
     /// Record access for multiple documents at once (e.g. search hits).
-    pub fn record_access_batch(&mut self, ids: &[String], access_type: AccessType) -> HashMap<String, f64> {
+    pub fn record_access_batch(
+        &mut self,
+        ids: &[String],
+        access_type: AccessType,
+    ) -> HashMap<String, f64> {
         let mut results = HashMap::new();
         for id in ids {
             let s = self.record_access(id, access_type);
@@ -355,7 +369,9 @@ pub fn document_recency_decay(
         if let Ok(mod_dt) = DateTime::parse_from_rfc3339(m) {
             let age_days = (now - mod_dt.with_timezone(&Utc)).num_seconds().max(0) as f64 / 86400.0;
             return 0.85 + 0.15 * (-age_days / 30.0).exp();
-        } else if let Ok(mod_date) = chrono::NaiveDate::parse_from_str(&m[..m.floor_char_boundary(10)], "%Y-%m-%d") {
+        } else if let Ok(mod_date) =
+            chrono::NaiveDate::parse_from_str(&m[..m.floor_char_boundary(10)], "%Y-%m-%d")
+        {
             let age_days = (now.date_naive() - mod_date).num_days().max(0) as f64;
             return 0.85 + 0.15 * (-age_days / 30.0).exp();
         }
@@ -396,7 +412,10 @@ pub fn apply_priors_with_floor(
     if score < floor {
         // Below floor: never move across the relevance floor
         let attenuated = score * recency_factor;
-        attenuated.min(score).min(if floor > 1e-6 { floor - 1e-6 } else { floor }).max(0.0)
+        attenuated
+            .min(score)
+            .min(if floor > 1e-6 { floor - 1e-6 } else { floor })
+            .max(0.0)
     } else {
         // At or above floor: apply bounded multiplicative priors with soft-knee ceiling
         let combined = recency_factor * recent_read_boost;
@@ -434,7 +453,10 @@ mod tests {
         // C1 continuous derivative at T (unit slope)
         let eps = 1e-6;
         let slope_right = (soft_knee_ceiling(0.900 + eps) - 0.900) / eps;
-        assert!((slope_right - 1.0).abs() < 1e-4, "slope at T+ must be ~1.0, got {slope_right}");
+        assert!(
+            (slope_right - 1.0).abs() < 1e-4,
+            "slope at T+ must be ~1.0, got {slope_right}"
+        );
     }
 
     #[test]
@@ -452,9 +474,18 @@ mod tests {
         let out2 = apply_priors_with_floor(s2, floor, recency, read_boost);
         let out3 = apply_priors_with_floor(s3, floor, recency, read_boost);
 
-        assert!(out1 < out2, "out1 ({out1}) must be strictly less than out2 ({out2})");
-        assert!(out2 < out3, "out2 ({out2}) must be strictly less than out3 ({out3})");
-        assert!(out3 <= 0.990, "out3 ({out3}) must not exceed soft ceiling 0.990");
+        assert!(
+            out1 < out2,
+            "out1 ({out1}) must be strictly less than out2 ({out2})"
+        );
+        assert!(
+            out2 < out3,
+            "out2 ({out2}) must be strictly less than out3 ({out3})"
+        );
+        assert!(
+            out3 <= 0.990,
+            "out3 ({out3}) must not exceed soft ceiling 0.990"
+        );
         assert!(out1 >= floor, "out1 must meet or exceed floor");
         assert!(out2 >= floor, "out2 must meet or exceed floor");
         assert!(out3 >= floor, "out3 must meet or exceed floor");
@@ -474,7 +505,10 @@ mod tests {
         let score_8 = store.get_salience("doc_a");
         assert_eq!(score_8, 8.0);
         let boost_8 = store.get_recent_read_boost("doc_a");
-        assert!(boost_8 < 1.15, "8 accesses boost ({boost_8}) should be well below 1.20");
+        assert!(
+            boost_8 < 1.15,
+            "8 accesses boost ({boost_8}) should be well below 1.20"
+        );
 
         // Monotonicity across 1, 8, 20, 50, 100 accesses
         let mut scores = Vec::new();
@@ -484,10 +518,19 @@ mod tests {
             for _ in 0..count {
                 s = store2.record_access(&format!("doc_{count}"), AccessType::Read);
             }
-            scores.push((count, s, store2.get_recent_read_boost(&format!("doc_{count}"))));
+            scores.push((
+                count,
+                s,
+                store2.get_recent_read_boost(&format!("doc_{count}")),
+            ));
         }
         for window in scores.windows(2) {
-            assert!(window[0].2 < window[1].2, "boost must be strictly monotonic: {} vs {}", window[0].2, window[1].2);
+            assert!(
+                window[0].2 < window[1].2,
+                "boost must be strictly monotonic: {} vs {}",
+                window[0].2,
+                window[1].2
+            );
         }
 
         // Half-life decay at 7 days
@@ -497,15 +540,20 @@ mod tests {
         clock_mock.advance_days(7.0);
         let entry = store3.get_entry("doc_hl").unwrap();
         let decayed = entry.score_at(clock_mock.now(), &config);
-        assert!((decayed - 0.5).abs() < 1e-4, "score after 7 days (half-life) should be 0.5, got {decayed}");
+        assert!(
+            (decayed - 0.5).abs() < 1e-4,
+            "score after 7 days (half-life) should be 0.5, got {decayed}"
+        );
 
         // Dated type: note does NOT get 14-day daily decay
         let note_decay = document_recency_decay(Some("note"), Some("2020-01-01"), None, now);
-        assert_eq!(note_decay, 1.0, "dated type: note must not get daily decay, got {note_decay}");
+        assert_eq!(
+            note_decay, 1.0,
+            "dated type: note must not get daily decay, got {note_decay}"
+        );
 
         // type: daily gets decayed
         let daily_decay = document_recency_decay(Some("daily"), Some("2020-01-01"), None, now);
         assert!(daily_decay < 1.0, "type: daily should be decayed");
     }
 }
-

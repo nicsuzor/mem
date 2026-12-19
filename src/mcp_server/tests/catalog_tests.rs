@@ -76,14 +76,28 @@ fn test_catalog_size_measured_near_5k_tokens() {
     let json_bytes = serde_json::to_string(&tools).unwrap().len();
     let all_tools = PkbSearchServer::get_all_tools();
     let all_bytes = serde_json::to_string(&all_tools).unwrap().len();
-    eprintln!("All 39 tools size: {} chars, ~{:.0} tokens", all_bytes, all_bytes as f64 / 3.6);
+    eprintln!(
+        "All 39 tools size: {} chars, ~{:.0} tokens",
+        all_bytes,
+        all_bytes as f64 / 3.6
+    );
     let tokens = json_bytes as f64 / 3.6;
-    eprintln!("Published catalog size: {} chars, ~{:.0} tokens", json_bytes, tokens);
+    eprintln!(
+        "Published catalog size: {} chars, ~{:.0} tokens",
+        json_bytes, tokens
+    );
     for t in &tools {
         let s = serde_json::to_string(t).unwrap();
         let in_len = serde_json::to_string(&t.input_schema).unwrap().len();
         let out_len = serde_json::to_string(&t.output_schema).unwrap().len();
-        eprintln!("  Tool {:18}: {:5} chars (in: {:4}, out: {:4}) ~{:4.0} tokens", t.name, s.len(), in_len, out_len, s.len() as f64 / 3.6);
+        eprintln!(
+            "  Tool {:18}: {:5} chars (in: {:4}, out: {:4}) ~{:4.0} tokens",
+            t.name,
+            s.len(),
+            in_len,
+            out_len,
+            s.len() as f64 / 3.6
+        );
     }
     assert!(
         (3500.0..=10500.0).contains(&tokens),
@@ -122,23 +136,33 @@ fn test_retired_tools_behaviours_preserved() {
     let server = make_test_server(root);
 
     // 1. task_summary
-    let summary_res = server.dispatch_tool_sync("task_summary", &serde_json::json!({})).unwrap();
+    let summary_res = server
+        .dispatch_tool_sync("task_summary", &serde_json::json!({}))
+        .unwrap();
     assert!(summary_res.structured_content.is_some() || !summary_res.content.is_empty());
 
     // 2. nested_tasks
-    let nested_res = server.dispatch_tool_sync("nested_tasks", &serde_json::json!({"format": "tree"})).unwrap();
+    let nested_res = server
+        .dispatch_tool_sync("nested_tasks", &serde_json::json!({"format": "tree"}))
+        .unwrap();
     assert!(nested_res.structured_content.is_some() || !nested_res.content.is_empty());
 
     // 3. get_stats
-    let stats_res = server.dispatch_tool_sync("get_stats", &serde_json::json!({})).unwrap();
+    let stats_res = server
+        .dispatch_tool_sync("get_stats", &serde_json::json!({}))
+        .unwrap();
     assert!(stats_res.structured_content.is_some() || !stats_res.content.is_empty());
 
     // 4. refresh_graph
-    let refresh_res = server.dispatch_tool_sync("refresh_graph", &serde_json::json!({})).unwrap();
+    let refresh_res = server
+        .dispatch_tool_sync("refresh_graph", &serde_json::json!({}))
+        .unwrap();
     assert!(refresh_res.structured_content.is_some() || !refresh_res.content.is_empty());
 
     // 5. find_duplicates
-    let dup_res = server.dispatch_tool_sync("find_duplicates", &serde_json::json!({})).unwrap();
+    let dup_res = server
+        .dispatch_tool_sync("find_duplicates", &serde_json::json!({}))
+        .unwrap();
     assert!(dup_res.structured_content.is_some() || !dup_res.content.is_empty());
 }
 
@@ -220,10 +244,26 @@ async fn test_mcp_2026_07_28_catalog_annotations_2020_12_and_sep1303() {
             .annotations
             .as_ref()
             .unwrap_or_else(|| panic!("Tool '{}' missing annotations", tool.name));
-        assert!(ann.read_only_hint.is_some(), "Tool '{}' missing readOnlyHint", tool.name);
-        assert!(ann.destructive_hint.is_some(), "Tool '{}' missing destructiveHint", tool.name);
-        assert!(ann.idempotent_hint.is_some(), "Tool '{}' missing idempotentHint", tool.name);
-        assert!(ann.open_world_hint.is_some(), "Tool '{}' missing openWorldHint", tool.name);
+        assert!(
+            ann.read_only_hint.is_some(),
+            "Tool '{}' missing readOnlyHint",
+            tool.name
+        );
+        assert!(
+            ann.destructive_hint.is_some(),
+            "Tool '{}' missing destructiveHint",
+            tool.name
+        );
+        assert!(
+            ann.idempotent_hint.is_some(),
+            "Tool '{}' missing idempotentHint",
+            tool.name
+        );
+        assert!(
+            ann.open_world_hint.is_some(),
+            "Tool '{}' missing openWorldHint",
+            tool.name
+        );
 
         let out_val = serde_json::to_value(tool.output_schema.as_ref().unwrap().as_ref()).unwrap();
         assert_eq!(
@@ -248,7 +288,12 @@ async fn test_mcp_2026_07_28_catalog_annotations_2020_12_and_sep1303() {
 
     // 4. SEP-1303: input validation failure on a known tool returns CallToolResult(isError=True)
     let err_res = server
-        .execute_tool_call("create_task", &serde_json::json!({ "project": "mem" }), None, None)
+        .execute_tool_call(
+            "create_task",
+            &serde_json::json!({ "project": "mem" }),
+            None,
+            None,
+        )
         .await
         .expect("SEP-1303: validation failure must return Ok(CallToolResult) with is_error=true");
     assert_eq!(

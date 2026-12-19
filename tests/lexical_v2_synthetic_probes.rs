@@ -15,10 +15,22 @@ fn make_test_doc(
 ) -> PkbDocument {
     let mut fm = serde_json::Map::new();
     fm.insert("id".to_string(), serde_json::Value::String(id.to_string()));
-    fm.insert("title".to_string(), serde_json::Value::String(title.to_string()));
-    fm.insert("type".to_string(), serde_json::Value::String(doc_type.to_string()));
-    fm.insert("status".to_string(), serde_json::Value::String(status.to_string()));
-    fm.insert("modified".to_string(), serde_json::Value::String(modified.to_string()));
+    fm.insert(
+        "title".to_string(),
+        serde_json::Value::String(title.to_string()),
+    );
+    fm.insert(
+        "type".to_string(),
+        serde_json::Value::String(doc_type.to_string()),
+    );
+    fm.insert(
+        "status".to_string(),
+        serde_json::Value::String(status.to_string()),
+    );
+    fm.insert(
+        "modified".to_string(),
+        serde_json::Value::String(modified.to_string()),
+    );
 
     PkbDocument {
         path: PathBuf::from(path),
@@ -75,7 +87,10 @@ fn test_ac1_diacritics_nfkd_folding() {
 
     // Query unaccented "Rene Descartes" must fold and retrieve René Descartés as #1
     let results_unaccented = idx.search("Rene Descartes", 5, root, None, None, None, None);
-    assert!(!results_unaccented.is_empty(), "Unaccented query should match accented document");
+    assert!(
+        !results_unaccented.is_empty(),
+        "Unaccented query should match accented document"
+    );
     assert_eq!(results_unaccented[0].id, "doc_scholar_1");
     assert!(results_unaccented[0].score > 0.0);
 
@@ -125,8 +140,14 @@ fn test_ac1_apostrophes_probe() {
     // The loose "t" and "s" positively matched doc_noise.
     // In v2, apostrophes do not emit loose 's' and 't' sub-tokens, and "don't" is a stopword.
     let tokens = tokenize("don't user's O'Connor");
-    assert!(!tokens.contains(&"s".to_string()), "must not emit loose 's' token from apostrophe");
-    assert!(!tokens.contains(&"t".to_string()), "must not emit loose 't' token from apostrophe");
+    assert!(
+        !tokens.contains(&"s".to_string()),
+        "must not emit loose 's' token from apostrophe"
+    );
+    assert!(
+        !tokens.contains(&"t".to_string()),
+        "must not emit loose 't' token from apostrophe"
+    );
 
     // Query "user's guide" stems "user's" to "user", matching doc_user_guide
     let results_user = idx.search("user's guide", 5, root, None, None, None, None);
@@ -136,7 +157,10 @@ fn test_ac1_apostrophes_probe() {
     // Query "don't user's" should NOT match doc_noise on loose 's'/'t'
     let results_dont = idx.search("don't user's", 5, root, None, None, None, None);
     for r in &results_dont {
-        assert_ne!(r.id, "doc_noise", "doc_noise must not match loose 's' or 't' from apostrophes");
+        assert_ne!(
+            r.id, "doc_noise",
+            "doc_noise must not match loose 's' or 't' from apostrophes"
+        );
     }
 }
 
@@ -192,7 +216,15 @@ fn test_ac1_stopword_and_filler_probe() {
     );
 
     // Query containing stopwords only should return empty (stopwords stripped)
-    let results_filler = idx.search("this is not the that it was there then or with all of these", 5, root, None, None, None, None);
+    let results_filler = idx.search(
+        "this is not the that it was there then or with all of these",
+        5,
+        root,
+        None,
+        None,
+        None,
+        None,
+    );
     assert!(
         results_filler.is_empty() || results_filler.iter().all(|r| r.score == 0.0),
         "Pure stopword query should not match or score"
@@ -200,8 +232,14 @@ fn test_ac1_stopword_and_filler_probe() {
 
     // "calibration not the sensor test": "not" and "the" should be stripped
     let tokens = tokenize("calibration not the sensor test");
-    assert!(!tokens.contains(&"not".to_string()), "tokens must not contain stopword 'not'");
-    assert!(!tokens.contains(&"the".to_string()), "tokens must not contain stopword 'the'");
+    assert!(
+        !tokens.contains(&"not".to_string()),
+        "tokens must not contain stopword 'not'"
+    );
+    assert!(
+        !tokens.contains(&"the".to_string()),
+        "tokens must not contain stopword 'the'"
+    );
 }
 
 // ── AC1: No q_count Multiplier ──
@@ -226,7 +264,15 @@ fn test_ac1_no_q_count_multiplier() {
     );
 
     let res_single = idx.search("algorithm", 5, root, None, None, None, None);
-    let res_repeated = idx.search("algorithm algorithm algorithm", 5, root, None, None, None, None);
+    let res_repeated = idx.search(
+        "algorithm algorithm algorithm",
+        5,
+        root,
+        None,
+        None,
+        None,
+        None,
+    );
 
     assert_eq!(res_single.len(), 1);
     assert_eq!(res_repeated.len(), 1);
@@ -308,18 +354,18 @@ fn test_ac2_gate_predicate_pre_pool_exclusion() {
         "2026-10-20",
     );
 
-    store.insert_precomputed(&doc_active, vec![doc_active.body.clone()], vec![vec![1.0, 0.0, 0.0]]);
-    store.insert_precomputed(&doc_superseded, vec![doc_superseded.body.clone()], vec![vec![1.0, 0.0, 0.0]]);
-
-    let vec_results = store.search(
-        &[1.0, 0.0, 0.0],
-        1,
-        root,
-        None,
-        None,
-        None,
-        Some(&gate),
+    store.insert_precomputed(
+        &doc_active,
+        vec![doc_active.body.clone()],
+        vec![vec![1.0, 0.0, 0.0]],
     );
+    store.insert_precomputed(
+        &doc_superseded,
+        vec![doc_superseded.body.clone()],
+        vec![vec![1.0, 0.0, 0.0]],
+    );
+
+    let vec_results = store.search(&[1.0, 0.0, 0.0], 1, root, None, None, None, Some(&gate));
     assert_eq!(vec_results.len(), 1);
     assert_eq!(vec_results[0].id, "task_active");
 
@@ -384,8 +430,26 @@ fn test_ac2_deterministic_tie_breaking_by_id_then_chunk_id() {
 
     // Test in vectordb.search as well
     let mut store = VectorStore::new(3);
-    let doc_z = make_test_doc("doc_zebra", "notes/zebra.md", "Title", "note", "active", "body", vec![], "2026-10-20");
-    let doc_a = make_test_doc("doc_alpha", "notes/alpha.md", "Title", "note", "active", "body", vec![], "2026-10-20");
+    let doc_z = make_test_doc(
+        "doc_zebra",
+        "notes/zebra.md",
+        "Title",
+        "note",
+        "active",
+        "body",
+        vec![],
+        "2026-10-20",
+    );
+    let doc_a = make_test_doc(
+        "doc_alpha",
+        "notes/alpha.md",
+        "Title",
+        "note",
+        "active",
+        "body",
+        vec![],
+        "2026-10-20",
+    );
     store.insert_precomputed(&doc_z, vec![doc_z.body.clone()], vec![vec![1.0, 0.0, 0.0]]);
     store.insert_precomputed(&doc_a, vec![doc_a.body.clone()], vec![vec![1.0, 0.0, 0.0]]);
 
@@ -530,7 +594,15 @@ fn test_multi_chunk_document_deduplicates_to_best_chunk() {
     );
 
     let results = idx.search("optimization", 10, root, None, None, None, None);
-    assert_eq!(results.len(), 1, "Multi-chunk document must be collapsed to 1 result per doc_id");
+    assert_eq!(
+        results.len(),
+        1,
+        "Multi-chunk document must be collapsed to 1 result per doc_id"
+    );
     assert_eq!(results[0].id, "doc_multi");
-    assert_eq!(results[0].chunk_id, Some(1), "Highest-scoring chunk must be selected");
+    assert_eq!(
+        results[0].chunk_id,
+        Some(1),
+        "Highest-scoring chunk must be selected"
+    );
 }

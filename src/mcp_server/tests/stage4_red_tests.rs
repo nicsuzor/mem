@@ -125,7 +125,11 @@ fn test_search_list_tasks_list_documents_pagination_and_total() {
         .unwrap()
         .structured_content
         .unwrap();
-    assert_eq!(s1["total"].as_u64(), Some(5), "pre-limit total must be 5: {s1}");
+    assert_eq!(
+        s1["total"].as_u64(),
+        Some(5),
+        "pre-limit total must be 5: {s1}"
+    );
     assert_eq!(s1["showing"].as_u64(), Some(2));
     assert_eq!(s1["offset"].as_u64(), Some(0));
     assert_eq!(s1["has_more"].as_bool(), Some(true));
@@ -212,7 +216,11 @@ fn test_list_tasks_fields_projection_preserves_pr_url_branch_type_created() {
             Some("feat/test-branch"),
             "branch missing for args={extra}: {row}"
         );
-        assert_eq!(row["type"].as_str(), Some("task"), "type missing for args={extra}: {row}");
+        assert_eq!(
+            row["type"].as_str(),
+            Some("task"),
+            "type missing for args={extra}: {row}"
+        );
         assert_eq!(
             row["created"].as_str(),
             Some("2026-10-15T12:00:00Z"),
@@ -266,11 +274,15 @@ fn test_search_and_hydrate_epistemic_provenance_and_conflict_cues() {
         .as_array()
         .expect("conflict_warnings must be surfaced for incoming harms/alternative edges");
     assert!(
-        warnings.iter().any(|w| w.as_str().unwrap_or("").contains("harms")),
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("harms")),
         "missing harms warning: {warnings:?}"
     );
     assert!(
-        warnings.iter().any(|w| w.as_str().unwrap_or("").contains("alternative")),
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("alternative")),
         "missing alternative warning: {warnings:?}"
     );
 
@@ -300,7 +312,11 @@ fn test_search_and_hydrate_epistemic_provenance_and_conflict_cues() {
         .find(|i| i["id"] == "live-claim")
         .expect("live-claim in hydrate items");
     assert_eq!(hitem["as_at"].as_str(), Some("2026-11-01"), "hitem={hitem}");
-    assert_eq!(hitem["maturity"].as_str(), Some("established"), "hitem={hitem}");
+    assert_eq!(
+        hitem["maturity"].as_str(),
+        Some("established"),
+        "hitem={hitem}"
+    );
     assert_eq!(hitem["confidence"].as_f64(), Some(0.8), "hitem={hitem}");
     assert!(
         hitem["conflict_warnings"]
@@ -329,8 +345,14 @@ fn test_get_document_format_body_and_update_body_alias_roundtrip() {
         .handle_get_document(&json!({"id": "roundtrip", "format": "body"}))
         .unwrap();
     let body_text = got.content[0].as_text().unwrap().text.as_str();
-    assert!(!body_text.contains("## Roundtrip Note"), "format=body must omit header: {body_text}");
-    assert!(!body_text.contains("---"), "format=body must omit frontmatter: {body_text}");
+    assert!(
+        !body_text.contains("## Roundtrip Note"),
+        "format=body must omit header: {body_text}"
+    );
+    assert!(
+        !body_text.contains("---"),
+        "format=body must omit frontmatter: {body_text}"
+    );
     assert_eq!(body_text, "First paragraph.\n\nSecond paragraph.");
 
     let updated = format!("{body_text}\n\nThird paragraph.");
@@ -339,7 +361,11 @@ fn test_get_document_format_body_and_update_body_alias_roundtrip() {
         .expect("update_body must accept body alias");
 
     let disk = std::fs::read_to_string(tmp.path().join("notes/roundtrip.md")).unwrap();
-    assert_eq!(disk.matches("\n---\n").count(), 1, "must keep single frontmatter:\n{disk}");
+    assert_eq!(
+        disk.matches("\n---\n").count(),
+        1,
+        "must keep single frontmatter:\n{disk}"
+    );
     assert!(disk.contains("Third paragraph."));
 }
 
@@ -352,7 +378,8 @@ fn test_extract_body_content_unquoted_colons_and_single_frontmatter_check() {
         "extract_body_content must strip frontmatter with unquoted YAML colons"
     );
 
-    let input_with_heading = "## Title\n\n---\nid: colon-note\ntitle: Step 1: verify: things\n---\n\nActual prose.\n";
+    let input_with_heading =
+        "## Title\n\n---\nid: colon-note\ntitle: Step 1: verify: things\n---\n\nActual prose.\n";
     assert_eq!(
         crate::document_crud::extract_body_content(input_with_heading),
         "Actual prose.\n"
@@ -499,8 +526,14 @@ fn test_claim_task_and_release_task_done_clear_stale_reason_and_blocker() {
         .handle_claim_task(&json!({"id": "stale-claim", "assignee": "helper"}))
         .expect("claim_task must succeed");
     let claimed_disk = std::fs::read_to_string(tmp.path().join("tasks/stale-claim.md")).unwrap();
-    assert!(!claimed_disk.contains("reason:"), "claim_task must clear stale reason:\n{claimed_disk}");
-    assert!(!claimed_disk.contains("blocker:"), "claim_task must clear stale blocker:\n{claimed_disk}");
+    assert!(
+        !claimed_disk.contains("reason:"),
+        "claim_task must clear stale reason:\n{claimed_disk}"
+    );
+    assert!(
+        !claimed_disk.contains("blocker:"),
+        "claim_task must clear stale blocker:\n{claimed_disk}"
+    );
 
     seed_note_and_index(
         &server,
@@ -515,8 +548,14 @@ fn test_claim_task_and_release_task_done_clear_stale_reason_and_blocker() {
         }))
         .expect("release_task(done) must succeed");
     let released_disk = std::fs::read_to_string(tmp.path().join("tasks/stale-release.md")).unwrap();
-    assert!(!released_disk.contains("reason:"), "release_task(done) must clear stale reason:\n{released_disk}");
-    assert!(!released_disk.contains("blocker:"), "release_task(done) must clear stale blocker:\n{released_disk}");
+    assert!(
+        !released_disk.contains("reason:"),
+        "release_task(done) must clear stale reason:\n{released_disk}"
+    );
+    assert!(
+        !released_disk.contains("blocker:"),
+        "release_task(done) must clear stale blocker:\n{released_disk}"
+    );
 }
 
 #[test]
@@ -538,8 +577,14 @@ fn test_empty_list_frontmatter_preserved_on_update_and_get_document_metadata_onl
         .unwrap();
 
     let disk = std::fs::read_to_string(tmp.path().join("tasks/empty-lists.md")).unwrap();
-    assert!(disk.contains("tags: []"), "tags: [] must stay on disk:\n{disk}");
-    assert!(disk.contains("depends_on: []"), "depends_on: [] must stay on disk:\n{disk}");
+    assert!(
+        disk.contains("tags: []"),
+        "tags: [] must stay on disk:\n{disk}"
+    );
+    assert!(
+        disk.contains("depends_on: []"),
+        "depends_on: [] must stay on disk:\n{disk}"
+    );
 
     let meta_res = server
         .handle_get_document(&json!({"id": "empty-lists", "metadata_only": true}))
@@ -547,7 +592,11 @@ fn test_empty_list_frontmatter_preserved_on_update_and_get_document_metadata_onl
         .structured_content
         .unwrap();
     let fm = &meta_res["frontmatter"];
-    assert_eq!(fm["tags"], json!([]), "metadata_only=true must preserve tags: []: {fm}");
+    assert_eq!(
+        fm["tags"],
+        json!([]),
+        "metadata_only=true must preserve tags: []: {fm}"
+    );
     assert_eq!(
         fm["depends_on"],
         json!([]),
@@ -615,9 +664,12 @@ fn test_part_d_draft_2020_12_output_schema_and_edge_cases() {
     let schemas: std::collections::HashMap<String, serde_json::Value> = all_tools
         .iter()
         .filter_map(|t| {
-            t.output_schema
-                .as_ref()
-                .map(|s| (t.name.to_string(), serde_json::to_value(s.as_ref()).unwrap()))
+            t.output_schema.as_ref().map(|s| {
+                (
+                    t.name.to_string(),
+                    serde_json::to_value(s.as_ref()).unwrap(),
+                )
+            })
         })
         .collect();
 
@@ -662,7 +714,10 @@ fn test_part_d_draft_2020_12_output_schema_and_edge_cases() {
     assert_eq!(root_proj["branch"], "feat/test-branch");
     assert_eq!(root_proj["type"], "task");
     assert_eq!(root_proj["created"], "2026-01-15T10:00:00Z");
-    assert!(root_proj.get("title").is_none(), "unrequested fields must be omitted: {root_proj}");
+    assert!(
+        root_proj.get("title").is_none(),
+        "unrequested fields must be omitted: {root_proj}"
+    );
 
     // 1c. list_tasks is_ascii_tree (explicit markdown format) respecting fields when passed
     let lt_tree_fields = server
@@ -809,7 +864,10 @@ fn test_part_d_draft_2020_12_output_schema_and_edge_cases() {
         )
         .expect("get_document format=body");
     let gd_text = gd_body.content[0].as_text().unwrap().text.as_str();
-    assert!(!gd_text.starts_with("---"), "format=body must omit frontmatter wrapper");
+    assert!(
+        !gd_text.starts_with("---"),
+        "format=body must omit frontmatter wrapper"
+    );
     let gd_sc = gd_body.structured_content.unwrap();
     assert_valid("get_document", &gd_sc);
 

@@ -222,7 +222,10 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
             }),
         )
         .expect("list_tasks with fields projection must succeed");
-    let proj_tasks = response_json(&proj_res)["tasks"].as_array().unwrap().clone();
+    let proj_tasks = response_json(&proj_res)["tasks"]
+        .as_array()
+        .unwrap()
+        .clone();
     assert_eq!(proj_tasks.len(), 1);
     let obj = proj_tasks[0].as_object().unwrap();
     assert_eq!(obj.len(), 10);
@@ -420,7 +423,10 @@ fn test_list_tasks_released_since_filter_and_validation() {
             }),
         )
         .expect("date-only released_since must succeed");
-    assert_eq!(task_ids(&date_only), vec!["t-after-tz", "t-exact", "t-before"]);
+    assert_eq!(
+        task_ids(&date_only),
+        vec!["t-after-tz", "t-exact", "t-before"]
+    );
 
     // Invalid inputs fail loud with INVALID_PARAMS
     for bad in [json!("not-a-date"), json!(""), json!(12345)] {
@@ -837,7 +843,9 @@ fn test_schemas_advertise_completion_feed_parameters_and_fields() {
     assert!(lt_props.contains_key("released_since"));
     assert!(lt_props.contains_key("unhandled"));
     let sort_enum = lt_props["sort"]["enum"].as_array().unwrap();
-    assert!(sort_enum.iter().any(|v| v.as_str() == Some("released_at_desc")));
+    assert!(sort_enum
+        .iter()
+        .any(|v| v.as_str() == Some("released_at_desc")));
 
     let create_task = tools
         .iter()

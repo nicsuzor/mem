@@ -3238,13 +3238,7 @@ impl PkbSearchServer {
 
         // Soft warning if setting a terminal status via update_task instead of release_task.
         // Only emit release_task hint if doc_type is "task" (mem #801).
-        let terminal_statuses = [
-            "done",
-            "review",
-            "cancelled",
-            "partial",
-            "failed",
-        ];
+        let terminal_statuses = ["done", "review", "cancelled", "partial", "failed"];
         let hint = if doc_type == "task" {
             updates
                 .get("status")

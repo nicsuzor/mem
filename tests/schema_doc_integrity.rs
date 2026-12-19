@@ -77,4 +77,3 @@ fn test_intent_default_is_documented_as_p4() {
         "decompose_task must document intent default as P4"
     );
 }
-

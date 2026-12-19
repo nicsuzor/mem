@@ -24,11 +24,7 @@ fn setup_fixture_pkb() -> (PkbSearchServer, TempDir) {
     fs::create_dir_all(root.join("tasks")).unwrap();
     fs::create_dir_all(root.join("projects")).unwrap();
 
-    fs::write(
-        root.join("polecat.yaml"),
-        "projects:\n  proj-root: {}\n",
-    )
-    .unwrap();
+    fs::write(root.join("polecat.yaml"), "projects:\n  proj-root: {}\n").unwrap();
 
     let parent_path = root.join("projects/proj-root.md");
     fs::write(
@@ -101,7 +97,11 @@ fn test_mixed_update_task_applies_both_top_level_and_nested_fields() {
             }
         }),
     );
-    assert!(res.is_ok(), "mixed update_task call must succeed: {:?}", res.err());
+    assert!(
+        res.is_ok(),
+        "mixed update_task call must succeed: {:?}",
+        res.err()
+    );
 
     // Inspect via get_task to confirm all sent fields were applied
     let get_res = server

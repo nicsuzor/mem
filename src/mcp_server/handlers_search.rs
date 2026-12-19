@@ -404,11 +404,7 @@ impl PkbSearchServer {
     }
 
     #[cfg(test)]
-    pub(crate) fn ranked_score(
-        query: &str,
-        r: &crate::vectordb::SearchResult,
-        boost: f32,
-    ) -> f32 {
+    pub(crate) fn ranked_score(query: &str, r: &crate::vectordb::SearchResult, boost: f32) -> f32 {
         crate::ranking::ranked_score(query, r, boost)
     }
 
@@ -465,8 +461,10 @@ impl PkbSearchServer {
                             let total = r.chunk_text.len();
                             match max_bytes {
                                 Some(cap) if total > cap => {
-                                    let (txt, trunc, tot) =
-                                        Self::truncate_body_with_info(r.chunk_text.clone(), Some(cap));
+                                    let (txt, trunc, tot) = Self::truncate_body_with_info(
+                                        r.chunk_text.clone(),
+                                        Some(cap),
+                                    );
                                     (Cow::Owned(txt), trunc, tot)
                                 }
                                 _ => (Cow::Borrowed(&r.chunk_text), false, total),
@@ -501,10 +499,8 @@ impl PkbSearchServer {
 
     fn attach_reranker_reason(&self, payload: &mut serde_json::Value, reranker_loaded: bool) {
         if !reranker_loaded {
-            payload["reranker_reason"] = serde_json::json!(self
-                .reranker
-                .absent_reason()
-                .unwrap_or("model absent"));
+            payload["reranker_reason"] =
+                serde_json::json!(self.reranker.absent_reason().unwrap_or("model absent"));
         }
     }
 
@@ -530,7 +526,8 @@ impl PkbSearchServer {
             .get("detail")
             .and_then(|v| v.as_str())
             .unwrap_or("snippet");
-        const VALID_SEARCH_DETAILS: &[&str] = &["chunk", "snippet", "summary", "full", "metadata", "ids"];
+        const VALID_SEARCH_DETAILS: &[&str] =
+            &["chunk", "snippet", "summary", "full", "metadata", "ids"];
         if let Some(raw_detail) = args.get("detail") {
             if let Some(d) = raw_detail.as_str() {
                 if !VALID_SEARCH_DETAILS.contains(&d.to_ascii_lowercase().as_str()) {
@@ -662,7 +659,11 @@ impl PkbSearchServer {
         let (salience_snapshot, salience_config, now) = {
             let s = self.salience_store.read();
             let map: std::collections::HashMap<String, f64> = s.iter_scores().into_iter().collect();
-            (std::sync::Arc::new(map), s.config().clone(), s.clock().now())
+            (
+                std::sync::Arc::new(map),
+                s.config().clone(),
+                s.clock().now(),
+            )
         };
 
         let hook_salience = std::sync::Arc::clone(&salience_snapshot);
@@ -875,10 +876,7 @@ impl PkbSearchServer {
                 "reranker_degraded": reranker_degraded,
             });
             self.attach_reranker_reason(&mut zero, reranker_loaded);
-            return Ok(Self::structured_result(
-                String::new(),
-                zero,
-            ));
+            return Ok(Self::structured_result(String::new(), zero));
         }
 
         if ids_only {
@@ -1000,7 +998,8 @@ impl PkbSearchServer {
                         obj["project"] = serde_json::json!(p);
                     }
                     if !detail.eq_ignore_ascii_case("metadata") {
-                        let (ext, trunc, total_bytes) = self.resolve_hit_extract(r, node, detail, max_bytes);
+                        let (ext, trunc, total_bytes) =
+                            self.resolve_hit_extract(r, node, detail, max_bytes);
                         obj["extract"] = serde_json::json!(ext.as_ref());
                         if max_bytes.is_some() {
                             obj["truncated"] = serde_json::json!(trunc);
@@ -1040,7 +1039,8 @@ impl PkbSearchServer {
             }
         );
 
-        for (i, (r, score, recency_decay, read_boost, salience_score)) in scored.iter().enumerate() {
+        for (i, (r, score, recency_decay, read_boost, salience_score)) in scored.iter().enumerate()
+        {
             let node = graph.get_node(&r.id);
             let display_id = node
                 .map(|n| n.task_id.as_deref().unwrap_or(&n.id))
@@ -1618,7 +1618,8 @@ mod title_match_ranking_tests {
     #[test]
     fn title_match_boost_is_zero_when_either_side_has_no_content_words() {
         // Only stopwords on the query side after filtering.
-        let boost = PkbSearchServer::title_match_boost("the a of", "Write Reference For Sam Rivera");
+        let boost =
+            PkbSearchServer::title_match_boost("the a of", "Write Reference For Sam Rivera");
         assert_eq!(boost, 0.0);
     }
 
@@ -1766,19 +1767,38 @@ mod title_match_ranking_tests {
         let memory_base = PkbSearchServer::ranked_score(query, &type_boosted_memory, 0.0);
         let rival_base = PkbSearchServer::ranked_score(query, &higher_raw_score_task, 0.0);
 
-        let target_final = crate::salience::apply_priors_with_floor(target_base as f64, 0.0, 1.0, 1.0);
-        let memory_final = crate::salience::apply_priors_with_floor(memory_base as f64, 0.0, 1.0, 1.0);
-        let rival_final = crate::salience::apply_priors_with_floor(rival_base as f64, 0.0, 1.0, 1.0);
+        let target_final =
+            crate::salience::apply_priors_with_floor(target_base as f64, 0.0, 1.0, 1.0);
+        let memory_final =
+            crate::salience::apply_priors_with_floor(memory_base as f64, 0.0, 1.0, 1.0);
+        let rival_final =
+            crate::salience::apply_priors_with_floor(rival_base as f64, 0.0, 1.0, 1.0);
 
-        assert!(target_final > memory_final, "target {target_final} > memory {memory_final}");
-        assert!(target_final > rival_final, "target {target_final} > rival {rival_final}");
-        assert!(target_final <= 0.990, "target {target_final} must not exceed 0.990");
+        assert!(
+            target_final > memory_final,
+            "target {target_final} > memory {memory_final}"
+        );
+        assert!(
+            target_final > rival_final,
+            "target {target_final} > rival {rival_final}"
+        );
+        assert!(
+            target_final <= 0.990,
+            "target {target_final} must not exceed 0.990"
+        );
 
         // 2. Proximity boost strictly increases score without saturating at 1.000
         let boosted_base = PkbSearchServer::ranked_score(query, &target, 0.3);
-        let boosted_final = crate::salience::apply_priors_with_floor(boosted_base as f64, 0.0, 1.0, 1.0);
-        assert!(boosted_final > target_final, "boosted {boosted_final} > unboosted {target_final}");
-        assert!(boosted_final <= 0.990, "boosted {boosted_final} must not exceed 0.990");
+        let boosted_final =
+            crate::salience::apply_priors_with_floor(boosted_base as f64, 0.0, 1.0, 1.0);
+        assert!(
+            boosted_final > target_final,
+            "boosted {boosted_final} > unboosted {target_final}"
+        );
+        assert!(
+            boosted_final <= 0.990,
+            "boosted {boosted_final} must not exceed 0.990"
+        );
     }
 }
 
@@ -2023,7 +2043,10 @@ mod search_status_projection_tests {
             text.is_empty(),
             "zero-hit search content[0].text must be empty, got: {text:?}"
         );
-        let structured = result.structured_content.as_ref().expect("structuredContent");
+        let structured = result
+            .structured_content
+            .as_ref()
+            .expect("structuredContent");
         assert_eq!(structured["total"], 0);
         assert_eq!(structured["results"], serde_json::json!([]));
     }
@@ -2114,12 +2137,30 @@ mod search_status_projection_tests {
         let text = result_text(&result);
 
         assert!(!text.contains("No results found"));
-        assert!(text.contains("**Type:** knowledge"), "should return normalized knowledge docs: {text}");
-        assert!(text.contains("note-widget-1"), "should return seeded note doc: {text}");
-        assert!(text.contains("knowledge-widget-1"), "should return knowledge doc: {text}");
-        assert!(text.contains("mem-widget-1"), "should return memory doc: {text}");
-        assert!(!text.contains("**Type:** task"), "should not return task: {text}");
-        assert!(!text.contains("**Type:** work"), "should not return template/work: {text}");
+        assert!(
+            text.contains("**Type:** knowledge"),
+            "should return normalized knowledge docs: {text}"
+        );
+        assert!(
+            text.contains("note-widget-1"),
+            "should return seeded note doc: {text}"
+        );
+        assert!(
+            text.contains("knowledge-widget-1"),
+            "should return knowledge doc: {text}"
+        );
+        assert!(
+            text.contains("mem-widget-1"),
+            "should return memory doc: {text}"
+        );
+        assert!(
+            !text.contains("**Type:** task"),
+            "should not return task: {text}"
+        );
+        assert!(
+            !text.contains("**Type:** work"),
+            "should not return template/work: {text}"
+        );
     }
 
     #[test]
@@ -2142,22 +2183,48 @@ mod search_status_projection_tests {
         let text_task = result_text(&result_task);
 
         assert!(!text_task.contains("No results found"));
-        assert!(text_task.contains("**Type:** task"), "should return task: {text_task}");
-        assert!(text_task.contains("epic-widget-1"), "should return legacy epic normalized to task: {text_task}");
-        assert!(!text_task.contains("**Type:** knowledge"), "should not return knowledge: {text_task}");
-        assert!(!text_task.contains("**Type:** work"), "should not return template/work: {text_task}");
+        assert!(
+            text_task.contains("**Type:** task"),
+            "should return task: {text_task}"
+        );
+        assert!(
+            text_task.contains("epic-widget-1"),
+            "should return legacy epic normalized to task: {text_task}"
+        );
+        assert!(
+            !text_task.contains("**Type:** knowledge"),
+            "should not return knowledge: {text_task}"
+        );
+        assert!(
+            !text_task.contains("**Type:** work"),
+            "should not return template/work: {text_task}"
+        );
 
         // Test type: "actionable"
         let result_act = server
-            .handle_pkb_search(&serde_json::json!({"query": "widget", "type": "actionable", "limit": 10}))
+            .handle_pkb_search(
+                &serde_json::json!({"query": "widget", "type": "actionable", "limit": 10}),
+            )
             .expect("search");
         let text_act = result_text(&result_act);
 
         assert!(!text_act.contains("No results found"));
-        assert!(text_act.contains("**Type:** task"), "should return task: {text_act}");
-        assert!(text_act.contains("epic-widget-1"), "should return legacy epic normalized to task: {text_act}");
-        assert!(!text_act.contains("**Type:** knowledge"), "should not return knowledge: {text_act}");
-        assert!(!text_act.contains("**Type:** work"), "should not return template/work: {text_act}");
+        assert!(
+            text_act.contains("**Type:** task"),
+            "should return task: {text_act}"
+        );
+        assert!(
+            text_act.contains("epic-widget-1"),
+            "should return legacy epic normalized to task: {text_act}"
+        );
+        assert!(
+            !text_act.contains("**Type:** knowledge"),
+            "should not return knowledge: {text_act}"
+        );
+        assert!(
+            !text_act.contains("**Type:** work"),
+            "should not return template/work: {text_act}"
+        );
     }
 
     #[test]
@@ -2178,7 +2245,11 @@ mod search_status_projection_tests {
         let json_val: serde_json::Value = serde_json::from_str(&text).expect("valid json");
         let hits = json_val["results"].as_array().expect("results array");
 
-        assert!(hits.len() >= 3, "expected at least 3 hits, got {}", hits.len());
+        assert!(
+            hits.len() >= 3,
+            "expected at least 3 hits, got {}",
+            hits.len()
+        );
 
         let mut scores = Vec::new();
         for hit in hits {
@@ -2195,7 +2266,10 @@ mod search_status_projection_tests {
 
         // Verify discriminating scores: not all top hits have identical scores (no flat plateau)
         let first_score = scores[0];
-        let has_distinct = scores.iter().skip(1).any(|&s| (s - first_score).abs() > 1e-4);
+        let has_distinct = scores
+            .iter()
+            .skip(1)
+            .any(|&s| (s - first_score).abs() > 1e-4);
         assert!(
             has_distinct,
             "top search hits must carry discriminating scores, but all were {first_score}: {:?}",
@@ -2252,18 +2326,25 @@ mod search_status_projection_tests {
         server = server.with_reranker(reranker);
 
         let result = server.handle_pkb_search(&serde_json::json!({"query": "widget"}));
-        assert!(result.is_err(), "search must error when reranker fails to load");
+        assert!(
+            result.is_err(),
+            "search must error when reranker fails to load"
+        );
         let err = result.unwrap_err();
         assert_eq!(err.message, "reranker_unavailable");
 
         let task_result = server.handle_task_search(&serde_json::json!({"query": "widget"}));
-        assert!(task_result.is_err(), "task_search must error when reranker fails to load");
+        assert!(
+            task_result.is_err(),
+            "task_search must error when reranker fails to load"
+        );
         let err = task_result.unwrap_err();
         assert_eq!(err.message, "reranker_unavailable");
     }
 
     #[test]
-    fn test_embedder_unavailable_returns_typed_error_and_default_search_emits_display_id_and_project() {
+    fn test_embedder_unavailable_returns_typed_error_and_default_search_emits_display_id_and_project(
+    ) {
         // 1. Missing real embedder surfaces typed "embedder_unavailable:" across search, task_search, retrieve_memory, hydrate
         let dir = tempfile::tempdir().expect("tempdir");
         let pkb_root = dir.path();
@@ -2282,10 +2363,22 @@ mod search_status_projection_tests {
         );
 
         for (name, res) in [
-            ("search", server_no_emb.handle_pkb_search(&serde_json::json!({"query": "widget"}))),
-            ("task_search", server_no_emb.handle_task_search(&serde_json::json!({"query": "widget"}))),
-            ("retrieve_memory", server_no_emb.handle_retrieve_memory(&serde_json::json!({"query": "widget"}))),
-            ("hydrate", server_no_emb.handle_hydrate(&serde_json::json!({"prompt": "widget"}))),
+            (
+                "search",
+                server_no_emb.handle_pkb_search(&serde_json::json!({"query": "widget"})),
+            ),
+            (
+                "task_search",
+                server_no_emb.handle_task_search(&serde_json::json!({"query": "widget"})),
+            ),
+            (
+                "retrieve_memory",
+                server_no_emb.handle_retrieve_memory(&serde_json::json!({"query": "widget"})),
+            ),
+            (
+                "hydrate",
+                server_no_emb.handle_hydrate(&serde_json::json!({"prompt": "widget"})),
+            ),
         ] {
             let err = res.expect_err(&format!("{name} must fail"));
             assert_eq!(err.code, ErrorCode::INTERNAL_ERROR, "{name} error code");
@@ -2323,7 +2416,9 @@ mod search_status_projection_tests {
         );
 
         let default_res = server2
-            .handle_pkb_search(&serde_json::json!({"query": "Widget Calibration", "detail": "snippet"}))
+            .handle_pkb_search(
+                &serde_json::json!({"query": "Widget Calibration", "detail": "snippet"}),
+            )
             .expect("default search succeeds");
         let default_sc = default_res.structured_content.expect("structured content");
         let default_hit = &default_sc["results"][0];
@@ -2368,10 +2463,7 @@ mod search_status_projection_tests {
             .unwrap();
 
             let doc = crate::pkb::parse_file(&note_path).unwrap();
-            let emb = server
-                .embedder
-                .encode_query("architecture guide")
-                .unwrap();
+            let emb = server.embedder.encode_query("architecture guide").unwrap();
 
             server
                 .store
@@ -2444,10 +2536,11 @@ mod search_status_projection_tests {
         .unwrap();
         let target_doc = crate::pkb::parse_file(&target_path).unwrap();
         let emb = server.embedder.encode_query("signal beacon").unwrap();
-        server
-            .store
-            .write()
-            .insert_precomputed(&target_doc, vec![target_doc.body.clone()], vec![emb]);
+        server.store.write().insert_precomputed(
+            &target_doc,
+            vec![target_doc.body.clone()],
+            vec![emb],
+        );
         server
             .graph
             .write()
@@ -2518,10 +2611,7 @@ mod search_status_projection_tests {
             .unwrap()["score"]
             .as_f64()
             .unwrap();
-        let beta_def = hits_default
-            .iter()
-            .find(|r| r["id"] == "doc_beta")
-            .unwrap()["score"]
+        let beta_def = hits_default.iter().find(|r| r["id"] == "doc_beta").unwrap()["score"]
             .as_f64()
             .unwrap();
         assert!(
@@ -2540,16 +2630,10 @@ mod search_status_projection_tests {
             .expect("search include_done");
         let parsed_done: serde_json::Value = serde_json::from_str(&result_text(&res_done)).unwrap();
         let hits_done = parsed_done["results"].as_array().unwrap();
-        let alpha_done = hits_done
-            .iter()
-            .find(|r| r["id"] == "doc_alpha")
-            .unwrap()["score"]
+        let alpha_done = hits_done.iter().find(|r| r["id"] == "doc_alpha").unwrap()["score"]
             .as_f64()
             .unwrap();
-        let beta_done = hits_done
-            .iter()
-            .find(|r| r["id"] == "doc_beta")
-            .unwrap()["score"]
+        let beta_done = hits_done.iter().find(|r| r["id"] == "doc_beta").unwrap()["score"]
             .as_f64()
             .unwrap();
         assert!(
@@ -2615,8 +2699,8 @@ mod search_status_projection_tests {
         server.attach_reranker_reason(&mut loaded_payload, true);
         assert!(loaded_payload.get("reranker_reason").is_none());
 
-        let absent_reranker = crate::rerank::CrossEncoderReranker::new(
-            crate::rerank::RerankerConfig {
+        let absent_reranker =
+            crate::rerank::CrossEncoderReranker::new(crate::rerank::RerankerConfig {
                 model_path: Some(PathBuf::from("/nonexistent/model.onnx")),
                 tokenizer_path: Some(PathBuf::from("/nonexistent/tokenizer.json")),
                 top_n_candidates: 10,
@@ -2626,8 +2710,7 @@ mod search_status_projection_tests {
                 tau_h: crate::rerank::DEFAULT_TAU_H,
                 tau_cos: crate::rerank::DEFAULT_TAU_COS,
                 tau_s: crate::rerank::DEFAULT_TAU_S,
-            },
-        );
+            });
         assert_eq!(absent_reranker.absent_reason(), Some("model absent"));
     }
 
@@ -2648,10 +2731,14 @@ mod search_status_projection_tests {
             )
             .unwrap();
             let doc = crate::pkb::parse_file(&path).unwrap();
-            let chunks = crate::chunker::chunk_document(&doc.title, doc.doc_type.as_deref(), &doc.body);
+            let chunks =
+                crate::chunker::chunk_document(&doc.title, doc.doc_type.as_deref(), &doc.body);
             let texts: Vec<String> = chunks.into_iter().map(|c| c.text).collect();
             let chunk_embs = vec![emb.clone(); texts.len()];
-            server.store.write().insert_precomputed(&doc, texts, chunk_embs);
+            server
+                .store
+                .write()
+                .insert_precomputed(&doc, texts, chunk_embs);
             server
                 .graph
                 .write()
@@ -2718,9 +2805,14 @@ mod search_status_projection_tests {
                 "format": "json",
             }))
             .expect("daily filtered search");
-        let daily_parsed: serde_json::Value = serde_json::from_str(&result_text(&daily_res)).unwrap();
+        let daily_parsed: serde_json::Value =
+            serde_json::from_str(&result_text(&daily_res)).unwrap();
         let daily_hits = daily_parsed["results"].as_array().unwrap();
-        assert_eq!(daily_hits.len(), 8, "type=daily must not collapse log series");
+        assert_eq!(
+            daily_hits.len(),
+            8,
+            "type=daily must not collapse log series"
+        );
 
         // 3. Explicit type="transcript": normalizes to log and returns uncollapsed log hits (all 8)
         let tr_res = server
@@ -2733,7 +2825,11 @@ mod search_status_projection_tests {
             .expect("transcript filtered search");
         let tr_parsed: serde_json::Value = serde_json::from_str(&result_text(&tr_res)).unwrap();
         let tr_hits = tr_parsed["results"].as_array().unwrap();
-        assert_eq!(tr_hits.len(), 8, "type=transcript must not collapse log series");
+        assert_eq!(
+            tr_hits.len(),
+            8,
+            "type=transcript must not collapse log series"
+        );
 
         // 4. Exact-ID lookup on a daily note (with log tier enabled) still returns score 1.000
         let exact_daily = server
@@ -2744,7 +2840,8 @@ mod search_status_projection_tests {
                 "format": "json",
             }))
             .expect("exact daily lookup");
-        let exact_parsed: serde_json::Value = serde_json::from_str(&result_text(&exact_daily)).unwrap();
+        let exact_parsed: serde_json::Value =
+            serde_json::from_str(&result_text(&exact_daily)).unwrap();
         let exact_hits = exact_parsed["results"].as_array().unwrap();
         assert_eq!(exact_hits[0]["id"], "daily_3");
         assert_eq!(exact_hits[0]["score"].as_f64().unwrap(), 1.0);
@@ -2766,8 +2863,14 @@ mod search_status_projection_tests {
         let doc = crate::pkb::parse_file(&path).unwrap();
         let chunks = crate::chunker::chunk_document(&doc.title, doc.doc_type.as_deref(), &doc.body);
         let texts: Vec<String> = chunks.into_iter().map(|c| c.text).collect();
-        let emb = server.embedder.encode_query("binary asset storage").unwrap();
-        server.store.write().insert_precomputed(&doc, texts, vec![emb]);
+        let emb = server
+            .embedder
+            .encode_query("binary asset storage")
+            .unwrap();
+        server
+            .store
+            .write()
+            .insert_precomputed(&doc, texts, vec![emb]);
         server
             .graph
             .write()
@@ -2823,7 +2926,10 @@ mod search_status_projection_tests {
         let embedder = Arc::new(crate::embeddings::Embedder::new_dummy());
         let dim = embedder.encode_query("seed").unwrap().len();
         let store = Arc::new(RwLock::new(crate::vectordb::VectorStore::new(dim)));
-        let graph = Arc::new(RwLock::new(crate::graph_store::GraphStore::build(&[], dir.path())));
+        let graph = Arc::new(RwLock::new(crate::graph_store::GraphStore::build(
+            &[],
+            dir.path(),
+        )));
         let server = PkbSearchServer::new(
             store,
             embedder,
@@ -2835,13 +2941,12 @@ mod search_status_projection_tests {
 
         let seed_doc = |id: &str, extra_fm: &str, body: &str| {
             let path = pkb_root.join(format!("{id}.md"));
-            std::fs::write(
-                &path,
-                format!("---\nid: {id}\n{extra_fm}\n---\n\n{body}"),
-            )
-            .unwrap();
+            std::fs::write(&path, format!("---\nid: {id}\n{extra_fm}\n---\n\n{body}")).unwrap();
             let doc = crate::pkb::parse_file(&path).unwrap();
-            let emb = server.embedder.encode_query("quantum lattice beacon").unwrap();
+            let emb = server
+                .embedder
+                .encode_query("quantum lattice beacon")
+                .unwrap();
             server
                 .store
                 .write()
@@ -3116,9 +3221,8 @@ mod search_status_projection_tests {
         let pos = parse_search_tier_mask(&serde_json::json!({}), Some("=transcript")).unwrap();
         assert!(pos.knowledge && pos.log && !pos.archive);
 
-        let comp =
-            parse_search_tier_mask(&serde_json::json!({}), Some("!transcript,verbatim-log"))
-                .unwrap();
+        let comp = parse_search_tier_mask(&serde_json::json!({}), Some("!transcript,verbatim-log"))
+            .unwrap();
         assert!(comp.knowledge && comp.log && !comp.archive);
     }
 }

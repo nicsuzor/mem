@@ -189,7 +189,13 @@ pub fn record_call(tool_name: &str, response_bytes: usize, latency_ms: u128, is_
     let Some(telemetry_path) = telemetry_path() else {
         return;
     };
-    record_call_to_path(&telemetry_path, tool_name, response_bytes, latency_ms, is_error);
+    record_call_to_path(
+        &telemetry_path,
+        tool_name,
+        response_bytes,
+        latency_ms,
+        is_error,
+    );
 }
 
 fn read_stats_from_file(path: &Path) -> HashMap<String, ToolStats> {

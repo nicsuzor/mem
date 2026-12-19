@@ -1,19 +1,15 @@
 use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
-pub mod config;
-pub mod client_context;
 pub mod call_metrics;
+pub mod client_context;
+pub mod config;
 
 use opentelemetry::{global, KeyValue};
-use opentelemetry_sdk::{
-    trace::SdkTracerProvider,
-    Resource,
-};
+use opentelemetry_sdk::{trace::SdkTracerProvider, Resource};
 
-
-use std::env;
 use config::OtelConfig;
 use opentelemetry::propagation::TextMapCompositePropagator;
 use opentelemetry_sdk::propagation::{BaggagePropagator, TraceContextPropagator};
+use std::env;
 
 pub fn resource_attributes(config: &OtelConfig) -> Vec<KeyValue> {
     let service_name = env::var("OTEL_SERVICE_NAME")
@@ -93,8 +89,14 @@ mod tests {
             .map(|kv| (kv.key.as_str().to_string(), kv.value.to_string()))
             .collect();
 
-        assert_eq!(map.get("openinference.project.name").map(String::as_str), Some("academicOps"));
-        assert_eq!(map.get("project.name").map(String::as_str), Some("academicOps"));
+        assert_eq!(
+            map.get("openinference.project.name").map(String::as_str),
+            Some("academicOps")
+        );
+        assert_eq!(
+            map.get("project.name").map(String::as_str),
+            Some("academicOps")
+        );
         assert_eq!(map.get("service.name").map(String::as_str), Some("mem-mcp"));
     }
 
@@ -115,8 +117,14 @@ mod tests {
             .map(|kv| (kv.key.as_str().to_string(), kv.value.to_string()))
             .collect();
 
-        assert_eq!(map.get("openinference.project.name").map(String::as_str), Some("my_custom_project"));
-        assert_eq!(map.get("project.name").map(String::as_str), Some("my_custom_project"));
+        assert_eq!(
+            map.get("openinference.project.name").map(String::as_str),
+            Some("my_custom_project")
+        );
+        assert_eq!(
+            map.get("project.name").map(String::as_str),
+            Some("my_custom_project")
+        );
     }
 
     #[tokio::test]
@@ -151,7 +159,10 @@ mod tests {
             }
         });
 
-        env::set_var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", format!("http://{addr}/v1/traces"));
+        env::set_var(
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            format!("http://{addr}/v1/traces"),
+        );
         let provider = init_telemetry().expect("init_telemetry should return provider");
         env::remove_var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT");
 
@@ -163,7 +174,8 @@ mod tests {
         let parent_cx = TraceContextPropagator::new().extract(&carrier);
 
         let tracer = provider.tracer("mem");
-        let mut span = tracer.build_with_context(tracer.span_builder("unsampled-parent-test"), &parent_cx);
+        let mut span =
+            tracer.build_with_context(tracer.span_builder("unsampled-parent-test"), &parent_cx);
         let recording = span.is_recording();
         span.end();
 
@@ -260,7 +272,8 @@ mod tests {
                                     Ok(n) => raw.extend_from_slice(&buf[..n]),
                                 }
                             }
-                            let body = raw[body_start..raw.len().min(body_start + content_len)].to_vec();
+                            let body =
+                                raw[body_start..raw.len().min(body_start + content_len)].to_vec();
                             received_srv.lock().unwrap().push((req_line, body));
                             let _ = stream.write_all(
                                 b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -308,10 +321,13 @@ mod tests {
 
         let reqs = received.lock().unwrap();
         assert!(
-            reqs.iter()
-                .any(|(req_line, body)| req_line.starts_with("POST /v1/traces ") && !body.is_empty()),
+            reqs.iter().any(
+                |(req_line, body)| req_line.starts_with("POST /v1/traces ") && !body.is_empty()
+            ),
             "expected mock OTLP server to receive POST /v1/traces with non-empty body, got: {:?}",
-            reqs.iter().map(|(l, b)| (l.as_str(), b.len())).collect::<Vec<_>>()
+            reqs.iter()
+                .map(|(l, b)| (l.as_str(), b.len()))
+                .collect::<Vec<_>>()
         );
     }
 }

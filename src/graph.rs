@@ -755,7 +755,9 @@ pub fn validate_links_value_for(field_name: &str, val: &serde_json::Value) -> Re
             .filter(|s| !s.is_empty())
             .is_some();
         if has_to && has_from {
-            return Err(format!("{field_name}[{i}] cannot have both 'to' and 'from'"));
+            return Err(format!(
+                "{field_name}[{i}] cannot have both 'to' and 'from'"
+            ));
         }
         if !has_to && !has_from {
             return Err(format!(
@@ -1809,8 +1811,8 @@ pub fn try_normalize_node_type(raw: &str) -> Option<&'static str> {
         "knowledge" | "note" | "notes" | "memory" | "insight" | "observation" | "exploration"
         | "reference" | "article" | "reading-guide" | "talk" | "prototype" => Some("knowledge"),
         "work" | "document" | "review" | "review-notes" | "peer-review" | "case" | "spec"
-        | "design" | "audit-report" | "audit" | "template" | "instructions" | "role"
-        | "agent" | "bundle" | "manuscript" | "grant" | "paper" => Some("work"),
+        | "design" | "audit-report" | "audit" | "template" | "instructions" | "role" | "agent"
+        | "bundle" | "manuscript" | "grant" | "paper" => Some("work"),
         "contact" | "person" | "org" | "organization" | "organisation" => Some("contact"),
         "task" | "pr" | "learn" | "epic" | "bug" | "feature" | "action" | "subproject"
         | "milestone" | "project" | "subtask" => Some("task"),
@@ -2291,9 +2293,7 @@ impl GraphNode {
                 if try_normalize_node_type(t).is_none() {
                     parse_warnings.push(ParseWarning {
                         field: "type".to_string(),
-                        message: format!(
-                            "unrecognized type '{t}'; normalized to '{canonical}'"
-                        ),
+                        message: format!("unrecognized type '{t}'; normalized to '{canonical}'"),
                     });
                 }
                 Some(canonical.to_string())
@@ -3452,7 +3452,10 @@ impl GraphNode {
             }
         });
         let contact = {
-            let contact_obj = fm.as_ref().and_then(|f| f.get("contact")).and_then(|v| v.as_object());
+            let contact_obj = fm
+                .as_ref()
+                .and_then(|f| f.get("contact"))
+                .and_then(|v| v.as_object());
             let read_contact_str = |keys: &[&str]| -> Option<String> {
                 for k in keys {
                     if let Some(s) = fm_nonempty_str(k) {
@@ -4096,7 +4099,10 @@ Just prose and notes.
         assert_eq!(derive_tier(Some("knowledge"), None), CorpusTier::Knowledge);
         assert_eq!(derive_tier(Some("work"), None), CorpusTier::Knowledge);
         assert_eq!(derive_tier(Some("index"), None), CorpusTier::Knowledge);
-        assert_eq!(derive_tier(Some("task"), Some("ready")), CorpusTier::Knowledge);
+        assert_eq!(
+            derive_tier(Some("task"), Some("ready")),
+            CorpusTier::Knowledge
+        );
         assert_eq!(derive_tier(Some("daily"), None), CorpusTier::Log);
         assert_eq!(derive_tier(Some("template"), None), CorpusTier::Knowledge);
         assert_eq!(derive_tier(None, None), CorpusTier::Knowledge);
@@ -4107,18 +4113,36 @@ Just prose and notes.
         assert_eq!(derive_tier(Some("verbatim-log"), None), CorpusTier::Log);
 
         // Archive overrides log types and case differences
-        assert_eq!(derive_tier(Some("note"), Some("archived")), CorpusTier::Archive);
-        assert_eq!(derive_tier(Some("session-log"), Some("Archived")), CorpusTier::Archive);
-        assert_eq!(derive_tier(Some("transcript"), Some("ARCHIVED")), CorpusTier::Archive);
-        assert_eq!(derive_tier(Some("task"), Some("superseded")), CorpusTier::Knowledge);
+        assert_eq!(
+            derive_tier(Some("note"), Some("archived")),
+            CorpusTier::Archive
+        );
+        assert_eq!(
+            derive_tier(Some("session-log"), Some("Archived")),
+            CorpusTier::Archive
+        );
+        assert_eq!(
+            derive_tier(Some("transcript"), Some("ARCHIVED")),
+            CorpusTier::Archive
+        );
+        assert_eq!(
+            derive_tier(Some("task"), Some("superseded")),
+            CorpusTier::Knowledge
+        );
     }
 
     #[test]
     fn test_private_tags_and_superseded_status() {
         assert!(!is_private_tags(&[]));
-        assert!(!is_private_tags(&["public".to_string(), "notes".to_string()]));
+        assert!(!is_private_tags(&[
+            "public".to_string(),
+            "notes".to_string()
+        ]));
         assert!(is_private_tags(&["Confidential".to_string()]));
-        assert!(is_private_tags(&["work".to_string(), "private".to_string()]));
+        assert!(is_private_tags(&[
+            "work".to_string(),
+            "private".to_string()
+        ]));
         assert!(is_private_tags(&["sensitive".to_string()]));
 
         assert!(is_superseded_status(Some("superseded")));

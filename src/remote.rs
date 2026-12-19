@@ -58,7 +58,10 @@ pub fn tool_call_body(tool: &str, arguments: Value, session_id: &str) -> Value {
         json!({}),
     );
     if !session_id.trim().is_empty() {
-        meta.insert("session_id".to_string(), Value::String(session_id.to_string()));
+        meta.insert(
+            "session_id".to_string(),
+            Value::String(session_id.to_string()),
+        );
     }
     json!({
         "jsonrpc": "2.0",
@@ -217,7 +220,11 @@ mod tests {
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
-        let body = tool_call_body("get_task", json!({"id": "task-123", "project": "proj-x"}), "sid");
+        let body = tool_call_body(
+            "get_task",
+            json!({"id": "task-123", "project": "proj-x"}),
+            "sid",
+        );
         assert!(
             body["params"]["arguments"].get("session_id").is_none(),
             "tool_call_body must NOT inject deprecated session_id into arguments: {body}"
@@ -241,7 +248,11 @@ mod tests {
         });
 
         let url = format!("http://{addr}/mcp");
-        let _ = call_tool(&url, "get_task", json!({"id": "task-123", "project": "proj-x"}));
+        let _ = call_tool(
+            &url,
+            "get_task",
+            json!({"id": "task-123", "project": "proj-x"}),
+        );
         let raw_req = handle.join().unwrap();
         let lower = raw_req.to_ascii_lowercase();
         assert!(

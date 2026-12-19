@@ -99,11 +99,11 @@ fn test_get_task_status_fastpath_returns_lightweight_payload() {
     assert!(err.message.contains("Task not found"));
 
     // Rejection on missing ID
-    let err_missing = server
-        .handle_get_task_status(&json!({}))
-        .unwrap_err();
+    let err_missing = server.handle_get_task_status(&json!({})).unwrap_err();
     assert_eq!(err_missing.code, rmcp::model::ErrorCode::INVALID_PARAMS);
-    assert!(err_missing.message.contains("Missing required parameter: id"));
+    assert!(err_missing
+        .message
+        .contains("Missing required parameter: id"));
 }
 
 #[test]
@@ -206,7 +206,9 @@ fn test_search_defaults_to_snippet_detail_and_compact() {
 
 #[tokio::test]
 async fn test_otel_spans_record_token_metrics() {
-    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
+    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX
+        .lock()
+        .await;
     let exporter = TestSpanExporter::default();
     let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
@@ -218,7 +220,12 @@ async fn test_otel_spans_record_token_metrics() {
 
     // Execute tool call via server dispatch pipeline
     let result = server
-        .execute_tool_call("get_task_status", &json!({ "id": "task-1", "session_id": "test-session" }), None, None)
+        .execute_tool_call(
+            "get_task_status",
+            &json!({ "id": "task-1", "session_id": "test-session" }),
+            None,
+            None,
+        )
         .await
         .expect("tool call succeeded");
     assert!(result.is_error.is_none() || result.is_error == Some(false));

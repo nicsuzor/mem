@@ -3,7 +3,7 @@
 //! - T-schema: links_schema_mapping (A25, A26)
 //! - T-write-reject: write_tools_reject_invalid_links (A31)
 
-use mem::document_crud::{TaskFields, create_task, update_document};
+use mem::document_crud::{create_task, update_document, TaskFields};
 use mem::graph::{
     DeadlineClass, FlowState, GraphNode, LinkLabel, LinkSetBy, NEEDS_QUANTUM, PART_OF_QUANTUM,
 };
@@ -111,10 +111,9 @@ fn test_links_entry_errors_are_isolated() {
         w0.field, "links[1].label",
         "Warning 0 field should be links[1].label"
     );
-    assert!(
-        w0.message
-            .contains("not in {serves, needs, part_of, supports, alternative, settles}")
-    );
+    assert!(w0
+        .message
+        .contains("not in {serves, needs, part_of, supports, alternative, settles}"));
 
     let w1 = &node.parse_warnings[1];
     assert_eq!(
@@ -396,18 +395,14 @@ fn test_links_schema_mapping() {
     assert_eq!(edges_a_b[0].quantum, 0.6);
     let node_a = store.get_node("node_a").unwrap();
     let node_b = store.get_node("node_b").unwrap();
-    assert!(
-        !node_a
-            .parse_warnings
-            .iter()
-            .any(|w| w.message.contains("disagreement"))
-    );
-    assert!(
-        !node_b
-            .parse_warnings
-            .iter()
-            .any(|w| w.message.contains("disagreement"))
-    );
+    assert!(!node_a
+        .parse_warnings
+        .iter()
+        .any(|w| w.message.contains("disagreement")));
+    assert!(!node_b
+        .parse_warnings
+        .iter()
+        .any(|w| w.message.contains("disagreement")));
 
     // Verify 2: Both-ends duplicate disagreeing: Node C -> Node D
     // C declares 0.8, D declares 0.2. From-node C wins!
@@ -527,12 +522,10 @@ fn test_links_schema_mapping() {
         overlap_links[0].quantum, 0.5,
         "Explicit link quantum 0.5 must win over depends_on 1.0"
     );
-    assert!(
-        node_conf
-            .parse_warnings
-            .iter()
-            .any(|w| w.field == "depends_on" && w.message.contains("links entry wins"))
-    );
+    assert!(node_conf
+        .parse_warnings
+        .iter()
+        .any(|w| w.field == "depends_on" && w.message.contains("links entry wins")));
 
     // Verify 6: Status to FlowState
     assert_eq!(
@@ -577,7 +570,10 @@ fn test_links_schema_mapping() {
         "open-ended finite float worth 1.5 must be accepted"
     );
     let n_inv = store.get_node("targ_invalid").unwrap();
-    assert_eq!(n_inv.worth, None, "unrecognized worth must be read as unpriced None");
+    assert_eq!(
+        n_inv.worth, None,
+        "unrecognized worth must be read as unpriced None"
+    );
     assert!(n_inv.parse_warnings.iter().any(|w| w.field == "worth"));
 
     let n_both = store.get_node("targ_both").unwrap();
@@ -586,12 +582,10 @@ fn test_links_schema_mapping() {
         Some(0.4),
         "worth (0.4) must win over standing_weight (0.8)"
     );
-    assert!(
-        n_both
-            .parse_warnings
-            .iter()
-            .any(|w| w.field == "worth" && w.message.contains("both worth and standing_weight"))
-    );
+    assert!(n_both
+        .parse_warnings
+        .iter()
+        .any(|w| w.field == "worth" && w.message.contains("both worth and standing_weight")));
 
     let n_sw = store.get_node("targ_sw_only").unwrap();
     assert_eq!(
@@ -731,7 +725,10 @@ fn test_write_tools_reject_invalid_links() {
             ..Default::default()
         },
     );
-    assert!(res3.is_err(), "create_task with non-finite worth: NaN must fail");
+    assert!(
+        res3.is_err(),
+        "create_task with non-finite worth: NaN must fail"
+    );
     let err3 = res3.unwrap_err().to_string();
     assert!(
         err3.contains("finite"),
@@ -781,7 +778,10 @@ fn test_write_tools_reject_invalid_links() {
             ..Default::default()
         },
     );
-    assert!(res3_ok.is_ok(), "create_task with finite worth: 2 must succeed");
+    assert!(
+        res3_ok.is_ok(),
+        "create_task with finite worth: 2 must succeed"
+    );
 
     // Now create a valid task so we can test update_document / update_task rejections
     let valid_path = create_task(
@@ -835,7 +835,10 @@ fn test_write_tools_reject_invalid_links() {
     let mut updates_bad_w = HashMap::new();
     updates_bad_w.insert("worth".to_string(), json!("inf"));
     let res7 = update_document(&valid_path, updates_bad_w);
-    assert!(res7.is_err(), "update_document with non-finite worth 'inf' must fail");
+    assert!(
+        res7.is_err(),
+        "update_document with non-finite worth 'inf' must fail"
+    );
     assert_eq!(
         fs::read_to_string(&valid_path).unwrap(),
         initial_content,
@@ -1107,5 +1110,3 @@ fn test_agent_proposed_link_moves_stake_by_product_of_target_worth() {
         "Agent-proposed link must move gain by 0.255 * target_worth ({expected_gain}), got {gain}"
     );
 }
-
-

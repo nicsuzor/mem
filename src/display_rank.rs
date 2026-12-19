@@ -331,9 +331,7 @@ pub fn display_cmp(a: &DisplayItem, b: &DisplayItem) -> Ordering {
             // Both carry non-zero figures: sort by sum DESC
             let sum_a = a.nic_sum();
             let sum_b = b.nic_sum();
-            let cmp_sum = sum_b
-                .partial_cmp(&sum_a)
-                .unwrap_or(Ordering::Equal);
+            let cmp_sum = sum_b.partial_cmp(&sum_a).unwrap_or(Ordering::Equal);
             if cmp_sum != Ordering::Equal {
                 return cmp_sum;
             }
@@ -776,7 +774,10 @@ pub struct TaskSummaryCounts {
 }
 
 /// Compute summary counts across display items adhering strictly to R21.
-pub fn compute_task_summary(items: &[DisplayItem], ready_ids: &HashSet<String>) -> TaskSummaryCounts {
+pub fn compute_task_summary(
+    items: &[DisplayItem],
+    ready_ids: &HashSet<String>,
+) -> TaskSummaryCounts {
     let mut summary = TaskSummaryCounts::default();
     summary.total = items.len();
 
@@ -851,10 +852,7 @@ impl DrawConfig {
 ///   where `r` is the configured exploitation rate.
 ///
 /// Returns a list of `(item_id, probability)` pairs summing to 1.0 (empty if `items` is empty).
-pub fn compute_draw_distribution(
-    items: &[DisplayItem],
-    config: &DrawConfig,
-) -> Vec<(String, f64)> {
+pub fn compute_draw_distribution(items: &[DisplayItem], config: &DrawConfig) -> Vec<(String, f64)> {
     if items.is_empty() {
         return Vec::new();
     }
@@ -925,15 +923,12 @@ pub fn do_next_draw_one<R: rand::Rng + ?Sized>(
     // If cliff_first is requested and any item is on cliff, pick the earliest due cliff item
     if config.cliff_first {
         let cliff_items: Vec<&DisplayItem> = items.iter().filter(|i| i.on_cliff).collect();
-        if let Some(first_cliff) = cliff_items
-            .into_iter()
-            .min_by(|a, b| match (a.due, b.due) {
-                (Some(da), Some(db)) => da.cmp(&db),
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
-            })
-        {
+        if let Some(first_cliff) = cliff_items.into_iter().min_by(|a, b| match (a.due, b.due) {
+            (Some(da), Some(db)) => da.cmp(&db),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }) {
             return Some(first_cliff.clone());
         }
     }
@@ -1055,23 +1050,93 @@ mod determinism_tests {
         let tied_due = NaiveDate::from_ymd_opt(2026, 5, 6).unwrap();
 
         let entries = [
-            ("task-z", make_task("task-z", "ready", Some(tied_due), vec![], vec!["task-b"], None)),
-            ("task-a", make_task("task-a", "ready", Some(tied_due), vec![], vec!["task-c"], None)),
-            ("task-m", make_task("task-m", "ready", Some(tied_due), vec![], vec![], None)),
-            ("task-b", make_task("task-b", "ready", None, vec!["task-z"], vec!["task-d"], None)),
-            ("task-c", make_task("task-c", "ready", None, vec!["task-a"], vec!["task-d"], None)),
-            ("task-d", make_task("task-d", "ready", None, vec!["task-b", "task-c"], vec![], None)),
-            ("task-done", make_task("task-done", "done", None, vec![], vec!["task-e"], None)),
-            ("task-e", make_task("task-e", "ready", None, vec!["task-done"], vec![], None)),
+            (
+                "task-z",
+                make_task(
+                    "task-z",
+                    "ready",
+                    Some(tied_due),
+                    vec![],
+                    vec!["task-b"],
+                    None,
+                ),
+            ),
+            (
+                "task-a",
+                make_task(
+                    "task-a",
+                    "ready",
+                    Some(tied_due),
+                    vec![],
+                    vec!["task-c"],
+                    None,
+                ),
+            ),
+            (
+                "task-m",
+                make_task("task-m", "ready", Some(tied_due), vec![], vec![], None),
+            ),
+            (
+                "task-b",
+                make_task(
+                    "task-b",
+                    "ready",
+                    None,
+                    vec!["task-z"],
+                    vec!["task-d"],
+                    None,
+                ),
+            ),
+            (
+                "task-c",
+                make_task(
+                    "task-c",
+                    "ready",
+                    None,
+                    vec!["task-a"],
+                    vec!["task-d"],
+                    None,
+                ),
+            ),
+            (
+                "task-d",
+                make_task(
+                    "task-d",
+                    "ready",
+                    None,
+                    vec!["task-b", "task-c"],
+                    vec![],
+                    None,
+                ),
+            ),
+            (
+                "task-done",
+                make_task("task-done", "done", None, vec![], vec!["task-e"], None),
+            ),
+            (
+                "task-e",
+                make_task("task-e", "ready", None, vec!["task-done"], vec![], None),
+            ),
         ];
 
         let mut baseline = None;
         for round in 0..25 {
             let mut map = HashMap::new();
             let rotated: Vec<_> = if round % 2 == 0 {
-                entries.iter().cycle().skip(round % entries.len()).take(entries.len()).collect()
+                entries
+                    .iter()
+                    .cycle()
+                    .skip(round % entries.len())
+                    .take(entries.len())
+                    .collect()
             } else {
-                entries.iter().rev().cycle().skip(round % entries.len()).take(entries.len()).collect()
+                entries
+                    .iter()
+                    .rev()
+                    .cycle()
+                    .skip(round % entries.len())
+                    .take(entries.len())
+                    .collect()
             };
             for (k, v) in rotated {
                 map.insert((*k).to_string(), v.clone());
@@ -1093,8 +1158,24 @@ mod determinism_tests {
 
         let today = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
         let same_due = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
-        let a = DisplayItem::new("task-a", None, Some(same_due), Some(DeadlineClass::Hard), 3, today, 7);
-        let b = DisplayItem::new("task-b", None, Some(same_due), Some(DeadlineClass::Hard), 3, today, 7);
+        let a = DisplayItem::new(
+            "task-a",
+            None,
+            Some(same_due),
+            Some(DeadlineClass::Hard),
+            3,
+            today,
+            7,
+        );
+        let b = DisplayItem::new(
+            "task-b",
+            None,
+            Some(same_due),
+            Some(DeadlineClass::Hard),
+            3,
+            today,
+            7,
+        );
 
         let config = DrawConfig::new(0.80).with_cliff_first(true);
         let mut rng1 = rand::rngs::StdRng::seed_from_u64(1);

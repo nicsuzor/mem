@@ -22,16 +22,19 @@ fn build_session_test_server() -> PkbSearchServer {
         file_hash: "h".to_string(),
         frontmatter: None,
     };
-    server
-        .store_for_test()
-        .write()
-        .insert_precomputed(&doc, vec!["Alpha body".to_string()], vec![vec![0.1; 3]]);
+    server.store_for_test().write().insert_precomputed(
+        &doc,
+        vec!["Alpha body".to_string()],
+        vec![vec![0.1; 3]],
+    );
     server
 }
 
 #[tokio::test]
 async fn test_session_source_header() {
-    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
+    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX
+        .lock()
+        .await;
     let exporter = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
@@ -74,7 +77,9 @@ async fn test_session_source_header() {
 
 #[tokio::test]
 async fn test_session_source_meta() {
-    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
+    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX
+        .lock()
+        .await;
     let exporter = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
@@ -115,7 +120,9 @@ async fn test_session_source_meta() {
 
 #[tokio::test]
 async fn test_session_source_argument_preserved() {
-    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
+    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX
+        .lock()
+        .await;
     let exporter = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
@@ -162,7 +169,9 @@ async fn test_session_source_argument_preserved() {
 
 #[tokio::test]
 async fn test_session_precedence_meta_over_header_over_arg() {
-    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
+    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX
+        .lock()
+        .await;
     let exporter = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
@@ -233,7 +242,9 @@ async fn test_session_precedence_meta_over_header_over_arg() {
 
 #[tokio::test]
 async fn test_calls_without_session_id_succeed_and_baggage_populates_task_frontmatter() {
-    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
+    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX
+        .lock()
+        .await;
     let exporter = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
@@ -320,7 +331,12 @@ async fn test_calls_without_session_id_succeed_and_baggage_populates_task_frontm
     );
 
     let claimed = server
-        .execute_tool_call("claim_task", &json!({"id": created_id, "assignee": "test-agent"}), Some(&parts), Some(&meta))
+        .execute_tool_call(
+            "claim_task",
+            &json!({"id": created_id, "assignee": "test-agent"}),
+            Some(&parts),
+            Some(&meta),
+        )
         .await
         .expect("claim_task with baggage must succeed");
     assert_eq!(
@@ -399,7 +415,9 @@ async fn test_calls_without_session_id_succeed_and_baggage_populates_task_frontm
 
 #[tokio::test]
 async fn test_stateless_client_info_trace_and_no_leakage() {
-    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
+    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX
+        .lock()
+        .await;
     let exporter = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
@@ -438,7 +456,10 @@ async fn test_stateless_client_info_trace_and_no_leakage() {
     let res2 = server
         .execute_tool_call("search", &json!({"query": "alpha"}), None, None)
         .await;
-    assert!(res2.is_ok(), "subsequent call without session_id must succeed");
+    assert!(
+        res2.is_ok(),
+        "subsequent call without session_id must succeed"
+    );
     let spans2 = exporter.spans.lock().unwrap().clone();
     let span2 = spans2
         .iter()
@@ -458,7 +479,9 @@ async fn test_stateless_client_info_trace_and_no_leakage() {
 
 #[tokio::test]
 async fn test_claim_task_without_prior_session_id_and_update_task_no_baggage_leak() {
-    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
+    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX
+        .lock()
+        .await;
     let server = build_session_test_server();
 
     // 1. Create a task WITHOUT session_id
@@ -502,7 +525,10 @@ async fn test_claim_task_without_prior_session_id_and_update_task_no_baggage_lea
 
     // 2. Claim that task with baggage["session.id"] and clientInfo -> must persist session_id (via updates) without leaking _baggage_session_id/_client
     let mut meta_map = serde_json::Map::new();
-    meta_map.insert("baggage".to_string(), json!("session.id=claim-baggage-sess"));
+    meta_map.insert(
+        "baggage".to_string(),
+        json!("session.id=claim-baggage-sess"),
+    );
     meta_map.insert(
         "io.modelcontextprotocol/clientInfo".to_string(),
         json!({"name": "overwhelm-dashboard", "version": "1.0.0"}),
@@ -529,7 +555,10 @@ async fn test_claim_task_without_prior_session_id_and_update_task_no_baggage_lea
         Some("claim-baggage-sess"),
         "claim_task must persist session_id from baggage onto task created without session_id"
     );
-    assert_eq!(claimed_fm.get("status").and_then(|v| v.as_str()), Some("in_progress"));
+    assert_eq!(
+        claimed_fm.get("status").and_then(|v| v.as_str()),
+        Some("in_progress")
+    );
     assert_eq!(claimed_fm.get("_baggage_session_id"), None);
     assert_eq!(claimed_fm.get("_client"), None);
 
@@ -577,11 +606,16 @@ async fn test_claim_task_without_prior_session_id_and_update_task_no_baggage_lea
 
 #[tokio::test]
 async fn test_task_summary_accepts_injected_baggage_and_client_info() {
-    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX.lock().await;
+    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX
+        .lock()
+        .await;
     let server = build_session_test_server();
 
     let mut meta_map = serde_json::Map::new();
-    meta_map.insert("baggage".to_string(), json!("session.id=summary-baggage-sess"));
+    meta_map.insert(
+        "baggage".to_string(),
+        json!("session.id=summary-baggage-sess"),
+    );
     meta_map.insert(
         "io.modelcontextprotocol/clientInfo".to_string(),
         json!({"name": "overwhelm-dashboard", "version": "1.0.0"}),

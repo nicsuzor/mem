@@ -63,7 +63,9 @@ async fn test_named_spans_emitted() {
     let _cx_guard = opentelemetry::trace::mark_span_as_active(root_span);
 
     // 1. Run a search tool call (exercises ensure_graph_fresh, encode_query, session_mutex_wait, store_lock_acquisition, search_hybrid)
-    let _ = server.handle_pkb_search(&json!({"query": "search query"})).unwrap();
+    let _ = server
+        .handle_pkb_search(&json!({"query": "search query"}))
+        .unwrap();
 
     // 2. Modify disk so ensure_graph_fresh triggers rebuild_graph
     std::fs::write(
@@ -147,7 +149,12 @@ async fn test_traceparent_parents_mcp_and_internal_spans() {
     let parts = req.into_parts().0;
 
     let res = server
-        .execute_tool_call("search", &json!({"query": "search query", "session_id": "test-session"}), Some(&parts), None)
+        .execute_tool_call(
+            "search",
+            &json!({"query": "search query", "session_id": "test-session"}),
+            Some(&parts),
+            None,
+        )
         .await
         .unwrap();
     assert!(!res.content.is_empty());
@@ -175,7 +182,9 @@ async fn test_traceparent_parents_mcp_and_internal_spans() {
         .iter()
         .filter(|s| {
             s.parent_span_id.to_string() == mcp_span_id
-                && (s.name == "encode_query" || s.name == "search_hybrid" || s.name == "ensure_graph_fresh")
+                && (s.name == "encode_query"
+                    || s.name == "search_hybrid"
+                    || s.name == "ensure_graph_fresh")
         })
         .collect();
 
@@ -291,8 +300,14 @@ async fn test_mcp_span_per_call_attributes() {
         attrs.contains_key("rebuild_flag") || attrs.contains_key("ensure_graph_fresh.rebuilt"),
         "mcp span must contain rebuild-flag attribute; attrs: {attrs:?}"
     );
-    let rebuild_val = attrs.get("rebuild_flag").or_else(|| attrs.get("ensure_graph_fresh.rebuilt")).unwrap();
-    assert_eq!(rebuild_val, "true", "rebuild-flag must be true since disk changed before call");
+    let rebuild_val = attrs
+        .get("rebuild_flag")
+        .or_else(|| attrs.get("ensure_graph_fresh.rebuilt"))
+        .unwrap();
+    assert_eq!(
+        rebuild_val, "true",
+        "rebuild-flag must be true since disk changed before call"
+    );
 
     // Verify embed timing
     assert!(
@@ -357,11 +372,19 @@ async fn test_meta_traceparent_parents_mcp_and_internal_spans() {
     let traceparent_str = format!("00-{}-{}-01", trace_id_str, parent_span_id_str);
 
     let mut meta_map = serde_json::Map::new();
-    meta_map.insert("traceparent".to_string(), serde_json::Value::String(traceparent_str));
+    meta_map.insert(
+        "traceparent".to_string(),
+        serde_json::Value::String(traceparent_str),
+    );
     let meta = rmcp::model::RequestMetaObject(rmcp::model::MetaObject(meta_map));
 
     let res = server
-        .execute_tool_call("search", &json!({"query": "search query", "session_id": "test-session"}), None, Some(&meta))
+        .execute_tool_call(
+            "search",
+            &json!({"query": "search query", "session_id": "test-session"}),
+            None,
+            Some(&meta),
+        )
         .await
         .unwrap();
     assert!(!res.content.is_empty());
@@ -718,7 +741,9 @@ async fn test_unsampled_and_sampled_traceparent_keep_spans_and_set_parent_sample
     let spans = exporter.spans.lock().unwrap().clone();
     let span_00 = spans
         .iter()
-        .find(|s| s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_00)
+        .find(|s| {
+            s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_00
+        })
         .expect("-00 traceparent must still emit mcp.get_task_status span");
     assert_eq!(span_00.parent_span_id.to_string(), parent_00);
     let ps_00 = span_00
@@ -730,7 +755,9 @@ async fn test_unsampled_and_sampled_traceparent_keep_spans_and_set_parent_sample
 
     let span_01 = spans
         .iter()
-        .find(|s| s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_01)
+        .find(|s| {
+            s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_01
+        })
         .expect("-01 traceparent must emit mcp.get_task_status span");
     assert_eq!(span_01.parent_span_id.to_string(), parent_01);
     let ps_01 = span_01
@@ -807,7 +834,9 @@ async fn test_call_tool_merges_request_meta_overlaid_with_context_meta() {
     let spans = exporter.spans.lock().unwrap().clone();
     let span = spans
         .iter()
-        .find(|s| s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_id)
+        .find(|s| {
+            s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_id
+        })
         .expect("mcp.get_task_status span must be emitted");
 
     assert_eq!(
@@ -821,9 +850,18 @@ async fn test_call_tool_merges_request_meta_overlaid_with_context_meta() {
         .iter()
         .map(|kv| (kv.key.as_str().to_string(), kv.value.to_string()))
         .collect();
-    assert_eq!(attrs.get("trace.tracestate").map(String::as_str), Some("vendor=req-meta"));
-    assert_eq!(attrs.get("session.id").map(String::as_str), Some("req-meta-sess"));
-    assert_eq!(attrs.get("mcp.protocol.version").map(String::as_str), Some("2026-07-28"));
+    assert_eq!(
+        attrs.get("trace.tracestate").map(String::as_str),
+        Some("vendor=req-meta")
+    );
+    assert_eq!(
+        attrs.get("session.id").map(String::as_str),
+        Some("req-meta-sess")
+    );
+    assert_eq!(
+        attrs.get("mcp.protocol.version").map(String::as_str),
+        Some("2026-07-28")
+    );
 }
 
 #[tokio::test]
@@ -840,8 +878,8 @@ async fn test_spawn_blocking_and_thread_span_parenting_no_orphan_children() {
     opentelemetry::global::set_tracer_provider(provider.clone());
 
     let tracer = provider.tracer("mem");
-    let subscriber = tracing_subscriber::registry()
-        .with(tracing_opentelemetry::layer().with_tracer(tracer));
+    let subscriber =
+        tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer));
     let _sub_guard = tracing::subscriber::set_default(subscriber);
 
     let tmp = tempfile::tempdir().unwrap();
@@ -892,15 +930,9 @@ async fn test_spawn_blocking_and_thread_span_parenting_no_orphan_children() {
     // Wait up to 2s for background tier2_graph_rebuild spawn_blocking task to finish exporting
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
-        let has_rebuild = exporter
-            .spans
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|s| {
-                s.name == "tier2_graph_rebuild"
-                    && s.span_context.trace_id().to_string() == trace_id
-            });
+        let has_rebuild = exporter.spans.lock().unwrap().iter().any(|s| {
+            s.name == "tier2_graph_rebuild" && s.span_context.trace_id().to_string() == trace_id
+        });
         if has_rebuild || std::time::Instant::now() >= deadline {
             break;
         }
@@ -1025,9 +1057,14 @@ async fn test_spawn_blocking_and_thread_span_parenting_no_orphan_children() {
     let outer3_trace_id = outer3.span_context.trace_id();
     let child3 = spans3
         .iter()
-        .find(|s| s.name == "child_inside_spawn_blocking" && s.span_context.trace_id() == outer3_trace_id)
+        .find(|s| {
+            s.name == "child_inside_spawn_blocking" && s.span_context.trace_id() == outer3_trace_id
+        })
         .expect("child_inside_spawn_blocking span");
-    assert_eq!(child3.span_context.trace_id(), outer3.span_context.trace_id());
+    assert_eq!(
+        child3.span_context.trace_id(),
+        outer3.span_context.trace_id()
+    );
     assert_eq!(child3.parent_span_id, outer3.span_context.span_id());
     assert_ne!(child3.parent_span_id, SpanId::INVALID);
 }
@@ -1049,7 +1086,9 @@ async fn test_dual_tag_semantic_conventions_single_counted_bytes_and_truncation(
     let large_body = "Long body line — § ".repeat(600);
     std::fs::write(
         root.join("tasks/task1.md"),
-        format!("---\nid: task1\ntype: task\ntitle: Sample task\nstatus: active\n---\n{large_body}\n"),
+        format!(
+            "---\nid: task1\ntype: task\ntitle: Sample task\nstatus: active\n---\n{large_body}\n"
+        ),
     )
     .unwrap();
     let docs = crate::pkb::scan_directory(root)
@@ -1104,7 +1143,9 @@ async fn test_dual_tag_semantic_conventions_single_counted_bytes_and_truncation(
     let spans = exporter.spans.lock().unwrap().clone();
     let span = spans
         .iter()
-        .find(|s| s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_id_str)
+        .find(|s| {
+            s.name == "mcp.get_task_status" && s.span_context.trace_id().to_string() == trace_id_str
+        })
         .expect("mcp.get_task_status span");
     let attr_map: std::collections::HashMap<&str, &opentelemetry::Value> = span
         .attributes
@@ -1112,22 +1153,58 @@ async fn test_dual_tag_semantic_conventions_single_counted_bytes_and_truncation(
         .map(|kv| (kv.key.as_str(), &kv.value))
         .collect();
 
-    assert_eq!(attr_map.get("openinference.span.kind").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("TOOL")));
-    assert_eq!(attr_map.get("tool.name").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("get_task_status")));
-    assert_eq!(attr_map.get("gen_ai.operation.name").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("execute_tool")));
-    assert_eq!(attr_map.get("gen_ai.tool.name").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("get_task_status")));
-    assert_eq!(attr_map.get("gen_ai.conversation.id").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("conv-dual-tag")));
-    assert_eq!(attr_map.get("mcp.method.name").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("tools/call")));
-    assert_eq!(attr_map.get("mcp.tool.name").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("get_task_status")));
-    assert_eq!(attr_map.get("mcp.protocol.version").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("2026-07-28")));
-    assert_eq!(attr_map.get("caller").map(|v| v.as_str()), Some(std::borrow::Cow::Borrowed("subagent-helper")));
-    assert_eq!(attr_map.get("mcp.response_bytes"), Some(&&opentelemetry::Value::I64(expected_sc_len)));
+    assert_eq!(
+        attr_map.get("openinference.span.kind").map(|v| v.as_str()),
+        Some(std::borrow::Cow::Borrowed("TOOL"))
+    );
+    assert_eq!(
+        attr_map.get("tool.name").map(|v| v.as_str()),
+        Some(std::borrow::Cow::Borrowed("get_task_status"))
+    );
+    assert_eq!(
+        attr_map.get("gen_ai.operation.name").map(|v| v.as_str()),
+        Some(std::borrow::Cow::Borrowed("execute_tool"))
+    );
+    assert_eq!(
+        attr_map.get("gen_ai.tool.name").map(|v| v.as_str()),
+        Some(std::borrow::Cow::Borrowed("get_task_status"))
+    );
+    assert_eq!(
+        attr_map.get("gen_ai.conversation.id").map(|v| v.as_str()),
+        Some(std::borrow::Cow::Borrowed("conv-dual-tag"))
+    );
+    assert_eq!(
+        attr_map.get("mcp.method.name").map(|v| v.as_str()),
+        Some(std::borrow::Cow::Borrowed("tools/call"))
+    );
+    assert_eq!(
+        attr_map.get("mcp.tool.name").map(|v| v.as_str()),
+        Some(std::borrow::Cow::Borrowed("get_task_status"))
+    );
+    assert_eq!(
+        attr_map.get("mcp.protocol.version").map(|v| v.as_str()),
+        Some(std::borrow::Cow::Borrowed("2026-07-28"))
+    );
+    assert_eq!(
+        attr_map.get("caller").map(|v| v.as_str()),
+        Some(std::borrow::Cow::Borrowed("subagent-helper"))
+    );
+    assert_eq!(
+        attr_map.get("mcp.response_bytes"),
+        Some(&&opentelemetry::Value::I64(expected_sc_len))
+    );
     assert_eq!(
         attr_map.get("mcp.estimated_prompt_tokens"),
         Some(&&opentelemetry::Value::I64(expected_sc_len / 4))
     );
-    assert_eq!(attr_map.get("mcp.input.truncated"), Some(&&opentelemetry::Value::Bool(false)));
-    assert_eq!(attr_map.get("mcp.output.truncated"), Some(&&opentelemetry::Value::Bool(false)));
+    assert_eq!(
+        attr_map.get("mcp.input.truncated"),
+        Some(&&opentelemetry::Value::Bool(false))
+    );
+    assert_eq!(
+        attr_map.get("mcp.output.truncated"),
+        Some(&&opentelemetry::Value::Bool(false))
+    );
 
     // 2. Large input + large output (>8KB): output.value & input.value wrapped in valid JSON <= 8192 bytes, truncated=true
     exporter.spans.lock().unwrap().clear();
@@ -1148,7 +1225,10 @@ async fn test_dual_tag_semantic_conventions_single_counted_bytes_and_truncation(
     let big_sc_len = serde_json::to_string(res_big.structured_content.as_ref().unwrap())
         .unwrap()
         .len();
-    assert!(big_sc_len > 8192, "test fixture structured_content must exceed 8192 bytes");
+    assert!(
+        big_sc_len > 8192,
+        "test fixture structured_content must exceed 8192 bytes"
+    );
 
     let spans_big = exporter.spans.lock().unwrap().clone();
     let span_big = spans_big
@@ -1160,17 +1240,25 @@ async fn test_dual_tag_semantic_conventions_single_counted_bytes_and_truncation(
         .iter()
         .map(|kv| (kv.key.as_str(), &kv.value))
         .collect();
-    assert_eq!(big_map.get("mcp.input.truncated"), Some(&&opentelemetry::Value::Bool(true)));
-    assert_eq!(big_map.get("mcp.output.truncated"), Some(&&opentelemetry::Value::Bool(true)));
+    assert_eq!(
+        big_map.get("mcp.input.truncated"),
+        Some(&&opentelemetry::Value::Bool(true))
+    );
+    assert_eq!(
+        big_map.get("mcp.output.truncated"),
+        Some(&&opentelemetry::Value::Bool(true))
+    );
 
     let input_val = big_map.get("input.value").expect("input.value").as_str();
     assert!(input_val.len() <= 8192);
-    let input_json: serde_json::Value = serde_json::from_str(&input_val).expect("input.value valid JSON");
+    let input_json: serde_json::Value =
+        serde_json::from_str(&input_val).expect("input.value valid JSON");
     assert_eq!(input_json["_truncated"], json!(true));
 
     let output_val = big_map.get("output.value").expect("output.value").as_str();
     assert!(output_val.len() <= 8192);
-    let output_json: serde_json::Value = serde_json::from_str(&output_val).expect("output.value valid JSON");
+    let output_json: serde_json::Value =
+        serde_json::from_str(&output_val).expect("output.value valid JSON");
     assert_eq!(output_json["_truncated"], json!(true));
     assert_eq!(output_json["total_bytes"], json!(big_sc_len));
 }
@@ -1248,7 +1336,9 @@ async fn test_edit_alias_validates_unknown_params_and_tags_edit_body_span() {
     let spans = exporter.spans.lock().unwrap().clone();
     let span = spans
         .iter()
-        .find(|s| s.name == "mcp.edit_body" && s.span_context.trace_id().to_string() == trace_id_str)
+        .find(|s| {
+            s.name == "mcp.edit_body" && s.span_context.trace_id().to_string() == trace_id_str
+        })
         .expect("mcp.edit_body span must be recorded when invoking 'edit' alias");
     let attr_map: std::collections::HashMap<&str, &opentelemetry::Value> = span
         .attributes
@@ -1268,6 +1358,3 @@ async fn test_edit_alias_validates_unknown_params_and_tags_edit_body_span() {
         Some(std::borrow::Cow::Borrowed("edit_body"))
     );
 }
-
-
-

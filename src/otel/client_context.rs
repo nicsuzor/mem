@@ -110,7 +110,9 @@ const ALLOWED_BAGGAGE_PAIRS: &[(&str, &str)] = &[
     ("parent.session.id", "parent_session_id"),
 ];
 
-fn extract_trace_and_baggage(extractor: &dyn Extractor) -> (Option<Context>, BTreeMap<String, String>) {
+fn extract_trace_and_baggage(
+    extractor: &dyn Extractor,
+) -> (Option<Context>, BTreeMap<String, String>) {
     let mut ctx = global::get_text_map_propagator(|prop| prop.extract(extractor));
     if !ctx.span().span_context().is_valid() || ctx.baggage().is_empty() {
         let composite = TextMapCompositePropagator::new(vec![
@@ -122,9 +124,12 @@ fn extract_trace_and_baggage(extractor: &dyn Extractor) -> (Option<Context>, BTr
             ctx = fallback_ctx.clone();
         }
         if ctx.baggage().is_empty() && !fallback_ctx.baggage().is_empty() {
-            ctx = ctx.with_baggage(fallback_ctx.baggage().iter().map(|(k, (v, _))| {
-                opentelemetry::KeyValue::new(k.clone(), v.clone())
-            }));
+            ctx = ctx.with_baggage(
+                fallback_ctx
+                    .baggage()
+                    .iter()
+                    .map(|(k, (v, _))| opentelemetry::KeyValue::new(k.clone(), v.clone())),
+            );
         }
     }
 
@@ -139,7 +144,10 @@ fn extract_trace_and_baggage(extractor: &dyn Extractor) -> (Option<Context>, BTr
     // preferring dotted over underscore when both appear in the same carrier.
     let mut baggage_map = BTreeMap::new();
     for &(dotted, underscore) in ALLOWED_BAGGAGE_PAIRS {
-        if let Some(val) = raw_baggage.get(dotted).or_else(|| raw_baggage.get(underscore)) {
+        if let Some(val) = raw_baggage
+            .get(dotted)
+            .or_else(|| raw_baggage.get(underscore))
+        {
             baggage_map.insert(dotted.to_string(), val.clone());
         }
     }
@@ -395,9 +403,7 @@ impl ClientContext {
             .or(args_meta_fields.caller)
             .or(arg_obj_caller)
             .or(legacy_arg_caller);
-        let client_name = meta_fields
-            .client_name
-            .or(header_client);
+        let client_name = meta_fields.client_name.or(header_client);
         let client_version = meta_fields
             .client_version
             .or(args_meta_fields.client_version);
@@ -417,37 +423,33 @@ impl ClientContext {
             .or(args_meta_fields.antigravity_conversation_id);
 
         // Precedence: 1. _meta (baggage["session.id"] or session_id), 2. HTTP header (baggage["session.id"] or x-session-id), 3. args["_meta"], 4. args["_session"] / args["session_id"], 5. allowlisted antigravity conversation_id fallback
-        let (session_id, session_source) = if let Some(s) =
-            meta_fields.baggage_session_id.or(meta_fields.session_id)
-        {
-            (Some(s), SessionSource::Meta)
-        } else if let Some(s) = header_baggage_session.or(header_session) {
-            (Some(s), SessionSource::Header)
-        } else if let Some(s) = args_meta_fields
-            .baggage_session_id
-            .or(args_meta_fields.session_id)
-        {
-            (Some(s), SessionSource::Meta)
-        } else if let Some(s) = arg_obj_session.or(legacy_arg_session) {
-            (Some(s), SessionSource::Argument)
-        } else if let Some(s) = antigravity_conversation_id
-            .clone()
-            .or_else(|| antigravity_root_conversation_id.clone())
-        {
-            (Some(s), SessionSource::Meta)
-        } else {
-            (None, SessionSource::None)
-        };
+        let (session_id, session_source) =
+            if let Some(s) = meta_fields.baggage_session_id.or(meta_fields.session_id) {
+                (Some(s), SessionSource::Meta)
+            } else if let Some(s) = header_baggage_session.or(header_session) {
+                (Some(s), SessionSource::Header)
+            } else if let Some(s) = args_meta_fields
+                .baggage_session_id
+                .or(args_meta_fields.session_id)
+            {
+                (Some(s), SessionSource::Meta)
+            } else if let Some(s) = arg_obj_session.or(legacy_arg_session) {
+                (Some(s), SessionSource::Argument)
+            } else if let Some(s) = antigravity_conversation_id
+                .clone()
+                .or_else(|| antigravity_root_conversation_id.clone())
+            {
+                (Some(s), SessionSource::Meta)
+            } else {
+                (None, SessionSource::None)
+            };
 
-        let task_id = merged_baggage
-            .get("task.id")
-            .cloned()
-            .or_else(|| {
-                std::env::var("GENAI_ENGINE_TASK_ID")
-                    .or_else(|_| std::env::var("AOPS_TASK_ID"))
-                    .ok()
-                    .filter(|s| !s.is_empty())
-            });
+        let task_id = merged_baggage.get("task.id").cloned().or_else(|| {
+            std::env::var("GENAI_ENGINE_TASK_ID")
+                .or_else(|_| std::env::var("AOPS_TASK_ID"))
+                .ok()
+                .filter(|s| !s.is_empty())
+        });
 
         let baggage_entries = merged_baggage.into_iter().collect();
 
@@ -502,7 +504,10 @@ mod tests {
         assert_eq!(cx.session_id.as_deref(), Some("meta-session"));
         assert_eq!(cx.session_source, SessionSource::Meta);
         assert_eq!(cx.client_name.as_deref(), Some("overwhelm-dashboard"));
-        assert_eq!(args.get("session_id").and_then(|v| v.as_str()), Some("arg-session"));
+        assert_eq!(
+            args.get("session_id").and_then(|v| v.as_str()),
+            Some("arg-session")
+        );
 
         // 2. HTTP header takes precedence over argument
         let cx = ClientContext::extract(Some(&parts), None, &args);
@@ -607,7 +612,10 @@ mod tests {
             &json!({}),
         );
 
-        let extracted = cx.parent_context.as_ref().expect("parent_context from _meta");
+        let extracted = cx
+            .parent_context
+            .as_ref()
+            .expect("parent_context from _meta");
         assert_eq!(
             extracted.span().span_context().trace_id().to_string(),
             "22222222222222222222222222222222",
@@ -618,9 +626,15 @@ mod tests {
         assert_eq!(cx.agent_id.as_deref(), Some("test-agent"));
         assert_eq!(cx.client_name.as_deref(), Some("claude-code"));
         assert_eq!(cx.client_version.as_deref(), Some("2.1.0"));
-        assert_eq!(cx.forwarded_user_agent.as_deref(), Some("Mozilla/5.0 GeminiWeb/1.0"));
+        assert_eq!(
+            cx.forwarded_user_agent.as_deref(),
+            Some("Mozilla/5.0 GeminiWeb/1.0")
+        );
         assert_eq!(cx.tracestate.as_deref(), Some("vendor=meta"));
-        assert_eq!(cx.antigravity_root_conversation_id.as_deref(), Some("root-conv-1"));
+        assert_eq!(
+            cx.antigravity_root_conversation_id.as_deref(),
+            Some("root-conv-1")
+        );
         assert_eq!(cx.antigravity_conversation_id.as_deref(), Some("conv-2"));
         assert!(
             !cx.baggage_entries.iter().any(|(k, _)| k == "env"),
@@ -698,10 +712,7 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        assert_eq!(
-            map_both.get("parent.session.id"),
-            Some(&"dotted-parent")
-        );
+        assert_eq!(map_both.get("parent.session.id"), Some(&"dotted-parent"));
     }
 
     #[test]

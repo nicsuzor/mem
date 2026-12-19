@@ -44,7 +44,9 @@ impl CallMetrics {
     pub fn record_graph_read_wait(duration: Duration) {
         CURRENT_CALL_METRICS.with(|m| {
             if let Some(ref mut metrics) = *m.borrow_mut() {
-                metrics.graph_read_wait_us = metrics.graph_read_wait_us.saturating_add(duration.as_micros() as u64);
+                metrics.graph_read_wait_us = metrics
+                    .graph_read_wait_us
+                    .saturating_add(duration.as_micros() as u64);
                 metrics.graph_read_count = metrics.graph_read_count.saturating_add(1);
             }
         });
@@ -61,7 +63,9 @@ impl CallMetrics {
     pub fn record_embed_duration(duration: Duration) {
         CURRENT_CALL_METRICS.with(|m| {
             if let Some(ref mut metrics) = *m.borrow_mut() {
-                metrics.embed_time_us = metrics.embed_time_us.saturating_add(duration.as_micros() as u64);
+                metrics.embed_time_us = metrics
+                    .embed_time_us
+                    .saturating_add(duration.as_micros() as u64);
             }
         });
     }
@@ -69,7 +73,9 @@ impl CallMetrics {
     pub fn record_hybrid_search_duration(duration: Duration) {
         CURRENT_CALL_METRICS.with(|m| {
             if let Some(ref mut metrics) = *m.borrow_mut() {
-                metrics.hybrid_search_time_us = metrics.hybrid_search_time_us.saturating_add(duration.as_micros() as u64);
+                metrics.hybrid_search_time_us = metrics
+                    .hybrid_search_time_us
+                    .saturating_add(duration.as_micros() as u64);
             }
         });
     }

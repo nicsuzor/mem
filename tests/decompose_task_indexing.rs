@@ -72,11 +72,7 @@ fn protocol_meta() -> Value {
 }
 
 fn discover_request(id: u64) -> String {
-    jsonrpc_request(
-        id,
-        "server/discover",
-        json!({ "_meta": protocol_meta() }),
-    )
+    jsonrpc_request(id, "server/discover", json!({ "_meta": protocol_meta() }))
 }
 
 fn tool_call_request(id: u64, name: &str, mut args: Value) -> String {
@@ -195,7 +191,9 @@ fn stdio_session_sequential(aca_path: &std::path::Path, messages: &[String]) -> 
                     child.kill().ok();
                     child.wait().ok();
                     if err.contains("Model files not found") || err.contains("AOPS_OFFLINE=true") {
-                        eprintln!("SKIP: decompose_task_indexing skipped (no cached ONNX model): {err}");
+                        eprintln!(
+                            "SKIP: decompose_task_indexing skipped (no cached ONNX model): {err}"
+                        );
                         return responses;
                     }
                     panic!(

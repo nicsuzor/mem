@@ -276,7 +276,9 @@ impl EventFeed {
 
         let mut stmt = conn.prepare(sql)?;
         let rows = match (project, limit) {
-            (Some(p), Some(lim)) => stmt.query_map(params![since_seq, p, lim as i64], Self::map_row)?,
+            (Some(p), Some(lim)) => {
+                stmt.query_map(params![since_seq, p, lim as i64], Self::map_row)?
+            }
             (Some(p), None) => stmt.query_map(params![since_seq, p], Self::map_row)?,
             (None, Some(lim)) => stmt.query_map(params![since_seq, lim as i64], Self::map_row)?,
             (None, None) => stmt.query_map(params![since_seq], Self::map_row)?,

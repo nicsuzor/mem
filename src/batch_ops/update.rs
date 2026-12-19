@@ -306,8 +306,7 @@ pub fn batch_archive(
         let disk_status = crate::pkb::parse_file_relative(&file_path, pkb_root)
             .map(|d| crate::graph::GraphNode::from_pkb_document(&d))
             .and_then(|n| n.status);
-        if node.status.as_deref() == Some("settling")
-            || disk_status.as_deref() == Some("settling")
+        if node.status.as_deref() == Some("settling") || disk_status.as_deref() == Some("settling")
         {
             summary.errors.push(TaskError {
                 id: id.clone(),

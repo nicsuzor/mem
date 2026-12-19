@@ -111,8 +111,17 @@ impl DocumentEntry {
         let chunks = self
             .chunk_texts
             .iter()
-            .zip(self.body_chunks.iter().chain(std::iter::repeat(&String::new())))
-            .zip(f32_chunks.into_iter().map(Some).chain(std::iter::repeat(None)))
+            .zip(
+                self.body_chunks
+                    .iter()
+                    .chain(std::iter::repeat(&String::new())),
+            )
+            .zip(
+                f32_chunks
+                    .into_iter()
+                    .map(Some)
+                    .chain(std::iter::repeat(None)),
+            )
             .map(|((text, body), vector)| crate::chunker::ChunkRecord {
                 text: text.clone(),
                 body: body.clone(),
@@ -615,7 +624,11 @@ pub fn matches_type_filter(doc_type: Option<&str>, filter: Option<&str>) -> bool
         }
     }
 
-    if pos_exact.is_empty() && pos_expanded.is_empty() && neg_exact.is_empty() && neg_expanded.is_empty() {
+    if pos_exact.is_empty()
+        && pos_expanded.is_empty()
+        && neg_exact.is_empty()
+        && neg_expanded.is_empty()
+    {
         return true;
     }
 
@@ -723,8 +736,7 @@ impl VectorStore {
                         n.permalinks
                             .iter()
                             .filter(|a| {
-                                !a.eq_ignore_ascii_case(doc_id)
-                                    && !a.eq_ignore_ascii_case(&n.id)
+                                !a.eq_ignore_ascii_case(doc_id) && !a.eq_ignore_ascii_case(&n.id)
                             })
                             .cloned()
                             .collect()
@@ -757,10 +769,7 @@ impl VectorStore {
             let mut bm25 = self.bm25.write();
             for (doc_id, aliases) in updates {
                 if let Some(entry) = self.documents.get(&doc_id) {
-                    let anchors = anchors_map
-                        .get(&doc_id)
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[]);
+                    let anchors = anchors_map.get(&doc_id).map(Vec::as_slice).unwrap_or(&[]);
                     Self::upsert_entry_to_bm25_with_anchors(&mut bm25, entry, &aliases, anchors);
                 }
             }
@@ -982,31 +991,32 @@ impl VectorStore {
                                 }
                                 count += 1;
                             }
-                            Err(e) => match bincode::deserialize::<LegacyFp32WalRecord>(&record_buf)
-                            {
-                                Ok(record) => {
-                                    match record {
-                                        LegacyFp32WalRecord::Upsert(entry) => {
-                                            let sq8_entry = entry.into_sq8();
-                                            self.documents
-                                                .insert(sq8_entry.id.clone(), sq8_entry);
+                            Err(e) => {
+                                match bincode::deserialize::<LegacyFp32WalRecord>(&record_buf) {
+                                    Ok(record) => {
+                                        match record {
+                                            LegacyFp32WalRecord::Upsert(entry) => {
+                                                let sq8_entry = entry.into_sq8();
+                                                self.documents
+                                                    .insert(sq8_entry.id.clone(), sq8_entry);
+                                            }
+                                            LegacyFp32WalRecord::MetadataOnly(patch) => {
+                                                self.apply_prepared(PreparedUpsert::MetadataOnly(
+                                                    patch,
+                                                ));
+                                            }
+                                            LegacyFp32WalRecord::Remove(id) => {
+                                                self.remove(&id);
+                                            }
                                         }
-                                        LegacyFp32WalRecord::MetadataOnly(patch) => {
-                                            self.apply_prepared(PreparedUpsert::MetadataOnly(
-                                                patch,
-                                            ));
-                                        }
-                                        LegacyFp32WalRecord::Remove(id) => {
-                                            self.remove(&id);
-                                        }
+                                        count += 1;
                                     }
-                                    count += 1;
+                                    Err(_) => {
+                                        tracing::warn!("WAL record deserialization error at record {count}: {e}. Stopping replay.");
+                                        break;
+                                    }
                                 }
-                                Err(_) => {
-                                    tracing::warn!("WAL record deserialization error at record {count}: {e}. Stopping replay.");
-                                    break;
-                                }
-                            },
+                            }
                         },
                         Err(_) => {
                             tracing::warn!("Truncated WAL record at {count}. Stopping replay.");
@@ -1047,7 +1057,7 @@ impl VectorStore {
                     tags: old_entry.tags,
                     id: old_entry.id,
                     date: old_entry.date,
-                    consolidated: None, // New fields initialized
+                    consolidated: None,    // New fields initialized
                     consolidated_at: None, // New fields initialized
                     modified: old_entry.modified,
                     confidence: old_entry.confidence,
@@ -1125,12 +1135,13 @@ impl VectorStore {
                     }
                     Self::migrate_legacy_fp32_store(legacy_fp32, dimension)
                 } else {
-                    let old_store = bincode::deserialize::<OldVectorStore>(&data).map_err(|_| {
-                        anyhow::anyhow!(
-                            "Failed to deserialize vector store from {}: {e}",
-                            path.display()
-                        )
-                    })?;
+                    let old_store =
+                        bincode::deserialize::<OldVectorStore>(&data).map_err(|_| {
+                            anyhow::anyhow!(
+                                "Failed to deserialize vector store from {}: {e}",
+                                path.display()
+                            )
+                        })?;
                     if old_store.dimension != dimension {
                         anyhow::bail!(
                             "Vector store dimension mismatch in legacy store: stored={}, expected={}",
@@ -1481,11 +1492,8 @@ impl VectorStore {
         }
 
         // Slow path: re-chunk and re-embed.
-        let doc_chunks = crate::chunker::chunk_document(
-            &doc.title,
-            doc.doc_type.as_deref(),
-            &doc.body,
-        );
+        let doc_chunks =
+            crate::chunker::chunk_document(&doc.title, doc.doc_type.as_deref(), &doc.body);
         let chunks: Vec<String> = doc_chunks.iter().map(|c| c.text.clone()).collect();
         let body_chunks: Vec<String> = doc_chunks.into_iter().map(|c| c.body).collect();
         let chunk_refs: Vec<&str> = chunks.iter().map(|s| s.as_str()).collect();
@@ -1747,14 +1755,8 @@ impl VectorStore {
         let mut bm25 = self.bm25.write();
         bm25.clear();
         for entry in self.documents.values() {
-            let aliases = aliases_map
-                .get(&entry.id)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let anchors = anchors_map
-                .get(&entry.id)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let aliases = aliases_map.get(&entry.id).map(Vec::as_slice).unwrap_or(&[]);
+            let anchors = anchors_map.get(&entry.id).map(Vec::as_slice).unwrap_or(&[]);
             Self::upsert_entry_to_bm25_with_anchors(&mut bm25, entry, aliases, anchors);
         }
     }
@@ -1793,7 +1795,8 @@ impl VectorStore {
             };
             let norm_path = PathBuf::from(doc.path.to_string_lossy().replace('\\', "/"));
             if let Some(existing_path) = id_to_path.get(doc_id) {
-                let existing_norm = PathBuf::from(existing_path.to_string_lossy().replace('\\', "/"));
+                let existing_norm =
+                    PathBuf::from(existing_path.to_string_lossy().replace('\\', "/"));
                 if existing_norm != norm_path {
                     return Err(anyhow::anyhow!(
                         "Duplicate document ID conflict: ID '{}' is declared by both '{}' and '{}'",
@@ -1901,7 +1904,8 @@ impl VectorStore {
                     .documents
                     .iter()
                     .filter(|(k, v)| {
-                        **k != entry.id && v.path.to_string_lossy().replace('\\', "/") == norm_path_str
+                        **k != entry.id
+                            && v.path.to_string_lossy().replace('\\', "/") == norm_path_str
                     })
                     .map(|(k, _)| k.clone())
                     .collect();
@@ -2078,9 +2082,15 @@ impl VectorStore {
         predicate: Option<&dyn Fn(&GateCandidate) -> bool>,
     ) -> Vec<SearchResult> {
         let clean_query = crate::bm25::strip_wikilink_brackets(query);
-        self.bm25
-            .read()
-            .search(&clean_query, limit, pkb_root, since, before, type_filter, predicate)
+        self.bm25.read().search(
+            &clean_query,
+            limit,
+            pkb_root,
+            since,
+            before,
+            type_filter,
+            predicate,
+        )
     }
 
     /// Hybrid search: Combines vector similarity and BM25 lexical retrieval via TM2C2
@@ -2219,8 +2229,15 @@ impl VectorStore {
             type_filter,
             predicate,
         );
-        let bm25_results =
-            self.search_bm25(&clean_query, fetch_limit_lex, pkb_root, since, before, type_filter, predicate);
+        let bm25_results = self.search_bm25(
+            &clean_query,
+            fetch_limit_lex,
+            pkb_root,
+            since,
+            before,
+            type_filter,
+            predicate,
+        );
 
         // Decoupled exact-identity lookup across all indexed documents + graph aliases,
         // ensuring exact-ID and [[wikilink]] queries always enter the pool even outside top-100.
@@ -3150,8 +3167,24 @@ mod tests {
         // Wide range includes all dated entries; narrow range must be a strict subset.
         let store = build_dated_store();
         let root = Path::new("/pkb");
-        let wide = store.search(&[1.0, 0.0, 0.0], 10, root, Some("2000-01-01"), None, None, None);
-        let narrow = store.search(&[1.0, 0.0, 0.0], 10, root, Some("2024-01-01"), None, None, None);
+        let wide = store.search(
+            &[1.0, 0.0, 0.0],
+            10,
+            root,
+            Some("2000-01-01"),
+            None,
+            None,
+            None,
+        );
+        let narrow = store.search(
+            &[1.0, 0.0, 0.0],
+            10,
+            root,
+            Some("2024-01-01"),
+            None,
+            None,
+            None,
+        );
         assert!(
             narrow.len() < wide.len(),
             "narrowing since must reduce result count: wide={} narrow={}",
@@ -4039,7 +4072,15 @@ mod tests {
             "System architecture content",
         );
 
-        let res = store.search_bm25("[[doc_33334444]]", 5, Path::new("/pkb"), None, None, None, None);
+        let res = store.search_bm25(
+            "[[doc_33334444]]",
+            5,
+            Path::new("/pkb"),
+            None,
+            None,
+            None,
+            None,
+        );
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].id, "doc_33334444");
         assert!(res[0].score > 0.0 && res[0].score < 100.0);
@@ -4094,15 +4135,41 @@ mod tests {
 
         let query_emb = vec![1.0, 0.0, 0.0];
         // Query exact ID without brackets
-        let res = store.search_hybrid("item_55556666", &query_emb, 5, Path::new("/pkb"), None, None, None, None, None);
+        let res = store.search_hybrid(
+            "item_55556666",
+            &query_emb,
+            5,
+            Path::new("/pkb"),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
         assert!(!res.is_empty());
-        assert_eq!(res[0].id, "item_55556666", "Exact ID query must rank matching document #1 in hybrid search");
+        assert_eq!(
+            res[0].id, "item_55556666",
+            "Exact ID query must rank matching document #1 in hybrid search"
+        );
         assert!(res[0].score >= crate::ranking::EXACT_ID_HYBRID_BOOST);
 
         // Query with wikilink brackets
-        let res_bracketed = store.search_hybrid("[[item_55556666]]", &query_emb, 5, Path::new("/pkb"), None, None, None, None, None);
+        let res_bracketed = store.search_hybrid(
+            "[[item_55556666]]",
+            &query_emb,
+            5,
+            Path::new("/pkb"),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
         assert!(!res_bracketed.is_empty());
-        assert_eq!(res_bracketed[0].id, "item_55556666", "Bracketed ID query must rank matching document #1 in hybrid search");
+        assert_eq!(
+            res_bracketed[0].id, "item_55556666",
+            "Bracketed ID query must rank matching document #1 in hybrid search"
+        );
         assert!(res_bracketed[0].score >= crate::ranking::EXACT_ID_HYBRID_BOOST);
     }
 
@@ -4258,7 +4325,10 @@ mod tests {
         let loaded = VectorStore::load_read_only(&db_path, 3).unwrap();
         assert_eq!(loaded.len(), 2);
         assert!(loaded.get_entry("doc_wal").is_some());
-        assert!(wal.exists(), "WAL file must not be removed or compacted by load_read_only");
+        assert!(
+            wal.exists(),
+            "WAL file must not be removed or compacted by load_read_only"
+        );
         assert_eq!(
             std::fs::metadata(&db_path).unwrap().modified().unwrap(),
             snap_mtime_before
@@ -4349,8 +4419,14 @@ mod tests {
                 )
                 .unwrap();
             assert!(!res.is_empty(), "query '{query}' must return results");
-            assert_eq!(res[0].id, expected_id, "query '{query}' must rank {expected_id} #1");
-            assert_eq!(res[0].score, 1.0, "query '{query}' must pin exact ID to 1.000");
+            assert_eq!(
+                res[0].id, expected_id,
+                "query '{query}' must rank {expected_id} #1"
+            );
+            assert_eq!(
+                res[0].score, 1.0,
+                "query '{query}' must pin exact ID to 1.000"
+            );
         }
 
         // Direct lookup must still respect type_filter
@@ -4407,9 +4483,19 @@ mod tests {
             vec![1.0, 0.0, 0.0],
         );
         store.apply_prepared(PreparedUpsert::Full(Box::new(entry2)));
-        assert!(store.get_entry("id_old").is_none(), "Old ID must be evicted");
-        assert!(store.get_entry("id_new").is_some(), "New ID must be present");
-        assert_eq!(store.len(), 1, "Store must hold exactly 1 entry for the file");
+        assert!(
+            store.get_entry("id_old").is_none(),
+            "Old ID must be evicted"
+        );
+        assert!(
+            store.get_entry("id_new").is_some(),
+            "New ID must be present"
+        );
+        assert_eq!(
+            store.len(),
+            1,
+            "Store must hold exactly 1 entry for the file"
+        );
 
         // Duplicate frontmatter ID collision detection
         let doc_dup1 = PkbDocument {
@@ -4447,11 +4533,19 @@ mod tests {
             )]))),
         };
 
-        let val_res = VectorStore::validate_unique_document_ids(&[doc_dup1.clone(), doc_dup2.clone()]);
-        assert!(val_res.is_err(), "validate_unique_document_ids must fail on duplicate explicit ID across distinct paths");
+        let val_res =
+            VectorStore::validate_unique_document_ids(&[doc_dup1.clone(), doc_dup2.clone()]);
+        assert!(
+            val_res.is_err(),
+            "validate_unique_document_ids must fail on duplicate explicit ID across distinct paths"
+        );
 
         let err_msg = val_res.unwrap_err().to_string();
-        assert!(err_msg.contains("notes/path1.md") && err_msg.contains("notes/path2.md"), "Error must name both conflicting file paths: {}", err_msg);
+        assert!(
+            err_msg.contains("notes/path1.md") && err_msg.contains("notes/path2.md"),
+            "Error must name both conflicting file paths: {}",
+            err_msg
+        );
 
         // Check duplicate id on store
         store.documents.clear();
@@ -4467,8 +4561,13 @@ mod tests {
         );
         store.apply_prepared(PreparedUpsert::Full(Box::new(entry_shared)));
         let check_res = store.check_duplicate_id("shared_id", Path::new("notes/path2.md"));
-        assert!(check_res.is_err(), "check_duplicate_id must fail when another path uses the ID");
-        assert!(store.check_duplicate_id("shared_id", Path::new("notes/path1.md")).is_ok());
+        assert!(
+            check_res.is_err(),
+            "check_duplicate_id must fail when another path uses the ID"
+        );
+        assert!(store
+            .check_duplicate_id("shared_id", Path::new("notes/path1.md"))
+            .is_ok());
 
         // MetadataOnly patch via apply_prepared_checked succeeds on existing entry
         let patch = MetadataPatch {
@@ -4484,8 +4583,13 @@ mod tests {
             confidence: None,
             file_hash: "h2".to_string(),
         };
-        assert!(store.apply_prepared_checked(PreparedUpsert::MetadataOnly(patch)).is_ok());
-        assert_eq!(store.get_entry("shared_id").unwrap().title, "Path 1 Retitled");
+        assert!(store
+            .apply_prepared_checked(PreparedUpsert::MetadataOnly(patch))
+            .is_ok());
+        assert_eq!(
+            store.get_entry("shared_id").unwrap().title,
+            "Path 1 Retitled"
+        );
 
         // Docs without explicit frontmatter ID must not falsely collide on fallback stem
         let mut readme_a = doc_dup1.clone();
@@ -4517,7 +4621,9 @@ mod tests {
             chunk_texts: vec![],
             body_chunks: vec![],
         };
-        store.documents.insert("skeleton_id".to_string(), skeleton_entry);
+        store
+            .documents
+            .insert("skeleton_id".to_string(), skeleton_entry);
         let missing = store.paths_missing_embeddings();
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0], PathBuf::from("notes/skeleton.md"));
@@ -4531,7 +4637,10 @@ mod tests {
         fm.insert("title".to_string(), serde_json::json!("Object Store"));
         fm.insert("type".to_string(), serde_json::json!("note"));
         fm.insert("alias".to_string(), serde_json::json!("lfs"));
-        fm.insert("aliases".to_string(), serde_json::json!(["Large File Storage", "git-lfs"]));
+        fm.insert(
+            "aliases".to_string(),
+            serde_json::json!(["Large File Storage", "git-lfs"]),
+        );
 
         let doc = PkbDocument {
             path: PathBuf::from("notes/doc_storage.md"),
@@ -4570,7 +4679,10 @@ mod tests {
         let graph = crate::graph_store::GraphStore::build(&[doc], root);
         decoded.sync_aliases_from_graph(&graph);
         assert!(
-            decoded.doc_aliases("doc_storage").iter().any(|a| a.eq_ignore_ascii_case("lfs")),
+            decoded
+                .doc_aliases("doc_storage")
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case("lfs")),
             "sync_aliases_from_graph must populate doc_aliases"
         );
         let after_sync = decoded.search_bm25("lfs", 5, root, None, None, None, None);
@@ -4608,14 +4720,18 @@ mod tests {
             consolidated: None,
             consolidated_at: None,
             modified: None,
-            body: "Intro paragraph.\n\n## General Notes\n\nMentions zephyr once in prose.".to_string(),
+            body: "Intro paragraph.\n\n## General Notes\n\nMentions zephyr once in prose."
+                .to_string(),
             content_hash: "chash_b".to_string(),
             file_hash: "fhash_b".to_string(),
-            frontmatter: Some(serde_json::json!({"id": "doc_body", "title": "Other Manual", "type": "knowledge"})),
+            frontmatter: Some(
+                serde_json::json!({"id": "doc_body", "title": "Other Manual", "type": "knowledge"}),
+            ),
         };
 
         for doc in [&doc_heading, &doc_body] {
-            let chunks = crate::chunker::chunk_document(&doc.title, doc.doc_type.as_deref(), &doc.body);
+            let chunks =
+                crate::chunker::chunk_document(&doc.title, doc.doc_type.as_deref(), &doc.body);
             let texts: Vec<String> = chunks.into_iter().map(|c| c.text).collect();
             store.insert_precomputed(doc, texts, vec![vec![0.1, 0.0, 0.0]]);
         }
@@ -4623,17 +4739,24 @@ mod tests {
         // Genuine heading gets WEIGHT_HEADING (2.0) + body (1.0) and outranks body-only mention
         let hits = store.search_bm25("zephyr", 5, root, None, None, None, None);
         assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].id, "doc_heading", "Heading match must outrank body-only match");
+        assert_eq!(
+            hits[0].id, "doc_heading",
+            "Heading match must outrank body-only match"
+        );
         assert!(hits[0].score > hits[1].score);
 
         // Code-fenced # line must NOT be indexed as a heading (check stored Bm25Chunk.heading)
         {
             let bm25 = store.bm25.read();
-            let hits_fenced = bm25.search("ignored_fenced_heading", 5, root, None, None, None, None);
+            let hits_fenced =
+                bm25.search("ignored_fenced_heading", 5, root, None, None, None, None);
             assert_eq!(hits_fenced.len(), 1);
             // Verify heading field does not include fenced comment
             let chunk_h = hits_fenced[0].chunk_text.as_str();
-            assert!(!chunk_h.contains("System Manual | knowledge"), "BM25 chunk_text must not leak contextual header");
+            assert!(
+                !chunk_h.contains("System Manual | knowledge"),
+                "BM25 chunk_text must not leak contextual header"
+            );
         }
 
         // Contextual header's {doc_type} ("knowledge") must NOT pollute body BM25 term freqs
@@ -4675,12 +4798,23 @@ mod tests {
                 "type": "note"
             })),
         };
-        let chunks = crate::chunker::chunk_document(&doc_v1.title, doc_v1.doc_type.as_deref(), &doc_v1.body);
+        let chunks =
+            crate::chunker::chunk_document(&doc_v1.title, doc_v1.doc_type.as_deref(), &doc_v1.body);
         let texts: Vec<String> = chunks.into_iter().map(|c| c.text).collect();
         store.insert_precomputed(&doc_v1, texts, vec![vec![1.0, 0.0, 0.0]]);
 
-        assert_eq!(store.search_bm25("Alpha", 5, root, None, None, None, None).len(), 1);
-        assert_eq!(store.search_bm25("legacytag", 5, root, None, None, None, None).len(), 1);
+        assert_eq!(
+            store
+                .search_bm25("Alpha", 5, root, None, None, None, None)
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .search_bm25("legacytag", 5, root, None, None, None, None)
+                .len(),
+            1
+        );
 
         // Apply MetadataOnly patch changing title and tags while body hash is unchanged
         let doc_v2 = PkbDocument {
@@ -4707,18 +4841,44 @@ mod tests {
         store.apply_prepared(PreparedUpsert::MetadataOnly(patch));
 
         // New title, tag, and alias must match immediately
-        assert_eq!(store.search_bm25("Quantum", 5, root, None, None, None, None).len(), 1);
-        assert_eq!(store.search_bm25("freshtag", 5, root, None, None, None, None).len(), 1);
-        assert_eq!(store.search_bm25("qalias", 5, root, None, None, None, None).len(), 1);
+        assert_eq!(
+            store
+                .search_bm25("Quantum", 5, root, None, None, None, None)
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .search_bm25("freshtag", 5, root, None, None, None, None)
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .search_bm25("qalias", 5, root, None, None, None, None)
+                .len(),
+            1
+        );
 
         // Old removed title and tag must no longer match
-        assert!(store.search_bm25("Alpha", 5, root, None, None, None, None).is_empty());
-        assert!(store.search_bm25("legacytag", 5, root, None, None, None, None).is_empty());
+        assert!(store
+            .search_bm25("Alpha", 5, root, None, None, None, None)
+            .is_empty());
+        assert!(store
+            .search_bm25("legacytag", 5, root, None, None, None, None)
+            .is_empty());
 
         // Standalone set_doc_aliases also refreshes BM25 postings
         store.set_doc_aliases("meta_refresh", vec!["renamedalias".to_string()]);
-        assert!(store.search_bm25("qalias", 5, root, None, None, None, None).is_empty());
-        assert_eq!(store.search_bm25("renamedalias", 5, root, None, None, None, None).len(), 1);
+        assert!(store
+            .search_bm25("qalias", 5, root, None, None, None, None)
+            .is_empty());
+        assert_eq!(
+            store
+                .search_bm25("renamedalias", 5, root, None, None, None, None)
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -4746,10 +4906,20 @@ mod tests {
             })),
         };
 
-        let doc_lfs = make_doc("doc_lfs", "LFS Storage", "lfs", "Tracking large files with lfs.");
+        let doc_lfs = make_doc(
+            "doc_lfs",
+            "LFS Storage",
+            "lfs",
+            "Tracking large files with lfs.",
+        );
         let doc_2026j = make_doc("doc_2026j", "Cohort 2026J", "2026J", "Schedule for 2026J.");
         let doc_2026n = make_doc("doc_2026n", "Cohort 2026N", "2026N", "Schedule for 2026N.");
-        let doc_noise = make_doc("doc_noise", "Unrelated Topic", "other", "Completely unrelated prose.");
+        let doc_noise = make_doc(
+            "doc_noise",
+            "Unrelated Topic",
+            "other",
+            "Completely unrelated prose.",
+        );
 
         for d in [&doc_lfs, &doc_2026j, &doc_2026n] {
             let chunks = crate::chunker::chunk_document(&d.title, d.doc_type.as_deref(), &d.body);
@@ -4757,7 +4927,11 @@ mod tests {
             store.insert_precomputed(d, texts, vec![vec![0.0, 1.0, 0.0]]);
         }
         // Distractor has higher (but sub-0.55 silence-floor) dense similarity [0.4, 0.0, 0.9] -> cos with [1,0,0] = 0.406
-        let noise_chunks = crate::chunker::chunk_document(&doc_noise.title, doc_noise.doc_type.as_deref(), &doc_noise.body);
+        let noise_chunks = crate::chunker::chunk_document(
+            &doc_noise.title,
+            doc_noise.doc_type.as_deref(),
+            &doc_noise.body,
+        );
         let noise_texts: Vec<String> = noise_chunks.into_iter().map(|c| c.text).collect();
         store.insert_precomputed(&doc_noise, noise_texts, vec![vec![0.4, 0.0, 0.9]]);
 
@@ -4770,7 +4944,17 @@ mod tests {
             ("2026N", "doc_2026n"),
             ("2026n", "doc_2026n"),
         ] {
-            let hits = store.search_hybrid(query, &low_dense_query, 5, root, None, None, None, None, None);
+            let hits = store.search_hybrid(
+                query,
+                &low_dense_query,
+                5,
+                root,
+                None,
+                None,
+                None,
+                None,
+                None,
+            );
             assert!(
                 !hits.is_empty() && hits[0].id == expected_id,
                 "Hybrid search for {query:?} under low dense scores must rank {expected_id} #1; got {hits:?}"
@@ -4831,7 +5015,8 @@ mod tests {
         let reloaded: VectorStore = bincode::deserialize(&bytes).expect("deserialize");
         reloaded.sync_bm25_all();
 
-        let hits = reloaded.search_bm25("fancy formatting Telegram", 5, root, None, None, None, None);
+        let hits =
+            reloaded.search_bm25("fancy formatting Telegram", 5, root, None, None, None, None);
         assert!(
             hits.iter().any(|h| h.id == "canonical_target"),
             "Inbound wikilink anchor text must match canonical_target via BM25; got {hits:?}"

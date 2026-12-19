@@ -6,7 +6,11 @@ fn assert_in_display_order(server: &PkbSearchServer, ids: &[String]) {
     let graph = server.graph.read();
     let mut nodes: Vec<&crate::graph::GraphNode> = ids
         .iter()
-        .map(|id| graph.resolve(id).unwrap_or_else(|| panic!("{id} must resolve")))
+        .map(|id| {
+            graph
+                .resolve(id)
+                .unwrap_or_else(|| panic!("{id} must resolve"))
+        })
         .collect();
     GraphStore::sort_by_display(
         &mut nodes,
@@ -17,7 +21,11 @@ fn assert_in_display_order(server: &PkbSearchServer, ids: &[String]) {
         .iter()
         .map(|n| n.task_id.as_deref().unwrap_or(&n.id).to_string())
         .collect();
-    assert_eq!(ids, expected.as_slice(), "list_tasks must follow display_cmp order");
+    assert_eq!(
+        ids,
+        expected.as_slice(),
+        "list_tasks must follow display_cmp order"
+    );
 }
 
 #[test]
@@ -115,7 +123,11 @@ fn test_list_tasks_default_order_is_display_order() {
             .handle_list_tasks(&json!({"format": "json"}))
             .unwrap(),
     );
-    assert!(ids.len() >= 2, "fixture should return multiple tasks, got {}", ids.len());
+    assert!(
+        ids.len() >= 2,
+        "fixture should return multiple tasks, got {}",
+        ids.len()
+    );
     assert_in_display_order(&server, &ids);
 }
 
@@ -515,9 +527,15 @@ fn test_list_and_get_task_descriptions_describe_flow_not_retired_terms() {
             .find(|t| t.name.as_ref() == name)
             .unwrap_or_else(|| panic!("{name} tool should exist"));
         let desc = tool.description.as_deref().unwrap_or("");
-        assert!(desc.contains("gain"), "{name} description should name flow figures, got: {desc}");
+        assert!(
+            desc.contains("gain"),
+            "{name} description should name flow figures, got: {desc}"
+        );
         for term in RETIRED_RANKING_TERMS {
-            assert!(!desc.contains(term), "{name} description mentions retired `{term}`: {desc}");
+            assert!(
+                !desc.contains(term),
+                "{name} description mentions retired `{term}`: {desc}"
+            );
         }
     }
 }
@@ -529,9 +547,16 @@ fn test_list_tasks_schema_offers_no_retired_ranking_params() {
         let Some(tool) = tools.iter().find(|t| t.name.as_ref() == name) else {
             continue;
         };
-        let props = tool.input_schema.get("properties").and_then(|p| p.as_object()).unwrap();
+        let props = tool
+            .input_schema
+            .get("properties")
+            .and_then(|p| p.as_object())
+            .unwrap();
         for param in ["focus_score_gte", "weight_gte"] {
-            assert!(!props.contains_key(param), "{name} still offers retired `{param}`");
+            assert!(
+                !props.contains_key(param),
+                "{name} still offers retired `{param}`"
+            );
         }
     }
 }
@@ -564,10 +589,16 @@ fn test_list_tasks_rows_carry_flow_figures_not_retired_fields() {
     assert!(!tasks.is_empty(), "fixture should have ready tasks");
     for t in &tasks {
         for key in ["flow_status", "on_cliff", "ready", "blocked"] {
-            assert!(t.get(key).is_some(), "list_tasks row must carry `{key}`: {t}");
+            assert!(
+                t.get(key).is_some(),
+                "list_tasks row must carry `{key}`: {t}"
+            );
         }
         for key in RETIRED_ROW_FIELDS {
-            assert!(t.get(key).is_none(), "list_tasks row carries retired `{key}`: {t}");
+            assert!(
+                t.get(key).is_none(),
+                "list_tasks row carries retired `{key}`: {t}"
+            );
         }
     }
 }
@@ -626,9 +657,18 @@ fn test_get_task_carries_flow_and_display_not_retired_fields() {
         serde_json::from_str(&text).expect("get_task json output should parse");
 
     assert!(t.get("flow").is_some(), "get_task must carry `flow`: {t}");
-    assert!(t.get("display").is_some(), "get_task must carry `display`: {t}");
-    for key in RETIRED_ROW_FIELDS.iter().chain(&["urgency_ratio", "target_ancestors"]) {
-        assert!(t.get(key).is_none(), "get_task carries retired `{key}`: {t}");
+    assert!(
+        t.get("display").is_some(),
+        "get_task must carry `display`: {t}"
+    );
+    for key in RETIRED_ROW_FIELDS
+        .iter()
+        .chain(&["urgency_ratio", "target_ancestors"])
+    {
+        assert!(
+            t.get(key).is_none(),
+            "get_task carries retired `{key}`: {t}"
+        );
     }
 }
 
@@ -868,11 +908,7 @@ fn test_list_tasks_has_superseded_by_filter() {
     let res_filtered_md = server
         .handle_list_tasks(&json!({"has_superseded_by": true, "format": "markdown"}))
         .unwrap();
-    let md_text = res_filtered_md.content[0]
-        .as_text()
-        .unwrap()
-        .text
-        .as_str();
+    let md_text = res_filtered_md.content[0].as_text().unwrap().text.as_str();
     assert!(
         md_text.contains("Superseded By"),
         "markdown table must contain 'Superseded By' header when filtered, got: {}",

@@ -174,7 +174,9 @@ pub fn sanitize_nonfinite_yaml_worth(
     if !needs_check {
         return;
     }
-    let Some(rest) = content.strip_prefix("---\n").or_else(|| content.strip_prefix("---\r\n"))
+    let Some(rest) = content
+        .strip_prefix("---\n")
+        .or_else(|| content.strip_prefix("---\r\n"))
     else {
         return;
     };

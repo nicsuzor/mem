@@ -1282,9 +1282,17 @@ mod tier_rebuild_tests {
         .unwrap();
 
         let mut graph = GraphStore::build_from_directory(root);
-        assert!(graph.get_node("epic-1").unwrap().children.contains(&"child-1".to_string()));
+        assert!(graph
+            .get_node("epic-1")
+            .unwrap()
+            .children
+            .contains(&"child-1".to_string()));
         assert!(!graph.get_node("epic-1").unwrap().leaf);
-        assert!(graph.get_node("dep-1").unwrap().blocks.contains(&"child-1".to_string()));
+        assert!(graph
+            .get_node("dep-1")
+            .unwrap()
+            .blocks
+            .contains(&"child-1".to_string()));
 
         std::fs::remove_file(&child_path).unwrap();
         let affected = graph.remove_node_in_place("child-1", root);

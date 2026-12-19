@@ -74,9 +74,8 @@ pub fn is_excluded_status(status: Option<&str>) -> bool {
 /// Returns true if the node should receive a prominent red ring (someone waiting on Nic).
 pub fn is_red_ring(has_stakeholder: bool, status: Option<&str>) -> bool {
     has_stakeholder
-        || status.is_some_and(|s| {
-            s.eq_ignore_ascii_case("review") || s.eq_ignore_ascii_case("testing")
-        })
+        || status
+            .is_some_and(|s| s.eq_ignore_ascii_case("review") || s.eq_ignore_ascii_case("testing"))
 }
 
 /// Computes card width and height dimensions based on flow figures (E14 adopted:
@@ -142,25 +141,27 @@ struct PresetConfig {
 static THEME_CONFIG: OnceLock<Option<ThemeConfig>> = OnceLock::new();
 
 fn get_theme_config() -> Option<&'static ThemeConfig> {
-    THEME_CONFIG.get_or_init(|| {
-        let config_path = std::env::var("EXCALIDRAW_THEME_PATH")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                dirs::home_dir()
-                    .unwrap_or_default()
-                    .join(".gemini/config/excalidraw_theme.json")
-            });
-        if let Ok(config_str) = fs::read_to_string(&config_path) {
-            serde_json::from_str::<ThemeConfig>(&config_str).ok()
-        } else {
-            None
-        }
-    }).as_ref()
+    THEME_CONFIG
+        .get_or_init(|| {
+            let config_path = std::env::var("EXCALIDRAW_THEME_PATH")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| {
+                    dirs::home_dir()
+                        .unwrap_or_default()
+                        .join(".gemini/config/excalidraw_theme.json")
+                });
+            if let Ok(config_str) = fs::read_to_string(&config_path) {
+                serde_json::from_str::<ThemeConfig>(&config_str).ok()
+            } else {
+                None
+            }
+        })
+        .as_ref()
 }
 
 pub fn node_preset_style(preset: &str) -> ElementColorStyle {
     let p = preset.to_lowercase();
-    
+
     if let Some(config) = get_theme_config() {
         if let Some(cfg) = config.presets.get(&p) {
             return ElementColorStyle::new(
@@ -192,8 +193,12 @@ pub fn node_color_style(status: Option<&str>, node_type: Option<&str>) -> Elemen
         "target" | "goal" | "root" | "anchor" => {
             return ElementColorStyle::new("#ecdcab", "#f59f00", "solid", "solid", 100)
         }
-        "area" | "index" => return ElementColorStyle::new("#e3fafc", "#0c8599", "solid", "solid", 100),
-        "learn" | "work" => return ElementColorStyle::new("#e6fcf5", "#099268", "solid", "solid", 100),
+        "area" | "index" => {
+            return ElementColorStyle::new("#e3fafc", "#0c8599", "solid", "solid", 100)
+        }
+        "learn" | "work" => {
+            return ElementColorStyle::new("#e6fcf5", "#099268", "solid", "solid", 100)
+        }
         "memory" | "note" | "insight" | "knowledge" => {
             return ElementColorStyle::new("#fff9db", "#f08c00", "solid", "solid", 100)
         }
@@ -207,15 +212,11 @@ pub fn node_color_style(status: Option<&str>, node_type: Option<&str>) -> Elemen
         "active" | "in_progress" | "doing" => {
             ElementColorStyle::new("#a3d3a3", "#237032", "solid", "solid", 100)
         }
-        "settling" => {
-            ElementColorStyle::new("#e7f5ff", "#1971c2", "solid", "solid", 100)
-        }
+        "settling" => ElementColorStyle::new("#e7f5ff", "#1971c2", "solid", "solid", 100),
         "blocked" | "waiting" | "paused" => {
             ElementColorStyle::new("#ffe9bf", "#e8590c", "solid", "solid", 100)
         }
-        "review" | "testing" => {
-            ElementColorStyle::new("#efe8f5", "#e03131", "solid", "solid", 100)
-        }
+        "review" | "testing" => ElementColorStyle::new("#efe8f5", "#e03131", "solid", "solid", 100),
         "done" | "completed" | "released" => {
             ElementColorStyle::new("#ededed", "#adb5bd", "solid", "solid", 60)
         }
@@ -292,10 +293,7 @@ impl Default for ExcalidrawFile {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppState {
-    #[serde(
-        rename = "viewBackgroundColor",
-        default = "default_view_bg_color"
-    )]
+    #[serde(rename = "viewBackgroundColor", default = "default_view_bg_color")]
     pub view_background_color: String,
     #[serde(rename = "gridSize", skip_serializing_if = "Option::is_none")]
     pub grid_size: Option<i32>,
@@ -417,10 +415,7 @@ pub struct ExcalidrawElement {
     // Linear / Arrow / Line specific
     #[serde(skip_serializing_if = "Option::is_none")]
     pub points: Option<Vec<[f64; 2]>>,
-    #[serde(
-        rename = "lastCommittedPoint",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(rename = "lastCommittedPoint", skip_serializing_if = "Option::is_none")]
     pub last_committed_point: Option<[f64; 2]>,
     #[serde(rename = "startBinding", skip_serializing_if = "Option::is_none")]
     pub start_binding: Option<PointBinding>,
@@ -440,10 +435,7 @@ pub struct ExcalidrawElement {
     // Freedraw specific
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pressures: Option<Vec<f64>>,
-    #[serde(
-        rename = "simulatePressure",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(rename = "simulatePressure", skip_serializing_if = "Option::is_none")]
     pub simulate_pressure: Option<bool>,
 
     // Catch-all for extra Excalidraw attributes
@@ -550,8 +542,13 @@ impl Default for ExcalidrawElement {
 
 impl ExcalidrawElement {
     pub fn is_card(&self) -> bool {
-        (self.element_type == "rectangle" || self.element_type == "diamond" || self.element_type == "ellipse")
-            && self.custom_data.as_ref().is_some_and(|c| c.pkb.as_ref().is_some_and(|p| p.node_id.is_some()))
+        (self.element_type == "rectangle"
+            || self.element_type == "diamond"
+            || self.element_type == "ellipse")
+            && self
+                .custom_data
+                .as_ref()
+                .is_some_and(|c| c.pkb.as_ref().is_some_and(|p| p.node_id.is_some()))
     }
 
     pub fn is_frame(&self) -> bool {
@@ -776,35 +773,50 @@ mod tests {
         let mut n_target = GraphNode::default();
         n_target.id = "targ_123".to_string();
         n_target.node_type = Some("target".to_string());
-        assert_eq!(compute_card_dimensions(&n_target), (CARD_WIDTH_A, CARD_HEIGHT));
+        assert_eq!(
+            compute_card_dimensions(&n_target),
+            (CARD_WIDTH_A, CARD_HEIGHT)
+        );
 
         // High gain (>= 0.60) -> Tier L (300.0)
         let mut n_high_gain = GraphNode::default();
         n_high_gain.id = "task_high_gain".to_string();
         n_high_gain.node_type = Some("task".to_string());
         n_high_gain.flow = Some(make_flow(Some(0.75), Some(0.0)));
-        assert_eq!(compute_card_dimensions(&n_high_gain), (CARD_WIDTH_L, CARD_HEIGHT));
+        assert_eq!(
+            compute_card_dimensions(&n_high_gain),
+            (CARD_WIDTH_L, CARD_HEIGHT)
+        );
 
         // High loss averted (|loss_averted| >= 0.60) -> Tier L (300.0)
         let mut n_high_loss = GraphNode::default();
         n_high_loss.id = "task_high_loss".to_string();
         n_high_loss.node_type = Some("task".to_string());
         n_high_loss.flow = Some(make_flow(Some(0.0), Some(-0.80)));
-        assert_eq!(compute_card_dimensions(&n_high_loss), (CARD_WIDTH_L, CARD_HEIGHT));
+        assert_eq!(
+            compute_card_dimensions(&n_high_loss),
+            (CARD_WIDTH_L, CARD_HEIGHT)
+        );
 
         // Moderate gain (0.30 <= gain < 0.60) -> Tier M (240.0)
         let mut n_mod_gain = GraphNode::default();
         n_mod_gain.id = "task_mod_gain".to_string();
         n_mod_gain.node_type = Some("task".to_string());
         n_mod_gain.flow = Some(make_flow(Some(0.35), Some(0.0)));
-        assert_eq!(compute_card_dimensions(&n_mod_gain), (CARD_WIDTH_M, CARD_HEIGHT));
+        assert_eq!(
+            compute_card_dimensions(&n_mod_gain),
+            (CARD_WIDTH_M, CARD_HEIGHT)
+        );
 
         // Moderate loss averted (0.30 <= |loss_averted| < 0.60) -> Tier M (240.0)
         let mut n_mod_loss = GraphNode::default();
         n_mod_loss.id = "task_mod_loss".to_string();
         n_mod_loss.node_type = Some("task".to_string());
         n_mod_loss.flow = Some(make_flow(Some(0.0), Some(-0.45)));
-        assert_eq!(compute_card_dimensions(&n_mod_loss), (CARD_WIDTH_M, CARD_HEIGHT));
+        assert_eq!(
+            compute_card_dimensions(&n_mod_loss),
+            (CARD_WIDTH_M, CARD_HEIGHT)
+        );
 
         // E14: larger of gain and |loss_averted|, never their sum.
         // gain 0.20 + |loss_averted| 0.40 = 0.60 (sum would be Tier L, but max is 0.40 -> Tier M)
@@ -812,21 +824,30 @@ mod tests {
         n_max_not_sum.id = "task_max_not_sum".to_string();
         n_max_not_sum.node_type = Some("task".to_string());
         n_max_not_sum.flow = Some(make_flow(Some(0.20), Some(-0.40)));
-        assert_eq!(compute_card_dimensions(&n_max_not_sum), (CARD_WIDTH_M, CARD_HEIGHT));
+        assert_eq!(
+            compute_card_dimensions(&n_max_not_sum),
+            (CARD_WIDTH_M, CARD_HEIGHT)
+        );
 
         // Unvalued node with 0.0 flow figures -> Tier S (200.0)
         let mut n_unvalued = GraphNode::default();
         n_unvalued.id = "task_unvalued".to_string();
         n_unvalued.node_type = Some("task".to_string());
         n_unvalued.flow = Some(make_flow(Some(0.0), Some(0.0)));
-        assert_eq!(compute_card_dimensions(&n_unvalued), (CARD_WIDTH_S, CARD_HEIGHT));
+        assert_eq!(
+            compute_card_dimensions(&n_unvalued),
+            (CARD_WIDTH_S, CARD_HEIGHT)
+        );
 
         // Node without flow figures (None) -> Tier S (200.0)
         let mut n_no_flow = GraphNode::default();
         n_no_flow.id = "task_no_flow".to_string();
         n_no_flow.node_type = Some("task".to_string());
         n_no_flow.flow = None;
-        assert_eq!(compute_card_dimensions(&n_no_flow), (CARD_WIDTH_S, CARD_HEIGHT));
+        assert_eq!(
+            compute_card_dimensions(&n_no_flow),
+            (CARD_WIDTH_S, CARD_HEIGHT)
+        );
 
         // Low flow node (< 0.30) -> Tier S (200.0)
         let mut n_low = GraphNode::default();

@@ -213,7 +213,11 @@ pub fn build_title_heading_chunk(title: &str, chunk: &str) -> String {
 }
 
 /// Truncate text to a maximum number of tokens using the given tokenizer.
-pub fn truncate_to_tokens(tokenizer: &tokenizers::Tokenizer, text: &str, max_tokens: usize) -> String {
+pub fn truncate_to_tokens(
+    tokenizer: &tokenizers::Tokenizer,
+    text: &str,
+    max_tokens: usize,
+) -> String {
     if max_tokens == 0 {
         return String::new();
     }
@@ -326,10 +330,7 @@ impl CrossEncoderReranker {
 
     pub fn new(config: RerankerConfig) -> Self {
         if let Ok(mode) = std::env::var("AOPS_RERANKER") {
-            if !matches!(
-                mode.as_str(),
-                "off" | "false" | "0" | "on" | "true" | "1"
-            ) {
+            if !matches!(mode.as_str(), "off" | "false" | "0" | "on" | "true" | "1") {
                 return Self::empty_with_status(
                     config,
                     RerankerLoadStatus::Failed(format!("Invalid AOPS_RERANKER mode: {mode}")),
@@ -364,7 +365,10 @@ impl CrossEncoderReranker {
                 && t_path.file_name().and_then(|n| n.to_str()) == Some("tokenizer.json")
             {
                 if let Err(e) = verify_manifest(m_dir, &DEFAULT_RERANKER_MANIFEST) {
-                    return Self::empty_with_status(config, RerankerLoadStatus::Failed(e.to_string()));
+                    return Self::empty_with_status(
+                        config,
+                        RerankerLoadStatus::Failed(e.to_string()),
+                    );
                 }
             }
         }
@@ -391,19 +395,23 @@ impl CrossEncoderReranker {
             }
         };
 
-        let session = match ort::session::Session::builder().and_then(|b| b.commit_from_file(m_path)) {
-            Ok(sess) => sess,
-            Err(e) => {
-                let mut r = Self::empty_with_status(
-                    config,
-                    RerankerLoadStatus::Failed(format!("Failed to load session: {e}")),
-                );
-                r.tokenizer = Some(tokenizer);
-                return r;
-            }
-        };
+        let session =
+            match ort::session::Session::builder().and_then(|b| b.commit_from_file(m_path)) {
+                Ok(sess) => sess,
+                Err(e) => {
+                    let mut r = Self::empty_with_status(
+                        config,
+                        RerankerLoadStatus::Failed(format!("Failed to load session: {e}")),
+                    );
+                    r.tokenizer = Some(tokenizer);
+                    return r;
+                }
+            };
 
-        let uses_token_type_ids = session.inputs().iter().any(|i| i.name() == "token_type_ids");
+        let uses_token_type_ids = session
+            .inputs()
+            .iter()
+            .any(|i| i.name() == "token_type_ids");
 
         Self {
             config,
@@ -501,30 +509,42 @@ impl CrossEncoderReranker {
     ///
     /// If configured off: does no work and returns Ok(()).
     /// If configured on and model failed to load: returns Err(RerankerError::Unavailable).
-    pub fn rerank(&self, query: &str, candidates: &mut [SearchResult], top_k: usize) -> Result<(), RerankerError> {
+    pub fn rerank(
+        &self,
+        query: &str,
+        candidates: &mut [SearchResult],
+        top_k: usize,
+    ) -> Result<(), RerankerError> {
         if candidates.is_empty() || !self.config.enabled || top_k == 0 {
             return Ok(());
         }
 
         if !self.is_model_loaded() {
-            return Err(RerankerError::Unavailable("reranker_unavailable".to_string()));
+            return Err(RerankerError::Unavailable(
+                "reranker_unavailable".to_string(),
+            ));
         }
 
         if let Some(ref dummy_lock) = self.dummy_session {
             let _waiter = WaiterGuard::new(&self.active_waiters);
-            let _guard = dummy_lock
-                .try_lock_for(self.wait_timeout)
-                .ok_or_else(|| RerankerError::Contended("reranker session contended".to_string()))?;
+            let _guard = dummy_lock.try_lock_for(self.wait_timeout).ok_or_else(|| {
+                RerankerError::Contended("reranker session contended".to_string())
+            })?;
             drop(_waiter);
             let _hold = HoldGuard::new(&self.active_holds, &self.max_hold_ms, &self.next_hold_id);
             return Ok(());
         }
 
         let (Some(sess_mutex), Some(ref tokenizer)) = (&self.session, &self.tokenizer) else {
-            return Err(RerankerError::Unavailable("reranker_unavailable".to_string()));
+            return Err(RerankerError::Unavailable(
+                "reranker_unavailable".to_string(),
+            ));
         };
 
-        let n = candidates.len().min(self.config.top_n_candidates).min(top_k);
+        let n = candidates
+            .len()
+            .min(self.config.top_n_candidates)
+            .min(top_k);
         let (to_rerank, _remainder) = candidates.split_at_mut(n);
         if to_rerank.is_empty() {
             return Ok(());
@@ -542,7 +562,8 @@ impl CrossEncoderReranker {
                 &r.snippet
             };
             let doc_text = build_title_heading_chunk(&r.title, body_chunk);
-            let doc_truncated = truncate_to_tokens(tokenizer, &doc_text, self.config.chunk_token_cap);
+            let doc_truncated =
+                truncate_to_tokens(tokenizer, &doc_text, self.config.chunk_token_cap);
 
             // Native pair encoding: (query, doc)
             let encoding = tokenizer
@@ -552,7 +573,11 @@ impl CrossEncoderReranker {
         }
 
         let batch_size = encodings.len();
-        let max_seq_len = encodings.iter().map(|e| e.get_ids().len()).max().unwrap_or(0);
+        let max_seq_len = encodings
+            .iter()
+            .map(|e| e.get_ids().len())
+            .max()
+            .unwrap_or(0);
         if max_seq_len == 0 {
             return Ok(());
         }
@@ -589,18 +614,22 @@ impl CrossEncoderReranker {
         {
             let mut sess = {
                 let _waiter = WaiterGuard::new(&self.active_waiters);
-                sess_mutex
-                    .try_lock_for(self.wait_timeout)
-                    .ok_or_else(|| {
-                        RerankerError::Contended("reranker session contended".to_string())
-                    })?
+                sess_mutex.try_lock_for(self.wait_timeout).ok_or_else(|| {
+                    RerankerError::Contended("reranker session contended".to_string())
+                })?
             };
             let _hold = HoldGuard::new(&self.active_holds, &self.max_hold_ms, &self.next_hold_id);
             let outputs = if self.uses_token_type_ids {
-                let token_types_tensor = TensorRef::from_array_view((shape, token_type_ids.as_slice()))
-                    .map_err(|e| RerankerError::Inference(format!("tensor token_type_ids failed: {e}")))?;
-                sess.run(ort::inputs![input_ids_tensor, attention_tensor, token_types_tensor])
-                    .map_err(|e| RerankerError::Inference(format!("session run failed: {e}")))?
+                let token_types_tensor =
+                    TensorRef::from_array_view((shape, token_type_ids.as_slice())).map_err(
+                        |e| RerankerError::Inference(format!("tensor token_type_ids failed: {e}")),
+                    )?;
+                sess.run(ort::inputs![
+                    input_ids_tensor,
+                    attention_tensor,
+                    token_types_tensor
+                ])
+                .map_err(|e| RerankerError::Inference(format!("session run failed: {e}")))?
             } else {
                 sess.run(ort::inputs![input_ids_tensor, attention_tensor])
                     .map_err(|e| RerankerError::Inference(format!("session run failed: {e}")))?
@@ -609,7 +638,11 @@ impl CrossEncoderReranker {
             let tensor = outputs
                 .get("logits")
                 .or_else(|| outputs.get("output"))
-                .ok_or_else(|| RerankerError::Inference("model output has no logits or output tensor".to_string()))?;
+                .ok_or_else(|| {
+                    RerankerError::Inference(
+                        "model output has no logits or output tensor".to_string(),
+                    )
+                })?;
 
             let (extracted_shape, extracted_data) = tensor
                 .try_extract_tensor::<f32>()
@@ -739,7 +772,8 @@ pub fn select_thresholds_from_tsv(
         }
 
         // Skip header line
-        if cols[0].eq_ignore_ascii_case("query_id") || cols[1].eq_ignore_ascii_case("is_answerable") {
+        if cols[0].eq_ignore_ascii_case("query_id") || cols[1].eq_ignore_ascii_case("is_answerable")
+        {
             continue;
         }
 
@@ -823,10 +857,7 @@ mod tests {
             build_title_heading_chunk("", "Some content"),
             "Some content"
         );
-        assert_eq!(
-            build_title_heading_chunk("My Title", ""),
-            "My Title"
-        );
+        assert_eq!(build_title_heading_chunk("My Title", ""), "My Title");
     }
 
     #[test]
@@ -846,29 +877,33 @@ mod tests {
         assert!(!reranker.is_model_loaded());
         assert!(reranker.is_enabled());
 
-        let mut results = vec![
-            SearchResult {
-                path: PathBuf::from("tasks/task-target.md"),
-                title: "Fix bug in search".to_string(),
-                score: 0.04,
-                snippet: "found PR #520 in the codebase".to_string(),
-                chunk_text: "found PR #520 in the codebase".to_string(),
-                id: "task-target".to_string(),
-                date: None,
-                doc_type: Some("task".to_string()),
-                status: Some("active".to_string()),
-                tags: vec![],
-                confidence: None,
-                chunk_id: None,
-                matched_terms: 0,
-                modified: None,
-            },
-        ];
+        let mut results = vec![SearchResult {
+            path: PathBuf::from("tasks/task-target.md"),
+            title: "Fix bug in search".to_string(),
+            score: 0.04,
+            snippet: "found PR #520 in the codebase".to_string(),
+            chunk_text: "found PR #520 in the codebase".to_string(),
+            id: "task-target".to_string(),
+            date: None,
+            doc_type: Some("task".to_string()),
+            status: Some("active".to_string()),
+            tags: vec![],
+            confidence: None,
+            chunk_id: None,
+            matched_terms: 0,
+            modified: None,
+        }];
 
         let res = reranker.rerank("PR #520", &mut results, 10);
-        assert!(res.is_err(), "must return error when configured on and model fails to load");
+        assert!(
+            res.is_err(),
+            "must return error when configured on and model fails to load"
+        );
         let err = res.unwrap_err();
-        assert_eq!(err, RerankerError::Unavailable("reranker_unavailable".to_string()));
+        assert_eq!(
+            err,
+            RerankerError::Unavailable("reranker_unavailable".to_string())
+        );
     }
 
     #[test]
@@ -934,13 +969,13 @@ mod tests {
 
     #[test]
     fn test_threshold_selection_synthetic_tsv() {
-        let tsv_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/synthetic_scores.tsv");
-        let content = std::fs::read_to_string(&tsv_path)
-            .expect("synthetic_scores.tsv fixture must exist");
+        let tsv_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic_scores.tsv");
+        let content =
+            std::fs::read_to_string(&tsv_path).expect("synthetic_scores.tsv fixture must exist");
 
-        let thresholds = select_thresholds_from_tsv(&content, 0.15)
-            .expect("threshold selection must succeed");
+        let thresholds =
+            select_thresholds_from_tsv(&content, 0.15).expect("threshold selection must succeed");
 
         assert!(
             thresholds.tau_h.false_abstain_rate <= 0.15,
@@ -1018,7 +1053,10 @@ mod tests {
             ..Default::default()
         };
         let reranker_disabled = CrossEncoderReranker::new(config_disabled);
-        assert_eq!(reranker_disabled.absent_reason(), Some("disabled by configuration"));
+        assert_eq!(
+            reranker_disabled.absent_reason(),
+            Some("disabled by configuration")
+        );
 
         let config_absent = RerankerConfig {
             enabled: true,
@@ -1078,6 +1116,9 @@ mod tests {
             elapsed < std::time::Duration::from_millis(380),
             "contended reranker wait must be bounded (~225ms), took {elapsed:?}"
         );
-        assert_eq!(score, 0.75, "fused score must remain untouched on contention");
+        assert_eq!(
+            score, 0.75,
+            "fused score must remain untouched on contention"
+        );
     }
 }

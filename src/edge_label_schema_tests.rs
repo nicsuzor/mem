@@ -213,8 +213,14 @@ fn all_consumers_and_update_paths_reject_and_accept_identically() {
         let parsed = parse_node(bad);
         let lint_diag = lint_label_diag(bad).expect("lint must flag refused label");
 
-        assert!(err_add.contains(&expected_reason), "_add_links error={err_add}");
-        assert!(err_links.contains(&expected_reason), "links error={err_links}");
+        assert!(
+            err_add.contains(&expected_reason),
+            "_add_links error={err_add}"
+        );
+        assert!(
+            err_links.contains(&expected_reason),
+            "links error={err_links}"
+        );
         assert!(
             parsed
                 .parse_warnings
@@ -242,6 +248,9 @@ fn all_consumers_and_update_paths_reject_and_accept_identically() {
             label_enum.iter().filter_map(|v| v.as_str()).collect();
         let canonical: std::collections::BTreeSet<&str> =
             LinkLabel::STORED.iter().map(|l| l.as_str()).collect();
-        assert_eq!(schema_labels, canonical, "schemas.rs link enum drifted from LinkLabel::STORED");
+        assert_eq!(
+            schema_labels, canonical,
+            "schemas.rs link enum drifted from LinkLabel::STORED"
+        );
     }
 }

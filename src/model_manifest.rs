@@ -204,8 +204,14 @@ mod tests {
         let reranker = manifest
             .find_asset("reranker.onnx")
             .expect("reranker.onnx should be in models.toml");
-        assert!(reranker.sha256.is_none(), "reranker.onnx must remain unpinned");
-        assert!(reranker.bytes.is_none(), "reranker.onnx must remain unpinned");
+        assert!(
+            reranker.sha256.is_none(),
+            "reranker.onnx must remain unpinned"
+        );
+        assert!(
+            reranker.bytes.is_none(),
+            "reranker.onnx must remain unpinned"
+        );
     }
 
     #[test]
@@ -270,7 +276,10 @@ mod tests {
         let err = verify_asset(&file_path, "tokenizer.json")
             .expect_err("corrupt tokenizer.json must fail sha256 verification")
             .to_string();
-        assert!(err.contains("SHA-256 hash mismatch"), "unexpected error: {err}");
+        assert!(
+            err.contains("SHA-256 hash mismatch"),
+            "unexpected error: {err}"
+        );
 
         // Custom manifest sha256 mismatch
         let bad_hash_manifest = ModelManifest {
@@ -282,7 +291,9 @@ mod tests {
                 bytes: Some(12),
             }],
         };
-        assert!(verify_asset_with_manifest(&file_path, "tokenizer.json", &bad_hash_manifest).is_err());
+        assert!(
+            verify_asset_with_manifest(&file_path, "tokenizer.json", &bad_hash_manifest).is_err()
+        );
     }
 
     #[test]
@@ -304,6 +315,9 @@ mod tests {
         let err = verify_asset_with_manifest(&file_path, "model.bin", &manifest)
             .expect_err("byte mismatch must fail")
             .to_string();
-        assert!(err.contains("byte length mismatch"), "unexpected error: {err}");
+        assert!(
+            err.contains("byte length mismatch"),
+            "unexpected error: {err}"
+        );
     }
 }

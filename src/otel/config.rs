@@ -28,8 +28,12 @@ pub fn access_headers(
         .into_iter()
         .collect()),
         (None, None) => Ok(Default::default()),
-        (Some(_), None) => Err("CF_ACCESS_CLIENT_ID is set but CF_ACCESS_CLIENT_SECRET is not".into()),
-        (None, Some(_)) => Err("CF_ACCESS_CLIENT_SECRET is set but CF_ACCESS_CLIENT_ID is not".into()),
+        (Some(_), None) => {
+            Err("CF_ACCESS_CLIENT_ID is set but CF_ACCESS_CLIENT_SECRET is not".into())
+        }
+        (None, Some(_)) => {
+            Err("CF_ACCESS_CLIENT_SECRET is set but CF_ACCESS_CLIENT_ID is not".into())
+        }
     }
 }
 
@@ -61,13 +65,19 @@ impl OtelConfig {
 
     pub fn from_env() -> Option<Self> {
         let endpoint = if let Ok(ep) = env::var("GENAI_ENGINE_TRACE_ENDPOINT") {
-            if ep.is_empty() { return None; }
+            if ep.is_empty() {
+                return None;
+            }
             ep
         } else if let Ok(ep) = env::var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") {
-            if ep.is_empty() { return None; }
+            if ep.is_empty() {
+                return None;
+            }
             ep
         } else if let Ok(ep) = env::var("OTEL_EXPORTER_OTLP_ENDPOINT") {
-            if ep.is_empty() { return None; }
+            if ep.is_empty() {
+                return None;
+            }
             if ep.ends_with('/') {
                 format!("{}v1/traces", ep)
             } else {
@@ -117,13 +127,19 @@ mod tests {
     #[test]
     fn test_endpoint_resolution() {
         // Test GENAI_ENGINE_TRACE_ENDPOINT (verbatim)
-        env::set_var("GENAI_ENGINE_TRACE_ENDPOINT", "http://host:4318/my/custom/path");
+        env::set_var(
+            "GENAI_ENGINE_TRACE_ENDPOINT",
+            "http://host:4318/my/custom/path",
+        );
         let config = OtelConfig::from_env().unwrap();
         assert_eq!(config.endpoint, "http://host:4318/my/custom/path");
         env::remove_var("GENAI_ENGINE_TRACE_ENDPOINT");
 
         // Test OTEL_EXPORTER_OTLP_TRACES_ENDPOINT (verbatim)
-        env::set_var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://host:4318/v1/traces");
+        env::set_var(
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "http://host:4318/v1/traces",
+        );
         let config = OtelConfig::from_env().unwrap();
         assert_eq!(config.endpoint, "http://host:4318/v1/traces");
         env::remove_var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT");
@@ -143,15 +159,23 @@ mod tests {
     #[test]
     fn test_access_headers_from_pair() {
         let h = access_headers(Some("abc.access".into()), Some(" x=y ".into())).unwrap();
-        assert_eq!(h.get("CF-Access-Client-Id").map(String::as_str), Some("abc.access"));
-        assert_eq!(h.get("CF-Access-Client-Secret").map(String::as_str), Some("x=y"));
+        assert_eq!(
+            h.get("CF-Access-Client-Id").map(String::as_str),
+            Some("abc.access")
+        );
+        assert_eq!(
+            h.get("CF-Access-Client-Secret").map(String::as_str),
+            Some("x=y")
+        );
         assert_eq!(h.len(), 2);
     }
 
     #[test]
     fn test_access_headers_unset_is_empty() {
         assert!(access_headers(None, None).unwrap().is_empty());
-        assert!(access_headers(Some("".into()), Some("  ".into())).unwrap().is_empty());
+        assert!(access_headers(Some("".into()), Some("  ".into()))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

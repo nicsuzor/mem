@@ -163,13 +163,12 @@ fn test_list_tasks_returns_identical_sets_for_alias_and_canonical() {
             "project": "aops",
         }))
         .unwrap();
-    let id1 = serde_json::from_str::<serde_json::Value>(
-        res1.content[0].as_text().unwrap().text.as_str(),
-    )
-    .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let id1 =
+        serde_json::from_str::<serde_json::Value>(res1.content[0].as_text().unwrap().text.as_str())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
     let res2 = server
         .bench_create_task(&json!({
@@ -179,13 +178,12 @@ fn test_list_tasks_returns_identical_sets_for_alias_and_canonical() {
             "project": "academicOps",
         }))
         .unwrap();
-    let id2 = serde_json::from_str::<serde_json::Value>(
-        res2.content[0].as_text().unwrap().text.as_str(),
-    )
-    .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let id2 =
+        serde_json::from_str::<serde_json::Value>(res2.content[0].as_text().unwrap().text.as_str())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
     let res3 = server
         .bench_create_task(&json!({
@@ -195,13 +193,12 @@ fn test_list_tasks_returns_identical_sets_for_alias_and_canonical() {
             "project": "ao",
         }))
         .unwrap();
-    let id3 = serde_json::from_str::<serde_json::Value>(
-        res3.content[0].as_text().unwrap().text.as_str(),
-    )
-    .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let id3 =
+        serde_json::from_str::<serde_json::Value>(res3.content[0].as_text().unwrap().text.as_str())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
     // Query list_tasks by canonical slug
     let list_canonical = server
@@ -210,14 +207,8 @@ fn test_list_tasks_returns_identical_sets_for_alias_and_canonical() {
             "format": "json",
         }))
         .unwrap();
-    let canonical_val: serde_json::Value = serde_json::from_str(
-        list_canonical.content[0]
-            .as_text()
-            .unwrap()
-            .text
-            .as_str(),
-    )
-    .unwrap();
+    let canonical_val: serde_json::Value =
+        serde_json::from_str(list_canonical.content[0].as_text().unwrap().text.as_str()).unwrap();
     let canonical_ids: Vec<String> = canonical_val["tasks"]
         .as_array()
         .unwrap()
@@ -357,11 +348,7 @@ fn test_regression_reproduce_split_from_hand_written_variant_and_lint_fix() {
         .bench_list_tasks(&json!({"project": "academicOps", "format": "json"}))
         .unwrap();
 
-    let text_c = list_canonical.content[0]
-        .as_text()
-        .unwrap()
-        .text
-        .as_str();
+    let text_c = list_canonical.content[0].as_text().unwrap().text.as_str();
     let text_a = list_alias.content[0].as_text().unwrap().text.as_str();
     assert_eq!(
         text_c, text_a,

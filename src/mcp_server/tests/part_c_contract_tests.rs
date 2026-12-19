@@ -166,9 +166,9 @@ async fn test_item6_centralized_stripping_and_legacy_session_deprecation() {
             .iter()
             .rev()
             .find(|s| {
-                s.attributes
-                    .iter()
-                    .any(|kv| kv.key.as_str() == "mcp.tool.name" && kv.value.as_str() == "claim_task")
+                s.attributes.iter().any(|kv| {
+                    kv.key.as_str() == "mcp.tool.name" && kv.value.as_str() == "claim_task"
+                })
             })
             .expect("claim_task span recorded");
         assert!(
@@ -219,9 +219,9 @@ async fn test_item6_centralized_stripping_and_legacy_session_deprecation() {
             .iter()
             .rev()
             .find(|s| {
-                s.attributes
-                    .iter()
-                    .any(|kv| kv.key.as_str() == "session.id" && kv.value.as_str() == "legacy-sess-99")
+                s.attributes.iter().any(|kv| {
+                    kv.key.as_str() == "session.id" && kv.value.as_str() == "legacy-sess-99"
+                })
             })
             .expect("legacy session_id span recorded");
         assert!(
@@ -335,9 +335,14 @@ async fn test_item6_structured_mcp_error_data_preserved_in_call_tool_result() {
     let sc = res
         .structured_content
         .expect("CallToolResult must preserve structured McpError.data in structured_content");
-    assert_eq!(sc.get("error_type").and_then(|v| v.as_str()), Some("machine_specific_path"));
+    assert_eq!(
+        sc.get("error_type").and_then(|v| v.as_str()),
+        Some("machine_specific_path")
+    );
     assert!(
-        sc.get("paths").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty()),
+        sc.get("paths")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| !a.is_empty()),
         "structured_content must preserve paths array from McpError.data: {sc}"
     );
 }
@@ -404,7 +409,10 @@ fn test_item7_compact_json_and_structured_outputs_for_status_resolve_decompose_a
             "list_tasks tree structured_content missing '{key}': {tree_sc}"
         );
     }
-    assert!(tree_sc["tree"].is_string(), "tree mode must include tree string");
+    assert!(
+        tree_sc["tree"].is_string(),
+        "tree mode must include tree string"
+    );
 
     let nested_res = server
         .dispatch_tool_sync("list_tasks", &json!({"format": "nested_json"}))
@@ -446,7 +454,8 @@ fn test_item7_typed_schemas_and_draft_2020_12_contract_all_22_tools() {
         }
     }
 
-    let search_out = serde_json::to_value(tool_map["search"].output_schema.as_ref().unwrap()).unwrap();
+    let search_out =
+        serde_json::to_value(tool_map["search"].output_schema.as_ref().unwrap()).unwrap();
     for key in [
         "query",
         "ranking",
@@ -498,7 +507,10 @@ fn test_item7_typed_schemas_and_draft_2020_12_contract_all_22_tools() {
 
     let cases: Vec<(&str, serde_json::Value)> = vec![
         ("search", json!({"query": "Alpha", "limit": 5})),
-        ("search", json!({"query": "Alpha", "ids_only": true, "format": "json"})),
+        (
+            "search",
+            json!({"query": "Alpha", "ids_only": true, "format": "json"}),
+        ),
         ("resolve", json!({"ids": ["task-alpha"]})),
         ("locate", json!({"query": "Alpha"})),
         ("get_task", json!({"id": "task-alpha"})),
@@ -507,20 +519,59 @@ fn test_item7_typed_schemas_and_draft_2020_12_contract_all_22_tools() {
         ("list_tasks", json!({"limit": 10})),
         ("list_tasks", json!({"format": "tree"})),
         ("list_documents", json!({"limit": 10})),
-        ("create_task", json!({"title": "Contract Task", "slug": "contract-task", "parent": "proj-test", "project": "proj-test"})),
-        ("create", json!({"title": "Contract Knowledge", "slug": "contract-know", "type": "knowledge", "body": "Contract body"})),
-        ("update_task", json!({"id": "task-alpha", "tags": ["alpha", "updated"]})),
-        ("update_body", json!({"id": "note-alpha", "new_body": "Updated note body."})),
-        ("edit_body", json!({"id": "note-alpha", "diff": "--- a\n+++ b\n@@ -1 +1 @@\n-Updated note body.\n+Edited note body.\n"})),
-        ("upsert_section", json!({"id": "note-alpha", "heading": "Details", "content": "Section content."})),
-        ("append", json!({"id": "log-alpha", "content": "Appended log line."})),
-        ("convert_document", json!({"id": "note-alpha", "type": "work"})),
-        ("claim_task", json!({"id": "task-alpha", "_session": {"session_id": "contract-sess"}})),
-        ("release_task", json!({"id": "task-alpha", "status": "review", "summary": "Contract review release", "reason": "Review requested", "_session": {"session_id": "contract-sess"}})),
-        ("decompose_task", json!({"parent_id": "task-alpha", "subtasks": [{"title": "Contract Sub"}]})),
+        (
+            "create_task",
+            json!({"title": "Contract Task", "slug": "contract-task", "parent": "proj-test", "project": "proj-test"}),
+        ),
+        (
+            "create",
+            json!({"title": "Contract Knowledge", "slug": "contract-know", "type": "knowledge", "body": "Contract body"}),
+        ),
+        (
+            "update_task",
+            json!({"id": "task-alpha", "tags": ["alpha", "updated"]}),
+        ),
+        (
+            "update_body",
+            json!({"id": "note-alpha", "new_body": "Updated note body."}),
+        ),
+        (
+            "edit_body",
+            json!({"id": "note-alpha", "diff": "--- a\n+++ b\n@@ -1 +1 @@\n-Updated note body.\n+Edited note body.\n"}),
+        ),
+        (
+            "upsert_section",
+            json!({"id": "note-alpha", "heading": "Details", "content": "Section content."}),
+        ),
+        (
+            "append",
+            json!({"id": "log-alpha", "content": "Appended log line."}),
+        ),
+        (
+            "convert_document",
+            json!({"id": "note-alpha", "type": "work"}),
+        ),
+        (
+            "claim_task",
+            json!({"id": "task-alpha", "_session": {"session_id": "contract-sess"}}),
+        ),
+        (
+            "release_task",
+            json!({"id": "task-alpha", "status": "review", "summary": "Contract review release", "reason": "Review requested", "_session": {"session_id": "contract-sess"}}),
+        ),
+        (
+            "decompose_task",
+            json!({"parent_id": "task-alpha", "subtasks": [{"title": "Contract Sub"}]}),
+        ),
         ("status", json!({})),
-        ("feed", json!({"post_comment": "Contract feed note", "project": "proj-test", "limit": 10})),
-        ("hydrate", json!({"prompt": "Alpha task context", "max_items": 3})),
+        (
+            "feed",
+            json!({"post_comment": "Contract feed note", "project": "proj-test", "limit": 10}),
+        ),
+        (
+            "hydrate",
+            json!({"prompt": "Alpha task context", "max_items": 3}),
+        ),
         ("delete", json!({"id": "note-delete"})),
     ];
 
@@ -548,16 +599,18 @@ fn test_item7_typed_schemas_and_draft_2020_12_contract_all_22_tools() {
             );
         }
     }
-    assert_eq!(covered.len(), 23, "all 23 published tools must be exercised");
+    assert_eq!(
+        covered.len(),
+        23,
+        "all 23 published tools must be exercised"
+    );
 }
 
 #[test]
 fn test_item8_annotations_titles_and_completion_evidence_deduplication() {
     let tools = PkbSearchServer::get_published_tools();
-    let by_name: std::collections::HashMap<String, Tool> = tools
-        .into_iter()
-        .map(|t| (t.name.to_string(), t))
-        .collect();
+    let by_name: std::collections::HashMap<String, Tool> =
+        tools.into_iter().map(|t| (t.name.to_string(), t)).collect();
 
     let claim = &by_name["claim_task"];
     assert_eq!(claim.title.as_deref(), Some("Claim Task"));
@@ -576,14 +629,20 @@ fn test_item8_annotations_titles_and_completion_evidence_deduplication() {
 
     let update_task = &by_name["update_task"];
     assert_eq!(
-        update_task.annotations.as_ref().and_then(|a| a.idempotent_hint),
+        update_task
+            .annotations
+            .as_ref()
+            .and_then(|a| a.idempotent_hint),
         Some(false),
         "update_task idempotentHint must be false"
     );
 
     let update_body = &by_name["update_body"];
     assert_eq!(
-        update_body.annotations.as_ref().and_then(|a| a.destructive_hint),
+        update_body
+            .annotations
+            .as_ref()
+            .and_then(|a| a.destructive_hint),
         Some(true),
         "update_body destructiveHint must be true"
     );
@@ -651,13 +710,31 @@ fn test_item9_static_get_info_and_prompts_omit_deprecated_session_id() {
     assert!(!instr.contains("need re-indexing"));
 
     let prompt_cases: Vec<(&str, serde_json::Map<String, serde_json::Value>)> = vec![
-        ("find-task", serde_json::Map::from_iter([("query".into(), json!("alpha"))])),
-        ("explore-topic", serde_json::Map::from_iter([("query".into(), json!("alpha"))])),
-        ("navigate-graph", serde_json::Map::from_iter([("id".into(), json!("task-alpha"))])),
-        ("find-by-tag", serde_json::Map::from_iter([("tag".into(), json!("alpha"))])),
-        ("task-status", serde_json::Map::from_iter([("id".into(), json!("task-alpha"))])),
+        (
+            "find-task",
+            serde_json::Map::from_iter([("query".into(), json!("alpha"))]),
+        ),
+        (
+            "explore-topic",
+            serde_json::Map::from_iter([("query".into(), json!("alpha"))]),
+        ),
+        (
+            "navigate-graph",
+            serde_json::Map::from_iter([("id".into(), json!("task-alpha"))]),
+        ),
+        (
+            "find-by-tag",
+            serde_json::Map::from_iter([("tag".into(), json!("alpha"))]),
+        ),
+        (
+            "task-status",
+            serde_json::Map::from_iter([("id".into(), json!("task-alpha"))]),
+        ),
         ("ready-tasks", serde_json::Map::new()),
-        ("task-dependencies", serde_json::Map::from_iter([("id".into(), json!("task-alpha"))])),
+        (
+            "task-dependencies",
+            serde_json::Map::from_iter([("id".into(), json!("task-alpha"))]),
+        ),
     ];
     for (prompt_name, args) in prompt_cases {
         let req = GetPromptRequestParams::new(prompt_name).with_arguments(args);
@@ -757,7 +834,9 @@ fn test_item7_link_item_schema_label_enum_and_add_links_aligned() {
             let label_enum: BTreeSet<String> = prop["items"]["properties"]["label"]["enum"]
                 .as_array()
                 .unwrap_or_else(|| {
-                    panic!("{tool_name}.{prop_name}.items.properties.label must declare enum: {prop}")
+                    panic!(
+                        "{tool_name}.{prop_name}.items.properties.label must declare enum: {prop}"
+                    )
                 })
                 .iter()
                 .filter_map(|v| v.as_str().map(String::from))
@@ -846,7 +925,9 @@ fn test_item7_link_item_schema_label_enum_and_add_links_aligned() {
         .expect_err("unknown parameter on create_task must fail");
     assert_eq!(unk_err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
     assert!(
-        unk_err.message.contains("Unknown parameter(s) for tool 'create_task'"),
+        unk_err
+            .message
+            .contains("Unknown parameter(s) for tool 'create_task'"),
         "expected centralized unknown-param error, got: {}",
         unk_err.message
     );
@@ -905,9 +986,8 @@ fn test_item7_export_graph_strict_input_and_typed_output_schema() {
             .as_ref(),
     )
     .unwrap();
-    jsonschema::meta::validate(&out_schema).unwrap_or_else(|e| {
-        panic!("export_graph outputSchema must be valid JSON Schema: {e}")
-    });
+    jsonschema::meta::validate(&out_schema)
+        .unwrap_or_else(|e| panic!("export_graph outputSchema must be valid JSON Schema: {e}"));
     let validator = jsonschema::draft202012::new(&out_schema)
         .expect("export_graph outputSchema must compile as Draft 2020-12");
 
@@ -950,7 +1030,8 @@ fn test_item7_export_graph_strict_input_and_typed_output_schema() {
         .expect_err("export_graph with unknown parameter must reject");
     assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
     assert!(
-        err.message.contains("Unknown parameter(s) for tool 'export_graph'"),
+        err.message
+            .contains("Unknown parameter(s) for tool 'export_graph'"),
         "expected centralized unknown-param error, got: {}",
         err.message
     );
@@ -1035,7 +1116,10 @@ fn test_list_resources_returns_all_eight_instruction_uris() {
         "pkb://workflows/topic-consolidation",
         "pkb://workflows/unlearn-idea",
     ];
-    assert_eq!(uris, expected, "resources/list must return sorted 8 pkb:// URIs");
+    assert_eq!(
+        uris, expected,
+        "resources/list must return sorted 8 pkb:// URIs"
+    );
 
     for r in &res.resources {
         assert_eq!(
@@ -1091,7 +1175,10 @@ fn test_read_resource_valid_and_unknown_uris() {
                     );
                 }
             }
-            other => panic!("Expected TextResourceContents for {}, got {other:?}", resource.uri),
+            other => panic!(
+                "Expected TextResourceContents for {}, got {other:?}",
+                resource.uri
+            ),
         }
     }
 

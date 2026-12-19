@@ -2726,7 +2726,12 @@ fn test_release_task_wait_true_failure_writes_critique_on_task() {
         .as_str()
         .unwrap()
         .to_string();
-    call_tool_ok(port, 2, "claim_task", json!({ "id": t, "assignee": "builder-1" }));
+    call_tool_ok(
+        port,
+        2,
+        "claim_task",
+        json!({ "id": t, "assignee": "builder-1" }),
+    );
 
     mock.push_response(
         200,

@@ -322,10 +322,7 @@ impl PkbSearchServer {
                         )
                     }
                     None => {
-                        format!(
-                            r#"{{"status": ["ready", "queued"], "limit": {}}}"#,
-                            limit
-                        )
+                        format!(r#"{{"status": ["ready", "queued"], "limit": {}}}"#, limit)
                     }
                 };
 

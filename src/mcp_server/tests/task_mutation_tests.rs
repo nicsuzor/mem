@@ -2655,7 +2655,10 @@ fn test_mcp_endpoints_never_disclose_server_paths() {
         .iter()
         .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
         .collect();
-    assert_eq!(del_text, "Deleted knowledge: Doc To Delete (`note-todelete`)");
+    assert_eq!(
+        del_text,
+        "Deleted knowledge: Doc To Delete (`note-todelete`)"
+    );
     assert!(!del_text.contains(root_str), "Must not leak root path");
 
     // 4. handle_decompose_task
@@ -3595,7 +3598,8 @@ fn test_update_task_rejects_follow_up_tasks() {
     }));
     let err_nested = res_nested.expect_err("update_task (nested) must reject follow_up_tasks");
     assert!(
-        err_nested.message.contains("follow_up_tasks") && err_nested.message.contains("no longer supported"),
+        err_nested.message.contains("follow_up_tasks")
+            && err_nested.message.contains("no longer supported"),
         "error must explain follow_up_tasks is no longer supported, got: {}",
         err_nested.message
     );
@@ -3607,7 +3611,8 @@ fn test_update_task_rejects_follow_up_tasks() {
     }));
     let err_flat = res_flat.expect_err("update_task (flat) must reject follow_up_tasks");
     assert!(
-        err_flat.message.contains("follow_up_tasks") && err_flat.message.contains("no longer supported"),
+        err_flat.message.contains("follow_up_tasks")
+            && err_flat.message.contains("no longer supported"),
         "error must explain follow_up_tasks is no longer supported, got: {}",
         err_flat.message
     );
@@ -3640,7 +3645,10 @@ fn test_schemas_do_not_expose_follow_up_tasks() {
     let tools = PkbSearchServer::get_published_tools();
 
     // Check create_task schema
-    let create_tool = tools.iter().find(|t| t.name == "create_task").expect("create_task tool exists");
+    let create_tool = tools
+        .iter()
+        .find(|t| t.name == "create_task")
+        .expect("create_task tool exists");
     let create_schema = serde_json::to_string(&create_tool.input_schema).unwrap();
     assert!(
         !create_schema.contains("follow_up_tasks"),
@@ -3648,7 +3656,10 @@ fn test_schemas_do_not_expose_follow_up_tasks() {
     );
 
     // Check update_task schema
-    let update_tool = tools.iter().find(|t| t.name == "update_task").expect("update_task tool exists");
+    let update_tool = tools
+        .iter()
+        .find(|t| t.name == "update_task")
+        .expect("update_task tool exists");
     let update_schema = serde_json::to_string(&update_tool.input_schema).unwrap();
     assert!(
         !update_schema.contains("follow_up_tasks"),
@@ -3656,7 +3667,10 @@ fn test_schemas_do_not_expose_follow_up_tasks() {
     );
 
     // Check release_task schema
-    let release_tool = tools.iter().find(|t| t.name == "release_task").expect("release_task tool exists");
+    let release_tool = tools
+        .iter()
+        .find(|t| t.name == "release_task")
+        .expect("release_task tool exists");
     let release_schema = serde_json::to_string(&release_tool.input_schema).unwrap();
     assert!(
         !release_schema.contains("follow_up_tasks"),
@@ -3705,11 +3719,10 @@ fn test_update_body_response_includes_diff() {
     assert!(diff.contains("+Line 3"));
 
     // Also verify structured_content carries diff
-    let structured = res.structured_content.expect("structured_content must exist");
-    assert_eq!(
-        structured.get("diff").and_then(|v| v.as_str()),
-        Some(diff)
-    );
+    let structured = res
+        .structured_content
+        .expect("structured_content must exist");
+    assert_eq!(structured.get("diff").and_then(|v| v.as_str()), Some(diff));
 }
 
 #[test]
@@ -3819,7 +3832,9 @@ fn test_output_schema_for_update_body_and_edit_body_declares_diff() {
     let update_schema = PkbSearchServer::output_schema_for_tool("update_body");
     let update_val = serde_json::to_value(&update_schema).unwrap();
     assert_eq!(
-        update_val.pointer("/properties/diff/type").and_then(|v| v.as_str()),
+        update_val
+            .pointer("/properties/diff/type")
+            .and_then(|v| v.as_str()),
         Some("string"),
         "update_body output schema must declare diff property as string: {update_val:?}"
     );
@@ -3827,7 +3842,9 @@ fn test_output_schema_for_update_body_and_edit_body_declares_diff() {
     let edit_body_schema = PkbSearchServer::output_schema_for_tool("edit_body");
     let edit_body_val = serde_json::to_value(&edit_body_schema).unwrap();
     assert_eq!(
-        edit_body_val.pointer("/properties/diff/type").and_then(|v| v.as_str()),
+        edit_body_val
+            .pointer("/properties/diff/type")
+            .and_then(|v| v.as_str()),
         Some("string"),
         "edit_body output schema must declare diff property as string: {edit_body_val:?}"
     );
@@ -3835,7 +3852,9 @@ fn test_output_schema_for_update_body_and_edit_body_declares_diff() {
     let edit_schema = PkbSearchServer::output_schema_for_tool("edit");
     let edit_val = serde_json::to_value(&edit_schema).unwrap();
     assert_eq!(
-        edit_val.pointer("/properties/diff/type").and_then(|v| v.as_str()),
+        edit_val
+            .pointer("/properties/diff/type")
+            .and_then(|v| v.as_str()),
         Some("string"),
         "edit alias output schema must declare diff property as string: {edit_val:?}"
     );
@@ -3965,17 +3984,34 @@ fn test_update_task_add_links_preserves_surviving_attribution_and_enforces_agent
         "only explicit links should be in frontmatter links (never mapped parent/depends_on): {links_arr:?}"
     );
     let link_a = links_arr.iter().find(|l| l["to"] == "target-a").unwrap();
-    assert_eq!(link_a["set_by"], "nic", "surviving nic attribution must be preserved");
+    assert_eq!(
+        link_a["set_by"], "nic",
+        "surviving nic attribution must be preserved"
+    );
     let link_b = links_arr.iter().find(|l| l["to"] == "target-b").unwrap();
-    assert_eq!(link_b["set_by"], "migrated", "surviving migrated attribution must be preserved");
+    assert_eq!(
+        link_b["set_by"], "migrated",
+        "surviving migrated attribution must be preserved"
+    );
     let link_c = links_arr.iter().find(|l| l["to"] == "target-c").unwrap();
-    assert!(link_c.get("set_by").is_none(), "omitted set_by must remain omitted on disk");
-    assert_eq!(link_c["quantum"], "most", "existing quantum word must remain verbatim");
+    assert!(
+        link_c.get("set_by").is_none(),
+        "omitted set_by must remain omitted on disk"
+    );
+    assert_eq!(
+        link_c["quantum"], "most",
+        "existing quantum word must remain verbatim"
+    );
     let link_d = links_arr.iter().find(|l| l["to"] == "target-d").unwrap();
-    assert_eq!(link_d["set_by"], "agent-proposed", "newly added agent link must default to agent-proposed");
+    assert_eq!(
+        link_d["set_by"], "agent-proposed",
+        "newly added agent link must default to agent-proposed"
+    );
 
     // Verify get_task links_out attributions match
-    let get_res = server.handle_get_task(&json!({ "id": "task-links" })).unwrap();
+    let get_res = server
+        .handle_get_task(&json!({ "id": "task-links" }))
+        .unwrap();
     let get_text: String = get_res
         .content
         .iter()
@@ -4015,7 +4051,9 @@ fn test_update_task_add_links_preserves_surviving_attribution_and_enforces_agent
         }))
         .expect("idempotent duplicate _add_links should succeed cleanly");
     let parsed_dup = crate::pkb::parse_file_relative(&task_path, tmp.path()).unwrap();
-    let links_dup = parsed_dup.frontmatter.as_ref().unwrap()["links"].as_array().unwrap();
+    let links_dup = parsed_dup.frontmatter.as_ref().unwrap()["links"]
+        .as_array()
+        .unwrap();
     assert_eq!(links_dup.len(), 4, "duplicate edge must not be added");
     assert_eq!(
         links_dup.iter().find(|l| l["to"] == "target-a").unwrap()["set_by"],
@@ -4034,7 +4072,9 @@ fn test_update_task_add_links_preserves_surviving_attribution_and_enforces_agent
         }))
         .expect("dashboard _add_links with set_by: nic must succeed");
     let parsed_dash = crate::pkb::parse_file_relative(&task_path, tmp.path()).unwrap();
-    let links_dash = parsed_dash.frontmatter.as_ref().unwrap()["links"].as_array().unwrap();
+    let links_dash = parsed_dash.frontmatter.as_ref().unwrap()["links"]
+        .as_array()
+        .unwrap();
     assert_eq!(links_dash.len(), 5);
     assert_eq!(
         links_dash.iter().find(|l| l["to"] == "target-e").unwrap()["set_by"],
@@ -4106,10 +4146,23 @@ fn test_update_task_remove_links_matches_target_and_label_while_preserving_attri
     let links1 = parsed1.frontmatter.as_ref().unwrap()["links"]
         .as_array()
         .unwrap();
-    assert_eq!(links1.len(), 2, "only target-b/serves should be removed: {links1:?}");
-    assert_eq!(links1.iter().find(|l| l["to"] == "target-a").unwrap()["set_by"], "nic");
-    assert_eq!(links1.iter().find(|l| l["to"] == "target-b").unwrap()["set_by"], "migrated");
-    assert_eq!(links1.iter().find(|l| l["to"] == "target-b").unwrap()["label"], "supports");
+    assert_eq!(
+        links1.len(),
+        2,
+        "only target-b/serves should be removed: {links1:?}"
+    );
+    assert_eq!(
+        links1.iter().find(|l| l["to"] == "target-a").unwrap()["set_by"],
+        "nic"
+    );
+    assert_eq!(
+        links1.iter().find(|l| l["to"] == "target-b").unwrap()["set_by"],
+        "migrated"
+    );
+    assert_eq!(
+        links1.iter().find(|l| l["to"] == "target-b").unwrap()["label"],
+        "supports"
+    );
 
     // 2. Non-dashboard agent removes a link passing full object including set_by: "nic"
     server
@@ -4257,8 +4310,14 @@ fn test_update_task_atomic_remove_and_add_links_and_conflict_rejection() {
         .as_array()
         .unwrap();
     assert_eq!(links.len(), 2);
-    assert_eq!(links.iter().find(|l| l["to"] == "target-c").unwrap()["set_by"], "nic");
-    assert_eq!(links.iter().find(|l| l["to"] == "target-b").unwrap()["set_by"], "agent-proposed");
+    assert_eq!(
+        links.iter().find(|l| l["to"] == "target-c").unwrap()["set_by"],
+        "nic"
+    );
+    assert_eq!(
+        links.iter().find(|l| l["to"] == "target-b").unwrap()["set_by"],
+        "agent-proposed"
+    );
 
     let conflict_err = server
         .handle_update_task(&json!({
@@ -4302,7 +4361,10 @@ fn test_update_task_from_direction_links_add_and_remove() {
         .as_array()
         .unwrap();
     assert_eq!(links.len(), 1);
-    assert_eq!(links[0]["to"], "dep-task", "to link must survive removing from link");
+    assert_eq!(
+        links[0]["to"], "dep-task",
+        "to link must survive removing from link"
+    );
 }
 
 #[test]
@@ -4445,10 +4507,18 @@ fn test_batch_update_add_and_remove_links_preserves_set_by_and_clears_empty() {
         .expect("batch_update _add_links must succeed");
 
     let parsed = crate::pkb::parse_file_relative(&task_path, tmp.path()).unwrap();
-    let links = parsed.frontmatter.as_ref().unwrap()["links"].as_array().unwrap();
+    let links = parsed.frontmatter.as_ref().unwrap()["links"]
+        .as_array()
+        .unwrap();
     assert_eq!(links.len(), 2);
-    assert_eq!(links.iter().find(|l| l["to"] == "target-a").unwrap()["set_by"], "nic");
-    assert_eq!(links.iter().find(|l| l["to"] == "target-b").unwrap()["set_by"], "agent-proposed");
+    assert_eq!(
+        links.iter().find(|l| l["to"] == "target-a").unwrap()["set_by"],
+        "nic"
+    );
+    assert_eq!(
+        links.iter().find(|l| l["to"] == "target-b").unwrap()["set_by"],
+        "agent-proposed"
+    );
 
     // batch_update _remove_links removes both -> key removed completely
     server
@@ -4461,7 +4531,10 @@ fn test_batch_update_add_and_remove_links_preserves_set_by_and_clears_empty() {
         }))
         .expect("batch_update _remove_links must succeed");
     let disk = std::fs::read_to_string(&task_path).unwrap();
-    assert!(!disk.contains("links:"), "empty links key must be removed:\n{disk}");
+    assert!(
+        !disk.contains("links:"),
+        "empty links key must be removed:\n{disk}"
+    );
 }
 
 #[tokio::test]
@@ -4507,8 +4580,14 @@ async fn test_release_task_validation_errors_return_invalid_params_not_internal_
         err.message
     );
     let unchanged = std::fs::read_to_string(&task_path).unwrap();
-    assert!(unchanged.contains("status: ready"), "task must remain unchanged on validation failure");
-    assert!(!unchanged.contains("## Release:"), "no release evidence may be appended on validation failure");
+    assert!(
+        unchanged.contains("status: ready"),
+        "task must remain unchanged on validation failure"
+    );
+    assert!(
+        !unchanged.contains("## Release:"),
+        "no release evidence may be appended on validation failure"
+    );
 
     // 2. Through execute_tool_call (MCP transport), oversized release_summary yields CallToolResult(isError=true), not Err(-32603)
     let transport_res = server
@@ -4773,7 +4852,9 @@ fn test_update_task_recursive_done_rolls_back_on_multi_child_cascade_failure() {
             "completion_evidence": "All children done",
             "recursive": true,
         }))
-        .expect_err("multi-child cascade failure on child-zeta must fail and roll back child-alpha");
+        .expect_err(
+            "multi-child cascade failure on child-zeta must fail and roll back child-alpha",
+        );
     assert!(
         err.message.contains("settling") && err.message.contains("child-zeta"),
         "error must explain settling failure on child-zeta, got: {}",

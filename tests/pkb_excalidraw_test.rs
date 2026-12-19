@@ -20,7 +20,9 @@ fn run_bin_env(args: &[&str], envs: &[(&str, &str)]) -> (i32, String, String) {
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    let output = cmd.output().expect("Failed to execute pkb-excalidraw binary");
+    let output = cmd
+        .output()
+        .expect("Failed to execute pkb-excalidraw binary");
     let code = output.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -88,26 +90,95 @@ fn test_man_page_help_structure_and_coverage() {
 
     // Verify every subcommand appears in the help
     let all_subcommands = [
-        "summary", "map", "style", "check", "reindex", "diff", "struct-diff", "lib", "item",
-        "nodes", "edges", "arrows", "inspect", "get", "add-node", "update-node", "add-text",
-        "connect", "set-text", "fit", "move-elem", "delete-elem", "batch",
-        "theme", "overlap", "arrows-check",
-        "describe", "screenshot", "arrange", "align", "distribute", "group",
-        "ungroup", "lock", "unlock", "duplicate", "update", "query", "apply",
-        "export", "import", "snapshot", "clear",
+        "summary",
+        "map",
+        "style",
+        "check",
+        "reindex",
+        "diff",
+        "struct-diff",
+        "lib",
+        "item",
+        "nodes",
+        "edges",
+        "arrows",
+        "inspect",
+        "get",
+        "add-node",
+        "update-node",
+        "add-text",
+        "connect",
+        "set-text",
+        "fit",
+        "move-elem",
+        "delete-elem",
+        "batch",
+        "theme",
+        "overlap",
+        "arrows-check",
+        "describe",
+        "screenshot",
+        "arrange",
+        "align",
+        "distribute",
+        "group",
+        "ungroup",
+        "lock",
+        "unlock",
+        "duplicate",
+        "update",
+        "query",
+        "apply",
+        "export",
+        "import",
+        "snapshot",
+        "clear",
     ];
     for cmd in all_subcommands {
-        assert!(stdout.contains(cmd), "Help output missing subcommand: {cmd}");
+        assert!(
+            stdout.contains(cmd),
+            "Help output missing subcommand: {cmd}"
+        );
     }
 
     // Verify every flag appears in the help
     let all_flags = [
-        "--fix", "--type", "--text", "--at", "--size", "--role", "--color", "--id",
-        "--angle", "--roughness", "--fill-style", "--preset", "--font-size",
-        "--from", "--to", "--label", "--curved", "--stroke-style", "--by",
-        "--cascade-arrows", "--set", "--bbox", "--filter", "--filter-json",
-        "--out", "--format", "--no-background", "--ids", "--group", "--offset",
-        "--after", "--replace", "--yes", "--all", "--help", "--no-color",
+        "--fix",
+        "--type",
+        "--text",
+        "--at",
+        "--size",
+        "--role",
+        "--color",
+        "--id",
+        "--angle",
+        "--roughness",
+        "--fill-style",
+        "--preset",
+        "--font-size",
+        "--from",
+        "--to",
+        "--label",
+        "--curved",
+        "--stroke-style",
+        "--by",
+        "--cascade-arrows",
+        "--set",
+        "--bbox",
+        "--filter",
+        "--filter-json",
+        "--out",
+        "--format",
+        "--no-background",
+        "--ids",
+        "--group",
+        "--offset",
+        "--after",
+        "--replace",
+        "--yes",
+        "--all",
+        "--help",
+        "--no-color",
     ];
     for flag in all_flags {
         assert!(stdout.contains(flag), "Help output missing flag: {flag}");
@@ -156,22 +227,34 @@ fn test_help_color_handling() {
     // Piped output must be plain text (no ANSI escape sequences)
     let (code, stdout, _stderr) = run_bin(&["--help"]);
     assert_eq!(code, 0);
-    assert!(!stdout.contains("\x1b["), "Piped output should NOT contain ANSI escapes");
+    assert!(
+        !stdout.contains("\x1b["),
+        "Piped output should NOT contain ANSI escapes"
+    );
 
     // NO_COLOR=1 must be plain text
     let (code, stdout, _stderr) = run_bin_env(&["--help"], &[("NO_COLOR", "1")]);
     assert_eq!(code, 0);
-    assert!(!stdout.contains("\x1b["), "NO_COLOR=1 output should NOT contain ANSI escapes");
+    assert!(
+        !stdout.contains("\x1b["),
+        "NO_COLOR=1 output should NOT contain ANSI escapes"
+    );
 
     // --no-color flag must be plain text
     let (code, stdout, _stderr) = run_bin(&["--no-color", "--help"]);
     assert_eq!(code, 0);
-    assert!(!stdout.contains("\x1b["), "--no-color output should NOT contain ANSI escapes");
+    assert!(
+        !stdout.contains("\x1b["),
+        "--no-color output should NOT contain ANSI escapes"
+    );
 
     // --color=always must emit ANSI escapes
     let (code, stdout, _stderr) = run_bin(&["--color=always", "--help"]);
     assert_eq!(code, 0);
-    assert!(stdout.contains("\x1b["), "--color=always output SHOULD contain ANSI escapes");
+    assert!(
+        stdout.contains("\x1b["),
+        "--color=always output SHOULD contain ANSI escapes"
+    );
 }
 
 #[test]
@@ -338,7 +421,10 @@ fn test_map_mode_with_arrow_labels() {
     assert_eq!(lines.len(), 5);
 
     // 1. r1 rectangle with label
-    assert_eq!(lines[0], "r1\trectangle\t10,20\t100x50\t#ffc9c9\tBox Label / Subtext");
+    assert_eq!(
+        lines[0],
+        "r1\trectangle\t10,20\t100x50\t#ffc9c9\tBox Label / Subtext"
+    );
     // 2. a1 arrow with label
     assert_eq!(lines[1], "a1\tarrow\tr1 -> r2\tFlow / Transition");
     // 3. a2 arrow without label
@@ -556,7 +642,9 @@ fn test_check_mode_all_failure_cases() {
     assert!(stdout.contains("dangling_arr.startBinding -> missing element ghost1"));
     assert!(stdout.contains("dangling_arr.endBinding -> missing element ghost2"));
     assert!(stdout.contains("text t_orphan_container bound to missing container ghost_box"));
-    assert!(stdout.contains("container r_no_backref lacks boundElements backref to text t_no_backref"));
+    assert!(
+        stdout.contains("container r_no_backref lacks boundElements backref to text t_no_backref")
+    );
     assert!(stdout.contains("r_dangling_bound.boundElements -> missing element ghost_bound"));
     assert!(stdout.contains("t_orphan_container: text and originalText disagree in content"));
 }
@@ -585,7 +673,11 @@ fn test_diff_mode() {
     let file2 = NamedTempFile::new().unwrap();
     fs::write(file2.path(), sample2).unwrap();
 
-    let (code, stdout, _) = run_bin(&[file1.path().to_str().unwrap(), "diff", file2.path().to_str().unwrap()]);
+    let (code, stdout, _) = run_bin(&[
+        file1.path().to_str().unwrap(),
+        "diff",
+        file2.path().to_str().unwrap(),
+    ]);
     assert_eq!(code, 0);
 
     assert!(stdout.contains("Summary Diff: 3 elements -> 3 elements (delta: +0)"));
@@ -674,10 +766,12 @@ fn test_lib_and_item_mode() {
     assert!(stdout.contains("#1\tDatabase Node\t1 els\t60x60\tellipse"));
 
     // item command by name
-    let (code2, stdout2, stderr2) = run_bin(&[path, "item", "Server", "--after", "a5", "--at", "500,600"]);
+    let (code2, stdout2, stderr2) =
+        run_bin(&[path, "item", "Server", "--after", "a5", "--at", "500,600"]);
     assert_eq!(code2, 0, "stderr: {}", stderr2);
 
-    let parsed: serde_json::Value = serde_json::from_str(&stdout2).expect("Output should be valid JSON");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout2).expect("Output should be valid JSON");
     let arr = parsed.as_array().expect("Output should be array");
     assert_eq!(arr.len(), 2);
 
@@ -722,7 +816,10 @@ fn test_lib_and_item_mode() {
     // An --after key with no readable integer part is rejected.
     let (code4, _, stderr4) = run_bin(&[path, "item", "#1", "--after", "b0"]);
     assert_eq!(code4, 1);
-    assert!(stderr4.contains("cannot mint indices after \"b0\""), "stderr: {stderr4}");
+    assert!(
+        stderr4.contains("cannot mint indices after \"b0\""),
+        "stderr: {stderr4}"
+    );
 }
 
 // ============================================================================
@@ -901,15 +998,18 @@ fn test_struct_diff_mode() {
     assert_eq!(code, 0, "stderr: {}", stderr);
 
     // Added node
-    assert!(stdout.contains(r#"+ node [node_cache] type="rectangle" label="Redis Cache" role="success""#));
+    assert!(stdout
+        .contains(r#"+ node [node_cache] type="rectangle" label="Redis Cache" role="success""#));
     // Removed node
     assert!(stdout.contains(r#"- node [node_old] type="rectangle" label="Deprecated Service""#));
     // Relabeled node
-    assert!(stdout.contains(r#"~ node [node_auth] relabeled: "Auth Service" -> "Authentication Gateway""#));
+    assert!(stdout
+        .contains(r#"~ node [node_auth] relabeled: "Auth Service" -> "Authentication Gateway""#));
     // Role changed node
     assert!(stdout.contains(r#"~ node [node_auth] role: "emphasis" -> "info""#));
     // Retargeted edge
-    assert!(stdout.contains("~ edge [edge_auth_db] retargeted: node_auth->node_db -> node_auth->node_cache"));
+    assert!(stdout
+        .contains("~ edge [edge_auth_db] retargeted: node_auth->node_db -> node_auth->node_cache"));
     // Relabeled edge
     assert!(stdout.contains(r#"~ edge [edge_auth_db] relabeled: "queries" -> "reads from""#));
 }
@@ -1705,7 +1805,10 @@ fn test_regression_vulnerability_1_cascade_delete_labeled_arrow() {
     assert_eq!(surviving_ids, vec!["node2", "text2"]);
 
     // node2's boundElements must NOT contain arrow1 anymore
-    let node2_bound = els[0].get("boundElements").and_then(|v| v.as_array()).unwrap();
+    let node2_bound = els[0]
+        .get("boundElements")
+        .and_then(|v| v.as_array())
+        .unwrap();
     assert_eq!(node2_bound.len(), 1);
     assert_eq!(node2_bound[0]["id"], "text2");
 
@@ -2179,7 +2282,8 @@ fn test_regression_vulnerability_5_theme_apply_cascades_to_bound_text_and_contai
     let path = file.path().to_str().unwrap();
 
     // 1. Apply theme to box1 by ID -> styles both box1 and txt1
-    let (code1, stdout1, stderr1) = run_bin(&[path, "theme", "apply", "retro-terminal", "--id", "box1"]);
+    let (code1, stdout1, stderr1) =
+        run_bin(&[path, "theme", "apply", "retro-terminal", "--id", "box1"]);
     assert_eq!(code1, 0, "stderr: {}", stderr1);
     assert!(stdout1.contains("OK: applied theme 'retro-terminal' to 2 elements"));
 
@@ -2205,7 +2309,8 @@ fn test_regression_vulnerability_5_theme_apply_cascades_to_bound_text_and_contai
     assert_eq!(box2["strokeColor"], "#000000");
 
     // 2. Apply theme to arrow1 by ID -> styles both arrow1 and arr_lbl
-    let (code2, stdout2, _) = run_bin(&[path, "theme", "apply", "retro-terminal", "--id", "arrow1"]);
+    let (code2, stdout2, _) =
+        run_bin(&[path, "theme", "apply", "retro-terminal", "--id", "arrow1"]);
     assert_eq!(code2, 0);
     assert!(stdout2.contains("OK: applied theme 'retro-terminal' to 2 elements"));
 
@@ -2451,7 +2556,10 @@ fn test_screenshot_svg_multiline_bound_text_wrapping() {
 
     // Verify headline preserved separate tspans
     assert!(stdout.contains("Main Headline</tspan>"), "stdout: {stdout}");
-    assert!(stdout.contains("Sub-headline Details</tspan>"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("Sub-headline Details</tspan>"),
+        "stdout: {stdout}"
+    );
 }
 
 #[test]
@@ -2556,7 +2664,13 @@ fn test_update_mode() {
     let path = file.path().to_str().unwrap();
 
     // 1. Update visual properties
-    let (code1, stdout1, stderr1) = run_bin(&[path, "update", "box1", "--set", "{\"backgroundColor\": \"#ffcc00\", \"roughness\": 2}"]);
+    let (code1, stdout1, stderr1) = run_bin(&[
+        path,
+        "update",
+        "box1",
+        "--set",
+        "{\"backgroundColor\": \"#ffcc00\", \"roughness\": 2}",
+    ]);
     assert_eq!(code1, 0, "stderr: {}", stderr1);
     assert!(stdout1.contains("OK: updated element box1"));
 
@@ -2566,7 +2680,13 @@ fn test_update_mode() {
     assert_eq!(doc1["elements"][0]["roughness"], 2);
 
     // 2. Update text via update command on container
-    let (code2, _stdout2, stderr2) = run_bin(&[path, "update", "box1", "--set", "{\"text\": \"Updated Content\"}"]);
+    let (code2, _stdout2, stderr2) = run_bin(&[
+        path,
+        "update",
+        "box1",
+        "--set",
+        "{\"text\": \"Updated Content\"}",
+    ]);
     assert_eq!(code2, 0, "stderr: {}", stderr2);
 
     let content2 = fs::read_to_string(path).unwrap();
@@ -2621,7 +2741,8 @@ fn test_arrange_align_and_distribute() {
     let path = file.path().to_str().unwrap();
 
     // 1. Align left for b1 and b2
-    let (code1, stdout1, stderr1) = run_bin(&[path, "arrange", "align", "--ids", "b1,b2", "--to", "left"]);
+    let (code1, stdout1, stderr1) =
+        run_bin(&[path, "arrange", "align", "--ids", "b1,b2", "--to", "left"]);
     assert_eq!(code1, 0, "stderr: {}", stderr1);
     assert!(stdout1.contains("OK: aligned 2 elements to left"));
 
@@ -2633,7 +2754,15 @@ fn test_arrange_align_and_distribute() {
     assert_eq!(b2_x, 100.0);
 
     // 2. Distribute horizontally across b1, b2, b3
-    let (code2, stdout2, stderr2) = run_bin(&[path, "arrange", "distribute", "--ids", "b1,b2,b3", "--to", "horizontal"]);
+    let (code2, stdout2, stderr2) = run_bin(&[
+        path,
+        "arrange",
+        "distribute",
+        "--ids",
+        "b1,b2,b3",
+        "--to",
+        "horizontal",
+    ]);
     assert_eq!(code2, 0, "stderr: {}", stderr2);
     assert!(stdout2.contains("OK: distributed 3 elements horizontal"));
 
@@ -2697,21 +2826,32 @@ fn test_arrange_group_ungroup_lock_duplicate() {
     // 2. Lock b1
     let (code_lock, _, _) = run_bin(&[path, "arrange", "lock", "--ids", "b1"]);
     assert_eq!(code_lock, 0);
-    let doc_locked: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let doc_locked: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(doc_locked["elements"][0]["locked"], true);
 
     // 3. Unlock b1
     let (code_unlock, _, _) = run_bin(&[path, "arrange", "unlock", "--ids", "b1"]);
     assert_eq!(code_unlock, 0);
-    let doc_unlocked: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let doc_unlocked: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(doc_unlocked["elements"][0]["locked"], false);
 
     // 4. Duplicate b1 with offset 40, 60
-    let (code_dup, stdout_dup, _) = run_bin(&[path, "arrange", "duplicate", "--ids", "b1", "--offset", "40,60"]);
+    let (code_dup, stdout_dup, _) = run_bin(&[
+        path,
+        "arrange",
+        "duplicate",
+        "--ids",
+        "b1",
+        "--offset",
+        "40,60",
+    ]);
     assert_eq!(code_dup, 0);
     assert!(stdout_dup.contains("OK: duplicated 1 elements"));
 
-    let doc_dup: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let doc_dup: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(doc_dup["elements"].as_array().unwrap().len(), 3);
     let dup_elem = &doc_dup["elements"][2];
     assert_ne!(dup_elem["id"], "b1");
@@ -2719,7 +2859,8 @@ fn test_arrange_group_ungroup_lock_duplicate() {
     assert_eq!(dup_elem["y"], 160.0);
 
     // 5. Ungroup b1 and b2
-    let (code_ungroup, stdout_ungroup, _) = run_bin(&[path, "arrange", "ungroup", "--ids", "b1,b2"]);
+    let (code_ungroup, stdout_ungroup, _) =
+        run_bin(&[path, "arrange", "ungroup", "--ids", "b1,b2"]);
     assert_eq!(code_ungroup, 0);
     assert!(stdout_ungroup.contains("OK: ungrouped 2 elements"));
 
@@ -2792,14 +2933,28 @@ fn test_apply_transactional_patch() {
     let doc: serde_json::Value = serde_json::from_str(&content).unwrap();
 
     // Check old1 updated
-    let old1 = doc["elements"].as_array().unwrap().iter().find(|e| e["id"] == "old1").unwrap();
+    let old1 = doc["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "old1")
+        .unwrap();
     assert_eq!(old1["backgroundColor"], "#ffd43b");
 
     // Check del1 deleted
-    assert!(doc["elements"].as_array().unwrap().iter().all(|e| e["id"] != "del1" || e["isDeleted"] == true));
+    assert!(doc["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["id"] != "del1" || e["isDeleted"] == true));
 
     // Check created diamond
-    let diamond = doc["elements"].as_array().unwrap().iter().find(|e| e["type"] == "diamond").unwrap();
+    let diamond = doc["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["type"] == "diamond")
+        .unwrap();
     assert_eq!(diamond["x"], 300.0);
     assert_eq!(diamond["y"], 100.0);
 
@@ -2864,7 +3019,8 @@ Starting text ^t1
     assert_eq!(code_chk1, 0, "check failed: {}", stdout_chk1);
 
     // 2. Set text on obsidian file
-    let (code_set, stdout_set, stderr_set) = run_bin(&[path, "set-text", "b1", "Obsidian Synced Text"]);
+    let (code_set, stdout_set, stderr_set) =
+        run_bin(&[path, "set-text", "b1", "Obsidian Synced Text"]);
     assert_eq!(code_set, 0, "stderr: {}", stderr_set);
     assert!(stdout_set.contains("OK: updated text for b1"));
 
@@ -2876,7 +3032,16 @@ Starting text ^t1
     assert!(content.contains("Obsidian Synced Text ^t1"));
 
     // 3. Add node on obsidian file
-    let (code_add, stdout_add, stderr_add) = run_bin(&[path, "add-node", "--type", "ellipse", "--text", "Vault Note", "--at", "300,100"]);
+    let (code_add, stdout_add, stderr_add) = run_bin(&[
+        path,
+        "add-node",
+        "--type",
+        "ellipse",
+        "--text",
+        "Vault Note",
+        "--at",
+        "300,100",
+    ]);
     assert_eq!(code_add, 0, "stderr: {}", stderr_add);
     assert!(stdout_add.contains("OK: created node"));
 
@@ -2912,7 +3077,8 @@ fn test_snapshot_save_list_restore() {
     let path = path_buf.to_str().unwrap();
 
     // 1. Save snapshot
-    let (code_save, stdout_save, stderr_save) = run_bin(&[path, "snapshot", "save", "initial_state"]);
+    let (code_save, stdout_save, stderr_save) =
+        run_bin(&[path, "snapshot", "save", "initial_state"]);
     assert_eq!(code_save, 0, "stderr: {}", stderr_save);
     assert!(stdout_save.contains("OK: saved snapshot 'initial_state'"));
 
@@ -2926,15 +3092,18 @@ fn test_snapshot_save_list_restore() {
     assert_eq!(code_clear, 0);
     assert!(stdout_clear.contains("OK: cleared canvas"));
 
-    let doc_cleared: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let doc_cleared: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(doc_cleared["elements"].as_array().unwrap().len(), 0);
 
     // 4. Restore snapshot
-    let (code_rest, stdout_rest, stderr_rest) = run_bin(&[path, "snapshot", "restore", "initial_state"]);
+    let (code_rest, stdout_rest, stderr_rest) =
+        run_bin(&[path, "snapshot", "restore", "initial_state"]);
     assert_eq!(code_rest, 0, "stderr: {}", stderr_rest);
     assert!(stdout_rest.contains("OK: restored snapshot 'initial_state' (1 elements)"));
 
-    let doc_restored: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let doc_restored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(doc_restored["elements"].as_array().unwrap().len(), 1);
     assert_eq!(doc_restored["elements"][0]["id"], "b1");
 }
@@ -2974,7 +3143,6 @@ fn test_clear_canvas_protection() {
     let doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(doc["elements"].as_array().unwrap().len(), 0);
 }
-
 
 fn stroke_style_canvas() -> NamedTempFile {
     let sample = r##"{
@@ -3022,8 +3190,16 @@ fn test_add_node_stroke_style() {
         let file = stroke_style_canvas();
         let path = file.path().to_str().unwrap();
         let id = format!("node_{style}");
-        let (code, stdout, stderr) =
-            run_bin(&[path, "add-node", "--text", "Styled", "--id", &id, "--stroke-style", style]);
+        let (code, stdout, stderr) = run_bin(&[
+            path,
+            "add-node",
+            "--text",
+            "Styled",
+            "--id",
+            &id,
+            "--stroke-style",
+            style,
+        ]);
         assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
         assert_eq!(stroke_style_of(path, &id), style);
         assert_check_passes(path);
@@ -3042,7 +3218,13 @@ fn test_update_node_stroke_style() {
         let file = stroke_style_canvas();
         let path = file.path().to_str().unwrap();
         if style == "solid" {
-            fs::write(path, fs::read_to_string(path).unwrap().replace("\"solid\"", "\"dashed\"")).unwrap();
+            fs::write(
+                path,
+                fs::read_to_string(path)
+                    .unwrap()
+                    .replace("\"solid\"", "\"dashed\""),
+            )
+            .unwrap();
         }
         let (code, stdout, stderr) =
             run_bin(&[path, "update-node", "--id", "b1", "--stroke-style", style]);
@@ -3065,11 +3247,20 @@ fn test_set_stroke_style() {
         let file = stroke_style_canvas();
         let path = file.path().to_str().unwrap();
         if style == "solid" {
-            fs::write(path, fs::read_to_string(path).unwrap().replace("\"solid\"", "\"dotted\"")).unwrap();
+            fs::write(
+                path,
+                fs::read_to_string(path)
+                    .unwrap()
+                    .replace("\"solid\"", "\"dotted\""),
+            )
+            .unwrap();
         }
         let (code, stdout, stderr) = run_bin(&[path, "set-stroke-style", "b1", style]);
         assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
-        assert!(stdout.contains(&format!("OK: set strokeStyle of b1 to {style}")), "stdout={stdout}");
+        assert!(
+            stdout.contains(&format!("OK: set strokeStyle of b1 to {style}")),
+            "stdout={stdout}"
+        );
         assert_eq!(stroke_style_of(path, "b1"), style);
         assert_check_passes(path);
     }
@@ -3098,14 +3289,20 @@ fn test_set_stroke_style() {
     // Missing arguments are rejected
     let (code, _, stderr) = run_bin(&[path, "set-stroke-style", "b1"]);
     assert_eq!(code, 1);
-    assert!(stderr.contains("set-stroke-style requires"), "stderr={stderr}");
+    assert!(
+        stderr.contains("set-stroke-style requires"),
+        "stderr={stderr}"
+    );
 }
 
 #[test]
 fn test_stroke_style_help() {
     let (code, stdout, _) = run_bin(&["--help"]);
     assert_eq!(code, 0);
-    assert!(stdout.contains("set-stroke-style"), "man page missing set-stroke-style");
+    assert!(
+        stdout.contains("set-stroke-style"),
+        "man page missing set-stroke-style"
+    );
 
     let (code, stdout, _) = run_bin(&["help", "set-stroke-style"]);
     assert_eq!(code, 0, "help set-stroke-style failed");
@@ -3115,7 +3312,10 @@ fn test_stroke_style_help() {
     for cmd in ["add-node", "update-node"] {
         let (code, stdout, _) = run_bin(&["help", cmd]);
         assert_eq!(code, 0);
-        assert!(stdout.contains("--stroke-style"), "help {cmd} missing --stroke-style");
+        assert!(
+            stdout.contains("--stroke-style"),
+            "help {cmd} missing --stroke-style"
+        );
     }
 }
 
@@ -3163,7 +3363,7 @@ fn test_batch_apply_stroke_style() {
 
     let (code, _stdout, stderr) = run_bin_stdin(&[path, "batch", "-"], batch_json);
     assert_eq!(code, 0, "stderr: {}", stderr);
-    
+
     assert_eq!(stroke_style_of(path, "node_solid"), "solid");
     assert_eq!(stroke_style_of(path, "node_dashed"), "dashed");
     assert_eq!(stroke_style_of(path, "node_dotted"), "dotted");
@@ -3244,11 +3444,18 @@ fn read_elements(path: &str) -> Vec<serde_json::Value> {
 /// Absolute start and end points of the single arrow in the scene.
 fn arrow_endpoints(path: &str) -> ((f64, f64), (f64, f64), serde_json::Value) {
     let els = read_elements(path);
-    let arrow = els.iter().find(|e| e["type"] == "arrow").expect("arrow").clone();
+    let arrow = els
+        .iter()
+        .find(|e| e["type"] == "arrow")
+        .expect("arrow")
+        .clone();
     let x = arrow["x"].as_f64().unwrap();
     let y = arrow["y"].as_f64().unwrap();
     let pts = arrow["points"].as_array().unwrap();
-    let p0 = (x + pts[0][0].as_f64().unwrap(), y + pts[0][1].as_f64().unwrap());
+    let p0 = (
+        x + pts[0][0].as_f64().unwrap(),
+        y + pts[0][1].as_f64().unwrap(),
+    );
     let last = &pts[pts.len() - 1];
     let p1 = (x + last[0].as_f64().unwrap(), y + last[1].as_f64().unwrap());
     (p0, p1, arrow)
@@ -3280,10 +3487,17 @@ fn test_connect_trims_endpoints_to_rectangle_boundary() {
     assert_eq!(code, 0, "stderr: {stderr}");
 
     let (start, end, arrow) = arrow_endpoints(path);
-    assert_close(start, (150.0, 65.0), "start lands gap outside n1's bottom edge");
+    assert_close(
+        start,
+        (150.0, 65.0),
+        "start lands gap outside n1's bottom edge",
+    );
     assert_close(end, (410.0, 195.0), "end lands gap outside n2's top edge");
     assert_close(
-        (arrow["width"].as_f64().unwrap(), arrow["height"].as_f64().unwrap()),
+        (
+            arrow["width"].as_f64().unwrap(),
+            arrow["height"].as_f64().unwrap(),
+        ),
         (260.0, 130.0),
         "arrow width/height span the trimmed segment",
     );
@@ -3323,8 +3537,14 @@ fn test_connect_trims_endpoints_to_ellipse_and_diamond_boundary() {
         let b = 30.0 + BINDING_GAP;
         ((p.0 - c.0) / a).powi(2) + ((p.1 - c.1) / b).powi(2)
     };
-    assert!((on_grown_ellipse(start, (50.0, 30.0)) - 1.0).abs() < 1e-9, "start {start:?}");
-    assert!((on_grown_ellipse(end, (450.0, 330.0)) - 1.0).abs() < 1e-9, "end {end:?}");
+    assert!(
+        (on_grown_ellipse(start, (50.0, 30.0)) - 1.0).abs() < 1e-9,
+        "start {start:?}"
+    );
+    assert!(
+        (on_grown_ellipse(end, (450.0, 330.0)) - 1.0).abs() < 1e-9,
+        "end {end:?}"
+    );
     let cross = (start.0 - 50.0) * (330.0 - 30.0) - (start.1 - 30.0) * (450.0 - 50.0);
     assert!(cross.abs() < 1e-6, "start is on the centre line");
 
@@ -3361,12 +3581,24 @@ fn is_valid_order_key(key: &str) -> bool {
 
 fn assert_indices_valid_and_compact(path: &str, max_len: usize) {
     let els = read_elements(path);
-    let idx: Vec<String> = els.iter().map(|e| e["index"].as_str().unwrap().to_string()).collect();
+    let idx: Vec<String> = els
+        .iter()
+        .map(|e| e["index"].as_str().unwrap().to_string())
+        .collect();
     for k in &idx {
-        assert!(is_valid_order_key(k), "invalid fractional index {k:?} in {idx:?}");
-        assert!(k.len() <= max_len, "index {k:?} longer than {max_len} in {idx:?}");
+        assert!(
+            is_valid_order_key(k),
+            "invalid fractional index {k:?} in {idx:?}"
+        );
+        assert!(
+            k.len() <= max_len,
+            "index {k:?} longer than {max_len} in {idx:?}"
+        );
     }
-    assert!(idx.windows(2).all(|w| w[0] < w[1]), "indices not strictly increasing: {idx:?}");
+    assert!(
+        idx.windows(2).all(|w| w[0] < w[1]),
+        "indices not strictly increasing: {idx:?}"
+    );
 }
 
 #[test]
@@ -3377,13 +3609,24 @@ fn test_add_node_and_connect_mint_compact_valid_indices() {
     for i in 0..26 {
         let id = format!("n{i}");
         let at = format!("{},0", i * 200);
-        let (code, _, stderr) =
-            run_bin(&[path, "add-node", "--type", "rectangle", "--text", "Node", "--id", &id, "--at", &at]);
+        let (code, _, stderr) = run_bin(&[
+            path,
+            "add-node",
+            "--type",
+            "rectangle",
+            "--text",
+            "Node",
+            "--id",
+            &id,
+            "--at",
+            &at,
+        ]);
         assert_eq!(code, 0, "stderr: {stderr}");
         if i > 0 {
             let prev = format!("n{}", i - 1);
-            let (code, _, stderr) =
-                run_bin(&[path, "connect", "--from", &prev, "--to", &id, "--label", "next"]);
+            let (code, _, stderr) = run_bin(&[
+                path, "connect", "--from", &prev, "--to", &id, "--label", "next",
+            ]);
             assert_eq!(code, 0, "stderr: {stderr}");
         }
     }
@@ -3404,9 +3647,18 @@ fn test_check_reports_invalid_and_non_monotonic_index_keys() {
     ]));
     let (code, stdout, _) = run_bin(&[bad_format.path().to_str().unwrap(), "check"]);
     assert_eq!(code, 1, "check must fail on malformed keys: {stdout}");
-    assert!(stdout.contains("invalid fractional index"), "stdout: {stdout}");
-    assert!(stdout.contains("a000") && stdout.contains("a00100"), "stdout: {stdout}");
-    assert!(!stdout.contains("r1"), "a0 is valid and must not be reported: {stdout}");
+    assert!(
+        stdout.contains("invalid fractional index"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("a000") && stdout.contains("a00100"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        !stdout.contains("r1"),
+        "a0 is valid and must not be reported: {stdout}"
+    );
 
     let bad_head = write_scene(serde_json::json!([
         shape("r1", "rectangle", 0.0, 0.0, 10.0, 10.0, "0"),
@@ -3414,7 +3666,10 @@ fn test_check_reports_invalid_and_non_monotonic_index_keys() {
     ]));
     let (code, stdout, _) = run_bin(&[bad_head.path().to_str().unwrap(), "check"]);
     assert_eq!(code, 1, "stdout: {stdout}");
-    assert!(stdout.contains("invalid fractional index"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("invalid fractional index"),
+        "stdout: {stdout}"
+    );
 
     let out_of_order = write_scene(serde_json::json!([
         shape("r1", "rectangle", 0.0, 0.0, 10.0, 10.0, "a2"),
@@ -3437,9 +3692,19 @@ fn test_atomic_save_refuses_invalid_fractional_index_keys() {
 
     // Attempting to write an invalid trailing-zero key via `update` must be refused by atomic_save.
     let (code, _, stderr) = run_bin(&[path, "update", "r2", "--set", r#"{"index": "a0010100"}"#]);
-    assert_eq!(code, 1, "atomic_save must refuse invalid index key; stderr: {stderr}");
-    assert!(stderr.contains("invalid fractional index"), "stderr: {stderr}");
-    assert_eq!(fs::read_to_string(path).unwrap(), original, "file must remain untouched");
+    assert_eq!(
+        code, 1,
+        "atomic_save must refuse invalid index key; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("invalid fractional index"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        original,
+        "file must remain untouched"
+    );
 
     // Mutating a scene that already has invalid legacy index keys without running reindex/check --fix
     // must also refuse to save.
@@ -3449,10 +3714,29 @@ fn test_atomic_save_refuses_invalid_fractional_index_keys() {
     ]));
     let legacy_path = legacy.path().to_str().unwrap();
     let legacy_before = fs::read_to_string(legacy_path).unwrap();
-    let (code, _, stderr) = run_bin(&[legacy_path, "add-node", "--text", "New", "--id", "n3", "--at", "400,0"]);
-    assert_eq!(code, 1, "atomic_save must refuse scene with invalid keys; stderr: {stderr}");
-    assert!(stderr.contains("invalid fractional index"), "stderr: {stderr}");
-    assert_eq!(fs::read_to_string(legacy_path).unwrap(), legacy_before, "legacy file must remain untouched");
+    let (code, _, stderr) = run_bin(&[
+        legacy_path,
+        "add-node",
+        "--text",
+        "New",
+        "--id",
+        "n3",
+        "--at",
+        "400,0",
+    ]);
+    assert_eq!(
+        code, 1,
+        "atomic_save must refuse scene with invalid keys; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("invalid fractional index"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(legacy_path).unwrap(),
+        legacy_before,
+        "legacy file must remain untouched"
+    );
 }
 
 #[test]
@@ -3466,10 +3750,15 @@ fn test_mutation_repairs_legacy_invalid_index_keys() {
     let path = file.path().to_str().unwrap();
     let (code, stdout, stderr) = run_bin(&[path, "reindex"]);
     assert_eq!(code, 0, "reindex stderr: {stderr}\nstdout: {stdout}");
-    assert!(stdout.contains("OK: reindexed 3 elements"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("OK: reindexed 3 elements"),
+        "stdout: {stdout}"
+    );
 
-    let ids: Vec<String> =
-        read_elements(path).iter().map(|e| e["id"].as_str().unwrap().to_string()).collect();
+    let ids: Vec<String> = read_elements(path)
+        .iter()
+        .map(|e| e["id"].as_str().unwrap().to_string())
+        .collect();
     assert_eq!(&ids[..4], &["r1", "r2", "r3", "r4"], "z-order preserved");
     assert_indices_valid_and_compact(path, 4);
     let (code, stdout, _) = run_bin(&[path, "check"]);
@@ -3485,10 +3774,19 @@ fn test_mutation_repairs_legacy_invalid_index_keys() {
     let path2 = file2.path().to_str().unwrap();
     let (code2, stdout2, stderr2) = run_bin(&[path2, "check", "--fix"]);
     assert_eq!(code2, 0, "check --fix stderr: {stderr2}\nstdout: {stdout2}");
-    assert!(stdout2.contains("OK: repaired 3 index key(s)"), "stdout: {stdout2}");
-    let ids2: Vec<String> =
-        read_elements(path2).iter().map(|e| e["id"].as_str().unwrap().to_string()).collect();
-    assert_eq!(&ids2, &["r1", "r2", "r3", "r4"], "z-order preserved under check --fix");
+    assert!(
+        stdout2.contains("OK: repaired 3 index key(s)"),
+        "stdout: {stdout2}"
+    );
+    let ids2: Vec<String> = read_elements(path2)
+        .iter()
+        .map(|e| e["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        &ids2,
+        &["r1", "r2", "r3", "r4"],
+        "z-order preserved under check --fix"
+    );
     assert_indices_valid_and_compact(path2, 4);
 }
 
@@ -3501,11 +3799,15 @@ fn test_connect_curved_differs_from_straight() {
     let path = file.path().to_str().unwrap();
 
     // 1. Straight connect
-    let (code1, _, stderr1) = run_bin(&[path, "connect", "--from", "n1", "--to", "n2", "--label", "straight"]);
+    let (code1, _, stderr1) = run_bin(&[
+        path, "connect", "--from", "n1", "--to", "n2", "--label", "straight",
+    ]);
     assert_eq!(code1, 0, "stderr: {stderr1}");
 
     // 2. Curved connect
-    let (code2, _, stderr2) = run_bin(&[path, "connect", "--from", "n1", "--to", "n2", "--curved", "--label", "curved"]);
+    let (code2, _, stderr2) = run_bin(&[
+        path, "connect", "--from", "n1", "--to", "n2", "--curved", "--label", "curved",
+    ]);
     assert_eq!(code2, 0, "stderr: {stderr2}");
 
     let (code_chk, stdout_chk, _) = run_bin(&[path, "check"]);
@@ -3526,7 +3828,10 @@ fn test_connect_curved_differs_from_straight() {
 
     let mid_x = c_pts[1][0].as_f64().unwrap();
     let mid_y = c_pts[1][1].as_f64().unwrap();
-    assert!(mid_y.abs() > 10.0, "curved midpoint must deflect perpendicularly from horizontal chord: ({mid_x}, {mid_y})");
+    assert!(
+        mid_y.abs() > 10.0,
+        "curved midpoint must deflect perpendicularly from horizontal chord: ({mid_x}, {mid_y})"
+    );
     assert!(
         curved_arr["height"].as_f64().unwrap() > 10.0,
         "curved arrow height must match bowed points bounding box, got {}",
@@ -3537,8 +3842,14 @@ fn test_connect_curved_differs_from_straight() {
     // SVG export must render straight as <line ...> and curved as quadratic <path d="M ... Q ...">
     let (code_svg, svg, stderr_svg) = run_bin(&[path, "screenshot", "--format", "svg"]);
     assert_eq!(code_svg, 0, "stderr: {stderr_svg}");
-    assert!(svg.contains("<line "), "straight arrow should render as <line>:\n{svg}");
-    assert!(svg.contains("<path d=\"M ") && svg.contains(" Q "), "curved arrow should render as quadratic Bezier <path>:\n{svg}");
+    assert!(
+        svg.contains("<line "),
+        "straight arrow should render as <line>:\n{svg}"
+    );
+    assert!(
+        svg.contains("<path d=\"M ") && svg.contains(" Q "),
+        "curved arrow should render as quadratic Bezier <path>:\n{svg}"
+    );
 }
 
 #[test]
@@ -3594,9 +3905,13 @@ fn test_update_set_points_recomputes_dimensions_and_check_flags_mismatch() {
         }
     ]));
     let (code_stale, stdout_stale, _) = run_bin(&[stale_file.path().to_str().unwrap(), "check"]);
-    assert_eq!(code_stale, 1, "check must fail on stale width/height: {stdout_stale}");
+    assert_eq!(
+        code_stale, 1,
+        "check must fail on stale width/height: {stdout_stale}"
+    );
     assert!(
-        stdout_stale.contains("arr_stale") && stdout_stale.contains("disagrees with points bounding box"),
+        stdout_stale.contains("arr_stale")
+            && stdout_stale.contains("disagrees with points bounding box"),
         "stdout: {stdout_stale}"
     );
 }
@@ -3645,7 +3960,10 @@ fn test_check_hyphen_wrap_passes_and_truncation_marked() {
         }
     ]));
     let (code_ok, stdout_ok, _) = run_bin(&[ok_scene.path().to_str().unwrap(), "check"]);
-    assert_eq!(code_ok, 0, "hyphen-wrapped text must pass check: {stdout_ok}");
+    assert_eq!(
+        code_ok, 0,
+        "hyphen-wrapped text must pass check: {stdout_ok}"
+    );
 
     // Genuine long mismatch must fail and explicitly mark truncation with ellipsis & total char length.
     let long_a = "This is a deliberately long text string exceeding sixty characters so truncation applies cleanly here";
@@ -3668,8 +3986,14 @@ fn test_check_hyphen_wrap_passes_and_truncation_marked() {
     assert_eq!(code_bad, 1, "genuine mismatch must fail: {stdout_bad}");
     let expected_len_a = format!("... (truncated, {} chars total)", long_a.chars().count());
     let expected_len_b = format!("... (truncated, {} chars total)", long_b.chars().count());
-    assert!(stdout_bad.contains(&expected_len_a), "missing truncation marker A in:\n{stdout_bad}");
-    assert!(stdout_bad.contains(&expected_len_b), "missing truncation marker B in:\n{stdout_bad}");
+    assert!(
+        stdout_bad.contains(&expected_len_a),
+        "missing truncation marker A in:\n{stdout_bad}"
+    );
+    assert!(
+        stdout_bad.contains(&expected_len_b),
+        "missing truncation marker B in:\n{stdout_bad}"
+    );
 }
 
 const LABEL_ONLY_SAMPLE: &str = r##"{
@@ -3773,5 +4097,8 @@ fn test_nodes_default_output_unchanged() {
 fn test_nodes_help_documents_label_only() {
     let (code, stdout, _stderr) = run_bin(&["help", "nodes"]);
     assert_eq!(code, 0);
-    assert!(stdout.contains("--label-only"), "help nodes output:\n{stdout}");
+    assert!(
+        stdout.contains("--label-only"),
+        "help nodes output:\n{stdout}"
+    );
 }

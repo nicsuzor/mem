@@ -406,7 +406,9 @@ mod tests {
 
         let blocker_entry = index.tasks.get("myproj-11112222").unwrap();
         assert!(
-            blocker_entry.blocks.contains(&"myproj-33334444".to_string()),
+            blocker_entry
+                .blocks
+                .contains(&"myproj-33334444".to_string()),
             "blocker should have downstream task in blocks"
         );
     }

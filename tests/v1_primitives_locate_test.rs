@@ -19,7 +19,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 fn make_server(root: &Path) -> PkbSearchServer {
-    std::fs::write(root.join("polecat.yaml"), "projects:\n  engineering: {}\n  research: {}\n").unwrap();
+    std::fs::write(
+        root.join("polecat.yaml"),
+        "projects:\n  engineering: {}\n  research: {}\n",
+    )
+    .unwrap();
     let docs: Vec<_> = mem::pkb::scan_directory_all(root)
         .into_iter()
         .filter_map(|p| parse_file_relative(&p, root))
@@ -90,7 +94,10 @@ fn test_seven_canonical_primitives_only() {
     assert_eq!(VALID_NODE_TYPES.len(), 7);
 
     for t in &expected {
-        assert!(is_valid_node_type(t), "canonical primitive {t} must be valid");
+        assert!(
+            is_valid_node_type(t),
+            "canonical primitive {t} must be valid"
+        );
     }
 
     for legacy in [
@@ -338,7 +345,10 @@ fn test_work_uncapped_genre_consolidation_exclusion_and_contact_fields() {
     assert_eq!(contact_doc["frontmatter"]["org"], "Analytical Engines Ltd");
     assert_eq!(contact_doc["frontmatter"]["role"], "Chief Mathematician");
 
-    let contact_path = tmp.path().join("contacts").join("contact-ada_ada_lovelace.md");
+    let contact_path = tmp
+        .path()
+        .join("contacts")
+        .join("contact-ada_ada_lovelace.md");
     let raw_contact = std::fs::read_to_string(
         mem::pkb::scan_directory_all(tmp.path())
             .into_iter()
@@ -447,11 +457,9 @@ fn test_size_caps_on_index_and_knowledge_and_upsert_section_cas() {
         )
         .expect_err("stale expected_modified must reject upsert_section");
     assert_eq!(stale_err.code, ErrorCode::INVALID_PARAMS);
-    assert!(
-        std::fs::read_to_string(root.join("notes/know-1.md"))
-            .unwrap()
-            .contains("Original insight.")
-    );
+    assert!(std::fs::read_to_string(root.join("notes/know-1.md"))
+        .unwrap()
+        .contains("Original insight."));
 
     // 3. upsert_section updates existing heading with matching expected_modified and preserves other sections
     let update_res = structured(
@@ -626,11 +634,15 @@ fn test_append_restricted_exclusively_to_log_nodes() {
         let before = std::fs::read_to_string(&abs).unwrap();
 
         let mcp_err = server
-            .dispatch_tool_sync("append", &json!({ "id": id, "content": "Forbidden append." }))
+            .dispatch_tool_sync(
+                "append",
+                &json!({ "id": id, "content": "Forbidden append." }),
+            )
             .expect_err(&format!("MCP append must reject type '{ty}'"));
         assert_eq!(mcp_err.code, ErrorCode::INVALID_PARAMS);
 
-        let crud_res = mem::document_crud::append_to_document(&abs, "Forbidden append.", None, None);
+        let crud_res =
+            mem::document_crud::append_to_document(&abs, "Forbidden append.", None, None);
         assert!(
             crud_res.is_err(),
             "document_crud::append_to_document must reject type '{ty}'"
@@ -643,7 +655,10 @@ fn test_append_restricted_exclusively_to_log_nodes() {
     }
 
     // Both canonical log and normalized legacy daily log accept append cleanly
-    for (id, rel) in [("log-1", "logs/log-1.md"), ("daily-legacy", "logs/daily-legacy.md")] {
+    for (id, rel) in [
+        ("log-1", "logs/log-1.md"),
+        ("daily-legacy", "logs/daily-legacy.md"),
+    ] {
         server
             .dispatch_tool_sync("append", &json!({ "id": id, "content": "Appended entry." }))
             .unwrap_or_else(|e| panic!("append must succeed on log '{id}': {e:?}"));
