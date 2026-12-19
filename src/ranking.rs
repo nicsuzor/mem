@@ -1273,13 +1273,13 @@ mod tests {
         assert!(is_identifier_query("[[doc_alpha]]"));
         assert!(is_identifier_query("please inspect [[doc_alpha]] right now"));
         // Underscore token
-        assert!(is_identifier_query("mem_p1_m1a"));
-        assert_eq!(compute_alpha("mem_p1_m1a", &config), ALPHA_IDENTIFIER);
+        assert!(is_identifier_query("doc_p1_m1a"));
+        assert_eq!(compute_alpha("doc_p1_m1a", &config), ALPHA_IDENTIFIER);
 
         // Mixed letters+digits with hyphen
         assert!(is_identifier_query("task-123"));
         assert_eq!(compute_alpha("task-123", &config), ALPHA_IDENTIFIER);
-        assert!(is_identifier_query("kb-48219034"));
+        assert!(is_identifier_query("doc-48219034"));
         assert!(is_identifier_query("v0.5.10"));
         assert!(is_identifier_query("2026J"));
 
@@ -1350,17 +1350,17 @@ mod tests {
 
     #[test]
     fn test_m_id_exact_matches() {
-        let path = PathBuf::from("tasks/mem_p1_m1a.md");
+        let path = PathBuf::from("tasks/doc_p1_m1a.md");
         let aliases = vec!["p1-m1a".to_string(), "ranking-core".to_string()];
 
         // Match exact ID
-        assert_eq!(compute_m_id("mem_p1_m1a", "mem_p1_m1a", &path, &aliases), 2.0);
+        assert_eq!(compute_m_id("doc_p1_m1a", "doc_p1_m1a", &path, &aliases), 2.0);
         // Case-insensitive ID match
-        assert_eq!(compute_m_id("MEM_P1_M1A", "mem_p1_m1a", &path, &aliases), 2.0);
+        assert_eq!(compute_m_id("DOC_P1_M1A", "doc_p1_m1a", &path, &aliases), 2.0);
         // Match filename
-        assert_eq!(compute_m_id("mem_p1_m1a.md", "other_id", &path, &aliases), 2.0);
+        assert_eq!(compute_m_id("doc_p1_m1a.md", "other_id", &path, &aliases), 2.0);
         // Match filename stem
-        assert_eq!(compute_m_id("mem_p1_m1a", "other_id", &path, &aliases), 2.0);
+        assert_eq!(compute_m_id("doc_p1_m1a", "other_id", &path, &aliases), 2.0);
         // Match alias
         assert_eq!(compute_m_id("p1-m1a", "other_id", &path, &aliases), 2.0);
         // No match
@@ -1478,7 +1478,7 @@ mod tests {
         let config = RankingConfig::default();
         // Target document whose title does not repeat the slug
         let target = make_result(
-            "aops_8a2448c0",
+            "item_55556666",
             "Framework basics: Ida follow-ups, follow-through and the three fixes",
             0.15,
             Some("ready"),
@@ -1493,13 +1493,13 @@ mod tests {
 
         let vec_res = vec![competitor.clone(), target.clone()];
         let bm25_res = vec![
-            make_result("aops_8a2448c0", target.title.as_str(), 1005.0, Some("ready")),
+            make_result("item_55556666", target.title.as_str(), 1005.0, Some("ready")),
             make_result("doc_semantic", competitor.title.as_str(), 5.0, Some("active")),
         ];
 
-        let fused = fuse_tm2c2(vec_res, bm25_res, "aops_8a2448c0", &config, None, &(), None, 10);
+        let fused = fuse_tm2c2(vec_res, bm25_res, "item_55556666", &config, None, &(), None, 10);
         assert!(!fused.is_empty());
-        assert_eq!(fused[0].id, "aops_8a2448c0", "Exact ID match must be ranked #1 in hybrid retrieval");
+        assert_eq!(fused[0].id, "item_55556666", "Exact ID match must be ranked #1 in hybrid retrieval");
         assert!(fused[0].score >= EXACT_ID_HYBRID_BOOST, "Exact ID match must receive dominant anchor boost");
         if fused.len() > 1 {
             assert!(fused[0].score > fused[1].score);
@@ -1509,18 +1509,18 @@ mod tests {
     #[test]
     fn test_wikilink_bracketed_exact_id_in_hybrid_fusion() {
         let config = RankingConfig::default();
-        let target = make_result("kb_295732fd", "System Architecture", 0.10, Some("active"));
+        let target = make_result("doc_33334444", "System Architecture", 0.10, Some("active"));
         let competitor = make_result("academicops_guide", "academicops overview", 0.90, Some("active"));
 
         let vec_res = vec![competitor.clone(), target.clone()];
         let bm25_res = vec![
-            make_result("kb_295732fd", target.title.as_str(), 1005.0, Some("active")),
+            make_result("doc_33334444", target.title.as_str(), 1005.0, Some("active")),
             make_result("academicops_guide", competitor.title.as_str(), 10.0, Some("active")),
         ];
 
-        let fused = fuse_tm2c2(vec_res, bm25_res, "[[kb_295732fd]]", &config, None, &(), None, 10);
+        let fused = fuse_tm2c2(vec_res, bm25_res, "[[doc_33334444]]", &config, None, &(), None, 10);
         assert!(!fused.is_empty());
-        assert_eq!(fused[0].id, "kb_295732fd", "Bracketed ID query must rank target #1 in hybrid retrieval");
+        assert_eq!(fused[0].id, "doc_33334444", "Bracketed ID query must rank target #1 in hybrid retrieval");
         assert!(fused[0].score >= EXACT_ID_HYBRID_BOOST);
     }
 
@@ -1528,19 +1528,19 @@ mod tests {
     fn test_exact_id_scores_one_prose_hits_sub_one() {
         // C2: Searching by exact ID returns score: 1.000. Searching topical prose returns top hits with score <= 0.990.
         let config = RankingConfig::default();
-        let target = make_result("kb_pkb_search_ranking", "Search Ranking and Fusion", 0.10, Some("active"));
+        let target = make_result("doc_search_ranking", "Search Ranking and Fusion", 0.10, Some("active"));
         let competitor = make_result("doc_semantic", "Search Ranking in Practice", 0.95, Some("active"));
 
         let vec_res = vec![competitor.clone(), target.clone()];
         let bm25_res = vec![
-            make_result("kb_pkb_search_ranking", target.title.as_str(), 1005.0, Some("active")),
+            make_result("doc_search_ranking", target.title.as_str(), 1005.0, Some("active")),
             make_result("doc_semantic", competitor.title.as_str(), 5.0, Some("active")),
         ];
 
         // 1. Exact ID query returns 1.000
-        let fused_exact = fuse_tm2c2(vec_res.clone(), bm25_res.clone(), "kb_pkb_search_ranking", &config, None, &(), None, 10);
+        let fused_exact = fuse_tm2c2(vec_res.clone(), bm25_res.clone(), "doc_search_ranking", &config, None, &(), None, 10);
         assert!(!fused_exact.is_empty());
-        assert_eq!(fused_exact[0].id, "kb_pkb_search_ranking");
+        assert_eq!(fused_exact[0].id, "doc_search_ranking");
         assert_eq!(fused_exact[0].score, 1.0, "Exact ID query must score exactly 1.000");
 
         // 2. Topical prose query returns <= 0.990
@@ -1553,26 +1553,26 @@ mod tests {
 
     #[test]
     fn test_token_exact_id_match_in_multiword_query() {
-        let path = PathBuf::from("tasks/aops_8a2448c0.md");
+        let path = PathBuf::from("tasks/item_55556666.md");
         let aliases: Vec<String> = vec![];
         assert_eq!(
             compute_m_id(
-                "check task aops_8a2448c0 please",
-                "aops_8a2448c0",
+                "check task item_55556666 please",
+                "item_55556666",
                 &path,
                 &aliases
             ),
             2.0
         );
         assert!(is_exact_id_match(
-            "check task aops_8a2448c0 please",
-            "aops_8a2448c0",
+            "check task item_55556666 please",
+            "item_55556666",
             &path,
             &aliases
         ));
         assert!(is_exact_id_match(
-            "see [[kb_295732fd]] here",
-            "kb_295732fd",
+            "see [[doc_33334444]] here",
+            "doc_33334444",
             &path,
             &aliases
         ));
@@ -1653,7 +1653,7 @@ mod tests {
         );
         assert_eq!(
             compute_m_id(
-                "inspect item_1234 and kb-48219034 please",
+                "inspect item_1234 and doc-48219034 please",
                 "item_1234",
                 &PathBuf::from("tasks/item_1234.md"),
                 &[]
@@ -1662,9 +1662,9 @@ mod tests {
         );
         assert_eq!(
             compute_m_id(
-                "inspect item_1234 and kb-48219034 please",
-                "kb-48219034",
-                &PathBuf::from("docs/kb-48219034.md"),
+                "inspect item_1234 and doc-48219034 please",
+                "doc-48219034",
+                &PathBuf::from("docs/doc-48219034.md"),
                 &[]
             ),
             2.0
@@ -1705,7 +1705,7 @@ mod tests {
         use chrono::{TimeZone, Utc};
 
         let now = Utc.with_ymd_and_hms(2026, 11, 18, 12, 0, 0).unwrap();
-        let mut memory_doc = make_result("mem_alpha", "Synthetic Memory Note", 0.50, Some("active"));
+        let mut memory_doc = make_result("doc_alpha", "Synthetic Memory Note", 0.50, Some("active"));
         memory_doc.doc_type = Some("memory".to_string());
 
         let mut task_doc = make_result("task_beta", "Unrelated Synthetic Item", 0.50, Some("ready"));
@@ -1805,10 +1805,10 @@ mod tests {
 
     #[test]
     fn test_extract_exact_id_candidates_and_matches_doc_identity() {
-        let cands = extract_exact_id_candidates("check [[spec_001#sec|Alias]] and item_1234 kb-48219034 notes brain");
-        assert!(cands.iter().any(|c| c == "spec_001"));
+        let cands = extract_exact_id_candidates("check [[doc_001#sec|Alias]] and item_1234 doc-48219034 notes brain");
+        assert!(cands.iter().any(|c| c == "doc_001"));
         assert!(cands.iter().any(|c| c == "item_1234"));
-        assert!(cands.iter().any(|c| c == "kb-48219034"));
+        assert!(cands.iter().any(|c| c == "doc-48219034"));
         assert!(!cands.iter().any(|c| c == "notes"), "plain word must not be extracted as sub-token ID");
         assert!(!cands.iter().any(|c| c == "brain"), "plain word must not be extracted as sub-token ID");
 
@@ -1817,17 +1817,17 @@ mod tests {
 
         assert!(matches_doc_identity(
             "spec-alias",
-            "spec_001",
-            Some("spec_001_guide"),
+            "doc_001",
+            Some("doc_001_guide"),
             &["spec-alias".to_string()],
         ));
         assert!(matches_doc_identity(
-            "spec_001_guide",
-            "spec_001",
-            Some("spec_001_guide"),
+            "doc_001_guide",
+            "doc_001",
+            Some("doc_001_guide"),
             &[],
         ));
-        assert!(!matches_doc_identity("other", "spec_001", Some("spec_001_guide"), &[]));
+        assert!(!matches_doc_identity("other", "doc_001", Some("doc_001_guide"), &[]));
     }
 
     #[test]
@@ -1947,9 +1947,9 @@ mod tests {
 
         // 4. Exact-ID bypasses silence floor even when max_dense < 0.55 and max_lex == 0
         let exact = fuse_tm2c2(
-            vec![make_result("spec_001", "Unrelated Title", 0.10, None)],
+            vec![make_result("doc_001", "Unrelated Title", 0.10, None)],
             vec![],
-            "spec_001",
+            "doc_001",
             &config,
             None,
             &(),
@@ -1957,7 +1957,7 @@ mod tests {
             10,
         );
         assert_eq!(exact.len(), 1);
-        assert_eq!(exact[0].id, "spec_001");
+        assert_eq!(exact[0].id, "doc_001");
         assert_eq!(exact[0].score, 1.0);
     }
 

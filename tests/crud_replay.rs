@@ -1,5 +1,5 @@
 //! Integration tests for verifying that the redesigned CRUD surface
-//! resolves the catalogued anchor incidents (epic-27805db9).
+//! resolves the catalogued anchor incidents.
 
 use mem::embeddings::Embedder;
 use mem::graph_store::GraphStore;
@@ -70,7 +70,7 @@ fn build_server(
     (server, graph)
 }
 
-// ── Replay Case 1: create→get indexer bind (aops-ac2df567) ──
+// ── Replay Case 1: create→get indexer bind ──
 
 #[test]
 fn test_create_get_indexer_bind_replay() {
@@ -151,7 +151,7 @@ fn test_create_get_indexer_bind_replay() {
     );
 }
 
-// ── Replay Case 2: filtered list returns empty (mem-dbf5a759) ──
+// ── Replay Case 2: filtered list returns empty ──
 
 #[test]
 fn test_filtered_list_ready_tasks_replay() {

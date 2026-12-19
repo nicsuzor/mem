@@ -1,15 +1,15 @@
 //! Benchmark harness for `update_task` write-path latency.
 //!
-//! Refs: task-a4dcc039 — investigates which phase dominates after PR #230's
+//! Investigates which phase dominates after PR #230's
 //! async-coalesced save_store. Loads the live PKB, runs N=20 frontmatter-only
 //! updates against a single task, and prints per-phase percentiles.
 //!
 //! Usage:
-//!   AOPS_PKB_ROOT=/Users/suzor/brain RUST_LOG=perf::update_task=debug,perf::graph_rebuild=debug,perf::vector=debug \
+//!   AOPS_PKB_ROOT=/path/to/pkb RUST_LOG=perf::update_task=debug,perf::graph_rebuild=debug,perf::vector=debug \
 //!     cargo run --release --example bench_update_task
 //!
 //! With dummy embedder (skips model load — fastest path, isolates non-embed cost):
-//!   PKB_BENCH_DUMMY_EMBEDDER=1 AOPS_PKB_ROOT=/Users/suzor/brain cargo run --release --example bench_update_task
+//!   PKB_BENCH_DUMMY_EMBEDDER=1 AOPS_PKB_ROOT=/path/to/pkb cargo run --release --example bench_update_task
 
 use mem::embeddings::Embedder;
 use mem::graph_store::GraphStore;
@@ -116,7 +116,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Pick a task to update
     let target_id =
-        std::env::var("PKB_BENCH_TARGET_TASK").unwrap_or_else(|_| "task-a4dcc039".to_string());
+        std::env::var("PKB_BENCH_TARGET_TASK").unwrap_or_else(|_| "demo-task-1".to_string());
 
     let server = Arc::new(mem::mcp_server::PkbSearchServer::new(
         store.clone(),

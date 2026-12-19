@@ -353,11 +353,11 @@ Second line explaining hover cards and new-tab opening.
 `
       );
 
-      const notePath = path.join(notesDir, 'mem_1e3f8515.md');
+      const notePath = path.join(notesDir, 'doc_1a2b3c4d.md');
       fs.writeFileSync(
         notePath,
         `---
-id: mem_1e3f8515
+id: doc_1a2b3c4d
 title: Architecture Memory Note
 type: note
 status: active
@@ -387,7 +387,7 @@ Detailed architecture notes for PKB preview.
         '1. Wikilink: [[task-preview-1]]',
         '2. Aliased Wikilink: [[task-preview-1|Preview Task Link]]',
         '3. Markdown Link: [Standard Link](task-preview-1)',
-        '4. Bare ID: mem_1e3f8515.',
+        '4. Bare ID: doc_1a2b3c4d.',
         '5. Inline Code ID: `task-preview-1`',
         '6. Unresolved: [[missing-node-999]]',
       ].join('\n');

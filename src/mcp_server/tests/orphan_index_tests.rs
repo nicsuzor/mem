@@ -1,4 +1,4 @@
-//! Regression tests for task_5f2c5fa6: PKB integrity — index entries that
+//! Regression tests: PKB integrity — index entries that
 //! resolve to no document, and a directory/document name collision that
 //! previously surfaced as a bare EISDIR.
 //!
@@ -13,10 +13,10 @@
 //!    `search_by_tag` hit that resolves to nothing on every by-id lookup.
 //!    `refresh_graph` does not fix it: it rebuilds the *graph* from disk but
 //!    never touches the vector index (this is the documented, expected
-//!    behaviour per task_5f2c5fa6's own repro notes).
+//!    behaviour).
 //!
 //! 2. A path/document collision where an id's resolved path exists but is a
-//!    directory, not a file (aops_fdf19283) — previously surfaced as a bare
+//!    directory, not a file — previously surfaced as a bare
 //!    `Failed to read task file: Is a directory (os error 21)`.
 
 use super::*;
@@ -44,7 +44,7 @@ fn result_text(result: &CallToolResult) -> String {
 /// graph and the vector store, then delete `task-ghost.md` from disk and
 /// rebuild the graph from disk (mirroring the task's own repro: refresh
 /// the graph, confirm it does not touch the vector index). The result is
-/// exactly the state task_5f2c5fa6 describes: a search hit
+/// exactly the state reproduction describes: a search hit
 /// (`VectorStore` entry) with no backing file and no graph node.
 fn setup_server_with_orphaned_index_entry() -> (tempfile::TempDir, PkbSearchServer) {
     let tmp = tempfile::tempdir().unwrap();
@@ -183,7 +183,7 @@ fn test_repair_index_orphans_reports_clean_store_as_clean() {
     assert_eq!(val["orphans"], json!([]));
 }
 
-// ── Goal 2: search results withhold the orphan and never serve title/tags (task_424948a7) ──
+// ── Goal 2: search results withhold the orphan and never serve title/tags ──
 
 #[test]
 fn test_pkb_search_withholds_orphaned_hit_and_spares_live_hit() {
@@ -321,7 +321,7 @@ fn test_delete_document_removes_vector_index_entry_and_leaves_zero_orphans() {
     );
 }
 
-// ── Goal 4: directory/document name collision (aops_fdf19283) ──
+// ── Goal 4: directory/document name collision ──
 
 /// Build a server with one real task file, and a graph node for that same
 /// id whose `path` has been patched (post-build) to point at a real

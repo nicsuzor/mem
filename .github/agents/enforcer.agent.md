@@ -14,7 +14,7 @@ If the file doesn't exist, proceed with axioms alone.
 
 These are the universal cross-cutting behavioral axioms — the principles that apply to every agent, every task, every context. Domain-specific axioms (academic integrity, code quality, framework operations) live in their respective domain agents and are not duplicated here.
 
-These axioms will become the canonical source when the standalone AXIOMS.md is retired (epic task-2d73b052, subtask .8).
+These axioms will become the canonical source when the standalone AXIOMS.md is retired.
 
 ### Don't Make Shit Up (P#3)
 

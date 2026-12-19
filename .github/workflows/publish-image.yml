@@ -16,7 +16,7 @@ name: Publish PKB image to GHCR
 #   - <version>       (e.g. v0.3.59)
 #
 # Image must be marked PUBLIC in GHCR settings after the first push so
-# services-new can pull without auth.
+# deployment hosts can pull without auth.
 
 on:
   workflow_call:

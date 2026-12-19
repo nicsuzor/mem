@@ -3,7 +3,7 @@
 //! the MCP `list_tasks` default, while an EXPLICIT `--sort` key is honoured.
 //!
 //! These run fully offline — `pkb tasks` builds the graph from the PKB directory
-//! and needs no embeddings/ONNX — so they execute on every machine. (mem-e394a6d0)
+//! and needs no embeddings/ONNX — so they execute on every machine.
 
 use std::process::Command;
 

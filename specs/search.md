@@ -106,7 +106,7 @@ For each modality $m$ (dense, lexical) present in $P$, scores are min-max normal
 
 $$s_{\text{fused}} = \alpha(q) \cdot s_{\text{norm}}^{\text{dense}} + (1 - \alpha(q)) \cdot s_{\text{norm}}^{\text{lex}}$$
 
-$\alpha = 0.35$ (lexical-favoured) for identifier-like queries and $0.65$ (dense-favoured) for prose. `is_identifier_query` decides: a query is identifier-like if it contains an explicit `[[wikilink]]`, or it has 1–3 whitespace tokens and at least half are identifier-like. A token is identifier-like if it contains `_`, `/` or `\`; is an all-caps acronym of two or more characters; is CamelCase; mixes letters and digits (`kb-48219034`, `v0.5.10`, `task-42`); or is a lone ISO date. Longer queries, plain hyphenated English words (`follow-up`), and ISO dates inside multi-word queries count as prose.
+$\alpha = 0.35$ (lexical-favoured) for identifier-like queries and $0.65$ (dense-favoured) for prose. `is_identifier_query` decides: a query is identifier-like if it contains an explicit `[[wikilink]]`, or it has 1–3 whitespace tokens and at least half are identifier-like. A token is identifier-like if it contains `_`, `/` or `\`; is an all-caps acronym of two or more characters; is CamelCase; mixes letters and digits (`doc-48219034`, `v0.5.10`, `task-42`); or is a lone ISO date. Longer queries, plain hyphenated English words (`follow-up`), and ISO dates inside multi-word queries count as prose.
 
 ### 4.4. Cross-encoder rerank
 

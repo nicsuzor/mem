@@ -1302,7 +1302,7 @@ pub fn claim_template_instance(root: &Path, fields: TemplateInstanceFields) -> R
     };
 
     let now = chrono::Utc::now();
-    // aops_81bbdd77: the slug/title date names a *local calendar day* — a
+    // The slug/title date names a *local calendar day* — a
     // stored instant is UTC, but the datestamp a human reads on a filename
     // must reflect their local clock, or a run in the first ~10 hours of a
     // Brisbane (UTC+10) day is misdated to the previous day. Convert to
@@ -1630,7 +1630,7 @@ fn find_node_file(pkb_root: &Path, node_id: &str) -> Option<PathBuf> {
 
     // Slow path: scan the PKB and match by frontmatter id or filename stem.
     for path in crate::pkb::scan_directory(pkb_root) {
-        // Match by stem prefix (e.g. "task-abc123-some-title.md" -> "task-abc123" or "task_abc123_some_title.md")
+        // Match by stem prefix (e.g. "item-abc123-some-title.md" -> "item-abc123" or "item_abc123_some_title.md")
         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
             if stem == node_id
                 || stem.starts_with(&format!("{}-", node_id))
@@ -4738,7 +4738,7 @@ fn append_severity_field(fm: &mut String, sev: i32) {
 /// which surfaced as `frontmatter: null`, `parent: null`, default priority,
 /// and a stub body for any task whose `consequence` / `release_summary` /
 /// title / stakeholder field happened to contain a newline. Re-confirmation
-/// of task-16fe56e6 on 2026-05-05.
+/// encountered in production.
 pub(crate) fn yaml_escape_double_quoted(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -5897,7 +5897,7 @@ mod tests {
             "project field should be written: {content}"
         );
         // ID should use the PROJECT as prefix (not task_type) — see
-        // create_task: regression task-381788fb. Filename inherits the
+        // create_task: regression. Filename inherits the
         // project-prefixed ID.
         assert!(
             path.file_name()
@@ -5927,7 +5927,7 @@ mod tests {
 
     #[test]
     fn create_task_uses_project_as_id_prefix() {
-        // Regression: task-381788fb. create_task(project="aops", title="Foo")
+        // Regression: create_task(project="aops", title="Foo")
         // must produce ID `aops-<hash>` and filename `aops-<hash>-foo.md`.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -6095,7 +6095,7 @@ mod tests {
 
     #[test]
     fn claim_template_instance_slug_and_title_use_local_calendar_day() {
-        // aops_81bbdd77: the instance slug/title must name the LOCAL calendar
+        // The instance slug/title must name the LOCAL calendar
         // day, not the UTC one — a stored `created`/`modified` instant stays
         // UTC (unaffected), but the human-facing datestamp embedded in the
         // filename/title must match the operator's own clock, or every run
@@ -6440,7 +6440,7 @@ mod tests {
     }
 
     // =====================================================================
-    // rewrite_body tests (mem-40a736d0)
+    // rewrite_body tests
     // =====================================================================
 
     /// Deliberate collision test for the `rewrite_body` temp-path race.
@@ -7238,8 +7238,7 @@ Clean new body without duplicates\n";
         assert!(on_disk.contains("## Second rewrite"));
     }
 
-    /// The `update_task` append channel (the second incident,
-    /// 2026-07-21 on `task_d2b581fb`): an addendum verified stored by
+    /// The `update_task` append channel (the second incident): an addendum verified stored by
     /// read-back was silently gone after a later, non-overlapping write.
     /// `append_to_document` backs both the generic `append` tool and task
     /// addenda, so the same CAS guard must protect it.
@@ -7330,7 +7329,7 @@ Clean new body without duplicates\n";
     }
 
     // =====================================================================
-    // `inherits_from:` edge resolution tests (task-74d9c9db)
+    // `inherits_from:` edge resolution tests
     // =====================================================================
 
     /// Set up a PKB tmpdir with a single prototype node.
@@ -7341,9 +7340,9 @@ Clean new body without duplicates\n";
         fs::create_dir_all(root.join("tasks")).unwrap();
         fs::create_dir_all(root.join("notes")).unwrap();
 
-        let proto_path = root.join("notes").join("task-b9d6ff7e.md");
+        let proto_path = root.join("notes").join("demo-proto-1.md");
         let content = format!(
-            "---\nid: task-b9d6ff7e\ntitle: \"OSB voting prototype\"\ntype: prototype\n{}---\n\n# Body\n",
+            "---\nid: demo-proto-1\ntitle: \"Voting prototype\"\ntype: prototype\n{}---\n\n# Body\n",
             template_yaml
         );
         fs::write(&proto_path, content).unwrap();
@@ -7353,18 +7352,18 @@ Clean new body without duplicates\n";
     #[test]
     fn inherits_from_materialises_template_fields_at_creation() {
         let (_tmp, root) = setup_pkb_with_prototype(
-            "edge_template:\n  weight: Certain\n  goal_type: committed\n  severity: 3\n  consequence: \"OSB obligation\"\n",
+            "edge_template:\n  weight: Certain\n  goal_type: committed\n  severity: 3\n  consequence: \"demo obligation\"\n",
         );
 
         let edge = serde_json::json!({
-            "to": "task-b9d6ff7e",
-            "inherits_from": "task-b9d6ff7e",
-            "justification": "contractual OSB voting obligation"
+            "to": "demo-proto-1",
+            "inherits_from": "demo-proto-1",
+            "justification": "contractual contractual obligation"
         });
 
         let fields = TaskFields {
-            title: "OSB instance".into(),
-            parent: Some("task-b9d6ff7e".into()),
+            title: "Prototype instance".into(),
+            parent: Some("demo-proto-1".into()),
             project: Some("aops".into()),
             contributes_to: vec![edge],
             ..Default::default()
@@ -7387,19 +7386,19 @@ Clean new body without duplicates\n";
             "severity from template: {content}"
         );
         assert!(
-            content.contains("consequence: OSB obligation")
-                || content.contains("consequence: 'OSB obligation'")
-                || content.contains("consequence: \"OSB obligation\""),
+            content.contains("consequence: demo obligation")
+                || content.contains("consequence: 'demo obligation'")
+                || content.contains("consequence: \"demo obligation\""),
             "consequence from template: {content}"
         );
         // Provenance preserved.
         assert!(
-            content.contains("inherits_from: task-b9d6ff7e"),
+            content.contains("inherits_from: demo-proto-1"),
             "inherits_from preserved as provenance: {content}"
         );
         // Instance-set field preserved.
         assert!(
-            content.contains("contractual OSB voting obligation"),
+            content.contains("contractual contractual obligation"),
             "instance justification preserved: {content}"
         );
     }
@@ -7411,15 +7410,15 @@ Clean new body without duplicates\n";
         );
 
         let edge = serde_json::json!({
-            "to": "task-b9d6ff7e",
-            "inherits_from": "task-b9d6ff7e",
+            "to": "demo-proto-1",
+            "inherits_from": "demo-proto-1",
             "weight": "Expected",
             "justification": "instance override"
         });
 
         let fields = TaskFields {
             title: "Override instance".into(),
-            parent: Some("task-b9d6ff7e".into()),
+            parent: Some("demo-proto-1".into()),
             project: Some("aops".into()),
             contributes_to: vec![edge],
             ..Default::default()
@@ -7456,13 +7455,13 @@ Clean new body without duplicates\n";
 
         // 1. Create edge — materialised with weight: Certain.
         let edge = serde_json::json!({
-            "to": "task-b9d6ff7e",
-            "inherits_from": "task-b9d6ff7e",
+            "to": "demo-proto-1",
+            "inherits_from": "demo-proto-1",
             "justification": "first beliefs"
         });
         let fields = TaskFields {
             title: "Round-trip task".into(),
-            parent: Some("task-b9d6ff7e".into()),
+            parent: Some("demo-proto-1".into()),
             project: Some("aops".into()),
             contributes_to: vec![edge],
             ..Default::default()
@@ -7473,10 +7472,10 @@ Clean new body without duplicates\n";
         assert!(original.contains("severity: 3"));
 
         // 2. Edit prototype — rewrite edge_template with new values.
-        let proto_path = root.join("notes").join("task-b9d6ff7e.md");
+        let proto_path = root.join("notes").join("demo-proto-1.md");
         fs::write(
             &proto_path,
-            "---\nid: task-b9d6ff7e\ntitle: \"OSB voting prototype\"\ntype: prototype\nedge_template:\n  weight: Improbable\n  goal_type: aspirational\n  severity: 0\n---\n\n# Body\n",
+            "---\nid: demo-proto-1\ntitle: \"Voting prototype\"\ntype: prototype\nedge_template:\n  weight: Improbable\n  goal_type: aspirational\n  severity: 0\n---\n\n# Body\n",
         )
         .unwrap();
 
@@ -7561,7 +7560,7 @@ Clean new body without duplicates\n";
         // Create a plain task without contributes_to.
         let fields = TaskFields {
             title: "Will gain edge later".into(),
-            parent: Some("task-b9d6ff7e".into()),
+            parent: Some("demo-proto-1".into()),
             project: Some("aops".into()),
             ..Default::default()
         };
@@ -7569,8 +7568,8 @@ Clean new body without duplicates\n";
 
         // Update with contributes_to via update_document.
         let edge = serde_json::json!([{
-            "to": "task-b9d6ff7e",
-            "inherits_from": "task-b9d6ff7e",
+            "to": "demo-proto-1",
+            "inherits_from": "demo-proto-1",
             "justification": "added later"
         }]);
         let mut updates = HashMap::new();
@@ -7587,12 +7586,12 @@ Clean new body without duplicates\n";
             "materialised severity: {content}"
         );
         assert!(
-            content.contains("inherits_from: task-b9d6ff7e"),
+            content.contains("inherits_from: demo-proto-1"),
             "provenance preserved: {content}"
         );
     }
 
-    // ── Bug 1 (task-d802855c): write path must not clobber frontmatter ──
+    // ── Bug 1: write path must not clobber frontmatter ──
 
     /// A task file whose on-disk frontmatter is unparseable (duplicate keys
     /// from a bad line-based merge) must NOT be rewritten to a subset.
@@ -7604,7 +7603,7 @@ Clean new body without duplicates\n";
         let path = tmp.path().join("task-dup.md");
         // Two `status:` keys + doubled `title:` — exactly the shape produced by
         // git's default line merge of two conflicting task files.
-        let original = "---\nid: task-ce339428\ntitle: Important\ntitle: Important Dup\ntype: task\nstatus: ready\nstatus: cancelled\npriority: 1\ndepends_on:\n  - task-x\n  - task-y\ntags:\n  - mem\n  - bug\n---\n\n# Body\n";
+        let original = "---\nid: demo-0001\ntitle: Important\ntitle: Important Dup\ntype: task\nstatus: ready\nstatus: cancelled\npriority: 1\ndepends_on:\n  - task-x\n  - task-y\ntags:\n  - mem\n  - bug\n---\n\n# Body\n";
         std::fs::write(&path, original).unwrap();
 
         let mut updates = HashMap::new();
@@ -7621,7 +7620,7 @@ Clean new body without duplicates\n";
             "file must be left byte-for-byte untouched on refusal"
         );
         // Explicitly: must NOT have collapsed to the destructive `{modified, status}` subset.
-        assert!(after.contains("id: task-ce339428"), "id must survive");
+        assert!(after.contains("id: demo-0001"), "id must survive");
         assert!(after.contains("type: task"), "type must survive");
         assert!(after.contains("depends_on"), "depends_on must survive");
     }
@@ -7780,8 +7779,8 @@ Clean new body without duplicates\n";
     /// `parent` whenever the stored reference already *resolved* to the requested
     /// node — which is exactly the case a repair call is trying to fix.
     ///
-    /// Fixture reproduces the live residue on `proj-04dcf372`: frontmatter says
-    /// `parent: personal`, which resolves to `personal-66647271` only because a
+    /// Fixture reproduces the live residue on `child-0002`: frontmatter says
+    /// `parent: personal`, which resolves to `root-0001` only because a
     /// file called `personal.md` happens to hold that id. Asking for the
     /// canonical id must be a real change, not a no-op.
     #[test]
@@ -7797,13 +7796,13 @@ Clean new body without duplicates\n";
         let root_path = root.join("personal/personal.md");
         fs::write(
             &root_path,
-            "---\nid: personal-66647271\ntitle: Personal\ntype: epic\nstatus: ready\n---\n\nRoot.\n",
+            "---\nid: root-0001\ntitle: Personal\ntype: epic\nstatus: ready\n---\n\nRoot.\n",
         )
         .unwrap();
-        let child_path = root.join("projects/proj-04dcf372-life-admin.md");
+        let child_path = root.join("projects/child-0002-sample.md");
         fs::write(
             &child_path,
-            "---\nid: proj-04dcf372\ntitle: Handle life admin\ntype: epic\nstatus: ready\nparent: personal\n---\n\nChild.\n",
+            "---\nid: child-0002\ntitle: Child project\ntype: epic\nstatus: ready\nparent: personal\n---\n\nChild.\n",
         )
         .unwrap();
 
@@ -7812,12 +7811,12 @@ Clean new body without duplicates\n";
             .map(|p| crate::pkb::parse_file(p).expect("parse fixture"))
             .collect();
         let graph = GraphStore::build(&docs, root);
-        let node = graph.resolve("proj-04dcf372").expect("child in graph");
+        let node = graph.resolve("child-0002").expect("child in graph");
 
         // Precondition: this is the masking situation, not a plain mismatch.
         assert_eq!(
             node.parent.as_deref(),
-            Some("personal-66647271"),
+            Some("root-0001"),
             "precondition: the stored value resolves to the canonical node"
         );
         assert_eq!(
@@ -7827,7 +7826,7 @@ Clean new body without duplicates\n";
         );
 
         let mut updates_map = serde_json::Map::new();
-        updates_map.insert("parent".to_string(), serde_json::json!("personal-66647271"));
+        updates_map.insert("parent".to_string(), serde_json::json!("root-0001"));
         let effective = expand_special_update_keys(node, &updates_map).unwrap();
 
         assert!(
@@ -7840,7 +7839,7 @@ Clean new body without duplicates\n";
         update_document(&child_path, effective).unwrap();
         let after = fs::read_to_string(&child_path).unwrap();
         assert!(
-            after.contains("parent: personal-66647271"),
+            after.contains("parent: root-0001"),
             "the repaired parent must be on disk after the write: {after}"
         );
     }
@@ -7858,14 +7857,14 @@ Clean new body without duplicates\n";
         let p = root.join("projects/child.md");
         fs::write(
             &p,
-            "---\nid: child-1\ntitle: Child\ntype: epic\nstatus: ready\nparent: personal-66647271\n---\n\nChild.\n",
+            "---\nid: child-1\ntitle: Child\ntype: epic\nstatus: ready\nparent: root-0001\n---\n\nChild.\n",
         )
         .unwrap();
 
         let doc = crate::pkb::parse_file(&p).expect("parse fixture");
         let node = GraphNode::from_pkb_document(&doc);
         let mut updates_map = serde_json::Map::new();
-        updates_map.insert("parent".to_string(), serde_json::json!("personal-66647271"));
+        updates_map.insert("parent".to_string(), serde_json::json!("root-0001"));
         let effective = expand_special_update_keys(&node, &updates_map).unwrap();
         assert!(
             !effective.contains_key("parent"),
@@ -7963,7 +7962,7 @@ Clean new body without duplicates\n";
     fn update_document_refuses_to_clobber_glued_frontmatter_terminator() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("task-glued.md");
-        let original = "---\nid: task-glued1\ntitle: Glued Title Defect\ntype: task\nstatus: ready\nparent: epic-01dba8f8\ntags:\n  - pkb\n  - write-path\ndepends_on:\n  - task-upstream\n---# Title\n\n# Body content\n";
+        let original = "---\nid: task-glued1\ntitle: Glued Title Defect\ntype: task\nstatus: ready\nparent: root-glued-parent\ntags:\n  - pkb\n  - write-path\ndepends_on:\n  - task-upstream\n---# Title\n\n# Body content\n";
         std::fs::write(&path, original).unwrap();
 
         let mut updates = HashMap::new();
@@ -7992,7 +7991,7 @@ Clean new body without duplicates\n";
         );
         assert!(after.contains("type: task"), "type must survive on disk");
         assert!(
-            after.contains("parent: epic-01dba8f8"),
+            after.contains("parent: root-glued-parent"),
             "parent must survive on disk"
         );
         assert!(after.contains("tags:"), "tags must survive on disk");

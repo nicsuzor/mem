@@ -1,4 +1,4 @@
-//! Regression tests for task aops_cfc71f8b:
+//! Regression tests:
 //! Ghost nodes (nodes in graph with empty path because they are referenced by
 //! other documents but lack backing files on disk) must never resolve to the PKB root
 //! directory, which caused EISDIR (os error 21) on reads and hazardous writes/deletions.

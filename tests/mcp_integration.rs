@@ -1274,7 +1274,7 @@ fn test_http_error_unknown_tool() {
     );
 }
 
-/// Regression test for task-3c672195 / PR for "PKB semantic search returns no
+/// Regression test for PR for "PKB semantic search returns no
 /// results". Seeds a temp PKB with a single uniquely-keyed document, reindexes
 /// it via the `pkb` CLI, then runs an MCP HTTP search for a query that should
 /// match only that document, and asserts the document appears in the results.

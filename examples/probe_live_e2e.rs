@@ -13,7 +13,7 @@
 //!
 //! This probe closes both gaps by talking real MCP JSON-RPC, over a real
 //! TCP socket, to the real deployed server (`$PKB_MCP_URL`, default
-//! `http://services-new.stoat-musical.ts.net:8020/mcp`), which serves the
+//! `http://127.0.0.1:8020/mcp`), which serves the
 //! live PKB store (7,751 nodes per `graph_stats` at the time this file was
 //! written — see STORE MEASURED banner printed at runtime for the number
 //! observed on the actual run).
@@ -34,7 +34,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-const DEFAULT_URL: &str = "http://services-new.stoat-musical.ts.net:8020/mcp";
+const DEFAULT_URL: &str = "http://127.0.0.1:8020/mcp";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Stats helper (mirrors examples/probe_h1_h4.rs::Stats)
@@ -382,7 +382,7 @@ fn probe_h1_live(client: &McpClient, node_count: u64) {
 
     let p50 = total.percentile(0.50);
     let p90 = total.percentile(0.90);
-    println!("\nReconciliation against the epic's transcript-derived figures ([[mem_d20dd7f3]]):");
+    println!("\nReconciliation against the epic's transcript-derived figures:");
     println!("  Epic reported:  search p50 = 14.4s, p90 = 62s  (client-side, from 386 Claude Code transcripts' timestamp deltas)");
     println!("  This run:       search p50 = {}, p90 = {}  (N={iters}, client-side, raw-socket timestamps, same gateway route)", fmt_dur(p50), fmt_dur(p90));
     println!(
@@ -472,11 +472,22 @@ fn main() {
         .map(|m| m.values().filter_map(|v| v.as_u64()).sum())
         .unwrap_or(0);
 
-    let real_ids = ["mem_eea75657", "mem_d20dd7f3", "mem_e4fa072f", "aops-fd27a513", "mem_7f4b0d03", "obs_018c4dee"];
+    let probe_ids: Vec<String> = std::env::var("PKB_PROBE_IDS")
+        .ok()
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| vec!["doc-001".to_string(), "doc-002".to_string()]);
+    let probe_id_refs: Vec<&str> = probe_ids.iter().map(String::as_str).collect();
 
     probe_h1_live(&client, node_count);
-    probe_id_reads_live(&client, &real_ids);
-    probe_h3_opaque_id_live(&client, &real_ids);
+    probe_id_reads_live(&client, &probe_id_refs);
+    probe_h3_opaque_id_live(&client, &probe_id_refs);
 
     println!("\n================================================================================");
     println!("LIVE PROBE RUN COMPLETE.");

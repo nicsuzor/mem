@@ -1,4 +1,4 @@
-//! TDD test suite for PKB MCP tool schema honesty and declarations (task mem-ffe1b138).
+//! TDD test suite for PKB MCP tool schema honesty and declarations.
 //!
 //! Asserts:
 //! 1. Every tool's documented required parameters are genuinely required at runtime (missing param -> INVALID_PARAMS).

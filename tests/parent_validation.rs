@@ -1,5 +1,5 @@
 //! Integration tests for parent referential-integrity checks on `pkb new`
-//! and the MCP `create_task` / `update_task` paths (task-89b2af87).
+//! and the MCP `create_task` / `update_task` paths.
 //!
 //! Verifies:
 //!   * `pkb new --parent <missing>` rejects with a non-zero exit and clear error.

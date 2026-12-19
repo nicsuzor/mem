@@ -1,9 +1,9 @@
-//! Acceptance tests for link attribution under Rule R27 & E17 (task `aops_4eb6c609`).
+//! Acceptance tests for link attribution under Rule R27 & E17.
 //!
 //! Acceptance criteria:
 //! - AC1: A link stored with no author does not read back as Nic's in any read view; shown by a test with its red trace.
 //! - AC2: Each link-writing route the design names records its author as the design states; shown by a test per route with its red trace.
-//! - AC3: The `admin-f630bdb4` to `targ-5b675f05` link no longer reads back as Nic's.
+//! - AC3: The `demo-task-1` to `demo-target-1` link no longer reads back as Nic's.
 //! - AC4: Full suite green; the PR maps each AC to its evidence.
 
 use mem::graph::{GraphNode, LinkSetBy};
@@ -51,12 +51,12 @@ fn setup_test_pkb() -> (PkbSearchServer, TempDir, Arc<RwLock<GraphStore>>) {
     )
     .unwrap();
 
-    let target_path = root.join("tasks/targ-5b675f05.md");
+    let target_path = root.join("tasks/demo-target-1.md");
     fs::write(
         &target_path,
         "---\n\
-         id: targ-5b675f05\n\
-         title: \"Target 5b675f05\"\n\
+         id: demo-target-1\n\
+         title: \"Demo Target 1\"\n\
          type: target\n\
          status: ready\n\
          parent: proj-root\n\
@@ -66,18 +66,18 @@ fn setup_test_pkb() -> (PkbSearchServer, TempDir, Arc<RwLock<GraphStore>>) {
     )
     .unwrap();
 
-    let admin_path = root.join("tasks/admin-f630bdb4.md");
+    let admin_path = root.join("tasks/demo-task-1.md");
     fs::write(
         &admin_path,
         "---\n\
-         id: admin-f630bdb4\n\
-         title: \"Admin f630bdb4\"\n\
+         id: demo-task-1\n\
+         title: \"Demo Task 1\"\n\
          type: task\n\
          status: ready\n\
          parent: proj-root\n\
          project: proj-root\n\
          links:\n\
-           - to: targ-5b675f05\n\
+           - to: demo-target-1\n\
              label: serves\n\
              quantum: 0.5\n\
          ---\n\n# Admin\n",
@@ -177,11 +177,11 @@ fn test_ac1_unattributed_link_in_graph_store_and_read_views() {
     let (server, tmp, graph) = setup_test_pkb();
 
     // 1. Check GraphStore links_out
-    let links_out = graph.read().links_out("admin-f630bdb4");
+    let links_out = graph.read().links_out("demo-task-1");
     let link = links_out
         .iter()
-        .find(|l| l.to.as_deref() == Some("targ-5b675f05"))
-        .expect("admin-f630bdb4 must have outgoing link to targ-5b675f05");
+        .find(|l| l.to.as_deref() == Some("demo-target-1"))
+        .expect("demo-task-1 must have outgoing link to demo-target-1");
     assert_ne!(
         link.set_by,
         LinkSetBy::Nic,
@@ -194,11 +194,11 @@ fn test_ac1_unattributed_link_in_graph_store_and_read_views() {
     );
 
     // 2. Check GraphStore links_in
-    let links_in = graph.read().links_in("targ-5b675f05");
+    let links_in = graph.read().links_in("demo-target-1");
     let in_link = links_in
         .iter()
-        .find(|l| l.from.as_deref() == Some("admin-f630bdb4"))
-        .expect("targ-5b675f05 must have incoming link from admin-f630bdb4");
+        .find(|l| l.from.as_deref() == Some("demo-task-1"))
+        .expect("demo-target-1 must have incoming link from demo-task-1");
     assert_ne!(
         in_link.set_by,
         LinkSetBy::Nic,
@@ -212,15 +212,15 @@ fn test_ac1_unattributed_link_in_graph_store_and_read_views() {
 
     // 3. Check MCP get_task read view
     let res = server
-        .dispatch_tool_sync("get_task", &json!({"id": "admin-f630bdb4"}))
+        .dispatch_tool_sync("get_task", &json!({"id": "demo-task-1"}))
         .expect("get_task must succeed");
     let json_text = res.content[0].as_text().unwrap().text.as_str();
     let task_val: serde_json::Value = serde_json::from_str(json_text).unwrap();
     let links = task_val.get("links_out").and_then(|v| v.as_array()).unwrap();
     let mcp_link = links
         .iter()
-        .find(|l| l.get("to").and_then(|v| v.as_str()) == Some("targ-5b675f05"))
-        .expect("link to targ-5b675f05 in get_task");
+        .find(|l| l.get("to").and_then(|v| v.as_str()) == Some("demo-target-1"))
+        .expect("link to demo-target-1 in get_task");
     let set_by = mcp_link.get("set_by").and_then(|v| v.as_str()).unwrap_or("missing");
     assert_ne!(
         set_by,
@@ -234,7 +234,7 @@ fn test_ac1_unattributed_link_in_graph_store_and_read_views() {
     );
 
     // 4. Check lint emits flow-edge-unattributed style diagnostic
-    let file_path = tmp.path().join("tasks/admin-f630bdb4.md");
+    let file_path = tmp.path().join("tasks/demo-task-1.md");
     let lint_res = lint_file(&file_path, false, None, None, None);
     let unattributed_diag = lint_res
         .diagnostics
@@ -270,7 +270,7 @@ fn test_ac2_route1_dashboard_allows_nic_attribution() {
             "_client": "overwhelm-dashboard",
             "links": [
                 {
-                    "to": "targ-5b675f05",
+                    "to": "demo-target-1",
                     "label": "serves",
                     "quantum": 0.8,
                     "set_by": "nic"
@@ -305,7 +305,7 @@ fn test_ac2_route1_dashboard_allows_nic_attribution() {
             "_client": "overwhelm-dashboard",
             "links": [
                 {
-                    "to": "targ-5b675f05",
+                    "to": "demo-target-1",
                     "label": "serves",
                     "quantum": 0.95,
                     "set_by": "nic"
@@ -343,7 +343,7 @@ fn test_ac2_route2_agent_cannot_attribute_nic() {
             "project": "proj-root",
             "links": [
                 {
-                    "to": "targ-5b675f05",
+                    "to": "demo-target-1",
                     "label": "serves",
                     "quantum": 0.5,
                     "set_by": "nic"
@@ -367,10 +367,10 @@ fn test_ac2_route2_agent_cannot_attribute_nic() {
     let res_update = server.dispatch_tool_sync(
         "update_task",
         &json!({
-            "id": "admin-f630bdb4",
+            "id": "demo-task-1",
             "links": [
                 {
-                    "to": "targ-5b675f05",
+                    "to": "demo-target-1",
                     "label": "serves",
                     "quantum": 0.7,
                     "set_by": "nic"
@@ -399,7 +399,7 @@ fn test_ac2_route2_agent_cannot_attribute_nic() {
             "project": "proj-root",
             "links": [
                 {
-                    "to": "targ-5b675f05",
+                    "to": "demo-target-1",
                     "label": "serves",
                     "quantum": 0.5,
                     "set_by": "nic"
@@ -424,7 +424,7 @@ fn test_ac2_route2_agent_cannot_attribute_nic() {
                     "title": "Subtask 1",
                     "links": [
                         {
-                            "to": "targ-5b675f05",
+                            "to": "demo-target-1",
                             "label": "serves",
                             "quantum": 0.5,
                             "set_by": "nic"
@@ -445,11 +445,11 @@ fn test_ac2_route2_agent_cannot_attribute_nic() {
     let res_batch = server.dispatch_tool_sync(
         "batch_update",
         &json!({
-            "ids": ["admin-f630bdb4"],
+            "ids": ["demo-task-1"],
             "updates": {
                 "links": [
                     {
-                        "to": "targ-5b675f05",
+                        "to": "demo-target-1",
                         "label": "serves",
                         "quantum": 0.5,
                         "set_by": "nic"
@@ -480,7 +480,7 @@ fn test_ac2_route2_agent_omitted_set_by_defaults_to_proposed() {
             "project": "proj-root",
             "links": [
                 {
-                    "to": "targ-5b675f05",
+                    "to": "demo-target-1",
                     "label": "serves",
                     "quantum": 0.5,
                     "justification": "Required for AC2 verification"
@@ -528,8 +528,8 @@ fn test_ac2_route3_and_route4_git_commit_attribution() {
 
     // Route 4: Bot committer cannot write set_by: nic
     let bot_ctx = GitCommitAttributionContext {
-        author_name: "botnicbot",
-        author_email: "botnicbot@users.noreply.github.com",
+        author_name: "automation-bot",
+        author_email: "automation-bot@users.noreply.github.com",
         commit_message: "fix: update links",
         env_vars: &[],
     };
@@ -543,7 +543,7 @@ fn test_ac2_route3_and_route4_git_commit_attribution() {
     let trailer_ctx = GitCommitAttributionContext {
         author_name: "Nic Suzor",
         author_email: "nic@example.com",
-        commit_message: "feat: update task links\n\nTask: aops_4eb6c609\nAgent: polecat",
+        commit_message: "feat: update task links\n\nTask: demo-0001\nAgent: polecat",
         env_vars: &[],
     };
     let res_trailer = validate_git_commit_attribution(&trailer_ctx, &["nic"]);
@@ -567,9 +567,9 @@ fn test_ac2_route3_and_route4_git_commit_attribution() {
 
     // Agent commit setting set_by: agent-proposed is allowed
     let valid_agent_ctx = GitCommitAttributionContext {
-        author_name: "botnicbot",
-        author_email: "botnicbot@users.noreply.github.com",
-        commit_message: "feat: propose link\n\nTask: aops_4eb6c609",
+        author_name: "automation-bot",
+        author_email: "automation-bot@users.noreply.github.com",
+        commit_message: "feat: propose link\n\nTask: demo-0001",
         env_vars: &[("ANTIGRAVITY_AGENT", "1")],
     };
     let res_agent_valid = validate_git_commit_attribution(&valid_agent_ctx, &["agent-proposed"]);
@@ -580,61 +580,61 @@ fn test_ac2_route3_and_route4_git_commit_attribution() {
 }
 
 // =========================================================================
-// AC3: admin-f630bdb4 to targ-5b675f05 link no longer reads back as Nic's
+// AC3: demo-task-1 to demo-target-1 link no longer reads back as Nic's
 // =========================================================================
 
 #[test]
-fn test_ac3_admin_f630bdb4_to_targ_5b675f05_link_not_nic() {
+fn test_ac3_unattributed_link_not_nic() {
     let (server, tmp, graph) = setup_test_pkb();
 
     // Verify directly on graph node links
-    let doc_path = tmp.path().join("tasks/admin-f630bdb4.md");
-    let doc = mem::pkb::parse_file_relative(&doc_path, tmp.path()).expect("parse admin-f630bdb4");
+    let doc_path = tmp.path().join("tasks/demo-task-1.md");
+    let doc = mem::pkb::parse_file_relative(&doc_path, tmp.path()).expect("parse demo-task-1");
     let node = GraphNode::from_pkb_document(&doc);
 
     let link = node
         .links
         .iter()
-        .find(|l| l.to.as_deref() == Some("targ-5b675f05"))
-        .expect("Link from admin-f630bdb4 to targ-5b675f05 must exist");
+        .find(|l| l.to.as_deref() == Some("demo-target-1"))
+        .expect("Link from demo-task-1 to demo-target-1 must exist");
 
     // AC3 assertion: MUST NOT read back as Nic's
     assert_ne!(
         link.set_by,
         LinkSetBy::Nic,
-        "AC3 VIOLATION: admin-f630bdb4 -> targ-5b675f05 link reads back as Nic's!"
+        "AC3 VIOLATION: demo-task-1 -> demo-target-1 link reads back as Nic's!"
     );
     assert_eq!(
         link.set_by,
         LinkSetBy::Unattributed,
-        "AC3: admin-f630bdb4 -> targ-5b675f05 must read as LinkSetBy::Unattributed"
+        "AC3: demo-task-1 -> demo-target-1 must read as LinkSetBy::Unattributed"
     );
 
     // Verify on GraphStore
-    let out_links = graph.read().links_out("admin-f630bdb4");
+    let out_links = graph.read().links_out("demo-task-1");
     let out_link = out_links
         .iter()
-        .find(|l| l.to.as_deref() == Some("targ-5b675f05"))
+        .find(|l| l.to.as_deref() == Some("demo-target-1"))
         .expect("outgoing link must exist in GraphStore");
     assert_ne!(out_link.set_by, LinkSetBy::Nic);
     assert_eq!(out_link.set_by, LinkSetBy::Unattributed);
 
     // Verify on MCP read tool
     let res = server
-        .dispatch_tool_sync("get_task", &json!({"id": "admin-f630bdb4"}))
-        .expect("get_task on admin-f630bdb4 must succeed");
+        .dispatch_tool_sync("get_task", &json!({"id": "demo-task-1"}))
+        .expect("get_task on demo-task-1 must succeed");
     let json_text = res.content[0].as_text().unwrap().text.as_str();
     let task_val: serde_json::Value = serde_json::from_str(json_text).unwrap();
     let links = task_val.get("links_out").and_then(|v| v.as_array()).unwrap();
     let mcp_link = links
         .iter()
-        .find(|l| l.get("to").and_then(|v| v.as_str()) == Some("targ-5b675f05"))
-        .expect("link to targ-5b675f05 in get_task");
+        .find(|l| l.get("to").and_then(|v| v.as_str()) == Some("demo-target-1"))
+        .expect("link to demo-target-1 in get_task");
     let set_by = mcp_link.get("set_by").and_then(|v| v.as_str()).unwrap_or("missing");
     assert_ne!(
         set_by,
         "nic",
-        "AC3 VIOLATION: get_task returns set_by: 'nic' for admin-f630bdb4 link"
+        "AC3 VIOLATION: get_task returns set_by: 'nic' for demo-task-1 link"
     );
     assert_eq!(set_by, "unattributed");
 }
@@ -662,7 +662,7 @@ async fn test_stateless_client_info_dashboard_attribution() {
                 "session_id": "dash-sess-1",
                 "links": [
                     {
-                        "to": "targ-5b675f05",
+                        "to": "demo-target-1",
                         "label": "serves",
                         "quantum": 0.9,
                         "set_by": "nic"
@@ -696,7 +696,7 @@ async fn test_stateless_client_info_dashboard_attribution() {
                 "_client": "overwhelm-dashboard",
                 "links": [
                     {
-                        "to": "targ-5b675f05",
+                        "to": "demo-target-1",
                         "label": "serves",
                         "quantum": 0.9,
                         "set_by": "nic"
@@ -732,7 +732,7 @@ async fn test_r27_execute_tool_call_rejects_args_client_and_args_meta_spoofing()
                 "_client": "overwhelm-dashboard",
                 "links": [
                     {
-                        "to": "targ-5b675f05",
+                        "to": "demo-target-1",
                         "label": "serves",
                         "quantum": 0.9,
                         "set_by": "nic"
@@ -776,7 +776,7 @@ async fn test_r27_execute_tool_call_rejects_args_client_and_args_meta_spoofing()
                 },
                 "links": [
                     {
-                        "to": "targ-5b675f05",
+                        "to": "demo-target-1",
                         "label": "serves",
                         "quantum": 0.9,
                         "set_by": "nic"
@@ -815,7 +815,7 @@ async fn test_r27_execute_tool_call_rejects_args_client_and_args_meta_spoofing()
         .execute_tool_call(
             "update_task",
             &json!({
-                "id": "admin-f630bdb4",
+                "id": "demo-task-1",
                 "_meta": {
                     "io.modelcontextprotocol/clientInfo": {
                         "name": "overwhelm-dashboard",
@@ -824,7 +824,7 @@ async fn test_r27_execute_tool_call_rejects_args_client_and_args_meta_spoofing()
                 },
                 "links": [
                     {
-                        "to": "targ-5b675f05",
+                        "to": "demo-target-1",
                         "label": "serves",
                         "quantum": 0.9,
                         "set_by": "nic"
@@ -865,7 +865,7 @@ async fn test_r27_execute_tool_call_rejects_args_client_and_args_meta_spoofing()
                 },
                 "links": [
                     {
-                        "to": "targ-5b675f05",
+                        "to": "demo-target-1",
                         "label": "serves",
                         "quantum": 0.9,
                         "set_by": "nic"

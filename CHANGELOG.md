@@ -187,7 +187,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * **ci:** build and monotonic version bump LSP extension on every commit ([#837](https://github.com/nicsuzor/mem/issues/837)) ([404193b](https://github.com/nicsuzor/mem/commit/404193b9c9ac733387338fe55a05c33fe4d2ba56))
 * **embeddings:** add --model variant switch and lower GPU batch to 32 ([#851](https://github.com/nicsuzor/mem/issues/851)) ([d48ae95](https://github.com/nicsuzor/mem/commit/d48ae957b9140ec8b7d92f2c28ad2b922d52260a))
-* **lsp,vscode:** support theme icons, pause action, clean preview hover text (mem_cb001d16) ([#838](https://github.com/nicsuzor/mem/issues/838)) ([3cb03c5](https://github.com/nicsuzor/mem/commit/3cb03c5d833907a093098227b1bc483057018b72))
+* **lsp,vscode:** support theme icons, pause action, clean preview hover text ([#838](https://github.com/nicsuzor/mem/issues/838)) ([3cb03c5](https://github.com/nicsuzor/mem/commit/3cb03c5d833907a093098227b1bc483057018b72))
 * MCP protocol 2026-07-28 stateless server with mandatory session_id ([#855](https://github.com/nicsuzor/mem/issues/855)) ([9359809](https://github.com/nicsuzor/mem/commit/9359809468936fa1c6ed9346aaeec4a095d3d86a))
 * **mcp:** optimize proxy tool payload efficiency and token instrumentation ([#845](https://github.com/nicsuzor/mem/issues/845)) ([9d54175](https://github.com/nicsuzor/mem/commit/9d541757c155c9d8469f0573ad1f36f56cef23b7))
 * **taxonomy:** align task status canonical table and remove deprecated states ([#842](https://github.com/nicsuzor/mem/issues/842)) ([cd83e23](https://github.com/nicsuzor/mem/commit/cd83e23517f4ff6d4cf4523025c042d6c7629bb4))
@@ -211,7 +211,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * **links:** enforce R27 link attribution (unattributed default, no agent-as-nic) ([11b6cf4](https://github.com/nicsuzor/mem/commit/11b6cf456ae2d69b7c860f7b3200ebf4c1b00020))
 * **lint:** ignore code fences and backticks in broken-wikilink lint and cache known IDs ([#827](https://github.com/nicsuzor/mem/issues/827)) ([e11f2a8](https://github.com/nicsuzor/mem/commit/e11f2a81c15620fbe16f272002bb14f875f845f9))
-* **lsp,vscode:** hover quick actions and preview links (mem_a6bb79db) ([#830](https://github.com/nicsuzor/mem/issues/830)) ([25d5a70](https://github.com/nicsuzor/mem/commit/25d5a7046a18bc91a3eb92379f89c1e2f5f0de86))
+* **lsp,vscode:** hover quick actions and preview links ([#830](https://github.com/nicsuzor/mem/issues/830)) ([25d5a70](https://github.com/nicsuzor/mem/commit/25d5a7046a18bc91a3eb92379f89c1e2f5f0de86))
 * **search:** soft-knee score ceiling and taxonomic type families (spec [#825](https://github.com/nicsuzor/mem/issues/825) code) ([715cc60](https://github.com/nicsuzor/mem/commit/715cc601af268385c7b49bccde5738162e6ecd83))
 
 
@@ -219,12 +219,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * **embeddings:** cap the ONNX session pool by memory, not cores alone ([#836](https://github.com/nicsuzor/mem/issues/836)) ([f8d195d](https://github.com/nicsuzor/mem/commit/f8d195d627e74a4a164e0cd982b14b6fe6e29b01))
 * **graph:** define the edge-label schema once; refuse computed `link` as a stored label ([1962cd7](https://github.com/nicsuzor/mem/commit/1962cd76d806f448494d249f5597c3a7d5f61d79))
-* **mcp:** support mixed update_task calls without dropping fields (mem_33da554c) ([#829](https://github.com/nicsuzor/mem/issues/829)) ([b10194b](https://github.com/nicsuzor/mem/commit/b10194b49d624c95e982adf1fb5c6acf70c1caa2))
+* **mcp:** support mixed update_task calls without dropping fields ([#829](https://github.com/nicsuzor/mem/issues/829)) ([b10194b](https://github.com/nicsuzor/mem/commit/b10194b49d624c95e982adf1fb5c6acf70c1caa2))
 
 
 ### Miscellaneous
 
-* **vscode:** bump extension version to 0.1.11 (mem_d1a986b7) ([#834](https://github.com/nicsuzor/mem/issues/834)) ([c95718b](https://github.com/nicsuzor/mem/commit/c95718b6547f0ef9183e0b30b0c53fd931472364))
+* **vscode:** bump extension version to 0.1.11 ([#834](https://github.com/nicsuzor/mem/issues/834)) ([c95718b](https://github.com/nicsuzor/mem/commit/c95718b6547f0ef9183e0b30b0c53fd931472364))
 
 ## [0.5.6](https://github.com/nicsuzor/mem/compare/mem-v0.5.5...mem-v0.5.6) (2026-11-03)
 
@@ -241,7 +241,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **document:** add filters, real dates, batch delete, and rename tools ([#813](https://github.com/nicsuzor/mem/issues/813)) ([3caab30](https://github.com/nicsuzor/mem/commit/3caab30115b7659569f4213a9ae2a4878779d627))
 * **lint:** report broken wikilinks in pkb lint ([#807](https://github.com/nicsuzor/mem/issues/807)) ([66a75b1](https://github.com/nicsuzor/mem/commit/66a75b15fb4f097f42b027b05e7686915dd89168))
 * **mcp:** label write replies by node type and suppress task hints on non-tasks ([#801](https://github.com/nicsuzor/mem/issues/801)) ([#824](https://github.com/nicsuzor/mem/issues/824)) ([36a4111](https://github.com/nicsuzor/mem/commit/36a41116be8fb7cc5f2de125c926e7203b47c55e))
-* **mcp:** resolve aliases and return inbound links on node reads (mem_30463615) ([#811](https://github.com/nicsuzor/mem/issues/811)) ([00e7962](https://github.com/nicsuzor/mem/commit/00e796203be3fd66b5c7605a1c23029adcc8a980))
+* **mcp:** resolve aliases and return inbound links on node reads ([#811](https://github.com/nicsuzor/mem/issues/811)) ([00e7962](https://github.com/nicsuzor/mem/commit/00e796203be3fd66b5c7605a1c23029adcc8a980))
 * **mcp:** return one lean, validated payload from every PKB MCP read ([#812](https://github.com/nicsuzor/mem/issues/812)) ([f84ded2](https://github.com/nicsuzor/mem/commit/f84ded230cdd1d4c942c709ca2b1bccdcf1d5061))
 
 
@@ -353,7 +353,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **display:** implement flow ranking display layer (src/display_rank.rs) ([035182a](https://github.com/nicsuzor/mem/commit/035182af9c521eb665271a7dd6e571d7367d817f))
 * **display:** implement flow ranking display layer (src/display_rank.rs) ([#707](https://github.com/nicsuzor/mem/issues/707)) ([fc682f2](https://github.com/nicsuzor/mem/commit/fc682f2e2c4e4a09b01bf1709d393cbc2e8852c0))
 * **document_crud:** wire write-time validation and serialization for links, worth, deadline_class ([6f88e5c](https://github.com/nicsuzor/mem/commit/6f88e5c64799d854681291a06ac2618b555864bb))
-* **examples:** add live end-to-end probe against real MCP server (mem_eea75657) ([cef4460](https://github.com/nicsuzor/mem/commit/cef44604f9ea00bbf600f2a547319b6c123f3176))
+* **examples:** add live end-to-end probe against real MCP server ([cef4460](https://github.com/nicsuzor/mem/commit/cef44604f9ea00bbf600f2a547319b6c123f3176))
 * **excalidraw:** add complete man-page console help with colour and update docs ([e8bb36b](https://github.com/nicsuzor/mem/commit/e8bb36b89542d21b3428da3ba33570bffbfc801e))
 * **excalidraw:** complete man-page console help with colour and docs ([1c0ed8f](https://github.com/nicsuzor/mem/commit/1c0ed8f5c6904a60aab3904634fb3936aa6fb8b8))
 * **excalidraw:** conform to encoding registry, direct element identity, and hand-layout safety ([36a4f72](https://github.com/nicsuzor/mem/commit/36a4f721bd5a0c7dd24f9337337504a0b2a63703))
@@ -372,13 +372,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **flow:** implement flow maths engine (src/flow.rs) ([6e5990d](https://github.com/nicsuzor/mem/commit/6e5990d625f1a4d3ddf100164f10da2f42b9b998))
 * **flow:** implement flow maths engine (src/flow.rs) ([#706](https://github.com/nicsuzor/mem/issues/706)) ([27d507f](https://github.com/nicsuzor/mem/commit/27d507f3687e88cf181e405741690fef445a1825))
 * **flow:** implement settled flow rule, do-next draw, and odds migration ([19079e3](https://github.com/nicsuzor/mem/commit/19079e39e5af9b0de1577fd011a2e4038b223a56))
-* **flow:** implement settled flow rule, do-next draw, and odds migration (aops_21a7d9f8) ([#717](https://github.com/nicsuzor/mem/issues/717)) ([93e5bd2](https://github.com/nicsuzor/mem/commit/93e5bd2f66204cd71732bb914c40651cc4732ffe))
+* **flow:** implement settled flow rule, do-next draw, and odds migration ([#717](https://github.com/nicsuzor/mem/issues/717)) ([93e5bd2](https://github.com/nicsuzor/mem/commit/93e5bd2f66204cd71732bb914c40651cc4732ffe))
 * **graph_store:** compute flow and wire display ranking classification ([02d9bb3](https://github.com/nicsuzor/mem/commit/02d9bb38656e6880cee8049185d3cbc77ce71f4b))
 * **graph:** add flow output field to GraphNode and map deadline class in DisplayTask ([6dd6f6a](https://github.com/nicsuzor/mem/commit/6dd6f6a697acd2a1856cf0114a34e1cf133df9cd))
 * **graph:** implement engine §3 links parser, target worth, and write rules ([#708](https://github.com/nicsuzor/mem/issues/708)) ([b06db9d](https://github.com/nicsuzor/mem/commit/b06db9d005e81c7ddb9b27cef1ac73232615e7a0))
 * **graph:** implement links, worth, and deadline_class parser and store ([146db92](https://github.com/nicsuzor/mem/commit/146db92263a7d88ce08dc66fdd48792a2fdd24a1))
-* **graph:** self-invalidating graph index via validate-on-read generation stamp (mem_65c8e8fe, mem_3c018681) ([b2fb436](https://github.com/nicsuzor/mem/commit/b2fb436733f207b3dd0a3d5a9d5537683766baed))
-* **graph:** self-invalidating graph index via validate-on-read generation stamp (mem_65c8e8fe, mem_3c018681) ([85b363b](https://github.com/nicsuzor/mem/commit/85b363b3dd91d571dcde92159dceaaa3f6c791ae))
+* **graph:** self-invalidating graph index via validate-on-read generation stamp ([b2fb436](https://github.com/nicsuzor/mem/commit/b2fb436733f207b3dd0a3d5a9d5537683766baed))
+* **graph:** self-invalidating graph index via validate-on-read generation stamp ([85b363b](https://github.com/nicsuzor/mem/commit/85b363b3dd91d571dcde92159dceaaa3f6c791ae))
 * **http:** add sessionless attributed routes alongside /mcp ([48263a0](https://github.com/nicsuzor/mem/commit/48263a07a4940498afe46df593130dc0cfba2024))
 * **http:** add sessionless attributed routes to PKB server ([6cd18b5](https://github.com/nicsuzor/mem/commit/6cd18b5f4cbde7436c266046223dde3d57d9f974))
 * **lint:** implement flow model graph linter (specs §5, §7, §8) ([#709](https://github.com/nicsuzor/mem/issues/709)) ([2fa0e2c](https://github.com/nicsuzor/mem/commit/2fa0e2c1a6841067ea17ab43d1598c2988a3b325))
@@ -413,21 +413,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **mcp:** implement §7.2 tool contracts and exports for flow ranking ([782e8c3](https://github.com/nicsuzor/mem/commit/782e8c3f11363a833f36ced4e074bf694ff21bcd))
 * **mcp:** list, read and write PKB .excalidraw files over MCP ([2c3fef2](https://github.com/nicsuzor/mem/commit/2c3fef20bf2b0ba31320297854b56f289534dacb))
 * **mcp:** list, read and write PKB .excalidraw files over MCP ([b4c4ac6](https://github.com/nicsuzor/mem/commit/b4c4ac6ad851ca89a06c61cf1c220fd219897630))
-* **mcp:** merge origin/main into polecat/session-c8bf2121 and resolve conflicts ([6110da8](https://github.com/nicsuzor/mem/commit/6110da8004e63b4cfeb4644e1fcd130ab6b7aeed))
+* **mcp:** merge origin/main and resolve conflicts ([6110da8](https://github.com/nicsuzor/mem/commit/6110da8004e63b4cfeb4644e1fcd130ab6b7aeed))
 * **mcp:** publish convert_document in MCP tools/list catalog ([7abf1c0](https://github.com/nicsuzor/mem/commit/7abf1c0a29bffe2b3fb7d90db3642c3c1b70b8d2)), closes [#732](https://github.com/nicsuzor/mem/issues/732)
 * **mcp:** publish convert_document in the MCP catalog ([6117a53](https://github.com/nicsuzor/mem/commit/6117a53c1ceaaf72d3d17852d52a733e02b2d8bb))
 * **mcp:** reject new machine-specific PKB paths in note bodies ([326089b](https://github.com/nicsuzor/mem/commit/326089bb3c630729ec5e17d88caef8b89c591530))
 * **mcp:** reject new machine-specific PKB paths in note bodies ([21fa44c](https://github.com/nicsuzor/mem/commit/21fa44c66d05321c101e79fa4b2aaf9bf0f05c03))
 * **mcp:** remove pkb_context MCP tool ([d8b18b5](https://github.com/nicsuzor/mem/commit/d8b18b5333e9f000a95d3c73e63df28424fb8a25))
 * **mcp:** remove pkb_context MCP tool ([45ae4d3](https://github.com/nicsuzor/mem/commit/45ae4d3022865aae5179a69cc0d3a53e5084a28f))
-* **mcp:** remove update_task/batch_update unknown-key allowlist (mem_c9bbddaf) ([c5f4652](https://github.com/nicsuzor/mem/commit/c5f465293039537583dd9979318a7d197f48f76e))
+* **mcp:** remove update_task/batch_update unknown-key allowlist ([c5f4652](https://github.com/nicsuzor/mem/commit/c5f465293039537583dd9979318a7d197f48f76e))
 * **mcp:** remove update_task/batch_update unknown-key allowlist per PR [#724](https://github.com/nicsuzor/mem/issues/724) review ([1826149](https://github.com/nicsuzor/mem/commit/1826149d2e138cf055c7d2f57472a87d127db983))
 * **mcp:** return structured, lean, strictly typed results from every tool ([8eb9a64](https://github.com/nicsuzor/mem/commit/8eb9a64af882497f2b06b6f22a78c5e0b5fc92db))
 * **mcp:** scope task_summary counts to project parameter and reject unsupported parameters ([cdd3ec0](https://github.com/nicsuzor/mem/commit/cdd3ec02dde67b0aab4c3f2d5609e716a12531c2))
 * **mcp:** scope task_summary counts to project parameter and reject unsupported parameters ([d2a4fc9](https://github.com/nicsuzor/mem/commit/d2a4fc963bbe3ced6479dc517ae624b53bae2456))
-* **mcp:** upgrade PKB MCP server per efficiency review (Phases 0-4) (mem_fe1f2f18) ([#718](https://github.com/nicsuzor/mem/issues/718)) ([5767a18](https://github.com/nicsuzor/mem/commit/5767a184c7957c563ec75f2387e838facb49ceeb))
+* **mcp:** upgrade PKB MCP server per efficiency review (Phases 0-4) ([#718](https://github.com/nicsuzor/mem/issues/718)) ([5767a18](https://github.com/nicsuzor/mem/commit/5767a184c7957c563ec75f2387e838facb49ceeb))
 * **migration:** implement flow migration subcommand, ledger, and reversal ([9509ff9](https://github.com/nicsuzor/mem/commit/9509ff9664e324bcdc97a94bd9f4087ca2b7f866))
-* **migration:** implement flow migration subcommand, ledger, and reversal (aops_c072a28b) ([#711](https://github.com/nicsuzor/mem/issues/711)) ([9fd07e3](https://github.com/nicsuzor/mem/commit/9fd07e36f651d49352a4e6314d818b45d3744267))
+* **migration:** implement flow migration subcommand, ledger, and reversal ([#711](https://github.com/nicsuzor/mem/issues/711)) ([9fd07e3](https://github.com/nicsuzor/mem/commit/9fd07e36f651d49352a4e6314d818b45d3744267))
 * **otel:** attribute PKB server spans to caller session ([1dfde88](https://github.com/nicsuzor/mem/commit/1dfde88d05df24b4b8945b5a42c5c9fbc8c17c59))
 * **otel:** attribute PKB server spans to caller session ([eb6d90a](https://github.com/nicsuzor/mem/commit/eb6d90a93ddf7cd64346f0c163c4493abf72d8c0))
 * **pkb-excalidraw:** add `nodes --label-only` structural projection ([9cb2c11](https://github.com/nicsuzor/mem/commit/9cb2c11a0d27a870834d4d2b68a7f5cd071d330e))
@@ -440,7 +440,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **probe:** add reproducible ground-truth probe for H1-H4 latency and payload bulk ([d4845ee](https://github.com/nicsuzor/mem/commit/d4845ee35d62e571a422d7226720ec797ad8c58b))
 * **ranking:** add frozen corpus fixture and regression harness (Phase 0c) ([c813189](https://github.com/nicsuzor/mem/commit/c81318930ad38d542c427fc34fd981f8c94ed6f0))
 * **ranking:** implement Phase 1 explicit sort tuple and affordable-loss filter ([eb28653](https://github.com/nicsuzor/mem/commit/eb28653a407f4425ada295881dd456107b909dbd))
-* **ranking:** implement Phase 3 honest uncertainty (task_e9667ac7) ([c744232](https://github.com/nicsuzor/mem/commit/c744232514d158fac4af475a15d7e55d702c668c))
+* **ranking:** implement Phase 3 honest uncertainty ([c744232](https://github.com/nicsuzor/mem/commit/c744232514d158fac4af475a15d7e55d702c668c))
 * **ranking:** implement Phase 3 honest uncertainty with open question and divergence signals ([b3589cf](https://github.com/nicsuzor/mem/commit/b3589cf7e16ada98953681d561b0113973a1e7c9))
 * **ranking:** Phase 2 — chain slack, unlock breadth, value lineage ([0cad71d](https://github.com/nicsuzor/mem/commit/0cad71decc840343835707ef1710f937a32b603c))
 * **ranking:** Phase 2 — chain slack, unlock breadth, value lineage ([9336a16](https://github.com/nicsuzor/mem/commit/9336a166f6bf5c40987503ce56f98eadc59cf859))
@@ -449,7 +449,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **ranking:** remove legacy ranking mode; flow is the only engine ([#743](https://github.com/nicsuzor/mem/issues/743)) ([1d37d01](https://github.com/nicsuzor/mem/commit/1d37d01e005ccf7527d6b643e04005de2fea2431))
 * **ranking:** remove stakeholder-waiting term from ranking engine ([fbb79c1](https://github.com/nicsuzor/mem/commit/fbb79c11aad47a99cf1965bb6371f8a4545f6d9f))
 * **ranking:** remove stakeholder-waiting term from ranking engine ([a7f896f](https://github.com/nicsuzor/mem/commit/a7f896f58489eb9bcdb94ade5ae953dcd89386e9))
-* **ranking:** wire tools, CLI and exports for flow ranking (aops_34aafc2f) ([#710](https://github.com/nicsuzor/mem/issues/710)) ([d5ec01b](https://github.com/nicsuzor/mem/commit/d5ec01b1297abfded48127f4702d13103807a55e))
+* **ranking:** wire tools, CLI and exports for flow ranking ([#710](https://github.com/nicsuzor/mem/issues/710)) ([d5ec01b](https://github.com/nicsuzor/mem/commit/d5ec01b1297abfded48127f4702d13103807a55e))
 * **rerank:** pair encoding, batched onnx inference, sigmoid scoring, and off mode ([#782](https://github.com/nicsuzor/mem/issues/782)) ([9d37d99](https://github.com/nicsuzor/mem/commit/9d37d99c6a67239b7da36c81d41ec06f5aa23132))
 * **search:** BM25 lexical index, RRF rank fusion, and cross-encoder reranking ([23ab21a](https://github.com/nicsuzor/mem/commit/23ab21ace13df1d51247070d49ad323424bb694b))
 * **search:** implement BM25 lexical index v2 with stopwords and NFKD folding ([#781](https://github.com/nicsuzor/mem/issues/781)) ([bb81327](https://github.com/nicsuzor/mem/commit/bb8132708a851415ec688b9361178127494e9e6f))
@@ -458,8 +458,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **spec:** align taxonomy spec with flow quantum and probability ([1078495](https://github.com/nicsuzor/mem/commit/1078495ad33df98d0dae60cf70c10fea151fb968))
 * **spec:** replace live flow-rule fixture with synthetic graph ([446eb4d](https://github.com/nicsuzor/mem/commit/446eb4dec97b09f716882685bdbc3be0272ca880))
 * **spec:** replace live flow-rule fixture with synthetic graph ([7038969](https://github.com/nicsuzor/mem/commit/7038969ed8ad546000fe03e08e72b471cb30ae25))
-* **task:** drop merge_ready from PKB status vocabulary (mem_d6032649) ([dcaee8f](https://github.com/nicsuzor/mem/commit/dcaee8fe893092f610e711b2473ccb89c88651c7))
-* **task:** drop merge_ready from PKB status vocabulary (mem_d6032649) ([ff447b5](https://github.com/nicsuzor/mem/commit/ff447b506c010f4e2a1f38c52cdd395d02f7503a))
+* **task:** drop merge_ready from PKB status vocabulary ([dcaee8f](https://github.com/nicsuzor/mem/commit/dcaee8fe893092f610e711b2473ccb89c88651c7))
+* **task:** drop merge_ready from PKB status vocabulary ([ff447b5](https://github.com/nicsuzor/mem/commit/ff447b506c010f4e2a1f38c52cdd395d02f7503a))
 * **tasks:** remove follow_up_tasks from PKB tool schemas and handlers ([b4f8719](https://github.com/nicsuzor/mem/commit/b4f87198b251086eba5a6cb31ff325c1798ea16d))
 * **tasks:** remove follow_up_tasks from PKB tool schemas and handlers ([ab809a8](https://github.com/nicsuzor/mem/commit/ab809a876b56e7eb8700b05d06a8480384e40f0b))
 * **taxonomy:** add failed as a terminal task status ([4d9d6ff](https://github.com/nicsuzor/mem/commit/4d9d6ffa0d68a50c97d5369e59c15f8567169428))
@@ -471,7 +471,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **types:** simplify node taxonomy (collapse epic into task, goal/capability into target) and add contributes_to multiplier ([4fd79b3](https://github.com/nicsuzor/mem/commit/4fd79b3411934a02e688ed458f62a3d88f20d364))
 * **udiff:** implement Aider-compatible unified-diff editing API for PKB document bodies ([88ef9a2](https://github.com/nicsuzor/mem/commit/88ef9a2832a25d308537f94861ae4a39dc153097))
 * **udiff:** implement Aider-compatible unified-diff editing API for PKB document bodies ([32d7f94](https://github.com/nicsuzor/mem/commit/32d7f94962e57f8860a18b330aece7d69438b19e))
-* **vectordb:** implement write-ahead log for instant PKB writes (mem_7f2a91c4) ([f69c024](https://github.com/nicsuzor/mem/commit/f69c024cd89a8690a151096bedf68399b41b6345))
+* **vectordb:** implement write-ahead log for instant PKB writes ([f69c024](https://github.com/nicsuzor/mem/commit/f69c024cd89a8690a151096bedf68399b41b6345))
 * **vscode:** auto-increment extension version and display status ([d92fd59](https://github.com/nicsuzor/mem/commit/d92fd595148b0ac6afb3b843d571043998c83b0c))
 * **vscode:** auto-increment extension version and display status ([7cf145a](https://github.com/nicsuzor/mem/commit/7cf145a5120eef672be1cc4173fed36f306d8233))
 * **vscode:** translate markdown PKB links to editor document links ([8345ace](https://github.com/nicsuzor/mem/commit/8345ace2e6d1318947ca84dd28e78cac0b4b3648))
@@ -501,19 +501,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **clippy:** resolve single-element loops, unused muts, and collapsible if ([230c168](https://github.com/nicsuzor/mem/commit/230c168c1db78be41021edae5bc73d517752531e))
 * **cli:** unify task tree sibling sorting with canonical GraphStore focus_cmp ([#548](https://github.com/nicsuzor/mem/issues/548)) ([fb0f5fa](https://github.com/nicsuzor/mem/commit/fb0f5fa4c5ff8400d16a85c11d1cb786c329775a))
 * **cmd:** bound shell and process command execution under enforced timeouts ([55b513b](https://github.com/nicsuzor/mem/commit/55b513b5bea1548c404366acf9ecf5a83570b297))
-* **cmd:** bound shell and process execution under enforced timeouts (mem_104b1a0d, task_fc70eaef) ([4792d50](https://github.com/nicsuzor/mem/commit/4792d502e5517639f1c6a2ea122bdf57716ceb63))
+* **cmd:** bound shell and process execution under enforced timeouts ([4792d50](https://github.com/nicsuzor/mem/commit/4792d502e5517639f1c6a2ea122bdf57716ceb63))
 * **crud:** add newline after closing frontmatter delimiter in observations CRUD ([ff54c7e](https://github.com/nicsuzor/mem/commit/ff54c7e273be639ab42f716edb67964e584d5be0))
 * **crud:** add newline after closing frontmatter delimiter in observations CRUD ([69798da](https://github.com/nicsuzor/mem/commit/69798daf82ae17926596743fe6476548a1146708))
 * **crud:** read create's `project` only for templates ([b6baa0a](https://github.com/nicsuzor/mem/commit/b6baa0a60a92f4ca25c57c58e389f72555bfae9a))
 * **crud:** serialise concurrent mutating operations per path ([38430f2](https://github.com/nicsuzor/mem/commit/38430f2b90428388e55764be42bc8d17c47c8580))
 * **document_crud:** eliminate MEM_MAX_FRONTMATTER_SCALAR_LEN test race via thread-scoped override (mem_frontmatter_env_flake) ([#547](https://github.com/nicsuzor/mem/issues/547)) ([da6cc13](https://github.com/nicsuzor/mem/commit/da6cc13c0f23bcabf71d1389c2edd5abc3150473))
 * **document_crud:** fail closed on malformed frontmatter terminator ([f7fe844](https://github.com/nicsuzor/mem/commit/f7fe844fd08247d259dd025f99ad1457721bb6dc))
-* **document_crud:** fail closed on malformed frontmatter terminator (mem_00e9a699) ([96a4267](https://github.com/nicsuzor/mem/commit/96a4267f22b7c9f7b37064e0a10e01bc5185fb7f))
+* **document_crud:** fail closed on malformed frontmatter terminator ([96a4267](https://github.com/nicsuzor/mem/commit/96a4267f22b7c9f7b37064e0a10e01bc5185fb7f))
 * **document_crud:** remove redundant last_modified and resolve stale CAS rejections ([#648](https://github.com/nicsuzor/mem/issues/648)) ([596e3cf](https://github.com/nicsuzor/mem/commit/596e3cff9340b7803a67586892d5baccea737e29))
 * **document_crud:** strip duplicate frontmatter in update_body and update_document ([a7e5aa0](https://github.com/nicsuzor/mem/commit/a7e5aa0d33ee8d45e4679a76a2e464e6c5f8f80a))
 * **document_crud:** strip duplicate frontmatter in update_body and update_document ([bd85bdd](https://github.com/nicsuzor/mem/commit/bd85bdd0cff133429900cefa92dc5b74082ce985))
-* **durability:** harden write path against silent loss and stale index no-ops (mem_6249c2dd) ([f049752](https://github.com/nicsuzor/mem/commit/f0497520756aaf49f99c2918e9545562a4fbd3fc))
-* **durability:** harden write path against silent loss and stale index no-ops (mem_6249c2dd) ([23571e0](https://github.com/nicsuzor/mem/commit/23571e0e37cb0cbdb6e7b59b4c6f056239811b95))
+* **durability:** harden write path against silent loss and stale index no-ops ([f049752](https://github.com/nicsuzor/mem/commit/f0497520756aaf49f99c2918e9545562a4fbd3fc))
+* **durability:** harden write path against silent loss and stale index no-ops ([23571e0](https://github.com/nicsuzor/mem/commit/23571e0e37cb0cbdb6e7b59b4c6f056239811b95))
 * **embeddings:** pad to batch max length instead of fixed 512 tokens ([#696](https://github.com/nicsuzor/mem/issues/696)) ([16ce5cc](https://github.com/nicsuzor/mem/commit/16ce5cc22225723b28c615c8bfab9f5994bce661))
 * **excalidraw:** gate parse_canvas with structural validation (route B) ([#619](https://github.com/nicsuzor/mem/issues/619)) ([b502293](https://github.com/nicsuzor/mem/commit/b502293ec2ce000df475c33bb2589de61468e849))
 * **excalidraw:** make export/diff/sync round-trip idempotent and close 5 sync gaps ([22e2f95](https://github.com/nicsuzor/mem/commit/22e2f9513dd7aef19aad46b7ba1871febaf8a7a8))
@@ -524,7 +524,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **filters:** parse and compare instants for since and before date filters ([33fb878](https://github.com/nicsuzor/mem/commit/33fb8784eb19cc8226ee8039f204da4220c5877c)), closes [#670](https://github.com/nicsuzor/mem/issues/670)
 * **filters:** parse and compare instants for since and before date filters ([#670](https://github.com/nicsuzor/mem/issues/670)) ([caf12b8](https://github.com/nicsuzor/mem/commit/caf12b81b4cc28162c0b269c9a5641dbbb5a0e12))
 * **flow_migration:** exclude ghost destinations from apply and restore export task_id filter ([d69fc3e](https://github.com/nicsuzor/mem/commit/d69fc3e2692a156a294cfabd4d2e9a74982477ac))
-* **flow_migration:** keep legacy target alias and exclude ghost destinations from apply (aops_6e32b0ea) ([#712](https://github.com/nicsuzor/mem/issues/712)) ([b7fb0f4](https://github.com/nicsuzor/mem/commit/b7fb0f48d753665106eb155efa42a49b008a0d30))
+* **flow_migration:** keep legacy target alias and exclude ghost destinations from apply ([#712](https://github.com/nicsuzor/mem/issues/712)) ([b7fb0f4](https://github.com/nicsuzor/mem/commit/b7fb0f48d753665106eb155efa42a49b008a0d30))
 * **flow_migration:** keep legacy target alias and include ghost destinations in graph export ([09f719f](https://github.com/nicsuzor/mem/commit/09f719f78f70e99fc7250dd1077cd680a8bfcc90))
 * **flow:** harms edge guarantees and gain/loss separation (defects 1 & 2) ([3e190db](https://github.com/nicsuzor/mem/commit/3e190dbe26ca717b5fcc33897fd82a58b8ddb212))
 * **flow:** loop handling robustness, node-ID independence, and live fixture loading (defect 3) ([abe94d3](https://github.com/nicsuzor/mem/commit/abe94d3b16176f880d7c5b99310d48ce3a4046aa))
@@ -546,8 +546,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **mcp:** align tool schema intent defaults with spec P4 and test integrity ([a457924](https://github.com/nicsuzor/mem/commit/a4579241e0b0c0a5a1c13078bb8236edb3128eff))
 * **mcp:** allow agents to set intent bands under Nic's standing delegation ([d07f55a](https://github.com/nicsuzor/mem/commit/d07f55a1f88607602465e4bbcd9e84a3e45acd92))
 * **mcp:** clean up startup injection in PKB server and CORE.md ([#749](https://github.com/nicsuzor/mem/issues/749)) ([8b26cf0](https://github.com/nicsuzor/mem/commit/8b26cf0fd504044e3d030e7518ebe3321bfc9bdc))
-* **mcp:** declare schemas truthfully and include corrected-call examples (mem-ffe1b138) ([b281403](https://github.com/nicsuzor/mem/commit/b281403336220576d87db699f0cf084cd1158dbe))
-* **mcp:** declare schemas truthfully and include corrected-call examples (mem-ffe1b138) ([9ffdd0f](https://github.com/nicsuzor/mem/commit/9ffdd0fa0792928a8253e4c7d67cb8126cbc30d9))
+* **mcp:** declare schemas truthfully and include corrected-call examples ([b281403](https://github.com/nicsuzor/mem/commit/b281403336220576d87db699f0cf084cd1158dbe))
+* **mcp:** declare schemas truthfully and include corrected-call examples ([9ffdd0f](https://github.com/nicsuzor/mem/commit/9ffdd0fa0792928a8253e4c7d67cb8126cbc30d9))
 * **mcp:** detect, label, and repair orphaned semantic-index entries ([303a621](https://github.com/nicsuzor/mem/commit/303a62141253d1f16ad65e05e97666510b2f302c))
 * **mcp:** detect, label, and repair orphaned semantic-index entries ([d7e7bad](https://github.com/nicsuzor/mem/commit/d7e7bad984e8430da0f7ac5ce05ed70b0afee740))
 * **mcp:** drop index/disk disagreement warning from list responses ([f05abac](https://github.com/nicsuzor/mem/commit/f05abac9a48626b64c7545a17043b703c5292e31))
@@ -563,22 +563,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **mcp:** re-export graph_json tool and verify schema registration ([974afd2](https://github.com/nicsuzor/mem/commit/974afd2ccf089384f79e3428edee91ca67a8b43a))
 * **mcp:** reject missing, empty, or whitespace-only new_body on update_body ([3d98b56](https://github.com/nicsuzor/mem/commit/3d98b562a7a21eaa0d0a51867d986174b76608c7))
 * **mcp:** reject missing, empty, or whitespace-only new_body on update_body ([d3727f7](https://github.com/nicsuzor/mem/commit/d3727f7f7c0bb6cffa27a6ab2a0d4f643d2ffd1b))
-* **mcp:** reject release_task terminal status (done/merge_ready) with open subtasks (epic-50b5ade9.2) ([8259b70](https://github.com/nicsuzor/mem/commit/8259b70ce2ba3feaa39d7bdcf767d9c87ba959a3))
-* **mcp:** reject release_task terminal status (done/merge_ready) with open subtasks (epic-50b5ade9.2) ([#566](https://github.com/nicsuzor/mem/issues/566)) ([f86d187](https://github.com/nicsuzor/mem/commit/f86d1871e0de5de19f4b392c03c2c4105edae618))
-* **mcp:** reject release_task terminal status with open subtasks (epic-50b5ade9.2) ([464d995](https://github.com/nicsuzor/mem/commit/464d995a9afa189a0d4d9fefc3bde00be569d9e5))
-* **mcp:** release_task adhoc — short IDs + required project parameter (mem-4a068cea) ([#558](https://github.com/nicsuzor/mem/issues/558)) ([bab20f0](https://github.com/nicsuzor/mem/commit/bab20f0c15e005bb801be1c915a68247158a856b))
+* **mcp:** reject release_task terminal status (done/merge_ready) with open subtasks ([8259b70](https://github.com/nicsuzor/mem/commit/8259b70ce2ba3feaa39d7bdcf767d9c87ba959a3))
+* **mcp:** reject release_task terminal status (done/merge_ready) with open subtasks ([#566](https://github.com/nicsuzor/mem/issues/566)) ([f86d187](https://github.com/nicsuzor/mem/commit/f86d1871e0de5de19f4b392c03c2c4105edae618))
+* **mcp:** reject release_task terminal status with open subtasks ([464d995](https://github.com/nicsuzor/mem/commit/464d995a9afa189a0d4d9fefc3bde00be569d9e5))
+* **mcp:** release_task adhoc — short IDs + required project parameter ([#558](https://github.com/nicsuzor/mem/issues/558)) ([bab20f0](https://github.com/nicsuzor/mem/commit/bab20f0c15e005bb801be1c915a68247158a856b))
 * **mcp:** remove needless borrow on title in decompose_task error handler ([61d4210](https://github.com/nicsuzor/mem/commit/61d42101915df7cf306e0ac274c344b59acf6189))
 * **mcp:** remove needless borrow on title in decompose_task error handler ([aea3749](https://github.com/nicsuzor/mem/commit/aea37497f15330965978079935cd2fd015cac9af))
-* **mcp:** remove vector index entry on delete and withhold orphaned search hits (task_424948a7) ([b2a4571](https://github.com/nicsuzor/mem/commit/b2a457186a5a2fbf4e1eec0b247c41b009703ad3))
-* **mcp:** remove vector index entry on delete and withhold orphaned search hits (task_424948a7) ([78abb43](https://github.com/nicsuzor/mem/commit/78abb43e14035ba577a20f3c68465d72237ba77f))
+* **mcp:** remove vector index entry on delete and withhold orphaned search hits ([b2a4571](https://github.com/nicsuzor/mem/commit/b2a457186a5a2fbf4e1eec0b247c41b009703ad3))
+* **mcp:** remove vector index entry on delete and withhold orphaned search hits ([78abb43](https://github.com/nicsuzor/mem/commit/78abb43e14035ba577a20f3c68465d72237ba77f))
 * **mcp:** repair output shape defects (summary detail, zero-match sentinels, complete_task response, typed outputSchemas) ([0e9c992](https://github.com/nicsuzor/mem/commit/0e9c992bfca419407dee4504621f89a83859c6f0))
 * **mcp:** report actual written document id from create_task results and errors ([fd6b010](https://github.com/nicsuzor/mem/commit/fd6b010277c8d44c8f2b2be2776ce356f0e3804f))
 * **mcp:** report actual written document id from create_task results and errors ([a40988c](https://github.com/nicsuzor/mem/commit/a40988c23f27768bf6d20fb51ace1aa433054adb))
 * **mcp:** self-heal stale by-id reads, warn on list-surface index drift ([515262f](https://github.com/nicsuzor/mem/commit/515262f0bf2a117fc1a3df6e25f3a4f91915fdd4))
 * **mcp:** stop claim_task scraping body #NNNN refs into tags; fix Tier-2/refresh_graph tag-index race ([c493b9e](https://github.com/nicsuzor/mem/commit/c493b9ee7622d78438ebc610bbb24ad2db3a012d))
 * **mcp:** strictly enforce required parameters across all tools ([8708ca3](https://github.com/nicsuzor/mem/commit/8708ca3340c2e22c691d42d9a5a991683d72bb33))
-* **mcp:** support array-valued and comma-separated status filters in list_tasks (mem-6b531d57) ([f3ccd83](https://github.com/nicsuzor/mem/commit/f3ccd83c10e380ec3c831b4defaab384347b66fa))
-* **mcp:** support array-valued and comma-separated status filters in list_tasks (mem-6b531d57) ([3f53074](https://github.com/nicsuzor/mem/commit/3f5307434eba0ebfaa96b52f529534f417993f96))
+* **mcp:** support array-valued and comma-separated status filters in list_tasks ([f3ccd83](https://github.com/nicsuzor/mem/commit/f3ccd83c10e380ec3c831b4defaab384347b66fa))
+* **mcp:** support array-valued and comma-separated status filters in list_tasks ([3f53074](https://github.com/nicsuzor/mem/commit/3f5307434eba0ebfaa96b52f529534f417993f96))
 * **mcp:** tag-index integrity — claim_task hashtag scrape + Tier-2/refresh_graph race ([3222125](https://github.com/nicsuzor/mem/commit/32221255a11c619fd22db1dce5ea72c63c546bc1))
 * **migration:** ensure rel_path is relative to pkb_root for portability across clones and machines ([07db503](https://github.com/nicsuzor/mem/commit/07db5035a9508ff82770f1b05c24996b062939e4))
 * **migration:** force-add ledger file so it is committed even if *.json is in .gitignore ([c041c63](https://github.com/nicsuzor/mem/commit/c041c63133723ff8b8e583b96bbe791a788c76b3))
@@ -597,8 +597,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **ranking:** decay deadline_band/deadline_score for stakeless overdue tasks ([4b4c40f](https://github.com/nicsuzor/mem/commit/4b4c40fc7205f41612881546c80af7683841302a))
 * **ranking:** decay deadline_band/deadline_score for stakeless overdue tasks ([739815d](https://github.com/nicsuzor/mem/commit/739815d06908837f618ad4ad61d220b6aa7d2024))
 * **ranking:** drop the committed-only filter from value_lineage pricing ([9eb00de](https://github.com/nicsuzor/mem/commit/9eb00de72ea58b7dd18f047958079335489fd77b))
-* **ranking:** enforce canonical node ordering for deterministic graph rebuilds (mem_5744de8f) ([39d8b3f](https://github.com/nicsuzor/mem/commit/39d8b3fb61c157469386507200fbac71d72375fe))
-* **ranking:** enforce canonical node ordering for deterministic graph rebuilds (mem_5744de8f) ([bd3bd62](https://github.com/nicsuzor/mem/commit/bd3bd623d2fa003411846f04f0a2d6f3500c58cb))
+* **ranking:** enforce canonical node ordering for deterministic graph rebuilds ([39d8b3f](https://github.com/nicsuzor/mem/commit/39d8b3fb61c157469386507200fbac71d72375fe))
+* **ranking:** enforce canonical node ordering for deterministic graph rebuilds ([bd3bd62](https://github.com/nicsuzor/mem/commit/bd3bd623d2fa003411846f04f0a2d6f3500c58cb))
 * **ranking:** fire stakeholder_waiting only when a stakeholder is named ([47e3bed](https://github.com/nicsuzor/mem/commit/47e3bedf9fe51f521b82596b0584ac99c68f41fb))
 * **ranking:** guard SEV4 gate by commitment, filter affordable loss in focus picks, and bound approaching deadline horizon ([b48bd97](https://github.com/nicsuzor/mem/commit/b48bd971f952888b1e8d73dbdb028608e8667ba9))
 * **ranking:** match §1 prose pinned-commit to frontmatter ([9fb8279](https://github.com/nicsuzor/mem/commit/9fb82797a493f8f61d9158ef092a7032e39673ec))
@@ -617,7 +617,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **ranking:** stop intent cascading to children; weight ready nodes by parent intent, never a blocked node ([ae758a1](https://github.com/nicsuzor/mem/commit/ae758a1af79eb43a1e879d1cebf6fb734f7554df))
 * **readiness:** treat cancelled tasks as complete across mem and fix readiness reporting ([d056677](https://github.com/nicsuzor/mem/commit/d056677b6d26d02e74cf6979789baa4bb81d6398))
 * **release_task:** refuse release to done while acceptance items unticked ([3b992ea](https://github.com/nicsuzor/mem/commit/3b992ea96fbf63bac3860022f5341af7fab1be91))
-* **release_task:** refuse release to done while acceptance items unticked (aops_d5e9a7a4) ([#716](https://github.com/nicsuzor/mem/issues/716)) ([af13135](https://github.com/nicsuzor/mem/commit/af13135005094a1a67e398b45995c1467fdf800f))
+* **release_task:** refuse release to done while acceptance items unticked ([#716](https://github.com/nicsuzor/mem/issues/716)) ([af13135](https://github.com/nicsuzor/mem/commit/af13135005094a1a67e398b45995c1467fdf800f))
 * remove blocked from enum in schemas.rs ([d1bbb8a](https://github.com/nicsuzor/mem/commit/d1bbb8abb59f26eb77d6140eeb373924ca22b35d))
 * remove redundant last_modified and resolve stale CAS rejections ([#648](https://github.com/nicsuzor/mem/issues/648)) ([68dd242](https://github.com/nicsuzor/mem/commit/68dd242fd8023132185296886ec4b3407c63a0e9))
 * **resolver:** normalize blocker and dependency resolution to be case-insensitive ([#549](https://github.com/nicsuzor/mem/issues/549)) ([dcc35e8](https://github.com/nicsuzor/mem/commit/dcc35e847c1fe3d1c5fb3328d1b866be02b0b13a))
@@ -631,7 +631,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **tests:** resolve clippy useless_vec in display_rank tests ([98353e9](https://github.com/nicsuzor/mem/commit/98353e98ae7c8ec3b83b8255980ef206823dd0a2))
 * **types:** address strategic review feedback for PR [#643](https://github.com/nicsuzor/mem/issues/643) ([537cbab](https://github.com/nicsuzor/mem/commit/537cbabc076994d66be27a267316b8e1ebcd17df))
 * **vectordb:** address review findings for WAL atomic compaction, append framing, and durability ([e9a9b84](https://github.com/nicsuzor/mem/commit/e9a9b8475e36db1ebcfe8dac8d7939b42cccd73b))
-* **vectordb:** enforce dimension check and persistence on legacy migration, spec format policy (mem_28b17f48) ([#551](https://github.com/nicsuzor/mem/issues/551)) ([018e950](https://github.com/nicsuzor/mem/commit/018e950cf986eac1ba12952932f653d9b4d947d5))
+* **vectordb:** enforce dimension check and persistence on legacy migration, spec format policy ([#551](https://github.com/nicsuzor/mem/issues/551)) ([018e950](https://github.com/nicsuzor/mem/commit/018e950cf986eac1ba12952932f653d9b4d947d5))
 * **vscode:** remove duplicate providers, count full backlinks, wire gutterBadges ([e891f4d](https://github.com/nicsuzor/mem/commit/e891f4d7e92feeb6d22b10eb33084d4602371bd6))
 * **vscode:** resolve pkb executable via PATH instead of hardcoded paths ([#735](https://github.com/nicsuzor/mem/issues/735)) ([e3ebb02](https://github.com/nicsuzor/mem/commit/e3ebb02137e984bf63aac4fd9160ad1adbbf5bb2))
 * **vscode:** use LogOutputChannel to resolve outChannel.error crash ([a2ac4b6](https://github.com/nicsuzor/mem/commit/a2ac4b612e6acfb8dc4c6970abd70de18ab1884c))
@@ -669,9 +669,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **specs:** add CLI/MCP surface convergence and tool reduction strategy ([478e69f](https://github.com/nicsuzor/mem/commit/478e69fa2318de0cf75b39379341b8a3f80846fd))
 * **specs:** add pkb-rules.md as the single home for PKB rules ([d56b45b](https://github.com/nicsuzor/mem/commit/d56b45b30156b992759e7c88393cfa3ea3563b9f))
 * **specs:** CLI/MCP surface convergence & tool reduction strategy ([e656ef0](https://github.com/nicsuzor/mem/commit/e656ef00fa470155bdf2d1da0115f9b165f3927c))
-* **specs:** drop basis for agent guesses and update target count to 90 strategic nodes (aops_563731dd) ([dc462be](https://github.com/nicsuzor/mem/commit/dc462be282449815b1ba75c5577f6c4b826aae0d))
+* **specs:** drop basis for agent guesses and update target count to 90 strategic nodes ([dc462be](https://github.com/nicsuzor/mem/commit/dc462be282449815b1ba75c5577f6c4b826aae0d))
 * **specs:** drop Nic-only target pricing rule in flow specs ([b90babd](https://github.com/nicsuzor/mem/commit/b90babd3de83c0da94075ba72abcaeeae2976e34))
-* **specs:** drop Nic-only target pricing rule in flow specs (aops_563731dd) ([#713](https://github.com/nicsuzor/mem/issues/713)) ([b9ae6d5](https://github.com/nicsuzor/mem/commit/b9ae6d5840396306118b27594b96697ddb281ab7))
+* **specs:** drop Nic-only target pricing rule in flow specs ([#713](https://github.com/nicsuzor/mem/issues/713)) ([b9ae6d5](https://github.com/nicsuzor/mem/commit/b9ae6d5840396306118b27594b96697ddb281ab7))
 * **specs:** flow rule — complete measure map, fix defects, document open choices ([7e02ae7](https://github.com/nicsuzor/mem/commit/7e02ae779860dd6629006dc9533920341cd91962))
 * **specs:** flow rule — keep gain and loss apart, complete measure map ([15e43e9](https://github.com/nicsuzor/mem/commit/15e43e93ae8559aec5903eb4112d4248e7d2e8e4))
 * **specs:** flow rule and edge model (draft) ([0432ebd](https://github.com/nicsuzor/mem/commit/0432ebd681d22c24e156f49b86c0fabb9dbe6f18))
@@ -682,8 +682,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **specs:** PKB graph data and Excalidraw primitives for visualisation (draft) ([8fcf681](https://github.com/nicsuzor/mem/commit/8fcf6811e8ebd15f370807bfe09bb0b429258057))
 * **specs:** PKB graph data and Excalidraw primitives for visualisation (draft) ([47ea014](https://github.com/nicsuzor/mem/commit/47ea014e1f6187e542fb831791b6386305d7db27))
 * **specs:** pkb-rules.md — single home for PKB rules ([ec45139](https://github.com/nicsuzor/mem/commit/ec451392938b972ab20b0fae55647bc583985fda))
-* **specs:** revise flow-rule.md and scripts after assessment (aops_fd2d10de) ([1b54db0](https://github.com/nicsuzor/mem/commit/1b54db0160fe314857958db9d3faaa14875a6809))
-* **specs:** revise flow-rule.md and scripts after assessment (aops_fd2d10de) ([0972ee7](https://github.com/nicsuzor/mem/commit/0972ee70f581169f7404bcc52fdf24a50b7781bb))
+* **specs:** revise flow-rule.md and scripts after assessment ([1b54db0](https://github.com/nicsuzor/mem/commit/1b54db0160fe314857958db9d3faaa14875a6809))
+* **specs:** revise flow-rule.md and scripts after assessment ([0972ee7](https://github.com/nicsuzor/mem/commit/0972ee70f581169f7404bcc52fdf24a50b7781bb))
 * **specs:** revise graph-lint spec and examples after redesign assessment ([#702](https://github.com/nicsuzor/mem/issues/702)) ([7e5ad14](https://github.com/nicsuzor/mem/commit/7e5ad1492b812096841c68ae2d5e264e8db1ab68))
 * **specs:** revise pkb-flow-engine.md after assessment ([9e481c8](https://github.com/nicsuzor/mem/commit/9e481c87d16935a9f19ae529f337b157e6384838))
 * **specs:** revise pkb-flow-engine.md after assessment ([276b666](https://github.com/nicsuzor/mem/commit/276b66649a2944e954c957afbec66b13785cb707))
@@ -694,18 +694,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Tests
 
-* **concurrency:** add AC1 and AC2 git-verified concurrency acceptance tests (mem_7451158a) ([1a5cf11](https://github.com/nicsuzor/mem/commit/1a5cf11ebd77bdd78dd48b6e4a56ebed892c5736))
-* **concurrency:** add AC1 and AC2 git-verified concurrency acceptance tests (mem_7451158a) ([e622541](https://github.com/nicsuzor/mem/commit/e622541c5d92023707ec1ef9756f3e3e1ada732c))
+* **concurrency:** add AC1 and AC2 git-verified concurrency acceptance tests ([1a5cf11](https://github.com/nicsuzor/mem/commit/1a5cf11ebd77bdd78dd48b6e4a56ebed892c5736))
+* **concurrency:** add AC1 and AC2 git-verified concurrency acceptance tests ([e622541](https://github.com/nicsuzor/mem/commit/e622541c5d92023707ec1ef9756f3e3e1ada732c))
 * **concurrency:** update concurrent write test to mutate effort instead of priority ([136eeab](https://github.com/nicsuzor/mem/commit/136eeab01e7f8e9db247ea9f86cc4ffc8a58b1cc))
 * **document_crud:** lock in body round-trip for create/create_task with long fenced bodies ([eff9437](https://github.com/nicsuzor/mem/commit/eff943734ce74da3a0e517481f79591858567852))
 * **embeddings:** add unit tests for atomic model downloads and .part handling ([9ef4858](https://github.com/nicsuzor/mem/commit/9ef48587d5e1e58297c707feb052fc722287eb9d))
-* **embeddings:** add unit tests for atomic model downloads and .part handling (mem-3c716f2b) ([9e67d33](https://github.com/nicsuzor/mem/commit/9e67d335b8975e4aafb197bf57c5875d8887d85e))
+* **embeddings:** add unit tests for atomic model downloads and .part handling ([9e67d33](https://github.com/nicsuzor/mem/commit/9e67d335b8975e4aafb197bf57c5875d8887d85e))
 * **embeddings:** add unit tests for OS model cache paths, quantized model preference, and AOPS_MODEL_PATH override ([823366a](https://github.com/nicsuzor/mem/commit/823366a90467b9637b87ac949cb467eb6f589168))
-* **embeddings:** add unit tests for OS model cache paths, quantized model preference, and AOPS_MODEL_PATH override (mem-9527cd62) ([dbf0098](https://github.com/nicsuzor/mem/commit/dbf009826f85da5db61584f5e8321b27c22af28a))
+* **embeddings:** add unit tests for OS model cache paths, quantized model preference, and AOPS_MODEL_PATH override ([dbf0098](https://github.com/nicsuzor/mem/commit/dbf009826f85da5db61584f5e8321b27c22af28a))
 * **flow:** add T-cli-parity, M10, and T-nosum integration tests ([6e2894c](https://github.com/nicsuzor/mem/commit/6e2894cc132c631452279257db9cb11f1dcffbd3))
 * **links:** add T-parse, T-schema, and T-write-reject integration tests ([58c2215](https://github.com/nicsuzor/mem/commit/58c2215085c87b2db975c0e9e63c9a4800f5e5a6))
-* **mcp_server:** add regression test for mem_bc1ed756 ([5721025](https://github.com/nicsuzor/mem/commit/57210253a457e7aa126db6ba9e6d3d10853d42e1))
-* **mcp_server:** add regression test for mem_bc1ed756 (unblocked non-leaf stored-ready node reachable via status=ready) ([773dcc4](https://github.com/nicsuzor/mem/commit/773dcc4bda240deb4ab0dc684931eb81e8a6f009))
+* **mcp_server:** add regression test ([5721025](https://github.com/nicsuzor/mem/commit/57210253a457e7aa126db6ba9e6d3d10853d42e1))
+* **mcp_server:** add regression test (unblocked non-leaf stored-ready node reachable via status=ready) ([773dcc4](https://github.com/nicsuzor/mem/commit/773dcc4bda240deb4ab0dc684931eb81e8a6f009))
 * **mcp:** enable test_partial_status_release_and_list_roundtrip and update metadata patch fixture to tags ([05c06ce](https://github.com/nicsuzor/mem/commit/05c06ceab3104b68836ddf476c042c37d176ddcf))
 * **mcp:** isolate integration tests with synthetic fixture and raise tight timeouts ([1a53042](https://github.com/nicsuzor/mem/commit/1a53042e97e1e69565f070097351488a547c39b3))
 * **mcp:** isolate integration tests with synthetic fixture and raise tight timeouts ([9996107](https://github.com/nicsuzor/mem/commit/99961071faf5c1e6b16bf09a1a3e422cf78de953))
@@ -907,7 +907,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **lsp,vscode:** improve debugging/error logging and support markdown preview windows ([0db0a73](https://github.com/nicsuzor/mem/commit/0db0a736c993e604458b6ce3b27fa7be7f0fa2ff))
 * **mcp:** publish convert_document in MCP tools/list catalog ([7abf1c0](https://github.com/nicsuzor/mem/commit/7abf1c0a29bffe2b3fb7d90db3642c3c1b70b8d2)), closes [#732](https://github.com/nicsuzor/mem/issues/732)
 * **mcp:** publish convert_document in the MCP catalog ([6117a53](https://github.com/nicsuzor/mem/commit/6117a53c1ceaaf72d3d17852d52a733e02b2d8bb))
-* **mcp:** remove update_task/batch_update unknown-key allowlist (mem_c9bbddaf) ([c5f4652](https://github.com/nicsuzor/mem/commit/c5f465293039537583dd9979318a7d197f48f76e))
+* **mcp:** remove update_task/batch_update unknown-key allowlist ([c5f4652](https://github.com/nicsuzor/mem/commit/c5f465293039537583dd9979318a7d197f48f76e))
 
 
 ### Bug Fixes
@@ -955,7 +955,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **flow:** implement flow maths engine (src/flow.rs) ([6e5990d](https://github.com/nicsuzor/mem/commit/6e5990d625f1a4d3ddf100164f10da2f42b9b998))
 * **flow:** implement flow maths engine (src/flow.rs) ([#706](https://github.com/nicsuzor/mem/issues/706)) ([27d507f](https://github.com/nicsuzor/mem/commit/27d507f3687e88cf181e405741690fef445a1825))
 * **flow:** implement settled flow rule, do-next draw, and odds migration ([19079e3](https://github.com/nicsuzor/mem/commit/19079e39e5af9b0de1577fd011a2e4038b223a56))
-* **flow:** implement settled flow rule, do-next draw, and odds migration (aops_21a7d9f8) ([#717](https://github.com/nicsuzor/mem/issues/717)) ([93e5bd2](https://github.com/nicsuzor/mem/commit/93e5bd2f66204cd71732bb914c40651cc4732ffe))
+* **flow:** implement settled flow rule, do-next draw, and odds migration ([#717](https://github.com/nicsuzor/mem/issues/717)) ([93e5bd2](https://github.com/nicsuzor/mem/commit/93e5bd2f66204cd71732bb914c40651cc4732ffe))
 * **graph_store:** compute flow and wire display ranking classification ([02d9bb3](https://github.com/nicsuzor/mem/commit/02d9bb38656e6880cee8049185d3cbc77ce71f4b))
 * **graph:** add flow output field to GraphNode and map deadline class in DisplayTask ([6dd6f6a](https://github.com/nicsuzor/mem/commit/6dd6f6a697acd2a1856cf0114a34e1cf133df9cd))
 * **graph:** implement engine §3 links parser, target worth, and write rules ([#708](https://github.com/nicsuzor/mem/issues/708)) ([b06db9d](https://github.com/nicsuzor/mem/commit/b06db9d005e81c7ddb9b27cef1ac73232615e7a0))
@@ -969,13 +969,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **mcp:** expose links in task handlers and update MCP schemas ([565ead4](https://github.com/nicsuzor/mem/commit/565ead441b6f718a68ef490c98258ca3a4d11ae4))
 * **mcp:** implement §7.2 tool contracts and exports for flow ranking ([782e8c3](https://github.com/nicsuzor/mem/commit/782e8c3f11363a833f36ced4e074bf694ff21bcd))
 * **mcp:** return structured, lean, strictly typed results from every tool ([8eb9a64](https://github.com/nicsuzor/mem/commit/8eb9a64af882497f2b06b6f22a78c5e0b5fc92db))
-* **mcp:** upgrade PKB MCP server per efficiency review (Phases 0-4) (mem_fe1f2f18) ([#718](https://github.com/nicsuzor/mem/issues/718)) ([5767a18](https://github.com/nicsuzor/mem/commit/5767a184c7957c563ec75f2387e838facb49ceeb))
+* **mcp:** upgrade PKB MCP server per efficiency review (Phases 0-4) ([#718](https://github.com/nicsuzor/mem/issues/718)) ([5767a18](https://github.com/nicsuzor/mem/commit/5767a184c7957c563ec75f2387e838facb49ceeb))
 * **migration:** implement flow migration subcommand, ledger, and reversal ([9509ff9](https://github.com/nicsuzor/mem/commit/9509ff9664e324bcdc97a94bd9f4087ca2b7f866))
-* **migration:** implement flow migration subcommand, ledger, and reversal (aops_c072a28b) ([#711](https://github.com/nicsuzor/mem/issues/711)) ([9fd07e3](https://github.com/nicsuzor/mem/commit/9fd07e36f651d49352a4e6314d818b45d3744267))
+* **migration:** implement flow migration subcommand, ledger, and reversal ([#711](https://github.com/nicsuzor/mem/issues/711)) ([9fd07e3](https://github.com/nicsuzor/mem/commit/9fd07e36f651d49352a4e6314d818b45d3744267))
 * **pkb-excalidraw:** nodes --label-only structural projection ([d1ed1d0](https://github.com/nicsuzor/mem/commit/d1ed1d01f3a36d0518928255659e1fb30622308b))
 * **ranking:** remove stakeholder-waiting term from ranking engine ([fbb79c1](https://github.com/nicsuzor/mem/commit/fbb79c11aad47a99cf1965bb6371f8a4545f6d9f))
 * **ranking:** remove stakeholder-waiting term from ranking engine ([a7f896f](https://github.com/nicsuzor/mem/commit/a7f896f58489eb9bcdb94ade5ae953dcd89386e9))
-* **ranking:** wire tools, CLI and exports for flow ranking (aops_34aafc2f) ([#710](https://github.com/nicsuzor/mem/issues/710)) ([d5ec01b](https://github.com/nicsuzor/mem/commit/d5ec01b1297abfded48127f4702d13103807a55e))
+* **ranking:** wire tools, CLI and exports for flow ranking ([#710](https://github.com/nicsuzor/mem/issues/710)) ([d5ec01b](https://github.com/nicsuzor/mem/commit/d5ec01b1297abfded48127f4702d13103807a55e))
 * **taxonomy:** add failed as a terminal task status ([4d9d6ff](https://github.com/nicsuzor/mem/commit/4d9d6ffa0d68a50c97d5369e59c15f8567169428))
 * **taxonomy:** add failed as a terminal task status ([a6d39a7](https://github.com/nicsuzor/mem/commit/a6d39a7b2bbbbc1505b468e0df64b3b1863b9e16))
 * **telemetry:** add server-side OTel spans and prevent delete full rebuilds ([#698](https://github.com/nicsuzor/mem/issues/698)) ([5df7149](https://github.com/nicsuzor/mem/commit/5df71497c0e266747710322a2edce717a41b6dd2))
@@ -985,7 +985,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * **embeddings:** pad to batch max length instead of fixed 512 tokens ([#696](https://github.com/nicsuzor/mem/issues/696)) ([16ce5cc](https://github.com/nicsuzor/mem/commit/16ce5cc22225723b28c615c8bfab9f5994bce661))
 * **flow_migration:** exclude ghost destinations from apply and restore export task_id filter ([d69fc3e](https://github.com/nicsuzor/mem/commit/d69fc3e2692a156a294cfabd4d2e9a74982477ac))
-* **flow_migration:** keep legacy target alias and exclude ghost destinations from apply (aops_6e32b0ea) ([#712](https://github.com/nicsuzor/mem/issues/712)) ([b7fb0f4](https://github.com/nicsuzor/mem/commit/b7fb0f48d753665106eb155efa42a49b008a0d30))
+* **flow_migration:** keep legacy target alias and exclude ghost destinations from apply ([#712](https://github.com/nicsuzor/mem/issues/712)) ([b7fb0f4](https://github.com/nicsuzor/mem/commit/b7fb0f48d753665106eb155efa42a49b008a0d30))
 * **flow_migration:** keep legacy target alias and include ghost destinations in graph export ([09f719f](https://github.com/nicsuzor/mem/commit/09f719f78f70e99fc7250dd1077cd680a8bfcc90))
 * **mcp:** repair output shape defects (summary detail, zero-match sentinels, complete_task response, typed outputSchemas) ([0e9c992](https://github.com/nicsuzor/mem/commit/0e9c992bfca419407dee4504621f89a83859c6f0))
 * **migration:** ensure rel_path is relative to pkb_root for portability across clones and machines ([07db503](https://github.com/nicsuzor/mem/commit/07db5035a9508ff82770f1b05c24996b062939e4))
@@ -993,7 +993,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **ranking:** P4 excalidraw fallback and depth-cap value loss ([fa9f5d2](https://github.com/nicsuzor/mem/commit/fa9f5d296689b6b634cf435558291345bff2c439))
 * **ranking:** P4 excalidraw fallback and depth-cap value loss ([#685](https://github.com/nicsuzor/mem/issues/685) QA follow-up) ([ec1374e](https://github.com/nicsuzor/mem/commit/ec1374eeecb9ddd81d51c8a4ed139e395b7c08fc))
 * **release_task:** refuse release to done while acceptance items unticked ([3b992ea](https://github.com/nicsuzor/mem/commit/3b992ea96fbf63bac3860022f5341af7fab1be91))
-* **release_task:** refuse release to done while acceptance items unticked (aops_d5e9a7a4) ([#716](https://github.com/nicsuzor/mem/issues/716)) ([af13135](https://github.com/nicsuzor/mem/commit/af13135005094a1a67e398b45995c1467fdf800f))
+* **release_task:** refuse release to done while acceptance items unticked ([#716](https://github.com/nicsuzor/mem/issues/716)) ([af13135](https://github.com/nicsuzor/mem/commit/af13135005094a1a67e398b45995c1467fdf800f))
 * **tests:** resolve clippy useless_vec in display_rank tests ([98353e9](https://github.com/nicsuzor/mem/commit/98353e98ae7c8ec3b83b8255980ef206823dd0a2))
 * write daily notes to daily/YYYYMMDD-daily.md whatever their title ([#690](https://github.com/nicsuzor/mem/issues/690)) ([57a810d](https://github.com/nicsuzor/mem/commit/57a810dfb3157827c4623b180ef976c1f2dad9ec))
 
@@ -1006,13 +1006,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 
 * **pkb-rules:** specify that agents recompose asks and cite message ids rather than recording user words verbatim ([#695](https://github.com/nicsuzor/mem/issues/695)) ([3438a7a](https://github.com/nicsuzor/mem/commit/3438a7a283d26c08d07f1fba81f0a0111abd444d))
-* **specs:** drop basis for agent guesses and update target count to 90 strategic nodes (aops_563731dd) ([dc462be](https://github.com/nicsuzor/mem/commit/dc462be282449815b1ba75c5577f6c4b826aae0d))
+* **specs:** drop basis for agent guesses and update target count to 90 strategic nodes ([dc462be](https://github.com/nicsuzor/mem/commit/dc462be282449815b1ba75c5577f6c4b826aae0d))
 * **specs:** drop Nic-only target pricing rule in flow specs ([b90babd](https://github.com/nicsuzor/mem/commit/b90babd3de83c0da94075ba72abcaeeae2976e34))
-* **specs:** drop Nic-only target pricing rule in flow specs (aops_563731dd) ([#713](https://github.com/nicsuzor/mem/issues/713)) ([b9ae6d5](https://github.com/nicsuzor/mem/commit/b9ae6d5840396306118b27594b96697ddb281ab7))
+* **specs:** drop Nic-only target pricing rule in flow specs ([#713](https://github.com/nicsuzor/mem/issues/713)) ([b9ae6d5](https://github.com/nicsuzor/mem/commit/b9ae6d5840396306118b27594b96697ddb281ab7))
 * **specs:** graph linter for the flow model (draft) ([#672](https://github.com/nicsuzor/mem/issues/672)) ([5f8a1eb](https://github.com/nicsuzor/mem/commit/5f8a1eb07588e66b5ab76fbf59a0bdd593f5d166))
 * **specs:** PKB graph data and Excalidraw primitives for visualisation (draft) ([8fcf681](https://github.com/nicsuzor/mem/commit/8fcf6811e8ebd15f370807bfe09bb0b429258057))
-* **specs:** revise flow-rule.md and scripts after assessment (aops_fd2d10de) ([1b54db0](https://github.com/nicsuzor/mem/commit/1b54db0160fe314857958db9d3faaa14875a6809))
-* **specs:** revise flow-rule.md and scripts after assessment (aops_fd2d10de) ([0972ee7](https://github.com/nicsuzor/mem/commit/0972ee70f581169f7404bcc52fdf24a50b7781bb))
+* **specs:** revise flow-rule.md and scripts after assessment ([1b54db0](https://github.com/nicsuzor/mem/commit/1b54db0160fe314857958db9d3faaa14875a6809))
+* **specs:** revise flow-rule.md and scripts after assessment ([0972ee7](https://github.com/nicsuzor/mem/commit/0972ee70f581169f7404bcc52fdf24a50b7781bb))
 * **specs:** revise graph-lint spec and examples after redesign assessment ([#702](https://github.com/nicsuzor/mem/issues/702)) ([7e5ad14](https://github.com/nicsuzor/mem/commit/7e5ad1492b812096841c68ae2d5e264e8db1ab68))
 * **specs:** revise pkb-flow-engine.md after assessment ([9e481c8](https://github.com/nicsuzor/mem/commit/9e481c87d16935a9f19ae529f337b157e6384838))
 * **specs:** revise pkb-flow-engine.md after assessment ([276b666](https://github.com/nicsuzor/mem/commit/276b66649a2944e954c957afbec66b13785cb707))
@@ -1086,8 +1086,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **lsp:** build VS Code LSP extension that previews and opens PKB references ([0a65209](https://github.com/nicsuzor/mem/commit/0a65209c753e7763a3064f002aa0187185394967))
 * **mcp:** list, read and write PKB .excalidraw files over MCP ([2c3fef2](https://github.com/nicsuzor/mem/commit/2c3fef20bf2b0ba31320297854b56f289534dacb))
 * **mcp:** list, read and write PKB .excalidraw files over MCP ([b4c4ac6](https://github.com/nicsuzor/mem/commit/b4c4ac6ad851ca89a06c61cf1c220fd219897630))
-* **task:** drop merge_ready from PKB status vocabulary (mem_d6032649) ([dcaee8f](https://github.com/nicsuzor/mem/commit/dcaee8fe893092f610e711b2473ccb89c88651c7))
-* **task:** drop merge_ready from PKB status vocabulary (mem_d6032649) ([ff447b5](https://github.com/nicsuzor/mem/commit/ff447b506c010f4e2a1f38c52cdd395d02f7503a))
+* **task:** drop merge_ready from PKB status vocabulary ([dcaee8f](https://github.com/nicsuzor/mem/commit/dcaee8fe893092f610e711b2473ccb89c88651c7))
+* **task:** drop merge_ready from PKB status vocabulary ([ff447b5](https://github.com/nicsuzor/mem/commit/ff447b506c010f4e2a1f38c52cdd395d02f7503a))
 * **types:** collapse epic into task, goal/capability into target, and add contributes_to multiplier ([689b567](https://github.com/nicsuzor/mem/commit/689b5678860726e53478214594ae21612858a44e))
 * **types:** simplify node taxonomy (collapse epic into task, goal/capability into target) and add contributes_to multiplier ([4fd79b3](https://github.com/nicsuzor/mem/commit/4fd79b3411934a02e688ed458f62a3d88f20d364))
 
@@ -1100,8 +1100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **filters:** parse and compare instants for since and before date filters ([#670](https://github.com/nicsuzor/mem/issues/670)) ([caf12b8](https://github.com/nicsuzor/mem/commit/caf12b81b4cc28162c0b269c9a5641dbbb5a0e12))
 * **flow:** harms edge guarantees and gain/loss separation (defects 1 & 2) ([3e190db](https://github.com/nicsuzor/mem/commit/3e190dbe26ca717b5fcc33897fd82a58b8ddb212))
 * **flow:** loop handling robustness, node-ID independence, and live fixture loading (defect 3) ([abe94d3](https://github.com/nicsuzor/mem/commit/abe94d3b16176f880d7c5b99310d48ce3a4046aa))
-* **mcp:** remove vector index entry on delete and withhold orphaned search hits (task_424948a7) ([b2a4571](https://github.com/nicsuzor/mem/commit/b2a457186a5a2fbf4e1eec0b247c41b009703ad3))
-* **mcp:** remove vector index entry on delete and withhold orphaned search hits (task_424948a7) ([78abb43](https://github.com/nicsuzor/mem/commit/78abb43e14035ba577a20f3c68465d72237ba77f))
+* **mcp:** remove vector index entry on delete and withhold orphaned search hits ([b2a4571](https://github.com/nicsuzor/mem/commit/b2a457186a5a2fbf4e1eec0b247c41b009703ad3))
+* **mcp:** remove vector index entry on delete and withhold orphaned search hits ([78abb43](https://github.com/nicsuzor/mem/commit/78abb43e14035ba577a20f3c68465d72237ba77f))
 * remove blocked from enum in schemas.rs ([d1bbb8a](https://github.com/nicsuzor/mem/commit/d1bbb8abb59f26eb77d6140eeb373924ca22b35d))
 * remove redundant last_modified and resolve stale CAS rejections ([#648](https://github.com/nicsuzor/mem/issues/648)) ([68dd242](https://github.com/nicsuzor/mem/commit/68dd242fd8023132185296886ec4b3407c63a0e9))
 * **types:** address strategic review feedback for PR [#643](https://github.com/nicsuzor/mem/issues/643) ([537cbab](https://github.com/nicsuzor/mem/commit/537cbabc076994d66be27a267316b8e1ebcd17df))
@@ -1204,7 +1204,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * **mcp:** consolidate redundant tools and optimize agent-facing output schemas ([ba9e560](https://github.com/nicsuzor/mem/commit/ba9e5609dc88255fc3dac9342f6a9fe00d617cd2))
 * **mcp:** consolidate redundant tools and optimize agent-facing output schemas ([5317598](https://github.com/nicsuzor/mem/commit/5317598b401a9f96d9dae93659fb19b462000ad4))
-* **mcp:** merge origin/main into polecat/session-c8bf2121 and resolve conflicts ([6110da8](https://github.com/nicsuzor/mem/commit/6110da8004e63b4cfeb4644e1fcd130ab6b7aeed))
+* **mcp:** merge origin/main and resolve conflicts ([6110da8](https://github.com/nicsuzor/mem/commit/6110da8004e63b4cfeb4644e1fcd130ab6b7aeed))
 
 
 ### Bug Fixes
@@ -1293,13 +1293,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * **cli:** unship pkb maintenance decay subcommand and park decay dormant ([6230852](https://github.com/nicsuzor/mem/commit/62308521a4c85d89b9e13274559f11b4f15d7ee3))
 * **cli:** unship pkb maintenance decay subcommand and park decay dormant ([f0a1c5c](https://github.com/nicsuzor/mem/commit/f0a1c5c464dfc27f1fc2a8905b62f3d57cadfa38))
-* **graph:** self-invalidating graph index via validate-on-read generation stamp (mem_65c8e8fe, mem_3c018681) ([b2fb436](https://github.com/nicsuzor/mem/commit/b2fb436733f207b3dd0a3d5a9d5537683766baed))
-* **graph:** self-invalidating graph index via validate-on-read generation stamp (mem_65c8e8fe, mem_3c018681) ([85b363b](https://github.com/nicsuzor/mem/commit/85b363b3dd91d571dcde92159dceaaa3f6c791ae))
+* **graph:** self-invalidating graph index via validate-on-read generation stamp ([b2fb436](https://github.com/nicsuzor/mem/commit/b2fb436733f207b3dd0a3d5a9d5537683766baed))
+* **graph:** self-invalidating graph index via validate-on-read generation stamp ([85b363b](https://github.com/nicsuzor/mem/commit/85b363b3dd91d571dcde92159dceaaa3f6c791ae))
 * **mcp:** scope task_summary counts to project parameter and reject unsupported parameters ([cdd3ec0](https://github.com/nicsuzor/mem/commit/cdd3ec02dde67b0aab4c3f2d5609e716a12531c2))
 * **mcp:** scope task_summary counts to project parameter and reject unsupported parameters ([d2a4fc9](https://github.com/nicsuzor/mem/commit/d2a4fc963bbe3ced6479dc517ae624b53bae2456))
 * **pkb:** structural rename priority -&gt; intent across mem backend and schemas ([ae34531](https://github.com/nicsuzor/mem/commit/ae34531cfd0d91d79d22cd4526dd6d9ddd266f66))
 * **pkb:** structural rename priority -&gt; intent across mem backend and schemas ([17a5fa0](https://github.com/nicsuzor/mem/commit/17a5fa0cf03556f94e392a420f72119b3ef70491))
-* **ranking:** implement Phase 3 honest uncertainty (task_e9667ac7) ([c744232](https://github.com/nicsuzor/mem/commit/c744232514d158fac4af475a15d7e55d702c668c))
+* **ranking:** implement Phase 3 honest uncertainty ([c744232](https://github.com/nicsuzor/mem/commit/c744232514d158fac4af475a15d7e55d702c668c))
 * **ranking:** implement Phase 3 honest uncertainty with open question and divergence signals ([b3589cf](https://github.com/nicsuzor/mem/commit/b3589cf7e16ada98953681d561b0113973a1e7c9))
 * **search:** BM25 lexical index, RRF rank fusion, and cross-encoder reranking ([23ab21a](https://github.com/nicsuzor/mem/commit/23ab21ace13df1d51247070d49ad323424bb694b))
 * **search:** implement BM25 lexical index, RRF rank fusion, and local cross-encoder reranking ([09ca101](https://github.com/nicsuzor/mem/commit/09ca101c48ceb51cfa81ca52d9190c1d2215920b))
@@ -1310,44 +1310,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **batch:** ensure seed is always marked consolidated in apply_consolidation_batch ([#546](https://github.com/nicsuzor/mem/issues/546)) ([07e1640](https://github.com/nicsuzor/mem/commit/07e1640a81456f9ae53f2378024289d06409a561))
 * **cli:** unify task tree sibling sorting with canonical GraphStore focus_cmp ([#548](https://github.com/nicsuzor/mem/issues/548)) ([fb0f5fa](https://github.com/nicsuzor/mem/commit/fb0f5fa4c5ff8400d16a85c11d1cb786c329775a))
 * **cmd:** bound shell and process command execution under enforced timeouts ([55b513b](https://github.com/nicsuzor/mem/commit/55b513b5bea1548c404366acf9ecf5a83570b297))
-* **cmd:** bound shell and process execution under enforced timeouts (mem_104b1a0d, task_fc70eaef) ([4792d50](https://github.com/nicsuzor/mem/commit/4792d502e5517639f1c6a2ea122bdf57716ceb63))
+* **cmd:** bound shell and process execution under enforced timeouts ([4792d50](https://github.com/nicsuzor/mem/commit/4792d502e5517639f1c6a2ea122bdf57716ceb63))
 * **document_crud:** eliminate MEM_MAX_FRONTMATTER_SCALAR_LEN test race via thread-scoped override (mem_frontmatter_env_flake) ([#547](https://github.com/nicsuzor/mem/issues/547)) ([da6cc13](https://github.com/nicsuzor/mem/commit/da6cc13c0f23bcabf71d1389c2edd5abc3150473))
 * **document_crud:** fail closed on malformed frontmatter terminator ([f7fe844](https://github.com/nicsuzor/mem/commit/f7fe844fd08247d259dd025f99ad1457721bb6dc))
-* **document_crud:** fail closed on malformed frontmatter terminator (mem_00e9a699) ([96a4267](https://github.com/nicsuzor/mem/commit/96a4267f22b7c9f7b37064e0a10e01bc5185fb7f))
-* **durability:** harden write path against silent loss and stale index no-ops (mem_6249c2dd) ([f049752](https://github.com/nicsuzor/mem/commit/f0497520756aaf49f99c2918e9545562a4fbd3fc))
-* **durability:** harden write path against silent loss and stale index no-ops (mem_6249c2dd) ([23571e0](https://github.com/nicsuzor/mem/commit/23571e0e37cb0cbdb6e7b59b4c6f056239811b95))
+* **document_crud:** fail closed on malformed frontmatter terminator ([96a4267](https://github.com/nicsuzor/mem/commit/96a4267f22b7c9f7b37064e0a10e01bc5185fb7f))
+* **durability:** harden write path against silent loss and stale index no-ops ([f049752](https://github.com/nicsuzor/mem/commit/f0497520756aaf49f99c2918e9545562a4fbd3fc))
+* **durability:** harden write path against silent loss and stale index no-ops ([23571e0](https://github.com/nicsuzor/mem/commit/23571e0e37cb0cbdb6e7b59b4c6f056239811b95))
 * **graph_store:** exclude node_type template from open_descendants close guard ([fcc3430](https://github.com/nicsuzor/mem/commit/fcc34301f3a26903527bc7ccb79abafd2b357e20))
 * **graph_store:** exclude node_type: template from open_descendants close guard ([a036ced](https://github.com/nicsuzor/mem/commit/a036ced53f20630149663123ea9cde86a9793596))
 * **lint:** flag and fix non-canonical project aliases; regression tests for write-path canonicalization ([#544](https://github.com/nicsuzor/mem/issues/544)) ([6dd8236](https://github.com/nicsuzor/mem/commit/6dd82362dbb720057dced9cee4a33627dc5dcbcf))
-* **mcp:** declare schemas truthfully and include corrected-call examples (mem-ffe1b138) ([b281403](https://github.com/nicsuzor/mem/commit/b281403336220576d87db699f0cf084cd1158dbe))
-* **mcp:** declare schemas truthfully and include corrected-call examples (mem-ffe1b138) ([9ffdd0f](https://github.com/nicsuzor/mem/commit/9ffdd0fa0792928a8253e4c7d67cb8126cbc30d9))
+* **mcp:** declare schemas truthfully and include corrected-call examples ([b281403](https://github.com/nicsuzor/mem/commit/b281403336220576d87db699f0cf084cd1158dbe))
+* **mcp:** declare schemas truthfully and include corrected-call examples ([9ffdd0f](https://github.com/nicsuzor/mem/commit/9ffdd0fa0792928a8253e4c7d67cb8126cbc30d9))
 * **mcp:** prevent ghost nodes from resolving to PKB root directory ([88ed08d](https://github.com/nicsuzor/mem/commit/88ed08d536d86a269306c2b935385e0a39da71b4))
 * **mcp:** prevent ghost nodes from resolving to PKB root directory ([39f295e](https://github.com/nicsuzor/mem/commit/39f295e19bb13d6f261d4ee633fc6d6ff1744606))
 * **mcp:** prevent server-side file path disclosure across MCP endpoints ([#539](https://github.com/nicsuzor/mem/issues/539)) ([412bd2f](https://github.com/nicsuzor/mem/commit/412bd2f2c76655b938a8194d2fb0c25f2401ab10))
-* **mcp:** reject release_task terminal status (done/merge_ready) with open subtasks (epic-50b5ade9.2) ([8259b70](https://github.com/nicsuzor/mem/commit/8259b70ce2ba3feaa39d7bdcf767d9c87ba959a3))
-* **mcp:** reject release_task terminal status (done/merge_ready) with open subtasks (epic-50b5ade9.2) ([#566](https://github.com/nicsuzor/mem/issues/566)) ([f86d187](https://github.com/nicsuzor/mem/commit/f86d1871e0de5de19f4b392c03c2c4105edae618))
-* **mcp:** reject release_task terminal status with open subtasks (epic-50b5ade9.2) ([464d995](https://github.com/nicsuzor/mem/commit/464d995a9afa189a0d4d9fefc3bde00be569d9e5))
-* **mcp:** release_task adhoc — short IDs + required project parameter (mem-4a068cea) ([#558](https://github.com/nicsuzor/mem/issues/558)) ([bab20f0](https://github.com/nicsuzor/mem/commit/bab20f0c15e005bb801be1c915a68247158a856b))
-* **mcp:** support array-valued and comma-separated status filters in list_tasks (mem-6b531d57) ([f3ccd83](https://github.com/nicsuzor/mem/commit/f3ccd83c10e380ec3c831b4defaab384347b66fa))
-* **mcp:** support array-valued and comma-separated status filters in list_tasks (mem-6b531d57) ([3f53074](https://github.com/nicsuzor/mem/commit/3f5307434eba0ebfaa96b52f529534f417993f96))
+* **mcp:** reject release_task terminal status (done/merge_ready) with open subtasks ([8259b70](https://github.com/nicsuzor/mem/commit/8259b70ce2ba3feaa39d7bdcf767d9c87ba959a3))
+* **mcp:** reject release_task terminal status (done/merge_ready) with open subtasks ([#566](https://github.com/nicsuzor/mem/issues/566)) ([f86d187](https://github.com/nicsuzor/mem/commit/f86d1871e0de5de19f4b392c03c2c4105edae618))
+* **mcp:** reject release_task terminal status with open subtasks ([464d995](https://github.com/nicsuzor/mem/commit/464d995a9afa189a0d4d9fefc3bde00be569d9e5))
+* **mcp:** release_task adhoc — short IDs + required project parameter ([#558](https://github.com/nicsuzor/mem/issues/558)) ([bab20f0](https://github.com/nicsuzor/mem/commit/bab20f0c15e005bb801be1c915a68247158a856b))
+* **mcp:** support array-valued and comma-separated status filters in list_tasks ([f3ccd83](https://github.com/nicsuzor/mem/commit/f3ccd83c10e380ec3c831b4defaab384347b66fa))
+* **mcp:** support array-valued and comma-separated status filters in list_tasks ([3f53074](https://github.com/nicsuzor/mem/commit/3f5307434eba0ebfaa96b52f529534f417993f96))
 * **pkb:** ensure synchronous durable writes and disk-index consistency ([1a8c22a](https://github.com/nicsuzor/mem/commit/1a8c22ab05214d9c6bbd1b87535aac60c7f088a6))
 * **pkb:** ensure synchronous durable writes and disk-index consistency ([a3826c0](https://github.com/nicsuzor/mem/commit/a3826c00de2fc0b57bfb7713e78c3947f241641c))
 * **resolver:** normalize blocker and dependency resolution to be case-insensitive ([#549](https://github.com/nicsuzor/mem/issues/549)) ([dcc35e8](https://github.com/nicsuzor/mem/commit/dcc35e847c1fe3d1c5fb3328d1b866be02b0b13a))
 * **task_index:** default untyped id-bearing nodes to type 'task' with parse warning ([71d0d57](https://github.com/nicsuzor/mem/commit/71d0d5769e37da174d43fadc7ea51c02073f6c63))
 * **task_index:** default untyped id-bearing nodes to type 'task' with parse warning ([d4d13fa](https://github.com/nicsuzor/mem/commit/d4d13fae5eb87f577fad53752179642055ee2188))
-* **vectordb:** enforce dimension check and persistence on legacy migration, spec format policy (mem_28b17f48) ([#551](https://github.com/nicsuzor/mem/issues/551)) ([018e950](https://github.com/nicsuzor/mem/commit/018e950cf986eac1ba12952932f653d9b4d947d5))
+* **vectordb:** enforce dimension check and persistence on legacy migration, spec format policy ([#551](https://github.com/nicsuzor/mem/issues/551)) ([018e950](https://github.com/nicsuzor/mem/commit/018e950cf986eac1ba12952932f653d9b4d947d5))
 
 
 ### Tests
 
-* **concurrency:** add AC1 and AC2 git-verified concurrency acceptance tests (mem_7451158a) ([1a5cf11](https://github.com/nicsuzor/mem/commit/1a5cf11ebd77bdd78dd48b6e4a56ebed892c5736))
-* **concurrency:** add AC1 and AC2 git-verified concurrency acceptance tests (mem_7451158a) ([e622541](https://github.com/nicsuzor/mem/commit/e622541c5d92023707ec1ef9756f3e3e1ada732c))
+* **concurrency:** add AC1 and AC2 git-verified concurrency acceptance tests ([1a5cf11](https://github.com/nicsuzor/mem/commit/1a5cf11ebd77bdd78dd48b6e4a56ebed892c5736))
+* **concurrency:** add AC1 and AC2 git-verified concurrency acceptance tests ([e622541](https://github.com/nicsuzor/mem/commit/e622541c5d92023707ec1ef9756f3e3e1ada732c))
 * **embeddings:** add unit tests for atomic model downloads and .part handling ([9ef4858](https://github.com/nicsuzor/mem/commit/9ef48587d5e1e58297c707feb052fc722287eb9d))
-* **embeddings:** add unit tests for atomic model downloads and .part handling (mem-3c716f2b) ([9e67d33](https://github.com/nicsuzor/mem/commit/9e67d335b8975e4aafb197bf57c5875d8887d85e))
+* **embeddings:** add unit tests for atomic model downloads and .part handling ([9e67d33](https://github.com/nicsuzor/mem/commit/9e67d335b8975e4aafb197bf57c5875d8887d85e))
 * **embeddings:** add unit tests for OS model cache paths, quantized model preference, and AOPS_MODEL_PATH override ([823366a](https://github.com/nicsuzor/mem/commit/823366a90467b9637b87ac949cb467eb6f589168))
-* **embeddings:** add unit tests for OS model cache paths, quantized model preference, and AOPS_MODEL_PATH override (mem-9527cd62) ([dbf0098](https://github.com/nicsuzor/mem/commit/dbf009826f85da5db61584f5e8321b27c22af28a))
-* **mcp_server:** add regression test for mem_bc1ed756 ([5721025](https://github.com/nicsuzor/mem/commit/57210253a457e7aa126db6ba9e6d3d10853d42e1))
-* **mcp_server:** add regression test for mem_bc1ed756 (unblocked non-leaf stored-ready node reachable via status=ready) ([773dcc4](https://github.com/nicsuzor/mem/commit/773dcc4bda240deb4ab0dc684931eb81e8a6f009))
+* **embeddings:** add unit tests for OS model cache paths, quantized model preference, and AOPS_MODEL_PATH override ([dbf0098](https://github.com/nicsuzor/mem/commit/dbf009826f85da5db61584f5e8321b27c22af28a))
+* **mcp_server:** add regression test ([5721025](https://github.com/nicsuzor/mem/commit/57210253a457e7aa126db6ba9e6d3d10853d42e1))
+* **mcp_server:** add regression test (unblocked non-leaf stored-ready node reachable via status=ready) ([773dcc4](https://github.com/nicsuzor/mem/commit/773dcc4bda240deb4ab0dc684931eb81e8a6f009))
 
 ## [0.3.83](https://github.com/nicsuzor/mem/compare/mem-v0.3.82...mem-v0.3.83) (2026-08-28)
 
@@ -1374,10 +1374,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Features
 
-* **examples:** add live end-to-end probe against real MCP server (mem_eea75657) ([cef4460](https://github.com/nicsuzor/mem/commit/cef44604f9ea00bbf600f2a547319b6c123f3176))
+* **examples:** add live end-to-end probe against real MCP server ([cef4460](https://github.com/nicsuzor/mem/commit/cef44604f9ea00bbf600f2a547319b6c123f3176))
 * **excalidraw:** rename companion binary to pkb-excalidraw ([03b4a04](https://github.com/nicsuzor/mem/commit/03b4a04738ec3efbf21da10f6d571b5836d85a67))
 * **ranking:** implement Phase 1 explicit sort tuple and affordable-loss filter ([eb28653](https://github.com/nicsuzor/mem/commit/eb28653a407f4425ada295881dd456107b909dbd))
-* **vectordb:** implement write-ahead log for instant PKB writes (mem_7f2a91c4) ([f69c024](https://github.com/nicsuzor/mem/commit/f69c024cd89a8690a151096bedf68399b41b6345))
+* **vectordb:** implement write-ahead log for instant PKB writes ([f69c024](https://github.com/nicsuzor/mem/commit/f69c024cd89a8690a151096bedf68399b41b6345))
 
 
 ### Bug Fixes
@@ -1391,8 +1391,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **mcp:** add blocker, reason, and evidence to UPDATE_KNOWN_KEYS in update_task ([c498a7e](https://github.com/nicsuzor/mem/commit/c498a7e09bbb91885e4a12474b2f0073a85e3df5))
 * **mcp:** self-heal stale by-id reads, warn on list-surface index drift ([515262f](https://github.com/nicsuzor/mem/commit/515262f0bf2a117fc1a3df6e25f3a4f91915fdd4))
 * **pkb:** land write-path/schema hardening wave (6 defects) ([e8c4b69](https://github.com/nicsuzor/mem/commit/e8c4b69cba11ea5507ee9eef21dc7605412fd354))
-* **ranking:** enforce canonical node ordering for deterministic graph rebuilds (mem_5744de8f) ([39d8b3f](https://github.com/nicsuzor/mem/commit/39d8b3fb61c157469386507200fbac71d72375fe))
-* **ranking:** enforce canonical node ordering for deterministic graph rebuilds (mem_5744de8f) ([bd3bd62](https://github.com/nicsuzor/mem/commit/bd3bd623d2fa003411846f04f0a2d6f3500c58cb))
+* **ranking:** enforce canonical node ordering for deterministic graph rebuilds ([39d8b3f](https://github.com/nicsuzor/mem/commit/39d8b3fb61c157469386507200fbac71d72375fe))
+* **ranking:** enforce canonical node ordering for deterministic graph rebuilds ([bd3bd62](https://github.com/nicsuzor/mem/commit/bd3bd623d2fa003411846f04f0a2d6f3500c58cb))
 * **ranking:** guard SEV4 gate by commitment, filter affordable loss in focus picks, and bound approaching deadline horizon ([b48bd97](https://github.com/nicsuzor/mem/commit/b48bd971f952888b1e8d73dbdb028608e8667ba9))
 * **ranking:** rank structurally-identified human gates and surface in focus picks ([50e36b5](https://github.com/nicsuzor/mem/commit/50e36b57469ea4b01eade167b92c11afa4a7e149))
 * **ranking:** refine human gate detection boundaries, unblock focus picks surfacing, and consolidate sorting ([c5e8abd](https://github.com/nicsuzor/mem/commit/c5e8abd0500b44fe10e597304c70aa0d780032e0))
@@ -1523,8 +1523,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Bug Fixes
 
-* **cli:** prevent append timestamp fusion and echo appended payload summary (aops_c37992c1) ([16e5d02](https://github.com/nicsuzor/mem/commit/16e5d02e9f6c6060422316b59c7a77f849763672))
-* **cli:** prevent append timestamp fusion and echo appended payload summary (aops_c37992c1) ([4a2742d](https://github.com/nicsuzor/mem/commit/4a2742d5dbb751a72b99549237cb5c73f7d46688))
+* **cli:** prevent append timestamp fusion and echo appended payload summary ([16e5d02](https://github.com/nicsuzor/mem/commit/16e5d02e9f6c6060422316b59c7a77f849763672))
+* **cli:** prevent append timestamp fusion and echo appended payload summary ([4a2742d](https://github.com/nicsuzor/mem/commit/4a2742d5dbb751a72b99549237cb5c73f7d46688))
 * **excalidraw:** preserve non-pkb arrows, add --sync-edge-removals, preserve custom card styling ([aba3b2a](https://github.com/nicsuzor/mem/commit/aba3b2a45c1678776ca59a716759082bec774c0a))
 * **excalidraw:** resolve test drift and concurrency ([350d3d5](https://github.com/nicsuzor/mem/commit/350d3d56e01e82fdec2dbc31ba668acab3e2e35f))
 * **excalidraw:** resolve test drift and concurrency ([1c34091](https://github.com/nicsuzor/mem/commit/1c340912b5ae10400942cf393e957db9c8be21fd))
@@ -1553,7 +1553,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Features
 
 * **mcp:** expose enum values and states in tool schemas + errors ([5d66efe](https://github.com/nicsuzor/mem/commit/5d66efe88399648b8d545e1337d920dfa4e83930))
-* **mcp:** expose enum values and states in tool schemas + errors (mem_32f484a4) ([aa2796d](https://github.com/nicsuzor/mem/commit/aa2796d53a4852397e2ba772a0b5152f127d89ff))
+* **mcp:** expose enum values and states in tool schemas + errors ([aa2796d](https://github.com/nicsuzor/mem/commit/aa2796d53a4852397e2ba772a0b5152f127d89ff))
 * **tasks:** display claiming session/agent identity on subtask reads ([a5cc746](https://github.com/nicsuzor/mem/commit/a5cc746d0bea7c64073f5930b1b1b0d47ec38f6c))
 * **tasks:** display session/agent identity on subtask reads (D1) ([d1d4d12](https://github.com/nicsuzor/mem/commit/d1d4d12addd517ce2e435830e3bde76508792c9e))
 
@@ -1564,7 +1564,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **ci:** remove dead merge-prep-cron/agent-merge-prep shims ([2f50874](https://github.com/nicsuzor/mem/commit/2f50874512b88201dd1a1e66a60c0c118b2ab720))
 * **ci:** repoint agent-enforcer from pipeline-v1 to [@dist](https://github.com/dist) ([b43fc43](https://github.com/nicsuzor/mem/commit/b43fc4307831b5e07737ac4856df7b95bac0a915))
 * **ci:** repoint agent-enforcer from pipeline-v1 to [@dist](https://github.com/dist) ([e795dfe](https://github.com/nicsuzor/mem/commit/e795dfe45598a4b62aaa6891bf94775fedab8e9e))
-* **mcp:** restore in-place claim_task for type:task nodes (mem_e8f3aa17) ([1d0ed10](https://github.com/nicsuzor/mem/commit/1d0ed10b73a3e6896b0872865337a7ed4a1a1108))
+* **mcp:** restore in-place claim_task for type:task nodes ([1d0ed10](https://github.com/nicsuzor/mem/commit/1d0ed10b73a3e6896b0872865337a7ed4a1a1108))
 * **search:** boost near-exact title matches in search/task_search ranking ([94b899c](https://github.com/nicsuzor/mem/commit/94b899c94e0839dde1206942861f2f73ba1ea667))
 
 ## [0.3.73](https://github.com/nicsuzor/mem/compare/mem-v0.3.72...mem-v0.3.73) (2026-07-06)
@@ -1640,7 +1640,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Bug Fixes
 
-* **adhoc:** write canonical root id (adhoc-826c89bd) not alias string ([#432](https://github.com/nicsuzor/mem/issues/432)) ([e4f3f39](https://github.com/nicsuzor/mem/commit/e4f3f396bbd938bf44753e5164c48776f941b3a2))
+* **adhoc:** write canonical root id (canonical adhoc root id) not alias string ([#432](https://github.com/nicsuzor/mem/issues/432)) ([e4f3f39](https://github.com/nicsuzor/mem/commit/e4f3f396bbd938bf44753e5164c48776f941b3a2))
 * **create_task:** default priority to P3 (uncurated) not P2 ([#439](https://github.com/nicsuzor/mem/issues/439)) ([1a29a15](https://github.com/nicsuzor/mem/commit/1a29a1522a76203078e08be58bcf356c591b291f))
 * **graph:** synchronously update parent→child edges on reparent ([#437](https://github.com/nicsuzor/mem/issues/437)) ([b3b782f](https://github.com/nicsuzor/mem/commit/b3b782f2478c1260a67f9881f6902a337b82fe0e))
 * **tasks:** stop forcing P2 on create; remove fields on null update ([#440](https://github.com/nicsuzor/mem/issues/440)) ([8e240c1](https://github.com/nicsuzor/mem/commit/8e240c104c4241704446604ad4c29bc2af8e31e1))
@@ -1767,7 +1767,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- *(mcp)* `get_task` and `list_tasks` JSON payloads now nest intermediate scoring signals (`criticality`, `urgency`, `downstream_weight`, `scope`, `uncertainty`) under a `signals: {}` object. `focus_score` is the only top-level ranking integer. **Migration**: consumers reading e.g. `task.criticality` must update to `task.signals.criticality`. The overwhelm-dashboard reads these fields and will need a companion update (`task-fad628c6` tracks that surface).
+- *(mcp)* `get_task` and `list_tasks` JSON payloads now nest intermediate scoring signals (`criticality`, `urgency`, `downstream_weight`, `scope`, `uncertainty`) under a `signals: {}` object. `focus_score` is the only top-level ranking integer. **Migration**: consumers reading e.g. `task.criticality` must update to `task.signals.criticality`. The overwhelm-dashboard reads these fields and will need a companion update.
 
 ## [0.3.59](https://github.com/nicsuzor/mem/compare/v0.3.58...v0.3.59) - 2026-05-10
 
@@ -1793,8 +1793,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -1806,7 +1806,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -1910,12 +1910,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -2041,7 +2041,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -2082,7 +2082,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -2261,9 +2261,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -2324,8 +2324,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -2337,7 +2337,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -2441,12 +2441,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -2569,7 +2569,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -2610,7 +2610,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -2789,9 +2789,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -2846,8 +2846,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -2859,7 +2859,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -2963,12 +2963,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -3090,7 +3090,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -3131,7 +3131,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -3310,9 +3310,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -3367,8 +3367,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -3380,7 +3380,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -3484,12 +3484,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -3610,7 +3610,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -3651,7 +3651,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -3830,9 +3830,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -3887,8 +3887,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -3900,7 +3900,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -4004,12 +4004,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -4129,7 +4129,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -4170,7 +4170,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -4349,9 +4349,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -4406,8 +4406,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -4419,7 +4419,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -4523,12 +4523,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -4647,7 +4647,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -4688,7 +4688,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -4867,9 +4867,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -4924,8 +4924,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -4937,7 +4937,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -5041,12 +5041,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -5164,7 +5164,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -5205,7 +5205,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -5384,9 +5384,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -5441,8 +5441,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -5454,7 +5454,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -5558,12 +5558,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -5680,7 +5680,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -5721,7 +5721,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -5900,9 +5900,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -5957,8 +5957,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -5970,7 +5970,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -6074,12 +6074,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -6195,7 +6195,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -6236,7 +6236,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -6415,9 +6415,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -6498,8 +6498,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -6511,7 +6511,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -6615,12 +6615,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -6725,7 +6725,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -6766,7 +6766,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -6945,9 +6945,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -7009,8 +7009,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -7022,7 +7022,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -7126,12 +7126,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -7232,7 +7232,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -7273,7 +7273,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -7452,9 +7452,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -7509,8 +7509,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -7522,7 +7522,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -7626,12 +7626,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -7731,7 +7731,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -7772,7 +7772,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -7951,9 +7951,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -8008,8 +8008,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -8021,7 +8021,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -8125,12 +8125,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -8229,7 +8229,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -8270,7 +8270,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -8449,9 +8449,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -8506,8 +8506,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -8519,7 +8519,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -8623,12 +8623,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -8726,7 +8726,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -8767,7 +8767,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -8946,9 +8946,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -9003,8 +9003,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -9016,7 +9016,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -9120,12 +9120,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -9222,7 +9222,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -9263,7 +9263,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -9442,9 +9442,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -9499,8 +9499,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -9512,7 +9512,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -9616,12 +9616,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -9717,7 +9717,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -9758,7 +9758,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -9937,9 +9937,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -9994,8 +9994,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -10007,7 +10007,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -10111,12 +10111,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -10211,7 +10211,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -10252,7 +10252,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -10431,9 +10431,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -10495,8 +10495,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -10508,7 +10508,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -10612,12 +10612,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -10708,7 +10708,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -10749,7 +10749,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -10928,9 +10928,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -10985,8 +10985,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -10998,7 +10998,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -11102,12 +11102,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -11197,7 +11197,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -11238,7 +11238,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -11417,9 +11417,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -11474,8 +11474,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -11487,7 +11487,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -11591,12 +11591,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -11685,7 +11685,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -11726,7 +11726,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -11905,9 +11905,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -11962,8 +11962,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -11975,7 +11975,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -12079,12 +12079,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -12172,7 +12172,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -12213,7 +12213,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -12392,9 +12392,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -12449,8 +12449,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -12462,7 +12462,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -12566,12 +12566,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -12658,7 +12658,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -12699,7 +12699,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -12878,9 +12878,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -12935,8 +12935,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -12948,7 +12948,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -13052,12 +13052,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -13143,7 +13143,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release v0.3.26 ([#316](https://github.com/nicsuzor/mem/pull/316))
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -13184,7 +13184,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -13363,9 +13363,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -13426,8 +13426,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -13439,7 +13439,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -13543,12 +13543,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -13631,7 +13631,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - release v0.3.25 ([#315](https://github.com/nicsuzor/mem/pull/315))
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 - release v0.3.24 ([#314](https://github.com/nicsuzor/mem/pull/314))
 - release v0.3.23 ([#307](https://github.com/nicsuzor/mem/pull/307))
 - Force-graph node sizing by focus_score + tighten rmcp keep_alive ([#308](https://github.com/nicsuzor/mem/pull/308))
@@ -13672,7 +13672,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -13851,9 +13851,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -13903,7 +13903,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Other
 
 - rules for tasks
-- *(mcp)* fix focus_score_gte description (task-d997a904)
+- *(mcp)* fix focus_score_gte description
 
 ## [0.3.24](https://github.com/nicsuzor/mem/compare/v0.3.23...v0.3.24) - 2026-05-05
 
@@ -13915,8 +13915,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -13928,7 +13928,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -14032,12 +14032,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -14157,7 +14157,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 - release v0.3.21 ([#276](https://github.com/nicsuzor/mem/pull/276))
 - make release pipeline self-healing + manually recoverable ([#277](https://github.com/nicsuzor/mem/pull/277))
 - release v0.3.20 ([#273](https://github.com/nicsuzor/mem/pull/273))
@@ -14336,9 +14336,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -14392,7 +14392,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(graph)* canonicalise superseded status to cancelled ([#310](https://github.com/nicsuzor/mem/pull/310))
-- *(crud)* escape newlines in YAML double-quoted scalars (task-16fe56e6 re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
+- *(crud)* escape newlines in YAML double-quoted scalars (re-confirmation) ([#311](https://github.com/nicsuzor/mem/pull/311))
 
 ### Other
 
@@ -14409,8 +14409,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* schema + validation tightening for tasks (single PR bundle) ([#297](https://github.com/nicsuzor/mem/pull/297))
 - *(overwhelm-dashboard)* triage filters, surface routing, drifted-state, top-level project cards ([#296](https://github.com/nicsuzor/mem/pull/296))
 - *(cli)* warn on CLI ↔ MCP visibility gap when ID lookup fails ([#295](https://github.com/nicsuzor/mem/pull/295))
-- *(parser)* support type: target and type: prototype nodes (task-65f5bda3) ([#287](https://github.com/nicsuzor/mem/pull/287))
-- *(edges)* inherits_from one-time-copy resolution (task-74d9c9db) ([#292](https://github.com/nicsuzor/mem/pull/292))
+- *(parser)* support type: target and type: prototype nodes ([#287](https://github.com/nicsuzor/mem/pull/287))
+- *(edges)* inherits_from one-time-copy resolution ([#292](https://github.com/nicsuzor/mem/pull/292))
 - prohibit circular parent/child hierarchies ([#289](https://github.com/nicsuzor/mem/pull/289))
 - *(mcp)* require project field for create_task ([#288](https://github.com/nicsuzor/mem/pull/288))
 - *(dashboard)* heavy-path Metro layout + dagre x-placement + nav a11y ([#285](https://github.com/nicsuzor/mem/pull/285))
@@ -14422,8 +14422,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(ci)* use secrets: inherit in merge-prep-cron shim ([#306](https://github.com/nicsuzor/mem/pull/306))
 - *(mcp)* self-heal in-memory store after cross-process index lock release ([#301](https://github.com/nicsuzor/mem/pull/301))
 - *(tests)* pass --project to parent_validation pkb_new invocations ([#302](https://github.com/nicsuzor/mem/pull/302))
-- *(crud)* reject create_task/pkb new with nonexistent parent (task-89b2af87) ([#293](https://github.com/nicsuzor/mem/pull/293))
-- *(crud)* use project (not task_type) as ID prefix in create_task (task-381788fb) ([#291](https://github.com/nicsuzor/mem/pull/291))
+- *(crud)* reject create_task/pkb new with nonexistent parent ([#293](https://github.com/nicsuzor/mem/pull/293))
+- *(crud)* use project (not task_type) as ID prefix in create_task ([#291](https://github.com/nicsuzor/mem/pull/291))
 - *(lint)* pin VALID_STATUSES to canonical TAXONOMY.md via CI assertion ([#290](https://github.com/nicsuzor/mem/pull/290))
 - *(search)* defensive observability + seeded-search regression test ([#284](https://github.com/nicsuzor/mem/pull/284))
 - *(mcp)* wire `tags` filter through list_tasks ([#283](https://github.com/nicsuzor/mem/pull/283))
@@ -14465,7 +14465,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - update extraction
 - initial inishgts
 - Overwhelm dashboard: adopt growth taxonomy for status filtering ([#280](https://github.com/nicsuzor/mem/pull/280))
-- *(perf)* instrument update_task per-phase + add bench harness (task-a4dcc039) ([#294](https://github.com/nicsuzor/mem/pull/294))
+- *(perf)* instrument update_task per-phase + add bench harness ([#294](https://github.com/nicsuzor/mem/pull/294))
 
 ## [0.3.21](https://github.com/nicsuzor/mem/compare/v0.3.20...v0.3.21) - 2026-04-30
 
@@ -14527,7 +14527,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -14856,9 +14856,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -14910,7 +14910,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -15238,9 +15238,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -15292,7 +15292,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -15618,9 +15618,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -15688,7 +15688,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(mem)* integrate new weight model infrastructure ([#248](https://github.com/nicsuzor/mem/pull/248))
 - *(overwhelm-dashboard)* show computed properties above description in task detail ([#249](https://github.com/nicsuzor/mem/pull/249))
 - *(mem)* align linter and API on field validation ([#245](https://github.com/nicsuzor/mem/pull/245))
-- *(overwhelm-dashboard)* display scope, uncertainty, and criticality (#task-7cd8b34b)
+- *(overwhelm-dashboard)* display scope, uncertainty, and criticality
 - *(graph)* add target as goal alias; rewrite focus scoring spec to match implementation
 - *(overwhelm-dashboard)* unify status palette across filter + task cards ([#241](https://github.com/nicsuzor/mem/pull/241))
 - *(metro)* radial targets + live drag + sub-task drawing ([#240](https://github.com/nicsuzor/mem/pull/240))
@@ -16089,9 +16089,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -16275,9 +16275,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -16514,9 +16514,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -16658,9 +16658,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -16833,9 +16833,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -16985,9 +16985,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -17138,9 +17138,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0
@@ -17289,9 +17289,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - v0.2.3
 - v0.2.2
 - v0.2.1
-- Merge branch 'main' into polecat/mem-6d45faf2
+- Merge branch 'main' into feature branch
 - Merge branch 'main' into aops-tui-ascii-context-3751429817177404899
-- Merge pull request #21 from nicsuzor/polecat/mem-a29aae98
+- Merge pull request #21
 - Add background worker dispatch method for TUI tasks
 - rewrite README for public release
 - v0.2.0

@@ -9,7 +9,7 @@
 # The publish-image.yml workflow sets this automatically from the latest
 # release on release.published events.
 #
-# Runtime requirements (set by the docker-compose unit on services-new):
+# Runtime requirements (set by the docker-compose unit):
 #   - ACA_DATA           where the brain repo lives (default: /data/brain)
 #   - BRAIN_REPO_URL     https URL to the brain repo (required)
 #   - GIT_USER           git username for credential helper (default: botnicbot)

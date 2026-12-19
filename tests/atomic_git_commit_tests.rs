@@ -1,6 +1,5 @@
 //! Acceptance tests for atomic git commits on PKB writes.
 //!
-//! Ref: task `aops_bab29969`
 //! Verifies that writes through the PKB produce individual, atomic git commits
 //! with meaningful messages, and that non-git directories continue to work cleanly.
 

@@ -1,4 +1,4 @@
-//! Behavioural tests for "targets are black holes" (task mem-ba3963ec):
+//! Behavioural tests for "targets are black holes":
 //!
 //!   * No node whose `type` is `target`/`goal` may become a structural parent —
 //!     enforced across the `pkb new` (create) path, the shared graph helper that

@@ -1,4 +1,4 @@
-//! Regression tests for aops_fb137646: the served graph can disagree with
+//! Regression tests: the served graph can disagree with
 //! disk, in both directions, with no warning. These cover AC3 — a by-id
 //! read (`get_task`) after a write must return what's on disk, or the
 //! in-memory graph must be patched so it does.
@@ -14,7 +14,7 @@ fn task_json(result: &CallToolResult) -> serde_json::Value {
     serde_json::from_str(&text).unwrap_or_else(|_| panic!("expected JSON, got: {text}"))
 }
 
-/// Reproduces the shape of Repro B on aops_fb137646: a task's status
+/// Reproduces the shape of Repro B: a task's status
 /// changes on disk (here, via a direct write that bypasses the in-place
 /// graph patch — standing in for either a same-process patch that failed
 /// to land, or a write from a different `pkb mcp` process) while the
@@ -156,7 +156,7 @@ fn test_get_task_no_op_when_cache_already_fresh() {
     assert_eq!(val.get("id").and_then(|v| v.as_str()), Some(id.as_str()));
 }
 
-/// Reproduces the shape of Repro A on aops_fb137646: a real task file exists
+/// Reproduces the shape of Repro A: a real task file exists
 /// on disk but the in-memory graph never observed it (standing in for a
 /// file written by a different `pkb mcp` process, or a direct/sync write —
 /// nothing this process's incremental patching would have seen). AC2 says
@@ -593,7 +593,7 @@ fn list_tasks_tag_ids(server: &PkbSearchServer, tag: &str) -> Vec<String> {
     }
 }
 
-/// aops_mem_tag_integrity AC2: removing a tag from a file and calling
+/// AC2: removing a tag from a file and calling
 /// `refresh_graph` must drop that node from the tag's `list_tasks` result
 /// set — the tag index (`GraphNode.tags`, read fresh from disk by
 /// `refresh_graph`'s full rebuild) must not retain a tag the file no longer
@@ -647,17 +647,17 @@ fn test_refresh_graph_drops_removed_tag_from_list_tasks() {
     );
 }
 
-/// task_af93030b: the single-shot version above (`refresh_graph` with no
+/// the single-shot version above (`refresh_graph` with no
 /// concurrent activity) cannot fail on the actual defect mechanism this
 /// mechanism (`full_rebuild_epoch`) exists to close — a Tier-2 background
 /// rebuild computed from a *pre-removal* snapshot swapping in after
 /// `refresh_graph`'s fresher disk-truth swap and silently reintroducing the
 /// removed tag (the "two `refresh_graph` calls did not clear it" symptom,
-/// aops_17c86b89). This variant interleaves a slow Tier-2 rebuild — snapshot
+///). This variant interleaves a slow Tier-2 rebuild — snapshot
 /// taken while the tag is still present — with the tag removal + explicit
 /// `refresh_graph`, then checks the raw in-memory graph node once Tier-2 has
 /// fully settled. Without the epoch guard (or with the TOCTOU gap
-/// task_af93030b fixes), Tier-2's stale swap can land after
+/// this fix addresses), Tier-2's stale swap can land after
 /// `refresh_graph`'s and reintroduce "onlytag" into the graph.
 ///
 /// Reads the *raw graph node* (`node_tags_raw`), not `list_tasks`: an
@@ -772,7 +772,7 @@ async fn test_refresh_graph_drops_removed_tag_from_list_tasks_under_concurrent_t
     // Confirm the served `list_tasks` view agrees with the raw graph once
     // settled (it should, whether by the fix or by `ensure_graph_fresh`'s
     // self-heal on this read) — this is the user-visible surface the
-    // original defect (aops_17c86b89) was reported against.
+    // original defect was reported against.
     let settled_ids = list_tasks_tag_ids(&server, "onlytag");
     assert!(
         !settled_ids.contains(&"task-tagged".to_string()),

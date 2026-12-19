@@ -30,9 +30,9 @@ The result is a JSON envelope (`ok`, `id`, `status`, `message`, `neighborhood`).
 ```json
 {
   "ok": true,
-  "id": "task-1a2b3c4d",
+  "id": "item-1a2b3c4d",
   "status": "done",
-  "message": "Released task: Implement graph status response → done (`task-1a2b3c4d`)",
+  "message": "Released task: Implement graph status response → done (`item-1a2b3c4d`)",
   "neighborhood": {
     "parent": {
       "id": "epic-45",

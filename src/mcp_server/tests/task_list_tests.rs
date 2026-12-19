@@ -459,7 +459,7 @@ fn test_list_tasks_project_filter_nonexistent_returns_empty() {
 
 // ── partial status: live round-trip (create → release partial → list partial → appears) ──
 //
-// AC1 of mem-f9855d1e: the server must accept `partial` as a first-class task
+// AC1: the server must accept `partial` as a first-class task
 // status on release_task, and `list_tasks(status="partial")` must filter to it
 // rather than the prior behaviour (alias to in_progress → silently matched a
 // different set). Self-contained temp dir so create/release writes don't touch

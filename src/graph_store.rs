@@ -287,7 +287,7 @@ impl GraphStore {
         // 2. Build lookup maps
         // Node paths may be relative — reconstruct absolute for canonicalize & link resolution.
         // Canonical paths are cached on each GraphNode so incremental rebuilds avoid the
-        // O(N) fs-stat cost. Refs mem-fd02c2f9.
+        // O(N) fs-stat cost.
         let _t_lookup = std::time::Instant::now();
         let mut id_map: HashMap<String, String> = HashMap::with_capacity(nodes.len() * 2); // permalink -> abs_path
         let mut path_to_id: HashMap<String, String> = HashMap::with_capacity(nodes.len()); // abs_path -> id
@@ -327,7 +327,7 @@ impl GraphStore {
         // key another file claims as its *id*, because both kinds were registered
         // in file-scan order with last-write-wins. That is how a stored reference
         // came to resolve to a node that did not own the string: `personal.md`
-        // (id `personal-66647271`) claimed the derived key `personal`, and any
+        // (id `root-0001`) claimed the derived key `personal`, and any
         // `parent: personal` bound to it. Two passes make an exact `id:` or
         // explicit `permalink:` unconditionally beat every derived key, so a
         // reference can only ever bind to a derived key when no node claims that
@@ -4507,13 +4507,13 @@ mod tests {
 
     // ── identity precedence: a derived key must never shadow a real id ──
     //
-    // Regression coverage for aops-9461748b. Each case below binds a stored
+    // Regression coverage for identity precedence. Each case below binds a stored
     // reference to the wrong node on the pre-fix resolver, because filename
     // stems and the scraped id-prefix shared one flat, last-write-wins namespace
     // with frontmatter ids.
 
     /// Reproduction 2, verbatim: a file named `personal.md` whose id is
-    /// `personal-66647271` claims the derived key `personal`, while a *different*
+    /// `root-0001` claims the derived key `personal`, while a *different*
     /// node genuinely has `id: personal`. `parent: personal` must reach the node
     /// that owns the id, not the node that owns the filename.
     #[test]
@@ -4537,16 +4537,16 @@ mod tests {
                 "Personal — projects, home and life",
                 "epic",
                 "ready",
-                "personal-66647271",
+                "root-0001",
                 None,
                 &[],
             ),
             make_doc(
-                "projects/proj-04dcf372-life-admin.md",
-                "Handle life admin",
+                "projects/child-0002-sample.md",
+                "Child project",
                 "epic",
                 "ready",
-                "proj-04dcf372",
+                "child-0002",
                 Some("personal"),
                 &[],
             ),
@@ -4559,38 +4559,38 @@ mod tests {
             "the string `personal` must resolve to the node whose id IS `personal`, \
              not to the node that merely lives in a file called personal.md"
         );
-        let child = graph.resolve("proj-04dcf372").expect("child node missing");
+        let child = graph.resolve("child-0002").expect("child node missing");
         assert_eq!(
             child.parent.as_deref(),
             Some("personal"),
             "`parent: personal` must bind to the id owner; binding it to \
-             personal-66647271 is the duplicate-ancestry defect"
+             root-0001 is the duplicate-ancestry defect"
         );
     }
 
-    /// Reproduction 1, verbatim: `epic-a0523a25` is a strict string prefix of
-    /// `epic-a0523a25-20260531-2153`. The dated instance's filename synthesises
-    /// the key `epic-a0523a25` via TASK_ID_PREFIX_RE. The short id must still win.
+    /// Reproduction 1, verbatim: `item-11112222` is a strict string prefix of
+    /// `item-11112222-20260531-2153`. The dated instance's filename synthesises
+    /// the key `item-11112222` via TASK_ID_PREFIX_RE. The short id must still win.
     #[test]
     fn test_exact_id_beats_scraped_id_prefix_of_a_longer_id() {
         let docs = vec![
             make_doc(
-                "tasks/epic-a0523a25-systematically-triage-issues.md",
+                "tasks/item-11112222-triage.md",
                 "Issue sweep",
                 "epic",
                 "ready",
-                "epic-a0523a25",
+                "item-11112222",
                 None,
                 &[],
             ),
             // Registered AFTER the id owner: its filename scrapes the key
-            // `epic-a0523a25`, and last-write-wins handed it the string.
+            // `item-11112222`, and last-write-wins handed it the string.
             make_doc(
-                "tasks/epic-a0523a25-20260531-2153-issue-sweep.md",
+                "tasks/item-11112222-20260531-2153-sweep.md",
                 "Issue sweep (dated instance)",
                 "epic",
                 "ready",
-                "epic-a0523a25-20260531-2153",
+                "item-11112222-20260531-2153",
                 None,
                 &[],
             ),
@@ -4600,26 +4600,26 @@ mod tests {
                 "task",
                 "ready",
                 "child-1",
-                Some("epic-a0523a25"),
+                Some("item-11112222"),
                 &[],
             ),
         ];
         let graph = GraphStore::build(&docs, Path::new("/tmp/test-pkb"));
 
         assert_eq!(
-            graph.resolve("epic-a0523a25").map(|n| n.id.as_str()),
-            Some("epic-a0523a25"),
+            graph.resolve("item-11112222").map(|n| n.id.as_str()),
+            Some("item-11112222"),
             "a strict prefix of a longer id must resolve to the node that owns it exactly"
         );
         let dated = graph
-            .resolve("epic-a0523a25-20260531-2153")
+            .resolve("item-11112222-20260531-2153")
             .expect("dated instance missing");
         assert!(
             !dated.children.iter().any(|c| c == "child-1"),
-            "child-1 declares parent epic-a0523a25; attributing it to the dated \
+            "child-1 declares parent item-11112222; attributing it to the dated \
              instance is the phantom-children defect"
         );
-        let short = graph.resolve("epic-a0523a25").unwrap();
+        let short = graph.resolve("item-11112222").unwrap();
         assert!(
             short.children.iter().any(|c| c == "child-1"),
             "the real child must land on the node it actually names"
@@ -4637,7 +4637,7 @@ mod tests {
                     "Personal",
                     "epic",
                     "ready",
-                    "personal-66647271",
+                    "root-0001",
                     None,
                     &[],
                 ),
@@ -4692,14 +4692,14 @@ mod tests {
             "Personal",
             "epic",
             "ready",
-            "personal-66647271",
+            "root-0001",
             None,
             &[],
         )];
         let graph = GraphStore::build(&docs, Path::new("/tmp/test-pkb"));
         assert_eq!(
             graph.resolve("personal").map(|n| n.id.as_str()),
-            Some("personal-66647271"),
+            Some("root-0001"),
             "with no node claiming the id `personal`, the filename stem must still resolve"
         );
     }
@@ -4714,25 +4714,25 @@ mod tests {
                 "Personal",
                 "epic",
                 "ready",
-                "personal-66647271",
+                "root-0001",
                 None,
                 &[],
             ),
             make_doc(
-                "projects/proj-04dcf372-life-admin.md",
-                "Handle life admin",
+                "projects/child-0002-sample.md",
+                "Child project",
                 "epic",
                 "ready",
-                "proj-04dcf372",
+                "child-0002",
                 Some("personal"),
                 &[],
             ),
         ];
         let graph = GraphStore::build(&docs, Path::new("/tmp/test-pkb"));
-        let child = graph.resolve("proj-04dcf372").unwrap();
+        let child = graph.resolve("child-0002").unwrap();
         assert_eq!(
             child.parent.as_deref(),
-            Some("personal-66647271"),
+            Some("root-0001"),
             "resolved parent is the canonical id"
         );
         assert_eq!(
@@ -5112,36 +5112,35 @@ mod tests {
 
     #[test]
     fn test_blocker_resolution_case_insensitive() {
-        // Reproduce academicOps #547:
-        // Blocker task has lowercase id: "academicops-d067e425", status: "done"
-        // Downstream tasks reference it with mixed case: "academicOps-d067e425" or uppercase
+                // Blocker task has lowercase id: "myproj-11112222", status: "done"
+        // Downstream tasks reference it with mixed case: "myProj-11112222" or uppercase
         let docs = vec![
             make_doc(
-                "tasks/academicops-d067e425.md",
+                "tasks/myproj-11112222.md",
                 "Upstream Done Task",
                 "task",
                 "done",
-                "academicops-d067e425",
+                "myproj-11112222",
                 None,
                 &[],
             ),
             make_doc(
-                "tasks/academicops-4a31fae0.md",
+                "tasks/myproj-33334444.md",
                 "Downstream Task A",
                 "task",
                 "ready",
-                "academicops-4a31fae0",
+                "myproj-33334444",
                 None,
-                &["academicOps-d067e425"],
+                &["myProj-11112222"],
             ),
             make_doc(
-                "tasks/academicops-2200e5e8.md",
+                "tasks/myproj-55556666.md",
                 "Downstream Task B",
                 "task",
                 "ready",
-                "academicops-2200e5e8",
+                "myproj-55556666",
                 None,
-                &["ACADEMICOPS-D067E425"],
+                &["MYPROJ-11112222"],
             ),
             make_doc(
                 "tasks/open-blocker.md",
@@ -5166,20 +5165,20 @@ mod tests {
 
         // 1. Downstream tasks depending on completed blocker (with mixed case) must NOT be blocked
         assert!(
-            !graph.is_blocked("academicops-4a31fae0"),
-            "task-4a31fae0 should not be blocked"
+            !graph.is_blocked("myproj-33334444"),
+            "myproj-33334444 should not be blocked"
         );
         assert!(
-            !graph.is_blocked("academicops-2200e5e8"),
-            "task-2200e5e8 should not be blocked"
+            !graph.is_blocked("myproj-55556666"),
+            "myproj-55556666 should not be blocked"
         );
         assert!(
-            graph.ready.contains(&"academicops-4a31fae0".to_string()),
-            "task-4a31fae0 should be in ready queue"
+            graph.ready.contains(&"myproj-33334444".to_string()),
+            "myproj-33334444 should be in ready queue"
         );
         assert!(
-            graph.ready.contains(&"academicops-2200e5e8".to_string()),
-            "task-2200e5e8 should be in ready queue"
+            graph.ready.contains(&"myproj-55556666".to_string()),
+            "myproj-55556666 should be in ready queue"
         );
 
         // 2. Downstream task depending on open blocker (with mixed case) MUST be blocked
@@ -5193,17 +5192,17 @@ mod tests {
         );
 
         // 3. Blocks relationship symmetry is populated on the blocker
-        let upstream = graph.resolve("academicops-d067e425").unwrap();
+        let upstream = graph.resolve("myproj-11112222").unwrap();
         assert!(upstream
             .blocks
-            .contains(&"academicops-4a31fae0".to_string()));
+            .contains(&"myproj-33334444".to_string()));
         assert!(upstream
             .blocks
-            .contains(&"academicops-2200e5e8".to_string()));
+            .contains(&"myproj-55556666".to_string()));
 
         // 4. Depends_on relationship on downstream task is canonicalized
-        let downstream_a = graph.resolve("academicops-4a31fae0").unwrap();
-        assert_eq!(downstream_a.depends_on, vec!["academicops-d067e425"]);
+        let downstream_a = graph.resolve("myproj-33334444").unwrap();
+        assert_eq!(downstream_a.depends_on, vec!["myproj-11112222"]);
     }
 
     // ── reachable ──
@@ -5463,7 +5462,7 @@ mod tests {
         assert_eq!(crate::graph::parse_effort_days(""), None);
     }
 
-    /// Task aops_fd5283aa AC3 & AC4:
+    /// AC3 & AC4:
     /// Focus picks exclude review status tasks; ready_tasks excludes review status tasks.
     #[test]
     fn test_review_status_excluded_from_focus_picks_and_ready_tasks() {
@@ -6624,13 +6623,13 @@ mod tests {
         // `project:` value (self-referential idiom) still inherits normally.
         let mut fm_proj = serde_json::Map::new();
         fm_proj.insert("type".to_string(), serde_json::json!("project"));
-        fm_proj.insert("id".to_string(), serde_json::json!("tja-951bc29c"));
-        fm_proj.insert("permalink".to_string(), serde_json::json!("tja"));
-        fm_proj.insert("project".to_string(), serde_json::json!("tja"));
+        fm_proj.insert("id".to_string(), serde_json::json!("demo-legacy-1"));
+        fm_proj.insert("permalink".to_string(), serde_json::json!("sampleproj"));
+        fm_proj.insert("project".to_string(), serde_json::json!("sampleproj"));
 
         let project_node = PkbDocument {
-            path: std::path::PathBuf::from("projects/tja.md"),
-            title: "Trans Journalists Association".to_string(),
+            path: std::path::PathBuf::from("projects/sampleproj.md"),
+            title: "Sample Project".to_string(),
             body: String::new(),
             doc_type: Some("project".to_string()),
             status: Some("active".to_string()),
@@ -6644,28 +6643,30 @@ mod tests {
         };
 
         let task_node = make_doc(
-            "tasks/task-tja.md",
-            "Some TJA Task",
+            "tasks/task-sampleproj.md",
+            "Some Sample Task",
             "task",
             "ready",
-            "task-tja",
-            Some("tja-951bc29c"),
+            "task-sampleproj",
+            Some("demo-legacy-1"),
             &[],
         );
 
-        let store = GraphStore::build(&[project_node, task_node], Path::new("/tmp/test-pkb-tja"));
+        let store = GraphStore::build(&[project_node, task_node], Path::new("/tmp/test-pkb-sample"));
         let container = store
-            .get_node("tja-951bc29c")
+            .get_node("demo-legacy-1")
             .expect("container should exist");
         assert_eq!(
             container.node_type.as_deref(),
             Some("task"),
             "legacy type: project must read-coerce to task"
         );
-        let node = store.get_node("task-tja").expect("task-tja should exist");
+        let node = store
+            .get_node("task-sampleproj")
+            .expect("task-sampleproj should exist");
         assert_eq!(
             node.project.as_deref(),
-            Some("tja"),
+            Some("sampleproj"),
             "child inherits the container's explicit project value"
         );
     }

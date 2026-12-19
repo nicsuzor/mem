@@ -276,13 +276,6 @@ pub fn merge_live_into_canvas(
                     };
 
                     let mut markers = Vec::new();
-                    if ln.contributes_to.iter().any(|c| {
-                        c.to == "targ_4e2cc92a"
-                            || c.resolved_to.as_deref() == Some("targ_4e2cc92a")
-                            || c.to.contains("targ_4e2cc92a")
-                    }) {
-                        markers.push("LSL".to_string());
-                    }
                     if ln.project.as_deref() == Some("admin") {
                         markers.push("WORK".to_string());
                     }
@@ -400,13 +393,6 @@ pub fn merge_live_into_canvas(
             };
 
             let mut markers = Vec::new();
-            if ln.contributes_to.iter().any(|c| {
-                c.to == "targ_4e2cc92a"
-                    || c.resolved_to.as_deref() == Some("targ_4e2cc92a")
-                    || c.to.contains("targ_4e2cc92a")
-            }) {
-                markers.push("LSL".to_string());
-            }
             if ln.project.as_deref() == Some("admin") {
                 markers.push("WORK".to_string());
             }
@@ -938,7 +924,7 @@ mod tests {
     fn test_merge_preserves_card_identified_by_element_id() {
         let mut file = ExcalidrawFile::default();
         let mut card = ExcalidrawElement::default();
-        card.id = "task-48234949".to_string(); // Named after the node, no customData
+        card.id = "item-48234949".to_string(); // Named after the node, no customData
         card.element_type = "rectangle".to_string();
         card.x = 150.0;
         card.y = 250.0;
@@ -946,17 +932,17 @@ mod tests {
 
         let mut gs = GraphStore::build(&[], Path::new("/tmp"));
         let mut node = GraphNode::default();
-        node.id = "task-48234949".to_string();
+        node.id = "item-48234949".to_string();
         node.label = "Finish LED strip".to_string();
         node.node_type = Some("task".to_string());
         node.status = Some("ready".to_string());
         gs.replace_node(node);
 
-        let merged = merge_live_into_canvas(&file, &gs, &["task-48234949".to_string()]);
+        let merged = merge_live_into_canvas(&file, &gs, &["item-48234949".to_string()]);
         let matched = merged
             .elements
             .iter()
-            .find(|e| e.id == "task-48234949")
+            .find(|e| e.id == "item-48234949")
             .unwrap();
         assert_eq!(matched.x, 150.0, "must preserve existing x position");
         assert_eq!(matched.y, 250.0, "must preserve existing y position");

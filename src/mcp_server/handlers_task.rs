@@ -417,7 +417,7 @@ impl PkbSearchServer {
                 message: Cow::from(
                     "Missing required parameter: parent. Tasks must have a parent node. \
                      Only target, learn, and task types can be root-level. \
-                     Example: create_task(title=\"...\", parent=\"task-12345678\").",
+                     Example: create_task(title=\"...\", parent=\"item-12345678\").",
                 ),
                 data: suggested_parents,
             });
@@ -859,7 +859,7 @@ impl PkbSearchServer {
             });
         }
 
-        // Self-heal (aops_fb137646 AC3): a by-id read must return the state
+        // Self-heal (AC3): a by-id read must return the state
         // actually on disk, not a cached status that a prior write's
         // in-place patch failed to land (same-process race) or that this
         // process never observed (a write from another `pkb mcp` process).
@@ -1823,7 +1823,7 @@ impl PkbSearchServer {
 
         // Before taking the graph read lock below: ensure_graph_fresh takes its
         // own locks internally, and parking_lot's RwLock is not safe to
-        // read-lock reentrantly on the same thread (aops_fb137646 AC2).
+        // read-lock reentrantly on the same thread (AC2).
         self.ensure_graph_fresh();
 
         let graph = self.graph.read();
@@ -2667,7 +2667,7 @@ impl PkbSearchServer {
             top_level_fields
         };
 
-        // Bug 2 (task-d802855c): `unparent` is a routing directive, never a
+        // Bug 2: `unparent` is a routing directive, never a
         // frontmatter field. Accept it from EITHER the top-level args or the
         // nested `updates` object, strip it so it can never be written to the
         // document, and translate it into a `parent: null` removal. Previously:
@@ -2805,7 +2805,7 @@ impl PkbSearchServer {
         }
 
         // Validate parent change: reject if the new parent does not exist
-        // (task-89b2af87) AND reject if the change would create a cycle.
+        // AND reject if the change would create a cycle.
         if let Some(new_parent_val) = updates.get("parent") {
             // Treat null / empty string as "clear parent"
             let new_parent = new_parent_val.as_str().unwrap_or("").trim();
@@ -2826,7 +2826,7 @@ impl PkbSearchServer {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 let graph = self.graph.read();
-                // 1. Existence check (task-89b2af87)
+                // 1. Existence check
                 if graph.resolve(new_parent).is_none() {
                     if allow_missing {
                         tracing::warn!(
@@ -3116,7 +3116,7 @@ impl PkbSearchServer {
             return Ok(Self::structured_result(msg, summary_obj));
         }
 
-        // Per-phase timing for write-path perf investigation (task-a4dcc039).
+        // Per-phase timing for write-path perf investigation.
         // Emitted at debug; set RUST_LOG=mem::mcp_server=debug to observe.
         let t_total = std::time::Instant::now();
 
@@ -3338,7 +3338,7 @@ impl PkbSearchServer {
         });
 
         // Before the graph read lock below — see ensure_graph_fresh's use in
-        // list_tasks on parking_lot RwLock reentrancy (aops_fb137646 AC2).
+        // list_tasks on parking_lot RwLock reentrancy (AC2).
         self.ensure_graph_fresh();
 
         let graph = self.graph.read();

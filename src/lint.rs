@@ -389,7 +389,7 @@ fn extract_id_prefix(id: &str) -> String {
 /// Returns the `prefix-hexhash` portion, or None.
 fn extract_id_from_filename(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_string_lossy();
-    // Match patterns like "proj-8c6h05e2-example-slug" or "proj-core-6a4f03c0-fix-something"
+    // Match patterns like "demo-12345678-example-slug" or "proj-core-12345678-fix-something"
     // or new formats like "proj_8c6h05e2-example-slug" or "proj_core_6a4f03c0-fix-something"
     // The hash portion is alphanumeric (may contain letters beyond a-f)
     let re = {
@@ -982,7 +982,7 @@ fn check_frontmatter(
     }
 
     // id format check (should match prefix-hex pattern)
-    // Prefix may contain uppercase letters (e.g. "academicOps-b5d43955" is valid)
+    // Prefix may contain uppercase letters (e.g. "camelCase-12345678" is valid)
     // Goals and targets use special canonical IDs (e.g. "my-goal") — skip format
     // check. Legacy `type: project` files (retired type) keep the exemption so
     // their canonical IDs never get flagged/renamed; the deprecation warning
@@ -1008,7 +1008,7 @@ fn check_frontmatter(
     // Leading blank lines inside a YAML block-scalar value — an artifact of
     // serializing a string that itself started with blank lines (e.g. an
     // unvalidated caller-supplied field like `body_append` whose text began
-    // with "\n\n..."). See aops-cb065324.
+    // with "\n\n...").
     if let Some(fm_section) = extract_frontmatter_section(content) {
         if has_leading_blank_block_scalar(fm_section) {
             diags.push(Diagnostic::simple(
@@ -2631,7 +2631,7 @@ fn apply_fixes(
                     }
                     // A node reference is a single slug token: no spaces, contains at least one
                     // hyphen, and only alphanumeric/hyphen chars. This matches the structural
-                    // invariant of PKB node IDs (e.g. mem-74b6165e) without semantic guessing.
+                    // invariant of PKB node IDs (e.g. item-12345678) without semantic guessing.
                     let trimmed = val.trim();
                     let is_node_ref = !trimmed.contains(' ')
                         && trimmed.contains('-')
@@ -2770,7 +2770,7 @@ fn apply_fixes(
 
     // Fix 7b: Strip leading blank lines from YAML block-scalar frontmatter
     // values — an artifact of serializing a string that itself started with
-    // blank lines (see aops-cb065324, e.g. a `body_append: |2-` header whose
+    // blank lines (e.g. a `body_append: |2-` header whose
     // block scalar opens with two empty lines before its actual content).
     if result.starts_with("---\n") {
         if let Some(end) = result[3..].find("\n---") {
@@ -4148,7 +4148,7 @@ mod tests {
     #[test]
     fn valid_task_no_warnings() {
         let diags = lint_str(
-            "---\nid: test-abc12345\ntitle: Test task\ntype: task\nstatus: active\nproject: test\nintent: 2\nparent: proj-00000000\ntags:\n- foo\n---\n\nBody content.\n",
+            "---\nid: test-abc12345\ntitle: Test task\ntype: task\nstatus: active\nproject: test\nintent: 2\nparent: root-00000000\ntags:\n- foo\n---\n\nBody content.\n",
         );
         // Should only have key-order style issues at most
         assert!(
@@ -4199,10 +4199,10 @@ mod tests {
     #[test]
     fn fixes_task_id_to_id() {
         let fixed = fix_str(
-            "---\ntask_id: ns-abc12345\ntitle: Test\ntype: task\nstatus: done\n---\n\nBody.\n",
+            "---\ntask_id: demo-abc12345\ntitle: Test\ntype: task\nstatus: done\n---\n\nBody.\n",
         );
         assert!(
-            fixed.contains("id: ns-abc12345"),
+            fixed.contains("id: demo-abc12345"),
             "task_id should become id, got: {}",
             fixed
         );
@@ -4260,7 +4260,7 @@ mod tests {
         // self-heal step — regenerating a different id would break every
         // wikilink/backlink pointing at the original.
         let content =
-            "---\nid: mem-abc12345\ntitle: Test\ntype: task\nstatus: active\n---\n\nBody.\n";
+            "---\nid: demo-abc12345\ntitle: Test\ntype: task\nstatus: active\n---\n\nBody.\n";
         let mut f = NamedTempFile::new().unwrap();
         f.write_all(content.as_bytes()).unwrap();
         let result = lint_file(f.path(), false, None, None, None);
@@ -4383,14 +4383,14 @@ Body.\n",
 
     #[test]
     fn camel_case_prefix_id_is_valid() {
-        // "academicOps-b5d43955" has a camelCase prefix — must NOT trigger fm-id-format.
+        // "camelCase-12345678" has a camelCase prefix — must NOT trigger fm-id-format.
         // Reassigning a valid existing ID would silently break all cross-references.
         let diags =
-            lint_str("---\nid: academicOps-b5d43955\ntitle: Test\ntype: task\n---\n\nBody.\n");
+            lint_str("---\nid: camelCase-12345678\ntitle: Test\ntype: task\n---\n\nBody.\n");
         let id_diag = diags.iter().find(|d| d.rule == "fm-id-format");
         assert!(
             id_diag.is_none(),
-            "academicOps-b5d43955 is a valid ID and must not trigger fm-id-format"
+            "camelCase-12345678 is a valid ID and must not trigger fm-id-format"
         );
     }
 
@@ -4596,12 +4596,12 @@ Body.\n",
         let b_path = dir.path().join("task-b.md");
         std::fs::write(
             &a_path,
-            "---\nid: task-aaaaaaaa\ntitle: A\ntype: task\nstatus: ready\nparent: task-bbbbbbbb\n---\n\nbody\n",
+            "---\nid: item-aaaaaaaa\ntitle: A\ntype: task\nstatus: ready\nparent: item-bbbbbbbb\n---\n\nbody\n",
         )
         .unwrap();
         std::fs::write(
             &b_path,
-            "---\nid: task-bbbbbbbb\ntitle: B\ntype: task\nstatus: ready\nparent: task-aaaaaaaa\n---\n\nbody\n",
+            "---\nid: item-bbbbbbbb\ntitle: B\ntype: task\nstatus: ready\nparent: item-aaaaaaaa\n---\n\nbody\n",
         )
         .unwrap();
 
@@ -4621,17 +4621,17 @@ Body.\n",
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("root.md"),
-            "---\nid: epic-aaaaaaaa\ntitle: Root\ntype: epic\nstatus: ready\n---\n\nbody\n",
+            "---\nid: root-aaaaaaaa\ntitle: Root\ntype: epic\nstatus: ready\n---\n\nbody\n",
         )
         .unwrap();
         std::fs::write(
             dir.path().join("mid.md"),
-            "---\nid: task-bbbbbbbb\ntitle: Mid\ntype: task\nstatus: ready\nparent: epic-aaaaaaaa\n---\n\nbody\n",
+            "---\nid: item-bbbbbbbb\ntitle: Mid\ntype: task\nstatus: ready\nparent: root-aaaaaaaa\n---\n\nbody\n",
         )
         .unwrap();
         std::fs::write(
             dir.path().join("leaf.md"),
-            "---\nid: task-cccccccc\ntitle: Leaf\ntype: task\nstatus: ready\nparent: task-bbbbbbbb\n---\n\nbody\n",
+            "---\nid: item-cccccccc\ntitle: Leaf\ntype: task\nstatus: ready\nparent: item-bbbbbbbb\n---\n\nbody\n",
         )
         .unwrap();
 
@@ -4852,7 +4852,7 @@ Body.\n",
         );
     }
 
-    // aops-cb065324: a leaked call arg (e.g. `body_append`) serialized through
+    // a leaked call arg (e.g. `body_append`) serialized through
     // serde_yaml with a leading "\n\n" produces exactly this shape.
     #[test]
     fn detects_block_scalar_leading_blank_lines() {
@@ -4898,17 +4898,17 @@ Body.\n",
         )
         .unwrap();
 
-        let goal_file = root.join("goal-11223344.md");
+        let goal_file = root.join("root-11223344.md");
         std::fs::write(
             &goal_file,
-            "---\nid: goal-11223344\ntitle: Root Goal\ntype: target\nstatus: ready\nproject: aops\nworth: 1.0\n---\n\nRoot.\n",
+            "---\nid: root-11223344\ntitle: Root Goal\ntype: target\nstatus: ready\nproject: aops\nworth: 1.0\n---\n\nRoot.\n",
         )
         .unwrap();
 
-        let task_file = root.join("task-11223344.md");
+        let task_file = root.join("item-11223344.md");
         std::fs::write(
             &task_file,
-            "---\nid: task-11223344\ntitle: Test Alias\ntype: task\nstatus: ready\nparent: goal-11223344\nproject: academicOps\n---\n\nBody.\n\n## Acceptance criteria\n- Verified\n",
+            "---\nid: item-11223344\ntitle: Test Alias\ntype: task\nstatus: ready\nparent: root-11223344\nproject: academicOps\n---\n\nBody.\n\n## Acceptance criteria\n- Verified\n",
         )
         .unwrap();
 
@@ -4953,17 +4953,17 @@ Body.\n",
         let root = tmp.path();
         std::fs::write(root.join("polecat.yaml"), "projects:\n  aops: {}\n").unwrap();
 
-        let goal_file = root.join("goal-11223355.md");
+        let goal_file = root.join("root-11223355.md");
         std::fs::write(
             &goal_file,
-            "---\nid: goal-11223355\ntitle: Root Goal\ntype: target\nstatus: ready\nproject: aops\nworth: 1.0\n---\n\nRoot.\n",
+            "---\nid: root-11223355\ntitle: Root Goal\ntype: target\nstatus: ready\nproject: aops\nworth: 1.0\n---\n\nRoot.\n",
         )
         .unwrap();
 
-        let task_file = root.join("task-11223355.md");
+        let task_file = root.join("item-11223355.md");
         std::fs::write(
             &task_file,
-            "---\nid: task-11223355\ntitle: Test Unreg\ntype: task\nstatus: ready\nparent: goal-11223355\nproject: non-existent-project\n---\n\nBody.\n\n## Acceptance criteria\n- Verified\n",
+            "---\nid: item-11223355\ntitle: Test Unreg\ntype: task\nstatus: ready\nparent: root-11223355\nproject: non-existent-project\n---\n\nBody.\n\n## Acceptance criteria\n- Verified\n",
         )
         .unwrap();
 

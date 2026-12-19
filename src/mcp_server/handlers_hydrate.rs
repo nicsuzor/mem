@@ -938,7 +938,7 @@ mod tests {
         let recent_daily = (today - chrono::Duration::days(3)).format("%Y-%m-%d").to_string();
         let stale_daily = (today - chrono::Duration::days(30)).format("%Y-%m-%d").to_string();
 
-        let query_str = "Explain hydration beacon protocol for done-task-0192";
+        let query_str = "Explain hydration beacon protocol for done-item-0192";
 
         // Excluded items: archived, log, private, superseded, stale daily
         seed_doc(
@@ -1007,8 +1007,8 @@ mod tests {
         );
         seed_doc(
             &server,
-            "done-task-0192.md",
-            "---\nid: done-task-0192\ntitle: \"Closed Reference Task\"\ntype: task\nstatus: done\nmodified: 2026-11-20\n---\n\nUnrelated body text.",
+            "done-item-0192.md",
+            "---\nid: done-item-0192\ntitle: \"Closed Reference Task\"\ntype: task\nstatus: done\nmodified: 2026-11-20\n---\n\nUnrelated body text.",
             "completely different semantic domain",
         );
 
@@ -1034,7 +1034,7 @@ mod tests {
             .filter_map(|i| i["id"].as_str())
             .collect();
         // Pinned closed task + valid daily + xml note appear; excluded never appear
-        assert!(ids.contains(&"done-task-0192"), "pinned closed task missing: {ids:?}");
+        assert!(ids.contains(&"done-item-0192"), "pinned closed task missing: {ids:?}");
         assert!(ids.contains(&"gate-daily-ok"), "recent daily missing: {ids:?}");
         assert!(ids.contains(&"gate-xml-005"), "xml note missing: {ids:?}");
         for blocked in [

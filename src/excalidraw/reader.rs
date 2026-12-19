@@ -792,19 +792,19 @@ mod tests {
     #[test]
     fn declared_label_wins_over_other_texts_claiming_the_same_container() {
         let json = r#"{"type":"excalidraw","version":2,"elements":[
-          {"type":"rectangle","id":"targ_4e2cc92a","x":0,"y":0,"width":300,"height":80,
+          {"type":"rectangle","id":"target-demo-1","x":0,"y":0,"width":300,"height":80,
            "boundElements":[{"id":"lbl","type":"text"},{"id":"marker","type":"nested"}]},
           {"type":"text","id":"marker","x":10,"y":60,"width":50,"height":14,
-           "containerId":"targ_4e2cc92a","text":"* LSL","originalText":"* LSL"},
+           "containerId":"target-demo-1","text":"* STAR","originalText":"* STAR"},
           {"type":"text","id":"lbl","x":10,"y":10,"width":200,"height":24,
-           "containerId":"targ_4e2cc92a","text":"Enjoy your long service leave",
-           "originalText":"Enjoy your long service leave"}
+           "containerId":"target-demo-1","text":"Ship v2 release",
+           "originalText":"Ship v2 release"}
         ]}"#;
         let file: crate::excalidraw::schema::ExcalidrawFile = serde_json::from_str(json).expect("deser");
         let canvas = CanvasReader::parse_file(file);
         assert_eq!(canvas.cards.len(), 1);
         assert_eq!(
-            canvas.cards[0].title, "Enjoy your long service leave",
+            canvas.cards[0].title, "Ship v2 release",
             "card must be titled by its declared bound label, not by a marker text"
         );
         assert!(
@@ -823,13 +823,13 @@ mod tests {
           {"type":"rectangle","id":"r1","x":0,"y":0,"width":300,"height":80,
            "boundElements":[{"id":"t1","type":"text"}]},
           {"type":"text","id":"t1","x":10,"y":10,"width":200,"height":24,
-           "containerId":"r1","text":"Finish LED strip\ntask-48234949",
-           "originalText":"Finish LED strip\ntask-48234949"}
+           "containerId":"r1","text":"Update API schema\nitem_48234949",
+           "originalText":"Update API schema\nitem_48234949"}
         ]}"#;
         let file: crate::excalidraw::schema::ExcalidrawFile = serde_json::from_str(json).expect("deser");
         let canvas = CanvasReader::parse_file(file);
         assert_eq!(canvas.cards.len(), 1);
-        assert_eq!(canvas.cards[0].node_id.as_deref(), Some("task-48234949"));
+        assert_eq!(canvas.cards[0].node_id.as_deref(), Some("item_48234949"));
         assert!(
             !canvas.cards[0].is_new,
             "a card whose node id was recovered from its text is not a new node"

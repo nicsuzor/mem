@@ -60,11 +60,11 @@ One shape plus one container-bound text element per node ([`layout.rs:623-761`](
 - **Shape** — `diamond` for `target`/`goal`, `ellipse` for `area`, otherwise `rectangle` ([L640-L644](layout.rs#L640-L644)). Element id = node id; text id = `text-{node_id}`.
 - **`customData.pkb`** on the shape ([L665-L678](layout.rs#L665-L678)):
   ```json
-  { "nodeId": "aops_1234abcd", "nodeType": "task", "title": "Full node title",
+  { "nodeId": "demo_1234abcd", "nodeType": "task", "title": "Full node title",
     "status": "ready", "intent": 2, "parent": "epic_id", "tags": ["a", "b"], "isPkbManaged": true }
   ```
   The reader accepts the snake_case aliases `node_id`, `priority`, etc. ([`schema.rs:630-693`](schema.rs#L630-L693)).
-- **Bound text** — a header line `[STATUS · P{intent} · now]`, an optional markers line (`LSL`, `WORK`, and the node's `effort`; [L722-L759](layout.rs#L722-L759)), the title **truncated to 36 characters**, then whole `#tag` tokens fitting within **32 characters** (with `...` appended if additional tags exist, never splitting a tag token in half) ([L465-L495](layout.rs#L465-L495), [L722-L740](layout.rs#L722-L740)). Because full `title` and `tags` are preserved in `customData.pkb`, unmodified exports round-trip idempotently without writing truncated text back to frontmatter.
+- **Bound text** — a header line `[STATUS · P{intent} · now]`, an optional markers line (`WORK`, and the node's `effort`; [L722-L759](layout.rs#L722-L759)), the title **truncated to 36 characters**, then whole `#tag` tokens fitting within **32 characters** (with `...` appended if additional tags exist, never splitting a tag token in half) ([L465-L495](layout.rs#L465-L495), [L722-L740](layout.rs#L722-L740)). Because full `title` and `tags` are preserved in `customData.pkb`, unmodified exports round-trip idempotently without writing truncated text back to frontmatter.
 - **Size** — widths S 200 / M 240 / L 300 / A 380, height 84. Anchor nodes (targets and goals) use Tier A (380). Non-anchor task cards are sized by their flow figures following E14: by the larger of `gain` and `|loss_averted|` (never their sum), with Tier L (300) for high flow ($\ge 0.60$), Tier M (240) for moderate flow ($0.30 \le v < 0.60$), and Tier S (200) for floor/low flow ($< 0.30$) and unvalued nodes or nodes without flow figures ([`schema.rs:83-127`](schema.rs#L83-L127)).
 - **Colour** — by type first (epic, target/goal, area, learn, memory/note), then by status (ready, queued/active, blocked/waiting, review/testing, done, cancelled, default inbox/draft) ([`schema.rs:196-235`](schema.rs#L196-L235)). A red `#e03131` ring marks stakeholder-flagged or in-review nodes ([`schema.rs:75-80`](schema.rs#L75-L80)).
 - **Not drawn** — nodes whose status is `someday`, `cancelled` or `abandoned`, and their edges ([`schema.rs:67-72`](schema.rs#L67-L72), [`layout.rs:519-530`](layout.rs#L519-L530)).
@@ -157,7 +157,7 @@ Typical agent loop: `graph_excalidraw` → save the JSON as both `canvas.excalid
 - `hops` is clamped to 1–5 ([`layout.rs:52`](layout.rs#L52)); the neighbourhood is capped at **100 nodes** ([L57](layout.rs#L57), enforced at [L88](layout.rs#L88)).
 - With `node_id` omitted the exporter takes the top 10 focus picks and unions their neighbourhoods ([`graph_store.rs:2650-2659`](../graph_store.rs#L2650-L2659)), as described in `graph_excalidraw`. The 100-node cap is per focus, so the default export can reach ~1000 nodes.
 - Focus resolution goes through `GraphStore::resolve` (id, filename stem or title); an unresolvable focus errors with `Focus node '…' not found in graph` ([`mod.rs:53`](mod.rs#L53)).
-- Measured on a live PKB (epic `aops-41e428a6`, `hops: 1`): 269 elements, ~300 KB of JSON, 174 ms.
+- Measured on a live PKB (a representative epic, `hops: 1`): 269 elements, ~300 KB of JSON, 174 ms.
 
 ### Validation gate
 

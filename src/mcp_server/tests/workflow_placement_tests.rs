@@ -78,15 +78,15 @@ fn create_template_with_project_lands_in_project_workflows() {
             "slug": "dev-task",
             "type": "work",
             "genre": "template",
-            "id": "aops-wf-dev-task",
+            "id": "wf-dev-task",
             "project": "aops",
         }))
         .unwrap();
 
-    let path = root.join("aops/workflows/aops_wf_dev_task.md");
+    let path = root.join("aops/workflows/wf_dev_task.md");
     assert!(path.exists(), "expected {}", path.display());
     let fm = frontmatter(&path);
-    assert_eq!(fm["id"], "aops-wf-dev-task");
+    assert_eq!(fm["id"], "wf-dev-task");
     assert_eq!(fm["project"], "aops");
 }
 

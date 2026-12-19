@@ -3942,7 +3942,7 @@ pub fn cmd_check(doc: &Value) -> Result<String, Vec<String>> {
         ));
     }
 
-    // 5. Half-bound arrows (BUG FIX: task_737c102e)
+    // 5. Half-bound arrows
     for e in &els {
         if e.get("type").and_then(|v| v.as_str()) == Some("arrow") {
             let s_id = e
@@ -7441,7 +7441,7 @@ mod tests {
     }
 
     #[test]
-    fn test_map_arrow_label_bug_task_3bff27d4() {
+    fn test_map_arrow_label_bug() {
         let t1 = json!({ "id": "t1", "type": "text", "text": "Flow Step", "containerId": "a1" });
         let mut texts = HashMap::new();
         texts.insert("t1", &t1);
@@ -7460,7 +7460,7 @@ mod tests {
     }
 
     #[test]
-    fn test_check_half_bound_arrow_bug_task_737c102e() {
+    fn test_check_half_bound_arrow_bug() {
         let doc_half_start = json!({
             "elements": [
                 { "id": "r1", "type": "rectangle", "index": "a0" },

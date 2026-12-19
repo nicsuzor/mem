@@ -241,7 +241,7 @@ fn test_summary_empty_elements() {
 }
 
 #[test]
-fn test_map_mode_with_arrow_labels_task_3bff27d4() {
+fn test_map_mode_with_arrow_labels() {
     let sample = r##"{
         "type": "excalidraw",
         "version": 2,
@@ -339,7 +339,7 @@ fn test_map_mode_with_arrow_labels_task_3bff27d4() {
 
     // 1. r1 rectangle with label
     assert_eq!(lines[0], "r1\trectangle\t10,20\t100x50\t#ffc9c9\tBox Label / Subtext");
-    // 2. a1 arrow with label (BUG FIX: task_3bff27d4)
+    // 2. a1 arrow with label
     assert_eq!(lines[1], "a1\tarrow\tr1 -> r2\tFlow / Transition");
     // 3. a2 arrow without label
     assert_eq!(lines[2], "a2\tarrow\tr1 -> r2");
@@ -459,7 +459,7 @@ fn test_check_mode_success() {
 }
 
 #[test]
-fn test_check_mode_half_bound_arrow_task_737c102e() {
+fn test_check_mode_half_bound_arrow() {
     let sample = r##"{
         "type": "excalidraw",
         "version": 2,
@@ -3017,7 +3017,7 @@ fn assert_check_passes(path: &str) {
 }
 
 #[test]
-fn test_add_node_stroke_style_mem_41d61d9c() {
+fn test_add_node_stroke_style() {
     for style in ["solid", "dashed", "dotted"] {
         let file = stroke_style_canvas();
         let path = file.path().to_str().unwrap();
@@ -3037,7 +3037,7 @@ fn test_add_node_stroke_style_mem_41d61d9c() {
 }
 
 #[test]
-fn test_update_node_stroke_style_mem_41d61d9c() {
+fn test_update_node_stroke_style() {
     for style in ["dashed", "dotted", "solid"] {
         let file = stroke_style_canvas();
         let path = file.path().to_str().unwrap();
@@ -3060,7 +3060,7 @@ fn test_update_node_stroke_style_mem_41d61d9c() {
 }
 
 #[test]
-fn test_set_stroke_style_mem_41d61d9c() {
+fn test_set_stroke_style() {
     for style in ["dashed", "dotted", "solid"] {
         let file = stroke_style_canvas();
         let path = file.path().to_str().unwrap();
@@ -3102,7 +3102,7 @@ fn test_set_stroke_style_mem_41d61d9c() {
 }
 
 #[test]
-fn test_stroke_style_help_mem_41d61d9c() {
+fn test_stroke_style_help() {
     let (code, stdout, _) = run_bin(&["--help"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("set-stroke-style"), "man page missing set-stroke-style");
@@ -3120,7 +3120,7 @@ fn test_stroke_style_help_mem_41d61d9c() {
 }
 
 #[test]
-fn test_batch_apply_stroke_style_mem_41d61d9c() {
+fn test_batch_apply_stroke_style() {
     let initial = r##"{
         "type": "excalidraw",
         "version": 2,
@@ -3426,7 +3426,7 @@ fn test_check_reports_invalid_and_non_monotonic_index_keys() {
 }
 
 #[test]
-fn test_atomic_save_refuses_invalid_fractional_index_keys_aops_2c406ade() {
+fn test_atomic_save_refuses_invalid_fractional_index_keys() {
     // Valid initial scene
     let file = write_scene(serde_json::json!([
         shape("r1", "rectangle", 0.0, 0.0, 100.0, 50.0, "a0"),
@@ -3493,7 +3493,7 @@ fn test_mutation_repairs_legacy_invalid_index_keys() {
 }
 
 #[test]
-fn test_connect_curved_differs_from_straight_aops_ae441dcc() {
+fn test_connect_curved_differs_from_straight() {
     let file = write_scene(serde_json::json!([
         shape("n1", "rectangle", 0.0, 0.0, 100.0, 60.0, "a0"),
         shape("n2", "rectangle", 300.0, 0.0, 100.0, 60.0, "a1"),
@@ -3542,7 +3542,7 @@ fn test_connect_curved_differs_from_straight_aops_ae441dcc() {
 }
 
 #[test]
-fn test_update_set_points_recomputes_dimensions_and_check_flags_mismatch_aops_9f4fd19e() {
+fn test_update_set_points_recomputes_dimensions_and_check_flags_mismatch() {
     let file = write_scene(serde_json::json!([
         shape("n1", "rectangle", 0.0, 0.0, 100.0, 60.0, "a0"),
         shape("n2", "rectangle", 700.0, 600.0, 100.0, 60.0, "a1"),
@@ -3602,7 +3602,7 @@ fn test_update_set_points_recomputes_dimensions_and_check_flags_mismatch_aops_9f
 }
 
 #[test]
-fn test_check_hyphen_wrap_passes_and_truncation_marked_aops_767dba63() {
+fn test_check_hyphen_wrap_passes_and_truncation_marked() {
     let sadia_wrapped = "where we are able to develop a test\nset that accurately labels well-\nknown, clear examples: for example,\nif we can think of a prompt that is\nlikely to generate representations\nof people as cockroaches, we could\ntest whether it more frequently\ngenerates people as cockroaches\nfor Tutsis";
     let sadia_orig = "where we are able to develop a test set that accurately labels well-known, clear examples: for example, if we can think of a prompt that is likely to generate representations of people as cockroaches, we could test whether it more frequently generates people as cockroaches for Tutsis";
 
@@ -3714,7 +3714,7 @@ const LABEL_ONLY_SAMPLE: &str = r##"{
 }"##;
 
 #[test]
-fn test_nodes_label_only_projection_task_1e1c963d() {
+fn test_nodes_label_only_projection() {
     let file = NamedTempFile::new().unwrap();
     fs::write(file.path(), LABEL_ONLY_SAMPLE).unwrap();
     let path = file.path().to_str().unwrap();
@@ -3752,7 +3752,7 @@ fn test_nodes_label_only_uses_rotated_containment() {
 }
 
 #[test]
-fn test_nodes_default_output_unchanged_task_1e1c963d() {
+fn test_nodes_default_output_unchanged() {
     let file = NamedTempFile::new().unwrap();
     fs::write(file.path(), LABEL_ONLY_SAMPLE).unwrap();
     let path = file.path().to_str().unwrap();
@@ -3770,7 +3770,7 @@ fn test_nodes_default_output_unchanged_task_1e1c963d() {
 }
 
 #[test]
-fn test_nodes_help_documents_label_only_task_1e1c963d() {
+fn test_nodes_help_documents_label_only() {
     let (code, stdout, _stderr) = run_bin(&["help", "nodes"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("--label-only"), "help nodes output:\n{stdout}");

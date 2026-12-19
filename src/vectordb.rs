@@ -4025,8 +4025,8 @@ mod tests {
     fn test_vectordb_search_bm25_strips_wikilink_brackets() {
         let store = VectorStore::new(3);
         store.bm25.write().upsert(
-            "kb_295732fd",
-            PathBuf::from("docs/kb_295732fd.md"),
+            "doc_33334444",
+            PathBuf::from("docs/doc_33334444.md"),
             "System Architecture Guide",
             Some("doc".to_string()),
             Some("active".to_string()),
@@ -4039,9 +4039,9 @@ mod tests {
             "System architecture content",
         );
 
-        let res = store.search_bm25("[[kb_295732fd]]", 5, Path::new("/pkb"), None, None, None, None);
+        let res = store.search_bm25("[[doc_33334444]]", 5, Path::new("/pkb"), None, None, None, None);
         assert_eq!(res.len(), 1);
-        assert_eq!(res[0].id, "kb_295732fd");
+        assert_eq!(res[0].id, "doc_33334444");
         assert!(res[0].score > 0.0 && res[0].score < 100.0);
         assert!(res[0].matched_terms >= 1);
     }
@@ -4051,14 +4051,14 @@ mod tests {
         let mut store = VectorStore::new(3);
         // Exact task: title does not repeat the slug
         store.documents.insert(
-            "aops_8a2448c0".to_string(),
+            "item_55556666".to_string(),
             make_entry(
-                "tasks/aops_8a2448c0.md",
+                "tasks/item_55556666.md",
                 "Framework basics: Ida follow-ups, follow-through and the three fixes",
                 Some("task"),
                 Some("ready"),
                 &[],
-                Some("aops_8a2448c0"),
+                Some("item_55556666"),
                 None,
                 vec![0.1, 0.0, 0.0],
             ),
@@ -4078,8 +4078,8 @@ mod tests {
             ),
         );
         store.bm25.write().upsert(
-            "aops_8a2448c0",
-            PathBuf::from("tasks/aops_8a2448c0.md"),
+            "item_55556666",
+            PathBuf::from("tasks/item_55556666.md"),
             "Framework basics: Ida follow-ups, follow-through and the three fixes",
             Some("task".to_string()),
             Some("ready".to_string()),
@@ -4094,15 +4094,15 @@ mod tests {
 
         let query_emb = vec![1.0, 0.0, 0.0];
         // Query exact ID without brackets
-        let res = store.search_hybrid("aops_8a2448c0", &query_emb, 5, Path::new("/pkb"), None, None, None, None, None);
+        let res = store.search_hybrid("item_55556666", &query_emb, 5, Path::new("/pkb"), None, None, None, None, None);
         assert!(!res.is_empty());
-        assert_eq!(res[0].id, "aops_8a2448c0", "Exact ID query must rank matching document #1 in hybrid search");
+        assert_eq!(res[0].id, "item_55556666", "Exact ID query must rank matching document #1 in hybrid search");
         assert!(res[0].score >= crate::ranking::EXACT_ID_HYBRID_BOOST);
 
         // Query with wikilink brackets
-        let res_bracketed = store.search_hybrid("[[aops_8a2448c0]]", &query_emb, 5, Path::new("/pkb"), None, None, None, None, None);
+        let res_bracketed = store.search_hybrid("[[item_55556666]]", &query_emb, 5, Path::new("/pkb"), None, None, None, None, None);
         assert!(!res_bracketed.is_empty());
-        assert_eq!(res_bracketed[0].id, "aops_8a2448c0", "Bracketed ID query must rank matching document #1 in hybrid search");
+        assert_eq!(res_bracketed[0].id, "item_55556666", "Bracketed ID query must rank matching document #1 in hybrid search");
         assert!(res_bracketed[0].score >= crate::ranking::EXACT_ID_HYBRID_BOOST);
     }
 
@@ -4302,7 +4302,7 @@ mod tests {
 
         // Target documents outside top-100 dense (orthogonal [0, 1, 0]) and absent from BM25
         for (id, doc_type, path) in [
-            ("kb-48219034", "note", "notes/kb-48219034.md"),
+            ("doc-48219034", "note", "notes/doc-48219034.md"),
             ("wf-example", "template", "workflows/wf-example.md"),
             ("item_1234", "task", "tasks/item_1234.md"),
             ("doc_alpha", "note", "notes/doc_alpha.md"),
@@ -4326,7 +4326,7 @@ mod tests {
         let cfg = crate::ranking::RankingConfig::default();
 
         for (query, expected_id) in [
-            ("kb-48219034", "kb-48219034"),
+            ("doc-48219034", "doc-48219034"),
             ("wf-example", "wf-example"),
             ("inspect item_1234 please", "item_1234"),
             ("see [[doc_alpha]] here", "doc_alpha"),

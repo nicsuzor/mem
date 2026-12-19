@@ -87,7 +87,7 @@ fn test_update_task_refuses_malformed_contributes_to_string() {
 
     let res = server.handle_update_task(&json!({
         "id": id,
-        "updates": { "contributes_to": "aops_8745d500" },
+        "updates": { "contributes_to": "demo_11112222" },
     }));
 
     let err =
@@ -105,7 +105,7 @@ fn test_update_task_refuses_malformed_contributes_to_string() {
 }
 
 /// Acceptance criterion 1 & 2:
-/// `contributes_to` as a list of bare strings (e.g. `["aops_8745d500"]`).
+/// `contributes_to` as a list of bare strings (e.g. `["demo_11112222"]`).
 #[test]
 fn test_update_task_refuses_malformed_contributes_to_bare_ids() {
     let tmp = tempfile::tempdir().unwrap();
@@ -115,7 +115,7 @@ fn test_update_task_refuses_malformed_contributes_to_bare_ids() {
 
     let res = server.handle_update_task(&json!({
         "id": id,
-        "updates": { "contributes_to": ["aops_8745d500", "aops_12345678"] },
+        "updates": { "contributes_to": ["demo_11112222", "demo_33334444"] },
     }));
 
     let err =
@@ -171,7 +171,7 @@ fn test_batch_update_refuses_malformed_contributes_to() {
     let res = server
         .handle_batch_update(&json!({
             "ids": [id],
-            "updates": { "contributes_to": "aops_8745d500" },
+            "updates": { "contributes_to": "demo_11112222" },
             "dry_run": false,
         }))
         .expect("handle_batch_update returns Ok with errors in body");
@@ -293,7 +293,7 @@ fn test_well_formed_contributes_to_and_clearing() {
         .handle_update_task(&json!({
             "id": id,
             "updates": {
-                "contributes_to": [{ "target": "aops_8745d500", "weight": "probable" }]
+                "contributes_to": [{ "target": "demo_11112222", "weight": "probable" }]
             },
         }))
         .expect("well-formed contributes_to must succeed");
@@ -336,7 +336,7 @@ fn test_well_formed_contributes_to_and_clearing() {
         .handle_update_task(&json!({
             "id": id,
             "updates": {
-                "contributes_to": [{ "to": "aops_8745d500" }]
+                "contributes_to": [{ "to": "demo_11112222" }]
             },
         }))
         .unwrap();

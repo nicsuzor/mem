@@ -939,12 +939,12 @@ mod tests {
 
     #[test]
     fn test_tokenizer_preserves_identifiers_and_splits() {
-        let tokens = tokenize("PR #520 fix(pkb): mem_7cc72ed8 AOPS_GPU task-parent");
+        let tokens = tokenize("PR #520 fix(pkb): doc_11112222 AOPS_GPU task-parent");
         assert!(tokens.contains(&"pr".to_string()));
         assert!(tokens.contains(&"#520".to_string()) || tokens.contains(&"520".to_string()));
-        assert!(tokens.contains(&"mem_7cc72ed8".to_string()));
-        assert!(tokens.contains(&"mem".to_string()));
-        assert!(tokens.contains(&"7cc72ed8".to_string()));
+        assert!(tokens.contains(&"doc_11112222".to_string()));
+        assert!(tokens.contains(&"doc".to_string()));
+        assert!(tokens.contains(&"11112222".to_string()));
         assert!(tokens.contains(&"aops_gpu".to_string()));
         assert!(tokens.contains(&"aops".to_string()));
         assert!(tokens.contains(&"gpu".to_string()));
@@ -955,8 +955,8 @@ mod tests {
     fn test_bm25_exact_match_retrieval() {
         let mut idx = Bm25Index::new();
         idx.upsert(
-            "mem_7cc72ed8",
-            PathBuf::from("tasks/mem_7cc72ed8.md"),
+            "doc_11112222",
+            PathBuf::from("tasks/doc_11112222.md"),
             "PKB search: add a lexical (BM25) layer",
             Some("task".to_string()),
             Some("in_progress".to_string()),
@@ -970,7 +970,7 @@ mod tests {
         );
 
         idx.upsert(
-            "other_doc",
+            "other_entry",
             PathBuf::from("notes/other.md"),
             "General architectural thoughts",
             Some("note".to_string()),
@@ -985,14 +985,14 @@ mod tests {
         );
 
         // Query by task id
-        let results = idx.search("mem_7cc72ed8", 5, Path::new("/pkb"), None, None, None, None);
+        let results = idx.search("doc_11112222", 5, Path::new("/pkb"), None, None, None, None);
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].id, "mem_7cc72ed8");
+        assert_eq!(results[0].id, "doc_11112222");
 
         // Query by PR number
         let results_pr = idx.search("PR #520", 5, Path::new("/pkb"), None, None, None, None);
         assert_eq!(results_pr.len(), 1);
-        assert_eq!(results_pr[0].id, "mem_7cc72ed8");
+        assert_eq!(results_pr[0].id, "doc_11112222");
     }
 
     #[test]
@@ -1038,37 +1038,37 @@ mod tests {
 
     #[test]
     fn test_strip_wikilink_brackets() {
-        assert_eq!(strip_wikilink_brackets("[[kb_295732fd]]"), "kb_295732fd");
-        assert_eq!(strip_wikilink_brackets("[[kb_295732fd|My Title]]"), "kb_295732fd My Title");
-        assert_eq!(strip_wikilink_brackets("[[kb_295732fd#section]]"), "kb_295732fd section");
-        assert_eq!(strip_wikilink_brackets("[[kb_295732fd#section|My Title]]"), "kb_295732fd My Title");
+        assert_eq!(strip_wikilink_brackets("[[doc_33334444]]"), "doc_33334444");
+        assert_eq!(strip_wikilink_brackets("[[doc_33334444|My Title]]"), "doc_33334444 My Title");
+        assert_eq!(strip_wikilink_brackets("[[doc_33334444#section]]"), "doc_33334444 section");
+        assert_eq!(strip_wikilink_brackets("[[doc_33334444#section|My Title]]"), "doc_33334444 My Title");
         assert_eq!(
-            strip_wikilink_brackets("See [[kb_295732fd]] and [[aops_8a2448c0]] for details"),
-            "See kb_295732fd and aops_8a2448c0 for details"
+            strip_wikilink_brackets("See [[doc_33334444]] and [[item_55556666]] for details"),
+            "See doc_33334444 and item_55556666 for details"
         );
         assert_eq!(strip_wikilink_brackets("plain text without brackets"), "plain text without brackets");
     }
 
     #[test]
     fn test_tokenizer_strips_wikilink_brackets() {
-        let tokens_v2 = tokenize_v2("[[kb_295732fd]]");
-        assert_eq!(tokens_v2[0], "kb_295732fd");
-        assert!(tokens_v2.contains(&"kb".to_string()));
-        assert!(tokens_v2.contains(&"295732fd".to_string()));
+        let tokens_v2 = tokenize_v2("[[doc_33334444]]");
+        assert_eq!(tokens_v2[0], "doc_33334444");
+        assert!(tokens_v2.contains(&"doc".to_string()));
+        assert!(tokens_v2.contains(&"33334444".to_string()));
         assert!(!tokens_v2.iter().any(|t| t.contains('[') || t.contains(']')));
 
-        let tokens_v1 = tokenize_v1("[[kb_295732fd]]");
-        assert_eq!(tokens_v1[0], "kb_295732fd");
+        let tokens_v1 = tokenize_v1("[[doc_33334444]]");
+        assert_eq!(tokens_v1[0], "doc_33334444");
         assert!(!tokens_v1.iter().any(|t| t.contains('[') || t.contains(']')));
     }
 
     #[test]
     fn test_bm25_wikilink_bracketed_query_ranks_target_first() {
         let mut idx = Bm25Index::new();
-        // Target document kb_295732fd
+        // Target document doc_33334444
         idx.upsert(
-            "kb_295732fd",
-            PathBuf::from("docs/kb_295732fd.md"),
+            "doc_33334444",
+            PathBuf::from("docs/doc_33334444.md"),
             "System Architecture Guide",
             Some("doc".to_string()),
             Some("active".to_string()),
@@ -1097,9 +1097,9 @@ mod tests {
             "academicops academicops academicops tools and workflows for research teams.",
         );
 
-        let results = idx.search("[[kb_295732fd]]", 5, Path::new("/pkb"), None, None, None, None);
+        let results = idx.search("[[doc_33334444]]", 5, Path::new("/pkb"), None, None, None, None);
         assert!(!results.is_empty());
-        assert_eq!(results[0].id, "kb_295732fd", "Bracketed ID query [[kb_295732fd]] must rank target document #1");
+        assert_eq!(results[0].id, "doc_33334444", "Bracketed ID query [[doc_33334444]] must rank target document #1");
         assert!(results[0].score > 0.0 && results[0].score < 100.0, "BM25 must return pure Okapi BM25 scores without +1000 inflation; got {}", results[0].score);
         assert!(results[0].matched_terms >= 1);
     }
@@ -1109,8 +1109,8 @@ mod tests {
         let mut idx = Bm25Index::new();
         // Task whose title does NOT repeat the ID slug
         idx.upsert(
-            "aops_8a2448c0",
-            PathBuf::from("tasks/aops_8a2448c0.md"),
+            "item_55556666",
+            PathBuf::from("tasks/item_55556666.md"),
             "Framework basics: Ida follow-ups, follow-through and the three fixes",
             Some("task".to_string()),
             Some("ready".to_string()),
@@ -1123,7 +1123,7 @@ mod tests {
             "Detailed instructions on Ida follow-ups and three core fixes.",
         );
 
-        // Competitor document that mentions aops_8a2448c0 repeatedly in its body
+        // Competitor document that mentions item_55556666 repeatedly in its body
         idx.upsert(
             "backlog_index",
             PathBuf::from("indexes/backlog.md"),
@@ -1136,10 +1136,10 @@ mod tests {
             None,
             "Task list".to_string(),
             "Task list".to_string(),
-            "Referenced tasks: aops_8a2448c0, aops_8a2448c0, aops_8a2448c0 in sprint review.",
+            "Referenced tasks: item_55556666, item_55556666, item_55556666 in sprint review.",
         );
 
-        let results = idx.search("aops_8a2448c0", 5, Path::new("/pkb"), None, None, None, None);
+        let results = idx.search("item_55556666", 5, Path::new("/pkb"), None, None, None, None);
         assert_eq!(results.len(), 2);
         for r in &results {
             assert!(

@@ -32,11 +32,11 @@ fn test_benchmark_latency_and_precision() {
     let root = Path::new("/pkb");
 
     let docs = vec![
-        make_doc("task-cbc9ee38", "BGE-M3 embedding model ONNX quantization", "BGE-M3 embedding ONNX quantization details"),
-        make_doc("mem_7cc72ed8", "PKB search lexical BM25 layer", "Reference PR #520 and env var AOPS_MODEL_PATH"),
-        make_doc("aops-1caa3b2f", "reindex startup performance timeout", "Reindex startup timeout fixes"),
-        make_doc("mem-a54c550f", "TUI keyboard shortcut keybinding", "Crossterm keybindings in TUI"),
-        make_doc("mem-7cbb684e", "claim task atomic locking concurrency", "Task claiming with atomic locking"),
+        make_doc("item-1001", "BGE-M3 embedding model ONNX quantization", "BGE-M3 embedding ONNX quantization details"),
+        make_doc("doc_11112222", "PKB search lexical BM25 layer", "Reference PR #520 and env var AOPS_MODEL_PATH"),
+        make_doc("item-1002", "reindex startup performance timeout", "Reindex startup timeout fixes"),
+        make_doc("item-1003", "TUI keyboard shortcut keybinding", "Crossterm keybindings in TUI"),
+        make_doc("item-1004", "claim task atomic locking concurrency", "Task claiming with atomic locking"),
     ];
 
     for doc in &docs {
@@ -46,31 +46,31 @@ fn test_benchmark_latency_and_precision() {
     let queries = vec![
         GoldenQuery {
             query: "PR #520",
-            expected_hits: vec!["mem_7cc72ed8"],
+            expected_hits: vec!["doc_11112222"],
             expected_misses: vec![],
             max_rank: 1,
         },
         GoldenQuery {
             query: "AOPS_MODEL_PATH",
-            expected_hits: vec!["mem_7cc72ed8"],
+            expected_hits: vec!["doc_11112222"],
             expected_misses: vec![],
             max_rank: 1,
         },
         GoldenQuery {
             query: "BGE-M3 embedding model ONNX quantization",
-            expected_hits: vec!["task-cbc9ee38"],
+            expected_hits: vec!["item-1001"],
             expected_misses: vec![],
             max_rank: 1,
         },
         GoldenQuery {
             query: "TUI keyboard shortcut keybinding",
-            expected_hits: vec!["mem-a54c550f"],
+            expected_hits: vec!["item-1003"],
             expected_misses: vec![],
             max_rank: 1,
         },
         GoldenQuery {
             query: "claim task atomic locking concurrency",
-            expected_hits: vec!["mem-7cbb684e"],
+            expected_hits: vec!["item-1004"],
             expected_misses: vec![],
             max_rank: 1,
         },

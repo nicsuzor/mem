@@ -1,7 +1,7 @@
 //! Machine-specific path lint for note bodies.
 //!
 //! The PKB is one git repo replicated under different mount points on
-//! different machines (`~/brain`, `/home/nic/brain`, `/Users/suzor/brain`,
+//! different machines (`~/brain`, `/home/<user>/brain`, `/Users/<user>/brain`,
 //! `/data/brain` inside the services container). A note that names one of
 //! those roots as the path to another PKB file resolves on exactly one
 //! machine and is a dangling reference everywhere else. The stable ways to
@@ -11,7 +11,7 @@
 //! This module finds machine-specific PKB paths in text a caller is about to
 //! write. It only fires when a known root is followed by an actual path
 //! segment — so prose that merely names the mount points (`` `~/brain/` ``,
-//! `/Users/suzor/...`) passes, while `~/brain/knowledge/foo.md` is caught.
+//! `/Users/<user>/...`) passes, while `~/brain/knowledge/foo.md` is caught.
 //! Paths to non-PKB files (source repos, dotfiles) are out of scope and are
 //! not matched.
 
@@ -20,10 +20,30 @@
 pub const KNOWN_PKB_ROOTS: &[&str] = &[
     "~/brain",
     "$HOME/brain",
-    "/home/nic/brain",
-    "/Users/suzor/brain",
     "/data/brain",
 ];
+
+/// Matches `/home/<user>/brain` or `/Users/<user>/brain` for any single valid
+/// username segment, so no specific person's home directory is hardcoded.
+fn match_user_home_brain_root(rest: &str) -> Option<&str> {
+    for prefix in ["/home/", "/Users/"] {
+        if let Some(after_prefix) = rest.strip_prefix(prefix) {
+            let user_len = after_prefix.find('/')?;
+            let user = &after_prefix[..user_len];
+            if !user.is_empty()
+                && user
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                let after_user = &after_prefix[user_len..];
+                if after_user == "/brain" || after_user.starts_with("/brain/") {
+                    return Some(&rest[..prefix.len() + user_len + "/brain".len()]);
+                }
+            }
+        }
+    }
+    None
+}
 
 /// One machine-specific PKB path found in a body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,33 +84,42 @@ pub fn find_machine_paths(text: &str, extra_roots: &[&str]) -> Vec<MachinePath> 
     while pos < text.len() {
         let rest = &text[pos..];
         let mut advanced = false;
+        let mut matched_root: Option<&str> = None;
         for root in &roots {
             if !rest.starts_with(root) {
                 continue;
             }
-            let after = &rest[root.len()..];
-            if !after.starts_with('/') {
-                continue;
+            if rest[root.len()..].starts_with('/') {
+                matched_root = Some(*root);
             }
-            let tail = &after[1..];
+            break;
+        }
+        if matched_root.is_none() {
+            if let Some(home_root) = match_user_home_brain_root(rest) {
+                if rest[home_root.len()..].starts_with('/') {
+                    matched_root = Some(home_root);
+                }
+            }
+        }
+        if let Some(root) = matched_root {
+            let tail = &rest[root.len() + 1..];
             let end = tail.find(ends_path).unwrap_or(tail.len());
             // Trailing sentence punctuation is not part of the path.
             let relative = tail[..end].trim_end_matches(['.', ':', '/']);
             // A real path segment has at least one alphanumeric character;
-            // `~/brain/` and `/Users/suzor/brain/...` are prose, not paths.
+            // `~/brain/` and `/Users/<user>/brain/...` are prose, not paths.
             if relative.chars().any(|c| c.is_ascii_alphanumeric()) {
                 let matched = format!("{root}/{relative}");
                 if seen.insert(matched.clone()) {
                     found.push(MachinePath {
                         matched,
-                        root: (*root).to_string(),
+                        root: root.to_string(),
                         relative: relative.to_string(),
                     });
                 }
                 pos += root.len() + 1 + end;
                 advanced = true;
             }
-            break;
         }
         if !advanced {
             pos += rest.chars().next().map(char::len_utf8).unwrap_or(1);
@@ -164,13 +193,25 @@ mod tests {
     }
 
     #[test]
+    fn rejects_generic_user_home_brain_roots() {
+        for root in ["/home/alice/brain", "/Users/bob/brain"] {
+            let body = format!("See {root}/knowledge/foo.md for details.");
+            let found = find_machine_paths(&body, &[]);
+            assert_eq!(found.len(), 1, "root {root} should be flagged");
+            assert_eq!(found[0].root, root);
+            assert_eq!(found[0].relative, "knowledge/foo.md");
+            assert_eq!(found[0].matched, format!("{root}/knowledge/foo.md"));
+        }
+    }
+
+    #[test]
     fn finds_paths_inside_backticks_and_parentheses() {
-        let body = "Path: `~/brain/tasks/x.md` and (/home/nic/brain/notes/y.md).";
+        let body = "Path: `~/brain/tasks/x.md` and (/home/alice/brain/notes/y.md).";
         let found = find_machine_paths(body, &[]);
         let matched: Vec<&str> = found.iter().map(|p| p.matched.as_str()).collect();
         assert_eq!(
             matched,
-            vec!["~/brain/tasks/x.md", "/home/nic/brain/notes/y.md"]
+            vec!["~/brain/tasks/x.md", "/home/alice/brain/notes/y.md"]
         );
     }
 
@@ -186,15 +227,15 @@ mod tests {
         // This is the shape of the task that commissioned the lint: the roots
         // are named, but none is used as a path to a file.
         let body = "The PKB is replicated under different mount points (`~/brain`, \
-                    `~/brain/`, `/home/nic/brain`, `/data`, `/Users/suzor/...`).";
+                    `~/brain/`, `/home/alice/brain`, `/data`, `/Users/bob/...`).";
         assert!(find_machine_paths(body, &[]).is_empty());
     }
 
     #[test]
     fn non_pkb_paths_under_the_same_home_pass() {
         let body =
-            "Compose file: `/Users/suzor/dotfiles/containers/services/docker-compose.yml:174` \
-                    and repo at /home/nic/src/academicOps/aops-core.";
+            "Compose file: `/Users/bob/dotfiles/containers/services/docker-compose.yml:174` \
+                    and repo at /home/alice/src/example/core.";
         assert!(find_machine_paths(body, &[]).is_empty());
     }
 
@@ -249,9 +290,9 @@ mod tests {
 
     #[test]
     fn message_names_offending_string_and_replacement() {
-        let found = find_machine_paths("x /Users/suzor/brain/knowledge/a.md y", &[]);
+        let found = find_machine_paths("x /Users/bob/brain/knowledge/a.md y", &[]);
         let msg = rejection_message(&found);
-        assert!(msg.contains("/Users/suzor/brain/knowledge/a.md"));
+        assert!(msg.contains("/Users/bob/brain/knowledge/a.md"));
         assert!(msg.contains("knowledge/a.md"));
         assert!(msg.contains("[[id]]"));
     }

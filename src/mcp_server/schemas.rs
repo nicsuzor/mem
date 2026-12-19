@@ -1329,7 +1329,7 @@ impl PkbSearchServer {
                                     "intent": { "type": "integer", "description": "Intent band 0-4 (P0 Critical .. P4 Backlog). Default when unset: P4 (Backlog)." },
                                     "task_ids": { "type": "array", "items": { "type": "string" }, "description": "Existing task IDs to reparent under this new epic (required; unresolvable IDs are reported as errors, not fatal)" },
                                     "depends_on": { "type": "array", "items": { "type": "string" }, "description": "IDs the epic itself depends on" },
-                                    "body": { "type": "string", "description": "Markdown body for the epic. Refer to other PKB files by wikilink (`[[id]]`) or PKB-root-relative path; a machine-specific path such as `~/brain/...` or `/home/nic/brain/...` is rejected with error_type `machine_specific_path`." }
+                                    "body": { "type": "string", "description": "Markdown body for the epic. Refer to other PKB files by wikilink (`[[id]]`) or PKB-root-relative path; a machine-specific path such as `~/brain/...` or `/home/user/brain/...` is rejected with error_type `machine_specific_path`." }
                                 },
                                 "required": ["title", "task_ids"]
                             },

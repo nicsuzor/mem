@@ -40,8 +40,8 @@ fn test_exact_pr_and_env_var_retrieval() {
     let root = Path::new("/pkb");
 
     let doc1 = make_doc(
-        "mem_7cc72ed8",
-        "tasks/mem_7cc72ed8.md",
+        "doc_11112222",
+        "tasks/doc_11112222.md",
         "PKB search: add a lexical (BM25) layer",
         "task",
         "Add lexical retrieval fused via RRF. Reference PR #520 and env var AOPS_MODEL_PATH.",
@@ -98,7 +98,7 @@ fn test_exact_pr_and_env_var_retrieval() {
         None,
     );
     assert!(!results_pr.is_empty());
-    assert_eq!(results_pr[0].id, "mem_7cc72ed8");
+    assert_eq!(results_pr[0].id, "doc_11112222");
 
     // 2. Exact env var search
     let results_env = store.search_hybrid(
@@ -113,7 +113,7 @@ fn test_exact_pr_and_env_var_retrieval() {
         None,
     );
     assert!(!results_env.is_empty());
-    assert_eq!(results_env[0].id, "mem_7cc72ed8");
+    assert_eq!(results_env[0].id, "doc_11112222");
 
     // 3. Exact function name search
     let results_fn = store.search_hybrid(
@@ -132,7 +132,7 @@ fn test_exact_pr_and_env_var_retrieval() {
 
     // 4. Bare task ID search
     let results_id = store.search_hybrid(
-        "mem_7cc72ed8",
+        "doc_11112222",
         &[0.9, 0.9, 0.9],
         5,
         root,
@@ -143,7 +143,7 @@ fn test_exact_pr_and_env_var_retrieval() {
         None,
     );
     assert!(!results_id.is_empty());
-    assert_eq!(results_id[0].id, "mem_7cc72ed8");
+    assert_eq!(results_id[0].id, "doc_11112222");
 }
 
 #[test]

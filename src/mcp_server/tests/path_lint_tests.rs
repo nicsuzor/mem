@@ -1,6 +1,6 @@
-//! `aops_pkb_path_lint`: body-writing tools reject a *new* machine-specific
-//! path to a PKB file (`~/brain/...`, `/home/nic/brain/...`,
-//! `/Users/suzor/brain/...`, or the server's own root), naming the offending
+//! Body-writing tools reject a *new* machine-specific
+//! path to a PKB file (`~/brain/...`, `/home/alice/brain/...`,
+//! `/Users/bob/brain/...`, or the server's own root), naming the offending
 //! string, while a PKB-root-relative path or a wikilink to the same file
 //! passes. Exercised through the real MCP handlers, not the bare lint
 //! function, so the tests catch drift at the layer a caller hits.
@@ -106,8 +106,8 @@ fn create_document_passes_relative_path_and_wikilink() {
 fn create_task_rejects_machine_path() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_server(tmp.path());
-    let err = create_task(&server, &format!("Read /home/nic/brain/{RELATIVE}")).unwrap_err();
-    assert_rejected(err, &format!("/home/nic/brain/{RELATIVE}"));
+    let err = create_task(&server, &format!("Read /home/alice/brain/{RELATIVE}")).unwrap_err();
+    assert_rejected(err, &format!("/home/alice/brain/{RELATIVE}"));
 }
 
 #[test]
@@ -118,10 +118,10 @@ fn create_memory_rejects_machine_path() {
         .handle_create_memory(&json!({
             "title": "Memory",
             "slug": "memory",
-            "body": format!("Read /Users/suzor/brain/{RELATIVE}"),
+            "body": format!("Read /Users/bob/brain/{RELATIVE}"),
         }))
         .unwrap_err();
-    assert_rejected(err, &format!("/Users/suzor/brain/{RELATIVE}"));
+    assert_rejected(err, &format!("/Users/bob/brain/{RELATIVE}"));
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn prose_naming_the_mount_points_is_not_a_path() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_server(tmp.path());
     let body = "The PKB is replicated under different mount points (`~/brain`, \
-                `/home/nic/brain`, `/data`, `/Users/suzor/...`); a note naming \
+                `/home/alice/brain`, `/data`, `/Users/bob/...`); a note naming \
                 one of them resolves on one machine only.";
     create_task(&server, body).expect("prose about the roots must pass");
 }

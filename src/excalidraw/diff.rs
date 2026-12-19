@@ -797,13 +797,13 @@ mod tests {
 
         let mut gs = GraphStore::build(&[], std::path::Path::new("/tmp"));
         let mut n = GraphNode::default();
-        n.id = "task-48234949".to_string();
-        n.label = "Finish LED strip above sink".to_string();
+        n.id = "item-48234949".to_string();
+        n.label = "Update API schema".to_string();
         gs.replace_node(n);
 
         let canvas = CanvasModel {
             cards: vec![
-                card("task-48234949", "Finish LED strip above sink"), // named after its node
+                card("item-48234949", "Update API schema"), // named after its node
                 card("Xk3p9qZr", "Something brand new"),              // hand-drawn nanoid
             ],
             arrows: vec![],
@@ -829,13 +829,13 @@ mod tests {
     fn element_id_recovery_without_title_does_not_overwrite_live_label_with_untitled() {
         let mut gs = GraphStore::build(&[], std::path::Path::new("/tmp"));
         let mut n = GraphNode::default();
-        n.id = "task-12345678".to_string();
+        n.id = "item-12345678".to_string();
         n.label = "Important Existing Task".to_string();
         gs.replace_node(n);
 
         let canvas = CanvasModel {
             cards: vec![crate::excalidraw::reader::CanvasCard {
-                element_id: "task-12345678".to_string(),
+                element_id: "item-12345678".to_string(),
                 node_id: None,
                 title: "Untitled".to_string(), // placeholder from reader
                 node_type: None,
@@ -880,13 +880,13 @@ mod tests {
     fn element_id_recovery_with_custom_title_updates_label() {
         let mut gs = GraphStore::build(&[], std::path::Path::new("/tmp"));
         let mut n = GraphNode::default();
-        n.id = "task-12345678".to_string();
+        n.id = "item-12345678".to_string();
         n.label = "Old Title".to_string();
         gs.replace_node(n);
 
         let canvas = CanvasModel {
             cards: vec![crate::excalidraw::reader::CanvasCard {
-                element_id: "task-12345678".to_string(),
+                element_id: "item-12345678".to_string(),
                 node_id: None,
                 title: "Updated Node Title".to_string(),
                 node_type: None,

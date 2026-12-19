@@ -288,7 +288,7 @@ fn test_decompose_task_accepts_agent_intent() {
     );
 }
 
-// ── epic_882b7576: soft session-identity display on subtasks (D1, display-only) ──
+// ── soft session-identity display on subtasks (D1, display-only) ──
 
 #[test]
 fn test_subtask_identity_visible_on_get_task_and_children() {
@@ -557,7 +557,7 @@ fn test_update_task_rejects_descendant_parent() {
     );
 }
 
-// ── Bug 2 (task-d802855c): unparent removes parent, never writes junk ──
+// ── Bug 2: unparent removes parent, never writes junk ──
 
 /// Build a server backed by a real temp directory with the given
 /// `<relative-path>, <full-file-contents>` task files on disk, so
@@ -673,7 +673,7 @@ fn test_update_task_bare_parent_null_still_requires_unparent_flag() {
 
 // ── task_search: schema advertises include_done ──
 
-// ── Closed-parent validation (task-8f232401) ──────────────────────────────
+// ── Closed-parent validation ──────────────────────────────
 
 #[test]
 fn test_create_task_rejects_closed_parent() {
@@ -728,9 +728,9 @@ fn test_create_task_allows_force_override_for_closed_parent() {
     }
 }
 
-// ── Open-children validation (task-8f232401) ──────────────────────────────
+// ── Open-children validation ──────────────────────────────
 
-/// Regression test for task-31a499fe:
+/// Regression test:
 ///
 /// Scenario: oldParent has exactly one open child. Agent reparents the child
 /// to newParent. The close-gate must immediately reflect the reparent so that
@@ -1298,7 +1298,7 @@ fn test_update_task_allows_closed_status_with_recursive() {
     }
 }
 
-// ── epic-50b5ade9.2: release_task rejects terminal status (done) when task has open subtasks
+// ── release_task rejects terminal status (done) when task has open subtasks
 #[test]
 fn test_release_task_rejects_done_with_open_children() {
     let (_tmp, server) = build_disk_backed_server(&[
@@ -1709,7 +1709,7 @@ fn test_edit_body_mcp_flow() {
 
 #[test]
 fn test_update_document_rejects_manual_blocked_boolean() {
-    // Pre-existing guard (mem-74b6165e) — reconfirmed still active after
+    // Pre-existing guard — reconfirmed still active after
     // the status=blocked gate was added alongside it.
     let (_tmp, server) = build_disk_backed_server(&[(
             "tasks/task-new.md",
@@ -2077,7 +2077,7 @@ fn test_update_task_accepts_supersedes_with_existing_target() {
 #[test]
 fn test_update_task_rejects_manual_superseded_by_write() {
     // superseded_by is a computed reverse index of supersedes — never a
-    // second hand-written field (mirrors mem-74b6165e's
+    // second hand-written field (mirrors the
     // pre-existing 'blocked' guard).
     let (_tmp, server) = build_disk_backed_server(&[(
             "tasks/task-new.md",
@@ -2528,7 +2528,7 @@ fn test_update_body_rejects_missing_null_empty_or_whitespace_new_body() {
     );
 }
 
-// ── aops_81bbdd77: `since=`/`before=` compare the UTC calendar date of
+// ── `since=`/`before=` compare the UTC calendar date of
 // `modified`, not a local one. Pin that explicitly: a task modified late
 // in the UTC day (which is still "yesterday" in a UTC+ timezone at local
 // morning) must be excluded by since=<the UTC date + 1>, matching the
@@ -3099,7 +3099,7 @@ fn test_adhoc_release_with_uuid_session_id_and_long_summary_succeeds() {
         Arc::new(RwLock::new(graph)),
     );
 
-    let session_id = "c9927f3f-e654-493b-98f1-2d06d37b0364";
+    let session_id = "00000000-0000-4000-8000-000000000001";
     let summary = "This is an extensive release summary for an ad-hoc session that implements important feature work and verifies everything end to end";
     let res = server.handle_release_task(&json!({
         "project": "adhoc-sessions",
@@ -3314,7 +3314,7 @@ fn test_create_task_reports_actual_written_id_on_hex_title() {
     // the "not yet visible in graph" error with the bogus ID instead of a success result.
     let res = server.handle_create_task(&json!({
         "title": "Fix 18585412 in parser",
-        "slug": "fix-18585412",
+        "slug": "sample-18585412",
         "type": "task",
         "project": "aops",
         "parent": "aops",

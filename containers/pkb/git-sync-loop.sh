@@ -7,7 +7,6 @@ set -eo pipefail
 #
 # Decoupled from the MCP server so sync failures don't kill the server
 # and a server restart doesn't restart the sync loop unnecessarily.
-# See spike aops-aeb70559.
 
 if [ -z "${BRAIN_REPO_URL:-}" ]; then
     echo "FATAL: BRAIN_REPO_URL is unset — refusing to start in degraded state" >&2

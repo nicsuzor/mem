@@ -457,7 +457,7 @@ pub struct PkbSearchServer {
     /// landed while Tier-2 was computing from an older `nodes_cloned()`
     /// snapshot; swapping anyway would silently revert whatever that fresher
     /// rebuild picked up from disk (e.g. a tag removed from frontmatter and
-    /// then `refresh_graph`-ed away, per aops_mem_tag_integrity). On a
+    /// then `refresh_graph`-ed away). On a
     /// mismatch, Tier-2 discards its stale result and re-marks itself dirty
     /// so the next iteration re-snapshots from the now-current graph instead
     /// of clobbering it.
@@ -771,7 +771,7 @@ impl PkbSearchServer {
     }
 
     /// Public sync entries to MCP handlers for benchmarking. Not part of
-    /// the MCP API. Refs task-a4dcc039.
+    /// the MCP API.
     #[doc(hidden)]
     pub fn bench_update_task(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         self.handle_update_task(args)
@@ -1367,7 +1367,7 @@ impl PkbSearchServer {
             // auto-heal, batch finalize, ...) landed while we were computing
             // from the now-stale `nodes` snapshot above. Swapping `merged`
             // in now would silently revert whatever that fresher rebuild
-            // picked up from disk (aops_mem_tag_integrity). Discard this
+            // picked up from disk. Discard this
             // iteration's result and re-mark dirty so the worker loop runs
             // another iteration off the now-current graph instead.
             if full_rebuild_epoch.load(Ordering::SeqCst) != start_epoch {

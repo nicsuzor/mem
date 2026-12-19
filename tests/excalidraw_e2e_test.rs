@@ -1583,7 +1583,7 @@ fn test_preserve_custom_card_styling_e2e() {
 }
 
 // ===========================================================================
-// Test 11: Real Export Encoding Registry Conformance (kb_a5392b83)
+// Test 11: Real Export Encoding Registry Conformance
 // ===========================================================================
 
 #[test]
@@ -1604,30 +1604,30 @@ fn test_real_export_encoding_registry_conformance() {
 
     // 1. Target node -> Tier A (380px), Gold fill (#ecdcab), Gold stroke (#f59f00)
     fs::write(
-        pkb_root.join("targets/targ_4e2cc92a.md"),
+        pkb_root.join("targets/target-demo-1.md"),
         "---\n\
-         id: targ_4e2cc92a\n\
-         title: \"Long Service Leave\"\n\
+         id: target-demo-1\n\
+         title: \"Platform Reliability\"\n\
          type: target\n\
          status: ready\n\
          priority: 1\n\
          project: infra\n\
          worth: 1.0\n\
-         ---\n# Long Service Leave\n",
+         ---\n# Platform Reliability\n",
     )
     .unwrap();
 
     // 2. Epic with high flow -> Tier L (300px), Epic style (#edf2ff, #4c6ef5)
     fs::write(
         pkb_root.join("epics/epic-p2.md"),
-        "---\nid: epic-p2\ntitle: \"Infrastructure Revamp\"\ntype: epic\nstatus: ready\npriority: 2\nproject: infra\nlinks:\n  - to: targ_4e2cc92a\n    label: serves\n    quantum: 0.8\n---\n# Infrastructure Revamp\n",
+        "---\nid: epic-p2\ntitle: \"Infrastructure Revamp\"\ntype: epic\nstatus: ready\npriority: 2\nproject: infra\nlinks:\n  - to: target-demo-1\n    label: serves\n    quantum: 0.8\n---\n# Infrastructure Revamp\n",
     )
     .unwrap();
 
     // 3. Task with moderate flow and effort 2h -> Tier M (240px), Green ready (#e8f0e6, #2b8a3e), effort 2h
     fs::write(
         pkb_root.join("tasks/task-p2.md"),
-        "---\nid: task-p2\ntitle: \"Configure Pipeline\"\ntype: task\nstatus: ready\npriority: 2\neffort: 2h\nproject: testproj\nparent: epic-p2\nlinks:\n  - to: targ_4e2cc92a\n    label: serves\n    quantum: 0.4\n---\n# Configure Pipeline\n",
+        "---\nid: task-p2\ntitle: \"Configure Pipeline\"\ntype: task\nstatus: ready\npriority: 2\neffort: 2h\nproject: testproj\nparent: epic-p2\nlinks:\n  - to: target-demo-1\n    label: serves\n    quantum: 0.4\n---\n# Configure Pipeline\n",
     )
     .unwrap();
 
@@ -1652,14 +1652,14 @@ fn test_real_export_encoding_registry_conformance() {
         pkb_root.join("tasks/task-stakeholder.md"),
         "---\n\
          id: task-stakeholder\n\
-         title: \"AFR Live Presentation\"\n\
+         title: \"Partner Presentation\"\n\
          type: task\n\
          status: ready\n\
          priority: 2\n\
-         stakeholder: \"Saba Hayat, AFR Live\"\n\
+         stakeholder: \"Alex Rivera, External Partner\"\n\
          project: testproj\n\
          parent: epic-p2\n\
-         ---\n# AFR Live Presentation\n",
+         ---\n# Partner Presentation\n",
     )
     .unwrap();
 
@@ -1690,24 +1690,6 @@ fn test_real_export_encoding_registry_conformance() {
          project: admin\n\
          parent: epic-p2\n\
          ---\n# Tax and Invoicing\n",
-    )
-    .unwrap();
-
-    // 8. Task contributing to targ_4e2cc92a -> LSL marker
-    fs::write(
-        pkb_root.join("tasks/task-lsl.md"),
-        "---\n\
-         id: task-lsl\n\
-         title: \"Savings Milestones\"\n\
-         type: task\n\
-         status: ready\n\
-         priority: 3\n\
-         contributes_to:\n\
-           - to: targ_4e2cc92a\n\
-             weight: probable\n\
-         project: testproj\n\
-         parent: epic-p2\n\
-         ---\n# Savings Milestones\n",
     )
     .unwrap();
 
@@ -1806,8 +1788,8 @@ fn test_real_export_encoding_registry_conformance() {
     };
 
     // 1. Target node: Tier A (380px), Gold fill (#ecdcab), Gold stroke (#f59f00), element ID == node ID
-    let card_target = find_card("targ_4e2cc92a");
-    assert_eq!(card_target.id, "targ_4e2cc92a", "Element ID must equal node ID");
+    let card_target = find_card("target-demo-1");
+    assert_eq!(card_target.id, "target-demo-1", "Element ID must equal node ID");
     assert_eq!(card_target.width, CARD_WIDTH_A, "Target node must use Tier A (380px)");
     assert_eq!(card_target.background_color, "#ecdcab", "Target must have gold fill");
     assert_eq!(card_target.stroke_color, "#f59f00", "Target must have gold stroke");
@@ -1855,10 +1837,6 @@ fn test_real_export_encoding_registry_conformance() {
     // 7. Admin task: WORK marker
     let text_admin = find_text("task-admin");
     assert!(text_admin.text.as_deref().unwrap().contains("WORK"), "project: admin must produce WORK marker");
-
-    // 8. Contributes to targ_4e2cc92a: LSL marker
-    let text_lsl = find_text("task-lsl");
-    assert!(text_lsl.text.as_deref().unwrap().contains("LSL"), "contributes_to targ_4e2cc92a must produce LSL marker");
 
     // 9. Paused task: Amber fill (#ffe9bf, #e8590c)
     let card_paused = find_card("task-paused");
@@ -2155,9 +2133,9 @@ fn test_roundtrip_long_title_and_tags_idempotent() {
     fs::write(pkb_root.join("polecat.yaml"), "projects:\n  testproj: {}\n").unwrap();
     fs::create_dir_all(pkb_root.join("tasks")).unwrap();
 
-    let task_path = pkb_root.join("tasks/task_1a2b3c4d.md");
+    let task_path = pkb_root.join("tasks/item_1a2b3c4d.md");
     let initial_md = "---\n\
-id: task_1a2b3c4d\n\
+id: item_1a2b3c4d\n\
 title: \"Make the pkb-excalidraw round trip idempotent and stop writing truncated titles\"\n\
 type: task\n\
 status: ready\n\
@@ -2173,7 +2151,7 @@ tags:\n\
 
     let mut gs = GraphStore::build_from_directory(pkb_root);
     let (excal_json, _, _) = gs
-        .output_excalidraw(Some("task_1a2b3c4d"), 1)
+        .output_excalidraw(Some("item_1a2b3c4d"), 1)
         .expect("export excalidraw");
 
     let canvas = parse_canvas(&excal_json).expect("parse canvas");
@@ -2224,9 +2202,9 @@ fn test_sync_excalidraw_refreshes_graph_before_diffing() {
     );
 
     // Externally write a new task to disk AFTER server initialization
-    let ext_task_path = ws.path().join("tasks/task_deadbeef.md");
+    let ext_task_path = ws.path().join("tasks/item_deadbeef.md");
     let ext_md = "---\n\
-id: task_deadbeef\n\
+id: item_deadbeef\n\
 title: \"Externally Created Task\"\n\
 type: task\n\
 status: ready\n\
@@ -2236,22 +2214,22 @@ project: testproj\n\
     fs::write(&ext_task_path, ext_md).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(25));
 
-    // Build a canvas containing a card for task_deadbeef with the same title/status
+    // Build a canvas containing a card for item_deadbeef with the same title/status
     let mut file = ExcalidrawFile::default();
     let mut card = ExcalidrawElement::default();
-    card.id = "task_deadbeef".to_string();
+    card.id = "item_deadbeef".to_string();
     card.element_type = "rectangle".to_string();
     card.x = 100.0;
     card.y = 100.0;
     card.width = CARD_WIDTH;
     card.height = CARD_HEIGHT;
     card.bound_elements = Some(vec![BoundElement {
-        id: "text-task_deadbeef".to_string(),
+        id: "text-item_deadbeef".to_string(),
         element_type: "text".to_string(),
     }]);
     card.custom_data = Some(CustomData {
         pkb: Some(PkbCustomData {
-            node_id: Some("task_deadbeef".to_string()),
+            node_id: Some("item_deadbeef".to_string()),
             node_type: Some("task".to_string()),
             status: Some("ready".to_string()),
             intent: Some(1),
@@ -2261,9 +2239,9 @@ project: testproj\n\
         extra: HashMap::new(),
     });
     let mut text = ExcalidrawElement::default();
-    text.id = "text-task_deadbeef".to_string();
+    text.id = "text-item_deadbeef".to_string();
     text.element_type = "text".to_string();
-    text.container_id = Some("task_deadbeef".to_string());
+    text.container_id = Some("item_deadbeef".to_string());
     text.text = Some("[READY · P1]\nExternally Created Task".to_string());
     text.original_text = text.text.clone();
     file.elements.push(card);
@@ -2272,7 +2250,7 @@ project: testproj\n\
     let canvas_json = serde_json::to_string(&file).unwrap();
 
     // Without calling diff_excalidraw or graph_excalidraw first, call sync_excalidraw (dry_run: true).
-    // If sync_excalidraw refreshes the graph first, task_deadbeef is in the live graph and added_nodes is empty.
+    // If sync_excalidraw refreshes the graph first, item_deadbeef is in the live graph and added_nodes is empty.
     let res = server
         .handle_sync_excalidraw(&json!({
             "canvas": canvas_json,
@@ -2378,8 +2356,8 @@ fn test_sync_warns_on_unsupported_arrow_types() {
     }
 }
 
-/// Hand-drawn cards whose text contains a real PKB ID with underscore (e.g. `task_1a2b3c4d`,
-/// `kb_deadbeef`, `targ_8f16a7c2`) link to their existing node rather than
+/// Hand-drawn cards whose text contains a real PKB ID with underscore (e.g. `item_1a2b3c4d`,
+/// `doc_deadbeef`, `goal_11223344`) link to their existing node rather than
 /// creating a duplicate.
 #[test]
 fn test_typed_real_underscore_id_links_to_node() {
@@ -2389,9 +2367,9 @@ fn test_typed_real_underscore_id_links_to_node() {
     fs::create_dir_all(pkb_root.join("tasks")).unwrap();
 
     fs::write(
-        pkb_root.join("tasks/task_1a2b3c4d.md"),
+        pkb_root.join("tasks/item_1a2b3c4d.md"),
         "---\n\
-id: task_1a2b3c4d\n\
+id: item_1a2b3c4d\n\
 title: \"Real Underscore Task\"\n\
 type: task\n\
 status: ready\n\
@@ -2402,22 +2380,22 @@ project: testproj\n\
 
     let gs = GraphStore::build_from_directory(pkb_root);
 
-    // Hand-drawn card (random element ID, no customData) containing `task_1a2b3c4d` in text
+    // Hand-drawn card (random element ID, no customData) containing `item_1a2b3c4d` in text
     let json = r#"{"type":"excalidraw","version":2,"elements":[
       {"type":"rectangle","id":"hand-drawn-rect-1","x":100,"y":100,"width":240,"height":84,
        "boundElements":[{"id":"hand-drawn-text-1","type":"text"}]},
       {"type":"text","id":"hand-drawn-text-1","x":108,"y":108,"width":224,"height":68,
        "containerId":"hand-drawn-rect-1",
-       "text":"Real Underscore Task\ntask_1a2b3c4d",
-       "originalText":"Real Underscore Task\ntask_1a2b3c4d"}
+       "text":"Real Underscore Task\nitem_1a2b3c4d",
+       "originalText":"Real Underscore Task\nitem_1a2b3c4d"}
     ]}"#;
 
     let canvas = parse_canvas(json).expect("parse canvas");
     assert_eq!(canvas.cards.len(), 1);
     assert_eq!(
         canvas.cards[0].node_id.as_deref(),
-        Some("task_1a2b3c4d"),
-        "Reader must extract real underscore ID task_1a2b3c4d from card text"
+        Some("item_1a2b3c4d"),
+        "Reader must extract real underscore ID item_1a2b3c4d from card text"
     );
     assert!(!canvas.cards[0].is_new, "Card with recovered real ID must not be marked is_new");
 

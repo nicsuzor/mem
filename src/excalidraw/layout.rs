@@ -750,13 +750,6 @@ pub fn generate_excalidraw_scene(
         };
 
         let mut markers = Vec::new();
-        if node.contributes_to.iter().any(|c| {
-            c.to == "targ_4e2cc92a"
-                || c.resolved_to.as_deref() == Some("targ_4e2cc92a")
-                || c.to.contains("targ_4e2cc92a")
-        }) {
-            markers.push("LSL".to_string());
-        }
         if node.project.as_deref() == Some("admin") {
             markers.push("WORK".to_string());
         }

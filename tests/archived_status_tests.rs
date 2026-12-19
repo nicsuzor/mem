@@ -1,4 +1,4 @@
-//! Tests for canonical note status `archived` and the archive script (task aops_cc0e118c).
+//! Tests for canonical note status `archived` and the archive script.
 //!
 //! Acceptance criteria:
 //! 1. Setting `archived` on a note succeeds: failing test before, passing after, cited.

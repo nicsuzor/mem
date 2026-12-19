@@ -1,4 +1,4 @@
-//! `aops_b6e26552`: `convert_document` turns an existing document into another
+//! `convert_document` turns an existing document into another
 //! type in place — same file, same ID — moving and renaming it and
 //! reindexing it. The motivating case is a mobile capture (a `type: note` in
 //! `notes/mobile-captures/`, often with no `id:` key) becoming a task.

@@ -166,7 +166,7 @@ def main() -> int:
     print(f"double-counted target edges: {len(dc_reports)}")
     for anc, desc, t in dc_reports:
         print(f"  e.g. {anc} -> {t} and descendant {desc} -> {t}")
-    print("  ASSUMED proj-paper-epic -> targ-1e7d4733 (serves, q 0.85) with child task-paper-draft -> targ-1e7d4733 (serves, q 0.75): 1 double-count warning")
+    print("  ASSUMED proj-paper-epic -> target-paper-goal (serves, q 0.85) with child task-paper-draft -> target-paper-goal (serves, q 0.75): 1 double-count warning")
     return 0
 
 

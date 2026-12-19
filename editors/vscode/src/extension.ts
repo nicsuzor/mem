@@ -2733,7 +2733,7 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
         if (typeof vscode.window.showInputBox === 'function') {
           taskId = await vscode.window.showInputBox({
             prompt: `Enter task ID to ${actionVerb.toLowerCase()}`,
-            placeHolder: 'e.g. task-123 or mem_12345678',
+            placeHolder: 'e.g. task-123 or doc_12345678',
           });
         }
       }

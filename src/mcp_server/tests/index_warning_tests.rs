@@ -1,4 +1,4 @@
-//! Regression tests for aops_mem_remove_index_disk_warning: list/search tool
+//! Regression tests: list/search tool
 //! responses must not carry an "index disagrees with disk" warning, even when
 //! the in-memory index and disk really do disagree. The node/file counts stay
 //! available through `status`.

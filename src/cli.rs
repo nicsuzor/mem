@@ -321,7 +321,7 @@ enum Commands {
         body: Option<String>,
     },
 
-    /// Create a sub-task attached to a parent task (dot-notation ID, e.g. proj-deadbeef.1)
+    /// Create a sub-task attached to a parent task (dot-notation ID, e.g. demo-0001.1)
     Subtask {
         /// Parent task ID
         parent_id: String,
@@ -643,7 +643,7 @@ enum Commands {
         /// Allowed values for the incoming `Host` header (rmcp 1.5+ enforces
         /// a loopback-only allowlist by default and 403s everything else).
         /// Pass each public hostname:port the server is reachable as, e.g.
-        /// `--allowed-hosts services-new.example.ts.net:8026`. Repeat the
+        /// `--allowed-hosts pkb.example.ts.net:8026`. Repeat the
         /// flag or comma-separate to allow multiple. When empty, falls back
         /// to rmcp's default loopback allowlist.
         #[arg(long, value_delimiter = ',')]
@@ -1031,7 +1031,6 @@ fn load_graph(
 /// to the CLI until the local checkout is synced (typically a 5-min cron pull).
 ///
 /// Returns `Some(reason)` if we believe the local view is stale, `None` otherwise.
-/// See: task-84f6de68 ("CLI ↔ MCP visibility gap").
 fn detect_stale_local_pkb(pkb_root: &std::path::Path) -> Option<String> {
     // Only warn if a remote MCP server is configured. If `PKB_MCP_URL` is unset,
     // the local CLI and MCP server are reading the same disk and there's no gap.
@@ -1089,7 +1088,6 @@ fn print_staleness_warning(pkb_root: &std::path::Path, missing_id: &str) {
         eprintln!("     hasn't synced yet. Try one of:");
         eprintln!("       • query via MCP: get_task / search (canonical, always fresh)");
         eprintln!("       • wait for next cron sync (~5m) or run repo-sync-cron.sh manually");
-        eprintln!("     See task-84f6de68 for context.");
         eprintln!();
     }
 }
@@ -2152,7 +2150,7 @@ async fn main() -> Result<()> {
 
             // Referential-integrity check: reject (or warn on) an unresolvable
             // parent ID. Default = reject — silently dropping the parent edge
-            // accretes orphans no one notices (task-89b2af87).
+            // accretes orphans no one notices.
             if let Some(ref parent_id) = parent {
                 let gs = gs_cache.unwrap_or_else(|| load_graph(&pkb_root, &db_path, None));
                 if gs.resolve(parent_id).is_none() {
@@ -2194,7 +2192,7 @@ async fn main() -> Result<()> {
 
             match document_crud::create_task(&pkb_root, fields) {
                 Ok(path) => {
-                    // Extract ID from filename (e.g. "task-a1b2c3d4-some-title.md" -> "task-a1b2c3d4")
+                    // Extract ID from filename (e.g. "item-a1b2c3d4-some-title.md" -> "item-a1b2c3d4")
                     let id = extract_id_from_path(&path);
                     let title_display = path
                         .file_stem()
@@ -3331,68 +3329,35 @@ async fn main() -> Result<()> {
             let store = store.as_ref().unwrap();
             let store_read = store.read();
 
-            // Golden queries — representative searches that LLMs commonly make
+            // Sample golden queries — representative searches for local evaluation
             let queries = vec![
                 eval::GoldenQuery {
                     query: "semantic chunking paragraph-level embedding",
-                    expected_hits: vec!["mem-d1435767"],
+                    expected_hits: vec!["doc-001"],
                     expected_misses: vec![],
                     max_rank: 3,
                 },
                 eval::GoldenQuery {
                     query: "PKB search evaluation metrics quality",
-                    expected_hits: vec!["mem-958bc6b2"],
+                    expected_hits: vec!["doc-002"],
                     expected_misses: vec![],
                     max_rank: 3,
                 },
                 eval::GoldenQuery {
                     query: "reindex startup performance timeout",
-                    expected_hits: vec!["aops-1caa3b2f"],
+                    expected_hits: vec!["doc-003"],
                     expected_misses: vec![],
                     max_rank: 5,
                 },
                 eval::GoldenQuery {
-                    query: "TUI keyboard shortcut keybinding",
-                    expected_hits: vec!["mem-a54c550f"],
-                    expected_misses: vec![],
-                    max_rank: 5,
-                },
-                eval::GoldenQuery {
-                    query: "claim task atomic locking concurrency",
-                    expected_hits: vec!["mem-7cbb684e"],
-                    expected_misses: vec![],
-                    max_rank: 3,
-                },
-                // Entity queries
-                eval::GoldenQuery {
-                    query: "Nicolas Suzor research interests",
-                    expected_hits: vec!["Nic Suzor"],
+                    query: "atomic task locking concurrency",
+                    expected_hits: vec!["doc-004"],
                     expected_misses: vec![],
                     max_rank: 3,
                 },
                 eval::GoldenQuery {
-                    query: "Oversight Board Suzor",
-                    expected_hits: vec!["osb-edcb04e8"],
-                    expected_misses: vec![],
-                    max_rank: 5,
-                },
-                // Technical exact-match queries
-                eval::GoldenQuery {
-                    query: "BGE-M3 embedding model ONNX quantization",
-                    expected_hits: vec!["task-cbc9ee38"],
-                    expected_misses: vec![],
-                    max_rank: 3,
-                },
-                eval::GoldenQuery {
-                    query: "ratatui crossterm event loop",
-                    expected_hits: vec!["aops-tui-epic-c9be7f5e"],
-                    expected_misses: vec![],
-                    max_rank: 5,
-                },
-                // Exact literal identifier queries (PR number, env var, task ID, function)
-                eval::GoldenQuery {
-                    query: "PR #520",
-                    expected_hits: vec!["note_daffbdf2"],
+                    query: "embedding model quantization",
+                    expected_hits: vec!["doc-005"],
                     expected_misses: vec![],
                     max_rank: 3,
                 },
@@ -3403,37 +3368,16 @@ async fn main() -> Result<()> {
                     max_rank: 3,
                 },
                 eval::GoldenQuery {
-                    query: "mem_7cc72ed8",
-                    expected_hits: vec!["mem_7cc72ed8"],
+                    query: "how documents reference each other wikilinks",
+                    expected_hits: vec!["wikilinks"],
+                    expected_misses: vec![],
+                    max_rank: 5,
+                },
+                eval::GoldenQuery {
+                    query: "doc-006",
+                    expected_hits: vec!["doc-006"],
                     expected_misses: vec![],
                     max_rank: 1,
-                },
-                // Conceptual/semantic bridge queries
-                eval::GoldenQuery {
-                    query: "fail-fast philosophy",
-                    expected_hits: vec!["aops-f2c06247"],
-                    expected_misses: vec![],
-                    max_rank: 5,
-                },
-                eval::GoldenQuery {
-                    query: "how documents reference each other wikilinks",
-                    expected_hits: vec!["aops-tui-phase2-d29538f9"],
-                    expected_misses: vec![],
-                    max_rank: 5,
-                },
-                // Workflow queries
-                eval::GoldenQuery {
-                    query: "daily note template structure briefing",
-                    expected_hits: vec!["academicOps-d1d56ab6"],
-                    expected_misses: vec![],
-                    max_rank: 5,
-                },
-                // Archive noise detection
-                eval::GoldenQuery {
-                    query: "how do agents handle errors",
-                    expected_hits: vec!["aops-f2c06247"],
-                    expected_misses: vec!["MADUGALLA", "Dectection of Interpretive"],
-                    max_rank: 5,
                 },
             ];
 
@@ -3710,7 +3654,7 @@ async fn main() -> Result<()> {
             let total = store.read().len();
             // Surface the document count and any silently-empty embedding entries
             // — empty chunk_embeddings cannot match any query and produce zero
-            // search hits without an error. See task-3c672195.
+            // search hits without an error.
             let empty_embedding_docs = store.read().count_docs_missing_embeddings();
             if stale_count > 0 {
                 eprintln!("   ⚠ Index is stale: {stale_count} document(s) need re-indexing.");
@@ -4768,7 +4712,7 @@ fn abs_node_path(path: &std::path::Path, pkb_root: &std::path::Path) -> PathBuf 
 }
 
 /// Extract the document ID from a created file path.
-/// E.g. "task-a1b2c3d4-some-title.md" -> "task-a1b2c3d4"
+/// E.g. "item-a1b2c3d4-some-title.md" -> "item-a1b2c3d4"
 fn extract_id_from_path(path: &std::path::Path) -> String {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     // ID is prefix-8hexchars or prefix_8hexchars, match the pattern

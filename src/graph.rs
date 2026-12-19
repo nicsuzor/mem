@@ -1124,7 +1124,7 @@ pub struct GraphNode {
     /// Cached canonical absolute path (string form). Populated lazily on first
     /// graph build that encounters this node and reused on incremental rebuilds.
     /// Skipped from serialization — derived from `path` + pkb_root.
-    /// Refs mem-fd02c2f9 (eliminate per-rebuild fs-stat cost).
+    /// Eliminates per-rebuild fs-stat cost.
     #[serde(skip)]
     pub canonical_abs_path: Option<String>,
     pub label: String,
@@ -3330,7 +3330,7 @@ impl GraphNode {
         // filename stem, and the id-prefix pattern scraped out of that stem.
         //
         // The split exists because derived keys collide by construction: every
-        // `epic-abc123-*.md` file synthesises the key `epic-abc123`, which may be
+        // `item-abc123-*.md` file synthesises the key `item-abc123`, which may be
         // another node's exact id, and a file named `personal.md` claims the key
         // `personal` regardless of what its id is. Flattening both kinds into one
         // namespace let a derived key shadow a real id, so a stored reference
@@ -3362,7 +3362,7 @@ impl GraphNode {
         if let Some(stem) = doc.path.file_stem() {
             let stem_str = stem.to_string_lossy();
             weak_keys.push(stem_str.to_lowercase());
-            // Task ID prefix pattern (e.g. "aops-123" from "aops-123-do-something.md")
+            // Task ID prefix pattern (e.g. "item-123" from "item-123-do-something.md")
             if let Some(cap) = TASK_ID_PREFIX_RE.captures(&stem_str) {
                 if let Some(m) = cap.get(1) {
                     weak_keys.push(m.as_str().to_lowercase());
@@ -3846,21 +3846,21 @@ mod regex_tests {
     fn test_task_id_prefix_re() {
         assert_eq!(
             TASK_ID_PREFIX_RE
-                .captures("aops_1234_some_title")
+                .captures("demo_1234_some_title")
                 .unwrap()
                 .get(1)
                 .unwrap()
                 .as_str(),
-            "aops_1234"
+            "demo_1234"
         );
         assert_eq!(
             TASK_ID_PREFIX_RE
-                .captures("task-1234-some-title")
+                .captures("item-1234-some-title")
                 .unwrap()
                 .get(1)
                 .unwrap()
                 .as_str(),
-            "task-1234"
+            "item-1234"
         );
         assert!(TASK_ID_PREFIX_RE.captures("invalid1234").is_none());
     }

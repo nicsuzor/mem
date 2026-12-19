@@ -149,7 +149,7 @@ fn test_list_tasks_schema_includes_project_parameter() {
     );
 }
 
-// ── since/before date filters on list_tasks (mem-ef5e74ac) ──────────────
+// ── since/before date filters on list_tasks ──────────────
 
 pub(crate) fn make_doc_with_modified_date(id: &str, modified: Option<&str>) -> PkbDocument {
     let mut fm = serde_json::Map::new();
@@ -728,7 +728,7 @@ fn test_date_filters_fail_loud_on_invalid_inputs() {
     assert!(err_ts2.message.contains("Invalid date format for 'before'"));
 }
 
-// ── Parent referential integrity (task-89b2af87) ───────────────────────
+// ── Parent referential integrity ───────────────────────
 
 #[test]
 fn test_create_task_rejects_nonexistent_parent() {
@@ -762,7 +762,7 @@ fn test_create_task_rejects_nonexistent_parent_even_with_explicit_id() {
             "title": "test",
             "slug": "test",
             "project": "aops",
-            "id": "task-89b2af87-child",
+            "id": "demo-child-1",
             "parent": "task-does-not-exist"
         }))
         .expect_err("expected rejection on missing parent");

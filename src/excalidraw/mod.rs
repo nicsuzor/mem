@@ -86,7 +86,7 @@ pub fn export_subgraph(
 
 /// Parse an Excalidraw JSON string into a structured [`CanvasModel`].
 ///
-/// Validation-gated (`task_aops_d7b96134`, route B): every caller — `diff_canvas`
+/// Validation-gated (route B): every caller — `diff_canvas`
 /// via `diff_excalidraw`, `sync_canvas` via `sync_excalidraw`, and
 /// `parse_base_snapshot`'s canvas fallback — goes through this single function,
 /// so there is no ingestion path that can reach a `CanvasModel` without clearing

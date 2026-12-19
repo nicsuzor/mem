@@ -1,4 +1,4 @@
-//! Structural validation for Excalidraw canvases (route B, `task_aops_d7b96134`).
+//! Structural validation for Excalidraw canvases (route B).
 //!
 //! `cmd_check` in `src/bin/pkb_excalidraw.rs` already gates `pkb-excalidraw`'s own
 //! writes inside `atomic_save`. The three MCP ingestion tools (`graph_excalidraw`,
@@ -14,7 +14,7 @@
 //! findings in two: a blocking `Err` for violations that would corrupt or fail
 //! to open in the actual Excalidraw app (half-bound arrows, dangling bindings,
 //! duplicate ids, broken container/text pointers), and a non-fatal `Ok(warnings)`
-//! for the two classes recorded under Evidence on `task_aops_d7b96134` (stale
+//! for the two classes recorded (stale
 //! `boundElements` backrefs, `text`/`originalText` content drift) — both
 //! documented there as things Excalidraw tolerates silently rather than refuses
 //! to open, and both already present 41 times over in the real PKB canvas. Every
@@ -35,7 +35,7 @@
 //!   `startBinding`/`endBinding` only and never populates the endpoint shapes'
 //!   `boundElements` for arrows. [`validate_file`] still checks the half of this
 //!   invariant that matters most for the failure mode recorded under Evidence on
-//!   `task_aops_d7b96134` — a shape whose `boundElements` *does* list an arrow
+//!   a shape whose `boundElements` *does* list an arrow
 //!   that no longer binds it at either end (see check 5, "stale boundElements").
 
 use super::schema::ExcalidrawElement;
@@ -89,7 +89,7 @@ pub fn validate_raw_shape(json_str: &str) -> Result<(), Vec<String>> {
 /// or actively corrupts on interaction (half-bound arrows, dangling bindings,
 /// duplicate ids, broken container/text pointers). Returns `Ok(warnings)` — a
 /// non-empty vec on an otherwise-valid file is not fatal — for the two classes
-/// recorded under Evidence on `task_aops_d7b96134` (stale `boundElements`
+/// recorded (stale `boundElements`
 /// backrefs, `text`/`originalText` content drift): the same investigation that
 /// found them in the real PKB canvas also established Excalidraw tolerates both
 /// silently (stale backrefs accumulate invisibly; text drift only bites on the
@@ -177,7 +177,7 @@ pub fn validate_file(file: &super::schema::ExcalidrawFile) -> Result<Vec<String>
             //    still catches the inverse and higher-value case — a shape whose
             //    `boundElements` *does* list an arrow that no longer binds it
             //    (the "stale boundElements" class from Evidence on
-            //    task_aops_d7b96134).
+            //    ).
             for (side, binding) in [
                 ("startBinding", &e.start_binding),
                 ("endBinding", &e.end_binding),
@@ -218,7 +218,7 @@ pub fn validate_file(file: &super::schema::ExcalidrawFile) -> Result<Vec<String>
         // 5. Forward boundElements entries: target missing (blocking — a genuine
         //    dangling reference), or target no longer points back (stale
         //    boundElements — the class recorded under Evidence on
-        //    task_aops_d7b96134: a container/shape lists an element that no
+        //    a container/shape lists an element that no
         //    longer binds it at either end). The reciprocal-mismatch case is a
         //    warning, not a blocking failure: Excalidraw tolerates it silently
         //    (see module doc), and it is exactly the debt the real PKB canvas
@@ -335,7 +335,7 @@ mod tests {
     fn stale_bound_elements_backref_is_a_warning_not_a_rejection() {
         // Container claims arrow-9 as a bound element, but arrow-9's own bindings
         // don't point back at either end — exactly the class recorded under
-        // Evidence on task_aops_d7b96134. Excalidraw tolerates this silently (it
+        // Excalidraw tolerates this silently (it
         // accumulates invisibly rather than refusing to open), and the real PKB
         // canvas already carries ~20 of these — so this must be a non-blocking
         // warning, not a hard rejection, or every real canvas with this debt
@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn canvas_with_only_evidence_violation_classes_is_accepted_with_warnings() {
         // Models the real academicops.excalidraw: otherwise well-formed, but
-        // carrying both classes recorded under Evidence on task_aops_d7b96134
+        // carrying both classes
         // simultaneously (stale boundElements backref + text/originalText
         // drift). Neither class causes Excalidraw to refuse to open the file,
         // so the canvas as a whole must validate Ok, with both surfaced as

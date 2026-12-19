@@ -232,7 +232,7 @@ impl PkbSearchServer {
         let mut candidates: Vec<(&crate::vectordb::SearchResult, f32)> = Vec::new();
 
         for r in &results {
-            // task_424948a7: Withhold unresolvable / orphaned index entries
+            // Withhold unresolvable / orphaned index entries
             if !r.path.is_file() {
                 continue;
             }
@@ -813,7 +813,7 @@ impl PkbSearchServer {
             });
         }
 
-        // task_424948a7: Withhold any orphaned/unresolvable index entry so a search result
+        // Withhold any orphaned/unresolvable index entry so a search result
         // never serves title or tags for an id that get_task/get_document cannot resolve.
         scored.retain(|(r, _, _, _, _)| r.path.is_file() && graph.resolve(&r.id).is_some());
 
@@ -1070,7 +1070,7 @@ impl PkbSearchServer {
             }
             output.push_str(&format!("**ID:** `{display_id}`\n"));
             output.push_str(&format!("**Type:** {node_type}\n"));
-            // Only actionable task nodes carry actionable task status (AC3 / aops_9d3be3b3)
+            // Only actionable task nodes carry actionable task status (AC3)
             if is_task {
                 if let Some(status) = node.and_then(|n| n.status.as_deref()) {
                     output.push_str(&format!("**Status:** {status}\n"));
@@ -1481,7 +1481,7 @@ impl PkbSearchServer {
                 tags.iter()
                     .all(|tag| r.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
             })
-            // task_424948a7: Withhold unresolvable / orphaned index entries
+            // Withhold unresolvable / orphaned index entries
             .filter(|r| r.path.is_file() && graph.resolve(&r.id).is_some())
             .collect();
         matching.truncate(limit);
@@ -1561,7 +1561,7 @@ impl PkbSearchServer {
 
 // ===========================================================================
 
-/// Regression coverage for task_1542e818: `search`/`task_search` previously had
+/// Regression coverage: `search`/`task_search` previously had
 /// no title-match term at all, so a near-exact title match could sit in the
 /// same tight score band as tangential body hits (or lose outright to the
 /// PR #406 `type_boost` given to knowledge/memory docs). These tests exercise
@@ -1597,8 +1597,8 @@ mod title_match_ranking_tests {
     #[test]
     fn title_match_boost_is_max_for_exact_match() {
         let boost = PkbSearchServer::title_match_boost(
-            "write reference for Jo Gray",
-            "Write Reference For Jo Gray",
+            "write reference for Sam Rivera",
+            "Write Reference For Sam Rivera",
         );
         assert!(
             (boost - PkbSearchServer::TITLE_BOOST_WEIGHT).abs() < 1e-6,
@@ -1609,7 +1609,7 @@ mod title_match_ranking_tests {
     #[test]
     fn title_match_boost_is_zero_for_disjoint_titles() {
         let boost = PkbSearchServer::title_match_boost(
-            "write reference for Jo Gray promotion",
+            "write reference for Sam Rivera promotion",
             "Quarterly infrastructure budget review",
         );
         assert_eq!(boost, 0.0, "completely unrelated titles must get no boost");
@@ -1618,56 +1618,48 @@ mod title_match_ranking_tests {
     #[test]
     fn title_match_boost_is_zero_when_either_side_has_no_content_words() {
         // Only stopwords on the query side after filtering.
-        let boost = PkbSearchServer::title_match_boost("the a of", "Write Reference For Jo Gray");
+        let boost = PkbSearchServer::title_match_boost("the a of", "Write Reference For Sam Rivera");
         assert_eq!(boost, 0.0);
     }
 
     #[test]
     fn title_match_boost_scales_with_partial_overlap() {
         let strong = PkbSearchServer::title_match_boost(
-            "write reference for Jo Gray promotion university of sydney",
-            "Referee report for Dr Joanne Gray promotion (Univ Sydney)",
+            "write reference for Sam Rivera promotion north state university",
+            "Referee report for Dr Samantha Rivera promotion (North State)",
         );
         let weak = PkbSearchServer::title_match_boost(
-            "write reference for Jo Gray promotion university of sydney",
+            "write reference for Sam Rivera promotion north state university",
             "Jodie Siganto Paper Collaboration (2013)",
         );
         assert!(
             strong > weak,
-            "a title sharing 'gray'/'promotion'/'sydney' must score higher than one sharing nothing relevant (strong={strong}, weak={weak})"
+            "a title sharing 'rivera'/'promotion'/'north' must score higher than one sharing nothing relevant (strong={strong}, weak={weak})"
         );
         assert!(strong > 0.0 && strong < PkbSearchServer::TITLE_BOOST_WEIGHT);
         assert_eq!(weak, 0.0);
     }
 
-    /// The motivating case from task_1542e818, reconstructed from real production
-    /// evidence gathered 2026-07-17 against the live PKB MCP server (pkb 0.3.73):
-    /// for the query "write reference for Jo Gray promotion university of sydney",
-    /// `search` ranked a memory node (boosted by `type_boost`) at
-    /// #1 and the actionable task (task_764ea48c) at #4, behind a second,
-    /// less-precisely-titled task (task_102e721f). Raw (pre-`title_boost`) scores
-    /// below are back-solved from the live displayed scores assuming the default
-    /// confidence of 0.5: the memory node raw≈0.620 (displayed 0.738 incl. its 0.15
-    /// type_boost), task_764ea48c raw≈0.644 (displayed 0.669), task_102e721f
-    /// raw≈0.667 (displayed 0.692). Without `title_boost` this test fails exactly
-    /// as production did (task_764ea48c is neither #1 nor even #2).
+    /// A near-exact title match must outrank both a type-boosted memory node
+    /// with a lower raw score and a less-precisely-titled task with a higher
+    /// raw score. Without `title_boost`, the exact-title task falls behind both.
     #[test]
     fn ranked_score_surfaces_near_exact_title_match_ahead_of_type_boosted_and_higher_raw_score_rivals(
     ) {
-        let query = "write reference for Jo Gray promotion university of sydney";
+        let query = "write reference for Sam Rivera promotion north state university";
 
         let target = result(
-            "Write reference for Jo Gray promotion University Sydney",
+            "Write reference for Sam Rivera promotion North State University",
             0.644,
             Some("task"),
         );
         let type_boosted_memory = result(
-            "Referee letter draft — Dr Joanne Gray promotion to Level D (USyd)",
+            "Referee letter draft — Dr Samantha Rivera promotion to Level D (NSU)",
             0.620,
             Some("memory"),
         );
         let higher_raw_score_task = result(
-            "Support Joanne Gray USyd out-of-round promotion",
+            "Support Samantha Rivera NSU out-of-round promotion",
             0.667,
             Some("task"),
         );
@@ -1709,23 +1701,20 @@ mod title_match_ranking_tests {
 
     /// `task_search` has its own scoring path (no type_boost — only actionable
     /// types ever reach it) but shared the same missing-title-term root cause.
-    /// Confirms `task_search_score` reorders the same three candidates as
-    /// `ranked_score` does above, using task_search's live raw scores
-    /// (2026-07-17): task_102e721f 0.667, task_1542e818 0.656 (the bug-report
-    /// task itself, which quotes the query verbatim in its body and so scores
-    /// high on raw chunk similarity despite an unrelated title), task_764ea48c
-    /// 0.644. Without title_boost, task_764ea48c is buried in 3rd.
+    /// Confirms `task_search_score` ranks a near-exact title match ahead of a
+    /// slightly higher-raw-score rival and an unrelated-title task quoting the
+    /// query in its body. Without `title_boost`, the exact-title task falls behind.
     #[test]
     fn task_search_score_surfaces_near_exact_title_match_first() {
-        let query = "write reference for Jo Gray promotion university of sydney";
+        let query = "write reference for Sam Rivera promotion north state university";
 
         let target = result(
-            "Write reference for Jo Gray promotion University Sydney",
+            "Write reference for Sam Rivera promotion North State University",
             0.644,
             Some("task"),
         );
         let higher_raw_score_rival = result(
-            "Support Joanne Gray USyd out-of-round promotion",
+            "Support Samantha Rivera NSU out-of-round promotion",
             0.667,
             Some("task"),
         );
@@ -1754,15 +1743,15 @@ mod title_match_ranking_tests {
     fn test_ranked_score_deprecation_parity() {
         // C3: Unifying structural priors, proximity boost_id, and title_match_boost
         // preserves near-exact title match superiority and proximity ranking without secondary inflation.
-        let query = "write reference for Jo Gray promotion university of sydney";
+        let query = "write reference for Sam Rivera promotion north state university";
 
         let target = result(
-            "Write reference for Jo Gray promotion University Sydney",
+            "Write reference for Sam Rivera promotion North State University",
             0.644,
             Some("task"),
         );
         let higher_raw_score_task = result(
-            "Support Joanne Gray USyd out-of-round promotion",
+            "Support Samantha Rivera NSU out-of-round promotion",
             0.667,
             Some("task"),
         );
@@ -2069,7 +2058,7 @@ mod search_status_projection_tests {
             text.contains("**Type:** knowledge"),
             "hit must be unambiguously labelled as knowledge"
         );
-        // note-widget-1 had status: ready in frontmatter, but must NOT present **Status:** in search results (AC3 / aops_9d3be3b3)
+        // note-widget-1 had status: ready in frontmatter, but must NOT present **Status:** in search results (AC3)
         assert!(
             !text.contains("**Status:**"),
             "non-task note must not present actionable task status: {text}"

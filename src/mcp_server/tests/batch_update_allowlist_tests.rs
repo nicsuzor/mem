@@ -187,7 +187,7 @@ fn update_task_still_writes_branch_container_and_alias() {
             "id": id,
             "updates": {
                 "branch": "pr-2735",
-                "container": "polecat-0a9f8a5d",
+                "container": "worker-01",
                 "alias": ["custom_alias_1", "custom_alias_2"]
             }
         }))
@@ -206,8 +206,8 @@ fn update_task_still_writes_branch_container_and_alias() {
     );
     assert_eq!(
         frontmatter.get("container").and_then(|v| v.as_str()),
-        Some("polecat-0a9f8a5d"),
-        "frontmatter must carry container: polecat-0a9f8a5d"
+        Some("worker-01"),
+        "frontmatter must carry container: worker-01"
     );
     let alias_arr = frontmatter
         .get("alias")

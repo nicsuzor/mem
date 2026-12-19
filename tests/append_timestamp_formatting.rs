@@ -1,4 +1,4 @@
-//! Integration tests for `pkb append` timestamp formatting and CLI echo (aops_c37992c1).
+//! Integration tests for `pkb append` timestamp formatting and CLI echo.
 //!
 //! Verifies:
 //! 1. `pkb append <id> "## Heading\n\nbody"` keeps `## Heading` at column 0,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for the three defects in epic_a463f704 Verdicts:
+"""Regression tests for three flow-rule defects:
 1. Harms edges rescaling or zeroing unrelated work, and splitting changing unrelated numbers.
 2. Gain and loss netted inside one column when harming a positive target.
 3. Mutual harm node ID dependence and near-saturated loops aborting whole ranking.

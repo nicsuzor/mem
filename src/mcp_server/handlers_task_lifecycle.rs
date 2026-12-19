@@ -289,7 +289,7 @@ impl PkbSearchServer {
         // The instance's tags are read straight from the template's own
         // frontmatter `tags` field below (see `template_tags`), after `fm` is
         // parsed, so the instance carries exactly the template's declared tags
-        // (aops_ad8d9e07).
+        //.
         let (template_id, template_path, template_label, template_intent, template_assignee) = {
             let graph = self.graph.read();
             let node = graph.resolve(id).ok_or_else(|| McpError {
@@ -348,7 +348,7 @@ impl PkbSearchServer {
         let template_project = fm.get("project").and_then(|v| v.as_str()).map(String::from);
         let template_parent = fm.get("parent").and_then(|v| v.as_str()).map(String::from);
 
-        // Frontmatter tags only (aops_ad8d9e07).
+        // Frontmatter tags only.
         let template_tags = crate::graph::parse_string_array(&fm, "tags");
 
         let consequence = fm

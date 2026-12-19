@@ -164,7 +164,7 @@ tags:
     }
 
     /// Write a template whose body contains `#NNNN`-shaped GitHub issue
-    /// references — the exact shape reported in aops_ad8d9e07 (tpl_daily
+    /// references — the exact shape reported for daily templates (tpl_daily
     /// picking up bare-integer tags from body text like "fixes #1847").
     fn setup_with_template_containing_body_hashtags() -> (PkbSearchServer, TempDir) {
         let tmp = tempfile::tempdir().unwrap();
@@ -227,7 +227,7 @@ tags:
     /// Read the raw YAML `tags:` list straight out of a claimed instance's
     /// frontmatter — deliberately bypassing `get_task`/`GraphNode.tags`,
     /// which (by design, out of scope here) also unions in inline body
-    /// hashtags. The acceptance criteria for aops_ad8d9e07 are about what
+    /// hashtags. The acceptance criteria are about what
     /// `claim_task` *writes* to frontmatter, not what a later read renders.
     fn raw_frontmatter_tags(path: &std::path::Path) -> Vec<String> {
         let content = std::fs::read_to_string(path).unwrap();
@@ -272,7 +272,7 @@ tags:
         files.pop().expect("at least one instance file must exist")
     }
 
-    /// aops_ad8d9e07 AC2: no bare-integer tag appears on a node instantiated
+    /// AC2: no bare-integer tag appears on a node instantiated
     /// from a template whose own frontmatter tags contain none — even though
     /// the template body is full of `#NNNN` GitHub references.
     #[test]
@@ -303,7 +303,7 @@ tags:
         }
     }
 
-    /// aops_ad8d9e07 AC1: instantiating the same template twice in a row
+    /// AC1: instantiating the same template twice in a row
     /// yields frontmatter tags that exactly match the template's own tags —
     /// on both instances, independently. Before the fix, tags were scraped
     /// from the body via a HashSet with nondeterministic iteration order and
@@ -829,7 +829,7 @@ project: aops
 
     #[test]
     fn test_adhoc_release_with_long_summary_produces_short_id_and_bounded_filename() {
-        // Regression test for mem-4a068cea:
+        // Regression test:
         // release_task(status="done", summary=<500-char prose>) with no id
         // must produce an ID stem <= ~50 chars and on-disk filename stem within bound.
         let tmp = tempfile::tempdir().unwrap();
@@ -1031,7 +1031,7 @@ project: aops
 
     #[test]
     fn test_excalidraw_mcp_tools_reject_invalid_canvas() {
-        // task_aops_d7b96134 route B: `parse_canvas` is now the mandatory
+        // Route B: `parse_canvas` is now the mandatory
         // validation gate for every MCP ingestion path. Prove it end-to-end
         // through the actual tool handlers, not just the library function.
         let tmp = tempfile::tempdir().unwrap();
@@ -1111,7 +1111,7 @@ project: aops
         );
     }
 
-    // Added during independent review (mem_pr_review_619_20260912): the original
+    // Added during independent review: the original
     // branch hard-rejected the two Evidence violation classes (stale
     // boundElements backref, text/originalText drift) through this same handler
     // path, which meant the real academicops.excalidraw canvas — which carries

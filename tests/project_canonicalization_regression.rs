@@ -41,8 +41,8 @@ fn setup_test_pkb() -> (tempfile::TempDir, PkbSearchServer, Arc<RwLock<GraphStor
 
     // Seed a root epic container under the goal
     fs::write(
-        root.join("epics/epic-12345678.md"),
-        "---\nid: epic-12345678\ntitle: Root Epic\ntype: task\nstatus: ready\nparent: goal-root\nproject: aops\n---\n\nRoot Epic.\n",
+        root.join("epics/root-12345678.md"),
+        "---\nid: root-12345678\ntitle: Root Epic\ntype: task\nstatus: ready\nparent: goal-root\nproject: aops\n---\n\nRoot Epic.\n",
     )
     .unwrap();
 
@@ -64,7 +64,7 @@ fn test_create_task_canonicalizes_project_on_write() {
         .bench_create_task(&json!({
             "title": "Task with academicOps alias",
             "slug": "task-academicops",
-            "parent": "epic-12345678",
+            "parent": "root-12345678",
             "project": "academicOps",
         }))
         .unwrap();
@@ -94,7 +94,7 @@ fn test_create_task_canonicalizes_project_on_write() {
         .bench_create_task(&json!({
             "title": "Task with ao alias",
             "slug": "task-ao",
-            "parent": "epic-12345678",
+            "parent": "root-12345678",
             "project": "ao",
         }))
         .unwrap();
@@ -123,7 +123,7 @@ fn test_update_task_canonicalizes_project_on_write() {
         .bench_create_task(&json!({
             "title": "Task to update",
             "slug": "task-to-update",
-            "parent": "epic-12345678",
+            "parent": "root-12345678",
             "project": "other-proj",
         }))
         .unwrap();
@@ -159,7 +159,7 @@ fn test_list_tasks_returns_identical_sets_for_alias_and_canonical() {
         .bench_create_task(&json!({
             "title": "Task 1",
             "slug": "task-1",
-            "parent": "epic-12345678",
+            "parent": "root-12345678",
             "project": "aops",
         }))
         .unwrap();
@@ -175,7 +175,7 @@ fn test_list_tasks_returns_identical_sets_for_alias_and_canonical() {
         .bench_create_task(&json!({
             "title": "Task 2",
             "slug": "task-2",
-            "parent": "epic-12345678",
+            "parent": "root-12345678",
             "project": "academicOps",
         }))
         .unwrap();
@@ -191,7 +191,7 @@ fn test_list_tasks_returns_identical_sets_for_alias_and_canonical() {
         .bench_create_task(&json!({
             "title": "Task 3",
             "slug": "task-3",
-            "parent": "epic-12345678",
+            "parent": "root-12345678",
             "project": "ao",
         }))
         .unwrap();
@@ -294,23 +294,23 @@ fn test_regression_reproduce_split_from_hand_written_variant_and_lint_fix() {
     .unwrap();
 
     fs::write(
-        root.join("epics/epic-12345678.md"),
-        "---\nid: epic-12345678\ntitle: Root Epic\ntype: task\nstatus: ready\nparent: goal-root\nproject: aops\n---\n\nRoot.\n\n## Acceptance criteria\n- Verified\n",
+        root.join("epics/root-12345678.md"),
+        "---\nid: root-12345678\ntitle: Root Epic\ntype: task\nstatus: ready\nparent: goal-root\nproject: aops\n---\n\nRoot.\n\n## Acceptance criteria\n- Verified\n",
     )
     .unwrap();
 
     // Node 1: stored cleanly as canonical `aops`
     fs::write(
-        root.join("tasks/aops-11111111.md"),
-        "---\nid: aops-11111111\ntitle: Canonical Task\ntype: task\nstatus: ready\nparent: epic-12345678\nproject: aops\n---\n\nBody.\n\n## Acceptance criteria\n- Verified\n",
+        root.join("tasks/demo-11111111.md"),
+        "---\nid: demo-11111111\ntitle: Canonical Task\ntype: task\nstatus: ready\nparent: root-12345678\nproject: aops\n---\n\nBody.\n\n## Acceptance criteria\n- Verified\n",
     )
     .unwrap();
 
     // Node 2: simulates legacy/hand-written node stored with variant `academicOps`
-    let variant_file = root.join("tasks/aops-22222222.md");
+    let variant_file = root.join("tasks/demo-22222222.md");
     fs::write(
         &variant_file,
-        "---\nid: aops-22222222\ntitle: Variant Task\ntype: task\nstatus: ready\nparent: epic-12345678\nproject: academicOps\n---\n\nBody.\n\n## Acceptance criteria\n- Verified\n",
+        "---\nid: demo-22222222\ntitle: Variant Task\ntype: task\nstatus: ready\nparent: root-12345678\nproject: academicOps\n---\n\nBody.\n\n## Acceptance criteria\n- Verified\n",
     )
     .unwrap();
 

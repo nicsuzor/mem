@@ -298,7 +298,7 @@ mod tier_rebuild_tests {
         );
     }
 
-    /// aops_mem_tag_integrity: a slow Tier-2 background rebuild whose
+    /// a slow Tier-2 background rebuild whose
     /// `nodes_cloned()` snapshot predates a tag removal must not clobber the
     /// fresher state an explicit `refresh_graph` (full disk rescan) swaps in
     /// while Tier-2 is still computing. Without the `full_rebuild_epoch`
@@ -523,7 +523,7 @@ mod tier_rebuild_tests {
         );
     }
 
-    /// task_af93030b: the `full_rebuild_epoch` bump must be atomic with the
+    /// the `full_rebuild_epoch` bump must be atomic with the
     /// graph swap it protects — i.e. it must happen under the same write-lock
     /// critical section, not after the lock is released. If the bump happens
     /// after `drop(g)`, a window opens where a concurrent Tier-2 rebuild can

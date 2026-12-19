@@ -352,18 +352,18 @@ mod tests {
     #[test]
     fn test_task_index_blocker_resolution_case_insensitive() {
         let mut fm_done = serde_json::Map::new();
-        fm_done.insert("id".to_string(), json!("academicops-d067e425"));
+        fm_done.insert("id".to_string(), json!("myproj-11112222"));
         fm_done.insert("title".to_string(), json!("Done Blocker"));
         fm_done.insert("status".to_string(), json!("done"));
 
         let mut fm_downstream = serde_json::Map::new();
-        fm_downstream.insert("id".to_string(), json!("academicops-4a31fae0"));
+        fm_downstream.insert("id".to_string(), json!("myproj-33334444"));
         fm_downstream.insert("title".to_string(), json!("Downstream Task"));
         fm_downstream.insert("status".to_string(), json!("ready"));
-        fm_downstream.insert("depends_on".to_string(), json!(["academicOps-d067e425"]));
+        fm_downstream.insert("depends_on".to_string(), json!(["myProj-11112222"]));
 
         let doc_done = PkbDocument {
-            path: PathBuf::from("tasks/academicops-d067e425.md"),
+            path: PathBuf::from("tasks/myproj-11112222.md"),
             title: "Done Blocker".to_string(),
             tags: vec![],
             doc_type: Some("task".to_string()),
@@ -378,7 +378,7 @@ mod tests {
         };
 
         let doc_downstream = PkbDocument {
-            path: PathBuf::from("tasks/academicops-4a31fae0.md"),
+            path: PathBuf::from("tasks/myproj-33334444.md"),
             title: "Downstream Task".to_string(),
             tags: vec![],
             doc_type: Some("task".to_string()),
@@ -396,17 +396,17 @@ mod tests {
         let index = build_mcp_index(&store, Path::new("/tmp/test-pkb"));
 
         assert!(
-            index.ready.contains(&"academicops-4a31fae0".to_string()),
+            index.ready.contains(&"myproj-33334444".to_string()),
             "task with mixed-case completed dependency must be ready in index"
         );
         assert!(
-            !index.blocked.contains(&"academicops-4a31fae0".to_string()),
+            !index.blocked.contains(&"myproj-33334444".to_string()),
             "task with mixed-case completed dependency must not be blocked in index"
         );
 
-        let blocker_entry = index.tasks.get("academicops-d067e425").unwrap();
+        let blocker_entry = index.tasks.get("myproj-11112222").unwrap();
         assert!(
-            blocker_entry.blocks.contains(&"academicops-4a31fae0".to_string()),
+            blocker_entry.blocks.contains(&"myproj-33334444".to_string()),
             "blocker should have downstream task in blocks"
         );
     }
