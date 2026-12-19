@@ -96,6 +96,13 @@ pub struct NewEvent {
     pub summary: String,
 }
 
+/// Result of a feed query along with the current head sequence number across the event log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedPage {
+    pub events: Vec<EventRecord>,
+    pub latest_seq: i64,
+}
+
 /// Thread-safe SQLite WAL event log paired with a Tokio broadcast channel.
 #[derive(Clone)]
 pub struct EventFeed {
@@ -212,21 +219,60 @@ impl EventFeed {
         Ok(record)
     }
 
-    /// Query events strictly after `since_seq`, optionally filtered by `project`, up to `limit`.
+    /// Return the current head sequence number across the event log (0 when empty).
+    pub fn latest_seq(&self) -> Result<i64> {
+        let conn = self.conn.lock();
+        Self::latest_seq_conn(&conn)
+    }
+
+    fn latest_seq_conn(conn: &Connection) -> Result<i64> {
+        conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
+            row.get(0)
+        })
+        .context("failed to query latest event seq")
+    }
+
+    /// Query a page of events along with the current head sequence number from a single snapshot.
+    ///
+    /// When `since_seq` is `Some(n)`, returns up to `limit` matching events with `seq > n` in
+    /// ascending order. When `since_seq` is `None`, returns the newest `limit` matching events
+    /// in chronological (ascending `seq`) order.
+    pub fn query_page(
+        &self,
+        project: Option<&str>,
+        since_seq: Option<i64>,
+        limit: usize,
+    ) -> Result<FeedPage> {
+        let conn = self.conn.lock();
+        let latest_seq = Self::latest_seq_conn(&conn)?;
+        if limit == 0 {
+            return Ok(FeedPage {
+                events: Vec::new(),
+                latest_seq,
+            });
+        }
+        let events = Self::query_conn(&conn, project, since_seq, Some(limit))?;
+        Ok(FeedPage { events, latest_seq })
+    }
+
+    /// Query events optionally filtered by `project`, up to `limit`.
+    ///
+    /// When `since_seq` is `Some(n)`, returns events strictly after `n` in ascending order.
+    /// When `since_seq` is `None`, returns the newest `limit` matching events in chronological
+    /// (ascending `seq`) order.
     pub fn query(
         &self,
         project: Option<&str>,
-        since_seq: i64,
+        since_seq: Option<i64>,
         limit: usize,
     ) -> Result<Vec<EventRecord>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        self.query_inner(project, since_seq, Some(limit))
+        self.query_page(project, since_seq, limit)
+            .map(|page| page.events)
     }
 
     fn query_all_since(&self, project: Option<&str>, since_seq: i64) -> Result<Vec<EventRecord>> {
-        self.query_inner(project, since_seq, None)
+        let conn = self.conn.lock();
+        Self::query_conn(&conn, project, Some(since_seq), None)
     }
 
     fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventRecord> {
@@ -247,45 +293,77 @@ impl EventFeed {
         })
     }
 
-    fn query_inner(
-        &self,
+    fn query_conn(
+        conn: &Connection,
         project: Option<&str>,
-        since_seq: i64,
+        since_seq: Option<i64>,
         limit: Option<usize>,
     ) -> Result<Vec<EventRecord>> {
         let project = project.map(str::trim).filter(|s| !s.is_empty());
-        let conn = self.conn.lock();
-        let sql = match (project, limit) {
-            (Some(_), Some(_)) => {
+        let (sql, reverse) = match (since_seq, project, limit) {
+            (Some(_), Some(_), Some(_)) => (
                 "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
-                 FROM events WHERE seq > ?1 AND project = ?2 ORDER BY seq ASC LIMIT ?3"
-            }
-            (Some(_), None) => {
+                 FROM events WHERE seq > ?1 AND project = ?2 ORDER BY seq ASC LIMIT ?3",
+                false,
+            ),
+            (Some(_), Some(_), None) => (
                 "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
-                 FROM events WHERE seq > ?1 AND project = ?2 ORDER BY seq ASC"
-            }
-            (None, Some(_)) => {
+                 FROM events WHERE seq > ?1 AND project = ?2 ORDER BY seq ASC",
+                false,
+            ),
+            (Some(_), None, Some(_)) => (
                 "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
-                 FROM events WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2"
-            }
-            (None, None) => {
+                 FROM events WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2",
+                false,
+            ),
+            (Some(_), None, None) => (
                 "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
-                 FROM events WHERE seq > ?1 ORDER BY seq ASC"
-            }
+                 FROM events WHERE seq > ?1 ORDER BY seq ASC",
+                false,
+            ),
+            (None, Some(_), Some(_)) => (
+                "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
+                 FROM events WHERE project = ?1 ORDER BY seq DESC LIMIT ?2",
+                true,
+            ),
+            (None, None, Some(_)) => (
+                "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
+                 FROM events ORDER BY seq DESC LIMIT ?1",
+                true,
+            ),
+            (None, Some(_), None) => (
+                "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
+                 FROM events WHERE project = ?1 ORDER BY seq ASC",
+                false,
+            ),
+            (None, None, None) => (
+                "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
+                 FROM events ORDER BY seq ASC",
+                false,
+            ),
         };
 
         let mut stmt = conn.prepare(sql)?;
-        let rows = match (project, limit) {
-            (Some(p), Some(lim)) => {
-                stmt.query_map(params![since_seq, p, lim as i64], Self::map_row)?
+        let rows = match (since_seq, project, limit) {
+            (Some(since), Some(p), Some(lim)) => {
+                stmt.query_map(params![since, p, lim as i64], Self::map_row)?
             }
-            (Some(p), None) => stmt.query_map(params![since_seq, p], Self::map_row)?,
-            (None, Some(lim)) => stmt.query_map(params![since_seq, lim as i64], Self::map_row)?,
-            (None, None) => stmt.query_map(params![since_seq], Self::map_row)?,
+            (Some(since), Some(p), None) => stmt.query_map(params![since, p], Self::map_row)?,
+            (Some(since), None, Some(lim)) => {
+                stmt.query_map(params![since, lim as i64], Self::map_row)?
+            }
+            (Some(since), None, None) => stmt.query_map(params![since], Self::map_row)?,
+            (None, Some(p), Some(lim)) => stmt.query_map(params![p, lim as i64], Self::map_row)?,
+            (None, None, Some(lim)) => stmt.query_map(params![lim as i64], Self::map_row)?,
+            (None, Some(p), None) => stmt.query_map(params![p], Self::map_row)?,
+            (None, None, None) => stmt.query_map([], Self::map_row)?,
         };
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
+        }
+        if reverse {
+            out.reverse();
         }
         Ok(out)
     }
@@ -398,9 +476,10 @@ mod tests {
         };
 
         let feed2 = EventFeed::open(&db_path).unwrap();
-        let replayed = feed2.query(Some("alpha"), 0, 10).unwrap();
+        let replayed = feed2.query(Some("alpha"), Some(0), 10).unwrap();
         assert_eq!(replayed.len(), 1);
         assert_eq!(replayed[0].seq, seq1);
+        assert_eq!(feed2.latest_seq().unwrap(), seq1);
 
         let seq2 = feed2
             .emit(NewEvent {
@@ -412,6 +491,88 @@ mod tests {
             .unwrap()
             .seq;
         assert!(seq2 > seq1);
+        assert_eq!(feed2.latest_seq().unwrap(), seq2);
+    }
+
+    #[test]
+    fn test_query_page_omitted_since_seq_newest_chronological_and_latest_seq() {
+        let feed = EventFeed::open_in_memory().unwrap();
+
+        let empty = feed.query_page(None, None, 10).unwrap();
+        assert!(empty.events.is_empty());
+        assert_eq!(empty.latest_seq, 0);
+
+        let mut seqs = Vec::new();
+        for i in 0..6 {
+            let proj = if i % 2 == 0 { "alpha" } else { "beta" };
+            let ev = feed
+                .emit(NewEvent {
+                    event_type: "comment.posted".into(),
+                    project: Some(proj.into()),
+                    summary: format!("{proj} {i}"),
+                    ..Default::default()
+                })
+                .unwrap();
+            seqs.push(ev.seq);
+        }
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6]);
+
+        // Omitted since_seq returns newest `limit` matching events in ascending seq order.
+        let latest_3 = feed.query_page(None, None, 3).unwrap();
+        assert_eq!(latest_3.latest_seq, 6);
+        assert_eq!(
+            latest_3.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![4, 5, 6]
+        );
+
+        let alpha_latest_2 = feed.query_page(Some("alpha"), None, 2).unwrap();
+        assert_eq!(alpha_latest_2.latest_seq, 6);
+        assert_eq!(
+            alpha_latest_2
+                .events
+                .iter()
+                .map(|e| e.seq)
+                .collect::<Vec<_>>(),
+            vec![3, 5]
+        );
+
+        // Filtered empty query still reports global latest_seq head.
+        let missing_proj = feed.query_page(Some("nonexistent"), None, 10).unwrap();
+        assert!(missing_proj.events.is_empty());
+        assert_eq!(missing_proj.latest_seq, 6);
+
+        // Explicit since_seq preserves ascending catch-up.
+        let from_zero = feed.query_page(None, Some(0), 2).unwrap();
+        assert_eq!(from_zero.latest_seq, 6);
+        assert_eq!(
+            from_zero.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+
+        let alpha_from_2 = feed.query_page(Some("alpha"), Some(2), 10).unwrap();
+        assert_eq!(alpha_from_2.latest_seq, 6);
+        assert_eq!(
+            alpha_from_2
+                .events
+                .iter()
+                .map(|e| e.seq)
+                .collect::<Vec<_>>(),
+            vec![3, 5]
+        );
+
+        // Explicit since_seq at/past head returns empty page with latest_seq.
+        let at_head = feed.query_page(None, Some(6), 10).unwrap();
+        assert!(at_head.events.is_empty());
+        assert_eq!(at_head.latest_seq, 6);
+
+        let past_head = feed.query_page(None, Some(100), 10).unwrap();
+        assert!(past_head.events.is_empty());
+        assert_eq!(past_head.latest_seq, 6);
+
+        // limit == 0 returns empty events while still reporting latest_seq.
+        let zero_limit = feed.query_page(None, None, 0).unwrap();
+        assert!(zero_limit.events.is_empty());
+        assert_eq!(zero_limit.latest_seq, 6);
     }
 
     #[tokio::test]

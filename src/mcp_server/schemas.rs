@@ -937,12 +937,16 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "feed",
-                "Query chronological PKB event feed or post a comment.",
+                "Query chronological PKB event feed or post a comment. Omit `since_seq` for the newest `limit` events (chronological order); pass `since_seq` to catch up on `seq > since_seq`. Always returns `latest_seq` (current head).",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
                         "project": { "type": "string" },
-                        "since_seq": { "type": "integer", "minimum": 0 },
+                        "since_seq": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Catch up on events with seq > since_seq (ascending). Omit for the newest `limit` events in chronological order."
+                        },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 500 },
                         "post_comment": { "type": "string" },
                         "task_id": { "type": "string" },
@@ -2198,6 +2202,10 @@ impl PkbSearchServer {
                     },
                     "count": { "type": "integer" },
                     "next_seq": { "type": "integer" },
+                    "latest_seq": {
+                        "type": "integer",
+                        "description": "Current head sequence number in the event feed."
+                    },
                     "posted": { "type": "boolean" },
                     "seq": { "type": ["integer", "null"] }
                 }

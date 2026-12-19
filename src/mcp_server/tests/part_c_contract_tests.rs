@@ -1192,3 +1192,130 @@ fn test_read_resource_valid_and_unknown_uris() {
         .expect_err("foreign URI scheme must fail");
     assert_eq!(err_scheme.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
 }
+
+#[test]
+fn test_feed_omitted_since_seq_newest_window_explicit_catchup_and_latest_seq() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+
+    let tools = PkbSearchServer::get_published_tools();
+    let feed_tool = tools
+        .iter()
+        .find(|t| t.name.as_ref() == "feed")
+        .expect("feed tool must be published");
+    let out_schema = serde_json::to_value(
+        feed_tool
+            .output_schema
+            .as_ref()
+            .expect("feed must declare output_schema")
+            .as_ref(),
+    )
+    .unwrap();
+    let validator = jsonschema::draft202012::new(&out_schema)
+        .expect("feed output_schema must compile as Draft 2020-12");
+
+    let call_feed = |args: serde_json::Value| -> serde_json::Value {
+        let res = server
+            .dispatch_tool_sync("feed", &args)
+            .unwrap_or_else(|e| panic!("feed({args}) failed: {e:?}"));
+        let sc = res
+            .structured_content
+            .unwrap_or_else(|| panic!("feed({args}) missing structured_content"));
+        validator
+            .validate(&sc)
+            .unwrap_or_else(|e| panic!("feed({args}) failed output_schema validation: {e}\n{sc}"));
+        sc
+    };
+    let seqs_of = |payload: &serde_json::Value| -> Vec<i64> {
+        payload["events"]
+            .as_array()
+            .expect("events array")
+            .iter()
+            .map(|ev| ev["seq"].as_i64().expect("integer seq"))
+            .collect()
+    };
+
+    // Empty feed reports latest_seq = 0 and next_seq = 0
+    let empty = call_feed(json!({}));
+    assert_eq!(seqs_of(&empty), Vec::<i64>::new());
+    assert_eq!(empty["count"], json!(0));
+    assert_eq!(empty["latest_seq"], json!(0));
+    assert_eq!(empty["next_seq"], json!(0));
+
+    // Seed 6 events interleaved across proj-test (1, 3, 5) and other-proj (2, 4, 6)
+    for i in 0..6 {
+        let proj = if i % 2 == 0 {
+            "proj-test"
+        } else {
+            "other-proj"
+        };
+        server
+            .event_feed
+            .emit(crate::event_feed::NewEvent {
+                event_type: "comment.posted".to_string(),
+                project: Some(proj.to_string()),
+                summary: format!("{proj} event {i}"),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    // Omitted since_seq returns newest `limit` events in chronological (ascending seq) order
+    let newest_3 = call_feed(json!({"limit": 3}));
+    assert_eq!(seqs_of(&newest_3), vec![4, 5, 6]);
+    assert_eq!(newest_3["count"], json!(3));
+    assert_eq!(newest_3["latest_seq"], json!(6));
+    assert_eq!(newest_3["next_seq"], json!(6));
+
+    // Explicit null since_seq behaves like omitted
+    let null_since = call_feed(json!({"since_seq": null, "limit": 2}));
+    assert_eq!(seqs_of(&null_since), vec![5, 6]);
+    assert_eq!(null_since["latest_seq"], json!(6));
+    assert_eq!(null_since["next_seq"], json!(6));
+
+    // Filtered omitted since_seq returns newest `limit` matching events chronologically + global head
+    let proj_newest_2 = call_feed(json!({"project": "proj-test", "limit": 2}));
+    assert_eq!(seqs_of(&proj_newest_2), vec![3, 5]);
+    assert_eq!(proj_newest_2["count"], json!(2));
+    assert_eq!(proj_newest_2["latest_seq"], json!(6));
+    assert_eq!(proj_newest_2["next_seq"], json!(5));
+
+    // Filtered empty query still reports global latest_seq head
+    let no_match = call_feed(json!({"project": "no-such-project", "limit": 10}));
+    assert_eq!(seqs_of(&no_match), Vec::<i64>::new());
+    assert_eq!(no_match["count"], json!(0));
+    assert_eq!(no_match["latest_seq"], json!(6));
+    assert_eq!(no_match["next_seq"], json!(6));
+
+    // Explicit since_seq preserves ascending seq > since_seq catch-up
+    let from_zero = call_feed(json!({"since_seq": 0, "limit": 2}));
+    assert_eq!(seqs_of(&from_zero), vec![1, 2]);
+    assert_eq!(from_zero["latest_seq"], json!(6));
+    assert_eq!(from_zero["next_seq"], json!(2));
+
+    let from_2 = call_feed(json!({"since_seq": 2, "limit": 2}));
+    assert_eq!(seqs_of(&from_2), vec![3, 4]);
+    assert_eq!(from_2["latest_seq"], json!(6));
+    assert_eq!(from_2["next_seq"], json!(4));
+
+    let at_head = call_feed(json!({"since_seq": 6, "limit": 10}));
+    assert_eq!(seqs_of(&at_head), Vec::<i64>::new());
+    assert_eq!(at_head["latest_seq"], json!(6));
+    assert_eq!(at_head["next_seq"], json!(6));
+
+    let past_head = call_feed(json!({"since_seq": 50, "limit": 10}));
+    assert_eq!(seqs_of(&past_head), Vec::<i64>::new());
+    assert_eq!(past_head["latest_seq"], json!(6));
+    assert_eq!(past_head["next_seq"], json!(50));
+
+    // Verify embedded instructions document omitted since_seq and latest_seq
+    let instr = crate::mcp_server::instructions_generated::INSTRUCTIONS_MD;
+    assert!(
+        instr.contains("latest_seq"),
+        "INSTRUCTIONS_MD must document latest_seq: {instr}"
+    );
+    assert!(
+        instr.contains("Omit `since_seq`"),
+        "INSTRUCTIONS_MD must document omitted since_seq default: {instr}"
+    );
+}

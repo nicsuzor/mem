@@ -3142,13 +3142,13 @@ impl PkbSearchServer {
         let doc_id = opt_string("doc_id")?;
         let role = opt_string("role")?;
 
-        let since_seq = match args.get("since_seq") {
-            None | Some(JsonValue::Null) => 0,
-            Some(v) => v
-                .as_i64()
-                .filter(|&n| n >= 0)
-                .ok_or_else(|| invalid("Parameter 'since_seq' must be a non-negative integer."))?,
-        };
+        let since_seq =
+            match args.get("since_seq") {
+                None | Some(JsonValue::Null) => None,
+                Some(v) => Some(v.as_i64().filter(|&n| n >= 0).ok_or_else(|| {
+                    invalid("Parameter 'since_seq' must be a non-negative integer.")
+                })?),
+            };
         let limit = match args.get("limit") {
             None | Some(JsonValue::Null) => 50,
             Some(v) => v
@@ -3203,25 +3203,28 @@ impl PkbSearchServer {
             posted_seq = Some(record.seq);
         }
 
-        let events = self
+        let page = self
             .event_feed
-            .query(project.as_deref(), since_seq, limit)
+            .query_page(project.as_deref(), since_seq, limit)
             .map_err(|e| McpError {
                 code: ErrorCode::INTERNAL_ERROR,
                 message: Cow::from(format!("Failed to query event feed: {e}")),
                 data: None,
             })?;
+        let events = page.events;
+        let latest_seq = page.latest_seq;
         let next_seq = events
             .last()
             .map(|e| e.seq)
             .or(posted_seq)
-            .unwrap_or(since_seq);
+            .unwrap_or_else(|| since_seq.unwrap_or(latest_seq));
 
         let payload = serde_json::json!({
             "ok": true,
             "events": events,
             "count": events.len(),
             "next_seq": next_seq,
+            "latest_seq": latest_seq,
             "posted": posted,
             "seq": posted_seq
         });
