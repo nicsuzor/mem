@@ -2697,6 +2697,15 @@ impl PkbSearchServer {
                 data: None,
             });
         }
+        if updates.contains_key("verdict_history") {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(
+                    "Field 'verdict_history' is immutable and managed only by the server.",
+                ),
+                data: None,
+            });
+        }
 
         for (k, v) in &updates {
             crate::document_crud::validate_update_field(k, v).map_err(|e| McpError {
@@ -3129,7 +3138,19 @@ impl PkbSearchServer {
 
         let closing_as_done = setting_done && !was_already_done;
         let verifier_configured = closing_as_done && crate::verifier::verifier_url().is_some();
-        let (verified_outcome, existing_verdict_id, release_artifacts) = if verifier_configured {
+        let (verified_outcome, release_artifacts) = if verifier_configured {
+            let max_len = crate::document_crud::max_frontmatter_scalar_len();
+            for (k, v) in &update_map {
+                if k != "title"
+                    && !crate::document_crud::FRONTMATTER_EXCLUDED_KEYS.contains(&k.as_str())
+                {
+                    crate::document_crud::validate_scalar_lengths(k, v, max_len)
+                        .map_err(|e| Self::write_error_to_mcp("validate update fields", e))?;
+                }
+            }
+            if !recursive_close_descs.is_empty() {
+                Self::preflight_check_cascade_descendants(&recursive_close_descs)?;
+            }
             let pre_label = {
                 let graph = self.graph.read();
                 graph
@@ -3149,7 +3170,7 @@ impl PkbSearchServer {
                 true,
             )?
         } else {
-            (None, None, Vec::new())
+            (None, Vec::new())
         };
         let verified_verdict_id = verified_outcome.as_ref().map(|o| o.verdict_id.clone());
         let verified_amendments = verified_outcome.as_ref();
@@ -3202,7 +3223,7 @@ impl PkbSearchServer {
             };
             let release_actor =
                 crate::mcp_server::effective_session_id(args).or_else(|| self.current_actor_opt());
-            let event_verdict_id = verified_verdict_id.clone().or(existing_verdict_id);
+            let event_verdict_id = verified_verdict_id.clone();
             let evidence_summary = evidence_text.as_deref().map(str::trim).unwrap_or("");
             self.emit_feed_event(crate::event_feed::NewEvent {
                 event_type: "task.released".to_string(),

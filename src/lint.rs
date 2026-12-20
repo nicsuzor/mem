@@ -281,6 +281,7 @@ const KNOWN_KEYS: &[&str] = &[
     "issue_url",
     "release_summary",
     "verdict_id",
+    "verdict_history",
     "standard_of_proof",
     "progress",
     // Mobile capture / triage workflow keys

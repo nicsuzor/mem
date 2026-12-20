@@ -2419,8 +2419,9 @@ fn test_update_task_and_complete_task_verifier_gating() {
         "update_task task.released must include pr_url artifact: {upd_released}"
     );
 
-    // Existing verdict_id immutability: reopen task (preserving verdict_id) then try re-closing
-    // via update_task with a conflicting verdict_id; must reject and leave status/verdict unchanged.
+    // Verdict retirement on reopen: reopening retires verdict_id into verdict_history and clears
+    // active verdict_id; re-closing via update_task stamps the new verdict while keeping the old
+    // one on record, and manual edits to verdict_id / verdict_history remain rejected.
     call_tool_ok(
         port,
         9,
@@ -2430,40 +2431,92 @@ fn test_update_task_and_complete_task_verifier_gating() {
             "status": "in_progress"
         }),
     );
+    let fm_upd_reopened = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
+    assert!(
+        fm_upd_reopened
+            .get("verdict_id")
+            .is_none_or(|v| v.is_null()),
+        "reopening must clear active verdict_id: {fm_upd_reopened}"
+    );
     assert_eq!(
-        read_task_frontmatter_on_disk(&pkb_root, &t_upd)["verdict_id"].as_str(),
-        Some("verdict-upd-pass-1")
+        fm_upd_reopened["verdict_history"],
+        json!(["verdict-upd-pass-1"]),
+        "reopening must retire prior verdict_id into verdict_history: {fm_upd_reopened}"
     );
     mock.push_response(
         200,
         json!({
             "verdict": "PASS",
-            "verdict_id": "verdict-upd-conflicting",
+            "verdict_id": "verdict-upd-pass-2",
             "findings": []
         }),
     );
-    let conflict_err = call_tool_err_message(
+    let reclose_res = call_tool_ok(
         port,
         10,
         "update_task",
         json!({
             "id": t_upd,
             "status": "done",
-            "completion_evidence": "Re-closing with conflicting verdict"
+            "completion_evidence": "Re-closing after reopen"
+        }),
+    );
+    assert_eq!(
+        reclose_res["verdict_id"].as_str(),
+        Some("verdict-upd-pass-2"),
+        "re-close via update_task must return new verdict_id: {reclose_res}"
+    );
+    let fm_upd_after_reclose = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
+    assert_eq!(fm_upd_after_reclose["status"].as_str(), Some("done"));
+    assert_eq!(
+        fm_upd_after_reclose["verdict_id"].as_str(),
+        Some("verdict-upd-pass-2")
+    );
+    assert_eq!(
+        fm_upd_after_reclose["verdict_history"],
+        json!(["verdict-upd-pass-1"])
+    );
+    let raw_upd_after_reclose = read_task_raw_on_disk(&pkb_root, &t_upd);
+    assert!(
+        raw_upd_after_reclose.contains("verdict-upd-pass-1")
+            && raw_upd_after_reclose.contains("verdict-upd-pass-2"),
+        "task body must keep both verdicts: {raw_upd_after_reclose}"
+    );
+
+    let tamper_vid_err = call_tool_err_message(
+        port,
+        101,
+        "update_task",
+        json!({
+            "id": t_upd,
+            "verdict_id": "verdict-tampered"
         }),
     );
     assert!(
-        conflict_err.contains("immutable verdict_id"),
-        "conflicting verdict_id must be rejected cleanly: {conflict_err}"
+        tamper_vid_err.contains("verdict_id"),
+        "expected verdict_id immutability error: {tamper_vid_err}"
     );
-    let fm_upd_after_conflict = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
+    let tamper_hist_err = call_tool_err_message(
+        port,
+        102,
+        "update_task",
+        json!({
+            "id": t_upd,
+            "verdict_history": ["verdict-tampered"]
+        }),
+    );
+    assert!(
+        tamper_hist_err.contains("verdict_history"),
+        "expected verdict_history immutability error: {tamper_hist_err}"
+    );
+    let fm_upd_after_tamper = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
     assert_eq!(
-        fm_upd_after_conflict["status"].as_str(),
-        Some("in_progress")
+        fm_upd_after_tamper["verdict_id"].as_str(),
+        Some("verdict-upd-pass-2")
     );
     assert_eq!(
-        fm_upd_after_conflict["verdict_id"].as_str(),
-        Some("verdict-upd-pass-1")
+        fm_upd_after_tamper["verdict_history"],
+        json!(["verdict-upd-pass-1"])
     );
 
     // 2. complete_task: REVISE blocks closure; PASS stamps verdict_id and emits task.released.
@@ -4130,4 +4183,467 @@ fn test_release_task_wait_false_atomic_cascade_and_parent_rollback() {
     );
     let p3_graph = call_tool_ok(port, 20, "get_task_status", json!({ "id": p3 }));
     assert_eq!(p3_graph["status"].as_str(), Some("in_progress"));
+}
+
+#[test]
+fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier() {
+    let (_temp_dir, pkb_root, db_path) = create_test_pkb();
+    let mock = MockVerifier::start();
+    let srv = TestServer::start(
+        &pkb_root,
+        &db_path,
+        &[("MEM_VERIFIER_URL", Some(&mock.url))],
+    );
+    let port = srv.port;
+    let mut sse = SseClient::connect(port, "/events?project=alpha&since_seq=0");
+
+    // 1. Async (wait=false) release -> done (v1) -> reopen -> claim -> release -> done (v2)
+    let t_async = call_tool_ok(
+        port,
+        1,
+        "create_task",
+        json!({
+            "title": "Reopened Async Task",
+            "slug": "reopened-async-task",
+            "project": "alpha",
+            "status": "ready",
+            "body": "## Ask\nVerify reopened async task keeps both verdicts.\n\n## Acceptance\n- [x] Done\n"
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call_tool_ok(
+        port,
+        2,
+        "claim_task",
+        json!({ "id": t_async, "assignee": "builder-1" }),
+    );
+    mock.push_response(
+        200,
+        json!({ "verdict": "PASS", "verdict_id": "v-async-1", "findings": ["first pass"] }),
+    );
+    let r1 = call_tool_ok(
+        port,
+        3,
+        "release_task",
+        json!({
+            "id": t_async,
+            "status": "done",
+            "summary": "First async release",
+            "handback": VALID_ARGDOWN_HANDBACK
+        }),
+    );
+    assert_eq!(r1["status"].as_str(), Some("settling"));
+    loop {
+        let f = sse.next_frame(SSE_TIMEOUT);
+        if f.event.as_deref() == Some("task.done") && event_matches_id(&f.data, &t_async) {
+            assert_eq!(f.data["verdict_id"].as_str(), Some("v-async-1"));
+            break;
+        }
+    }
+    let fm_v1 = read_task_frontmatter_on_disk(&pkb_root, &t_async);
+    assert_eq!(fm_v1["verdict_id"].as_str(), Some("v-async-1"));
+
+    // Reopen done -> ready retires v-async-1 to verdict_history
+    call_tool_ok(
+        port,
+        4,
+        "update_task",
+        json!({ "id": t_async, "status": "ready" }),
+    );
+    let fm_reopened = read_task_frontmatter_on_disk(&pkb_root, &t_async);
+    assert!(fm_reopened.get("verdict_id").is_none_or(|v| v.is_null()));
+    assert_eq!(fm_reopened["verdict_history"], json!(["v-async-1"]));
+
+    call_tool_ok(
+        port,
+        5,
+        "claim_task",
+        json!({ "id": t_async, "assignee": "builder-2" }),
+    );
+    mock.push_response(
+        200,
+        json!({ "verdict": "PASS", "verdict_id": "v-async-2", "findings": ["second pass"] }),
+    );
+    let r2 = call_tool_ok(
+        port,
+        6,
+        "release_task",
+        json!({
+            "id": t_async,
+            "status": "done",
+            "summary": "Second async release",
+            "handback": VALID_ARGDOWN_HANDBACK
+        }),
+    );
+    assert_eq!(r2["status"].as_str(), Some("settling"));
+    loop {
+        let f = sse.next_frame(SSE_TIMEOUT);
+        if f.event.as_deref() == Some("task.done") && event_matches_id(&f.data, &t_async) {
+            assert_eq!(f.data["verdict_id"].as_str(), Some("v-async-2"));
+            break;
+        }
+    }
+
+    let got_async = call_tool_ok(port, 7, "get_task", json!({ "id": t_async }));
+    assert_eq!(got_async["frontmatter"]["verdict_id"], json!("v-async-2"));
+    assert_eq!(
+        got_async["frontmatter"]["verdict_history"],
+        json!(["v-async-1"])
+    );
+    let async_body = got_async["body"].as_str().unwrap();
+    assert!(
+        async_body.contains("v-async-1"),
+        "body must keep v-async-1: {async_body}"
+    );
+    assert!(
+        async_body.contains("v-async-2"),
+        "body must record v-async-2: {async_body}"
+    );
+
+    // Manual verdict_history edits via update_task and update_body are rejected
+    let upd_hist_err = call_tool_err_message(
+        port,
+        8,
+        "update_task",
+        json!({ "id": t_async, "verdict_history": ["tampered"] }),
+    );
+    assert!(
+        upd_hist_err.contains("verdict_history"),
+        "got: {upd_hist_err}"
+    );
+
+    let (_, strip_hist_resp) = call_tool_raw(
+        port,
+        9,
+        "update_body",
+        json!({
+            "id": t_async,
+            "preserve_frontmatter": false,
+            "new_body": format!("---\nid: {t_async}\ntitle: Reopened Async Task\ntype: task\nstatus: done\nverdict_id: v-async-2\n---\n\nTampered.\n")
+        }),
+    );
+    assert_eq!(strip_hist_resp["result"]["isError"], json!(true));
+    assert!(
+        strip_hist_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("verdict_history"),
+        "expected verdict_history immutability error: {strip_hist_resp}"
+    );
+
+    // 2. Sync (wait=true) release -> reopen -> release -> reopen -> release (v1, v2, v3)
+    let t_sync = call_tool_ok(
+        port,
+        10,
+        "create_task",
+        json!({
+            "title": "Reopened Sync Task",
+            "slug": "reopened-sync-task",
+            "project": "alpha",
+            "status": "ready",
+            "body": "## Ask\nVerify three sync verdicts survive reopens.\n\n## Acceptance\n- [x] Done\n"
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (idx, vid) in ["v-sync-1", "v-sync-2", "v-sync-3"].iter().enumerate() {
+        if idx > 0 {
+            call_tool_ok(
+                port,
+                20 + idx as u64,
+                "update_task",
+                json!({ "id": t_sync, "status": "in_progress" }),
+            );
+        }
+        mock.push_response(
+            200,
+            json!({ "verdict": "PASS", "verdict_id": vid, "findings": [] }),
+        );
+        let res = call_tool_ok(
+            port,
+            30 + idx as u64,
+            "release_task",
+            json!({
+                "id": t_sync,
+                "status": "done",
+                "wait": true,
+                "summary": format!("Sync release {}", idx + 1),
+                "handback": VALID_ARGDOWN_HANDBACK
+            }),
+        );
+        assert_eq!(res["status"].as_str(), Some("done"));
+        assert_eq!(res["verdict_id"].as_str(), Some(*vid));
+    }
+    let got_sync = call_tool_ok(port, 40, "get_task", json!({ "id": t_sync }));
+    assert_eq!(got_sync["frontmatter"]["verdict_id"], json!("v-sync-3"));
+    assert_eq!(
+        got_sync["frontmatter"]["verdict_history"],
+        json!(["v-sync-1", "v-sync-2"])
+    );
+    let sync_body = got_sync["body"].as_str().unwrap();
+    for vid in ["v-sync-1", "v-sync-2", "v-sync-3"] {
+        assert!(sync_body.contains(vid), "body missing {vid}: {sync_body}");
+    }
+
+    // 3. Legacy already-reopened tasks (status=partial, verdict_id set, no verdict_history)
+    for (is_wait, slug, old_vid, new_vid) in [
+        (false, "legacy-partial-async", "v-legacy-a1", "v-legacy-a2"),
+        (true, "legacy-partial-sync", "v-legacy-s1", "v-legacy-s2"),
+    ] {
+        let tid = call_tool_ok(
+            port,
+            if is_wait { 51 } else { 50 },
+            "create_task",
+            json!({
+                "title": slug,
+                "slug": slug,
+                "project": "alpha",
+                "status": "ready",
+                "body": "## Ask\nLegacy reopened release.\n\n## Acceptance\n- [x] Done\n"
+            }),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let tpath = find_task_path_on_disk(&pkb_root, &tid);
+        let raw = std::fs::read_to_string(&tpath).unwrap();
+        let patched = raw.replacen(
+            "status: ready\n",
+            &format!("status: partial\nverdict_id: {old_vid}\n"),
+            1,
+        );
+        std::fs::write(&tpath, patched).unwrap();
+
+        mock.push_response(
+            200,
+            json!({ "verdict": "PASS", "verdict_id": new_vid, "findings": [] }),
+        );
+        let rel = call_tool_ok(
+            port,
+            if is_wait { 53 } else { 52 },
+            "release_task",
+            json!({
+                "id": tid,
+                "status": "done",
+                "wait": is_wait,
+                "summary": "Release legacy reopened task",
+                "handback": VALID_ARGDOWN_HANDBACK
+            }),
+        );
+        if is_wait {
+            assert_eq!(rel["status"].as_str(), Some("done"));
+            assert_eq!(rel["verdict_id"].as_str(), Some(new_vid));
+        } else {
+            assert_eq!(rel["status"].as_str(), Some("settling"));
+            loop {
+                let f = sse.next_frame(SSE_TIMEOUT);
+                if f.event.as_deref() == Some("task.done") && event_matches_id(&f.data, &tid) {
+                    assert_eq!(f.data["verdict_id"].as_str(), Some(new_vid));
+                    break;
+                }
+            }
+        }
+        let fm = read_task_frontmatter_on_disk(&pkb_root, &tid);
+        assert_eq!(fm["status"].as_str(), Some("done"));
+        assert_eq!(fm["verdict_id"].as_str(), Some(new_vid));
+        assert_eq!(fm["verdict_history"], json!([old_vid]));
+    }
+
+    // 4. Pre-verifier refusals: verifier request_count must NOT increase on any refusal
+    let calls_before = mock.request_count();
+
+    // 4a. Stale graph thinks ready, disk is already done
+    let t_stale_done = call_tool_ok(
+        port,
+        60,
+        "create_task",
+        json!({
+            "title": "Stale Done On Disk",
+            "slug": "stale-done-on-disk",
+            "project": "alpha",
+            "status": "ready",
+            "body": "## Ask\nTest.\n\n## Acceptance\n- [x] Done\n"
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let stale_path = find_task_path_on_disk(&pkb_root, &t_stale_done);
+    let stale_raw = std::fs::read_to_string(&stale_path).unwrap();
+    std::fs::write(
+        &stale_path,
+        stale_raw.replacen("status: ready\n", "status: done\n", 1),
+    )
+    .unwrap();
+    let _ = call_tool_err_message(
+        port,
+        61,
+        "release_task",
+        json!({
+            "id": t_stale_done,
+            "status": "done",
+            "wait": true,
+            "summary": "Should refuse before verifier"
+        }),
+    );
+
+    // 4b. Unticked acceptance item (wait=false and wait=true)
+    let t_unticked = call_tool_ok(
+        port,
+        62,
+        "create_task",
+        json!({
+            "title": "Unticked Task",
+            "slug": "unticked-task",
+            "project": "alpha",
+            "status": "ready",
+            "body": "## Ask\nTest.\n\n## Acceptance\n- [ ] Not done\n"
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (req_id, is_wait) in [(63, false), (64, true)] {
+        let _ = call_tool_err_message(
+            port,
+            req_id,
+            "release_task",
+            json!({
+                "id": t_unticked,
+                "status": "done",
+                "wait": is_wait,
+                "summary": "Should refuse before verifier"
+            }),
+        );
+    }
+
+    // 4c. Open child with recursive=false (wait=false and wait=true)
+    let t_parent = call_tool_ok(
+        port,
+        65,
+        "create_task",
+        json!({
+            "title": "Open Child Parent",
+            "slug": "open-child-parent",
+            "project": "alpha",
+            "status": "ready",
+            "body": "## Ask\nTest.\n\n## Acceptance\n- [x] Done\n"
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let t_child = call_tool_ok(
+        port,
+        66,
+        "create_task",
+        json!({
+            "title": "Open Child",
+            "slug": "open-child",
+            "project": "alpha",
+            "parent": t_parent,
+            "status": "ready",
+            "body": "Child."
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (req_id, is_wait) in [(67, false), (68, true)] {
+        let _ = call_tool_err_message(
+            port,
+            req_id,
+            "release_task",
+            json!({
+                "id": t_parent,
+                "status": "done",
+                "wait": is_wait,
+                "recursive": false,
+                "summary": "Should refuse before verifier"
+            }),
+        );
+    }
+
+    // 4d. recursive=true with a descendant in settling on disk (wait=false and wait=true)
+    let child_path = find_task_path_on_disk(&pkb_root, &t_child);
+    let child_raw = std::fs::read_to_string(&child_path).unwrap();
+    std::fs::write(
+        &child_path,
+        child_raw.replacen("status: ready\n", "status: settling\n", 1),
+    )
+    .unwrap();
+    for (req_id, is_wait) in [(69, false), (70, true)] {
+        let msg = call_tool_err_message(
+            port,
+            req_id,
+            "release_task",
+            json!({
+                "id": t_parent,
+                "status": "done",
+                "wait": is_wait,
+                "recursive": true,
+                "summary": "Should refuse settling child before verifier"
+            }),
+        );
+        assert!(msg.contains("settling"), "expected settling error: {msg}");
+    }
+
+    // 4e. Duplicate-key malformed frontmatter on disk
+    let t_dup = call_tool_ok(
+        port,
+        71,
+        "create_task",
+        json!({
+            "title": "Malformed Dup Key",
+            "slug": "malformed-dup-key",
+            "project": "alpha",
+            "status": "ready",
+            "body": "## Ask\nTest.\n\n## Acceptance\n- [x] Done\n"
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dup_path = find_task_path_on_disk(&pkb_root, &t_dup);
+    let dup_raw = std::fs::read_to_string(&dup_path).unwrap();
+    std::fs::write(
+        &dup_path,
+        dup_raw.replacen("status: ready\n", "status: ready\nstatus: in_progress\n", 1),
+    )
+    .unwrap();
+    let _ = call_tool_err_message(
+        port,
+        72,
+        "release_task",
+        json!({
+            "id": t_dup,
+            "status": "done",
+            "wait": true,
+            "summary": "Should refuse malformed frontmatter before verifier"
+        }),
+    );
+
+    // 4f. complete_task on an already-done task holding verdict_id
+    let cmp_err = call_tool_err_message(
+        port,
+        73,
+        "complete_task",
+        json!({
+            "id": t_sync,
+            "completion_evidence": "Already done with verdict"
+        }),
+    );
+    assert!(
+        cmp_err.contains("already \"done\"") && cmp_err.contains("v-sync-3"),
+        "unexpected complete_task error: {cmp_err}"
+    );
+
+    assert_eq!(
+        mock.request_count(),
+        calls_before,
+        "verifier must NOT be called for any locally refused release/complete"
+    );
 }

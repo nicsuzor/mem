@@ -65,7 +65,7 @@ The CLI exists for the human. Everything an agent needs is an MCP tool; the CLI 
 | | `get_task_status` | Lean status, readiness and blocker flags |
 | | `list_tasks` | Filter and paginate tasks in flow order. `status` matches the stored status exactly (`ready` means stored `ready`); whether a task is blocked is a computed flag on each row |
 | | `create_task` | Create a task or target with routing, parent and dependency links, and a body |
-| | `update_task` | Update frontmatter fields on a task or document; manual `verdict_id` edits are rejected |
+| | `update_task` | Update frontmatter fields on a task or document; manual `verdict_id` and `verdict_history` edits are rejected |
 | | `claim_task` | Move a task to `in_progress`, or instantiate a workflow template (`type: work`, `genre: template`) as a dated task |
 | | `release_task` | Hand back or close a task (`done`, `review`, `partial`, `cancelled`, `failed`), optionally cascading to task descendants; see Release and the verifier |
 | | `decompose_task` | Create several child tasks under a parent in one call |
@@ -123,8 +123,8 @@ When `MEM_VERIFIER_URL` is set, `release_task(status="done")` is checked by an e
 
 - **Default (`wait: false`).** The task moves to `settling` and the call returns at once with `{ ok: true, status: "settling", accepted: true, http_status: 202 }`. Verification then runs in the background. On a pass the task becomes `done` (descendants cascade first) and `task.done` is emitted. Otherwise it returns to `in_progress` with a `## Verifier Critique` and `task.remanded` is emitted.
 - **`wait: true`.** Verification runs before any cascade or write, and `task.released` is emitted.
-- **Verdicts.** `PASS` and `AMENDED` need a non-empty `verdict_id`; it is stamped into frontmatter and a `## Verifier Verdict` block is written. `REVISE` and `FAIL` keep or return the task to `in_progress`. `UNAVAILABLE` (the judge could not run) is never accepted, even with fail-open.
-- **Why `settling` is locked.** While a verdict is pending, every write path refuses the task and a manual `status: "settling"` is rejected, so nothing changes under the verifier. For the same reason `verdict_id` cannot be edited by hand: a stamp always means a verifier produced it.
+- **Verdicts.** `PASS` and `AMENDED` need a non-empty `verdict_id`; it is stamped into frontmatter and a `## Verifier Verdict` block is written. When a `done` task is reopened (or a legacy already-reopened task transitions status), its prior `verdict_id` is retired into `verdict_history` (oldest-first, deduplicated) rather than overwritten; earlier `## Verifier Verdict` blocks remain in the body. `REVISE` and `FAIL` keep or return the task to `in_progress`. `UNAVAILABLE` (the judge could not run) is never accepted, even with fail-open.
+- **Why `settling` is locked and local checks run first.** While a verdict is pending, every write path refuses the task and a manual `status: "settling"` is rejected, so nothing changes under the verifier. For the same reason `verdict_id` and `verdict_history` cannot be edited by hand: a stamp or history entry always means the server/verifier produced it. Release preconditions (disk status not terminal or `settling`, writable frontmatter, unticked acceptance items, open descendants unless `recursive=true`, writable non-`settling` recursive descendants, scalar lengths) are checked before calling the verifier.
 - **Failures.** A transport, HTTP or parse error fails closed. With `MEM_VERIFIER_FAIL_OPEN=true` the release proceeds without a `verdict_id` on those errors only; it never bypasses `REVISE` or `FAIL`.
 
 ### Events
@@ -145,7 +145,7 @@ When the MCP server runs over Streamable HTTP (`pkb mcp --http`):
 
 ## Data Format
 
-All PKB files are markdown with YAML frontmatter (US1). Keys include `id`, `title`, `type`, `created`, `modified`, and optionally `alias`, `permalink`, `status`, `project`, `role`, `tags`, `assignee`, `depends_on`, `parent` and `verdict_id`. Node types are in [`specs/pkb-type-taxonomy.md`](pkb-type-taxonomy.md).
+All PKB files are markdown with YAML frontmatter (US1). Keys include `id`, `title`, `type`, `created`, `modified`, and optionally `alias`, `permalink`, `status`, `project`, `role`, `tags`, `assignee`, `depends_on`, `parent`, `verdict_id` and `verdict_history`. Node types are in [`specs/pkb-type-taxonomy.md`](pkb-type-taxonomy.md).
 
 ### Derived stores
 
