@@ -3813,6 +3813,73 @@ pub(crate) fn validate_format_param<'a>(
     }
 }
 
+/// Parse and validate an optional `fields` parameter against an explicit allowlist.
+pub(crate) fn parse_and_validate_fields_param(
+    args: &JsonValue,
+    tool_name: &str,
+    allowed: &[&str],
+) -> Result<Option<std::collections::HashSet<String>>, McpError> {
+    let Some(raw) = args.get("fields").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+
+    let mut parsed = std::collections::HashSet::new();
+    match raw {
+        JsonValue::Array(arr) => {
+            for item in arr {
+                let Some(field) = item.as_str() else {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(format!(
+                            "Invalid 'fields' parameter for '{tool_name}': expected array of strings."
+                        )),
+                        data: None,
+                    });
+                };
+                parsed.insert(field.to_string());
+            }
+        }
+        JsonValue::String(s) => {
+            for part in s.split(',') {
+                let trimmed = part.trim();
+                if !trimmed.is_empty() {
+                    parsed.insert(trimmed.to_string());
+                }
+            }
+        }
+        _ => {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Invalid 'fields' parameter for '{tool_name}': expected string or array of strings."
+                )),
+                data: None,
+            });
+        }
+    }
+
+    let mut unknown: Vec<&str> = parsed
+        .iter()
+        .map(String::as_str)
+        .filter(|field| !allowed.contains(field))
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        unknown.dedup();
+        return Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(format!(
+                "Unknown field(s) for '{tool_name}': {}. Valid fields: {}",
+                unknown.join(", "),
+                allowed.join(", ")
+            )),
+            data: None,
+        });
+    }
+
+    Ok(Some(parsed))
+}
+
 /// Validate and normalize `links` or `_add_links` on document/task creation.
 pub(crate) fn prepare_tool_links_create(
     args: &JsonValue,

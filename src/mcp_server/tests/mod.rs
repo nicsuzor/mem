@@ -38,6 +38,7 @@ mod task_list_tests;
 mod task_mutation_tests;
 mod title_and_filename_rules_tests;
 mod tool_efficiency_tests;
+mod unknown_fields_validation_tests;
 mod workflow_placement_tests;
 mod write_reply_type_tests;
 

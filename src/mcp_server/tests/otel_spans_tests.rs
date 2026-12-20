@@ -1208,14 +1208,15 @@ async fn test_dual_tag_semantic_conventions_single_counted_bytes_and_truncation(
 
     // 2. Large input + large output (>8KB): output.value & input.value wrapped in valid JSON <= 8192 bytes, truncated=true
     exporter.spans.lock().unwrap().clear();
-    let big_padding = "q".repeat(9000);
+    let mut big_fields = vec!["id", "title", "status", "body"];
+    big_fields.extend(std::iter::repeat_n("id", 1800));
     let res_big = server
         .execute_tool_call(
             "get_task",
             &json!({
                 "id": "task1",
                 "session_id": "conv-big",
-                "fields": ["id", "title", "status", "body", big_padding]
+                "fields": big_fields
             }),
             None,
             Some(&meta),

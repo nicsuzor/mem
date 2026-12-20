@@ -99,6 +99,7 @@ Excalidraw canvases (`*.excalidraw`) may sit beside the markdown. They are files
 - `search` returns one `results` array; `detail` runs from `ids` to `full`, and `full` is uncapped unless `max_bytes` is given. Ranking and recency: [`specs/search.md`](search.md).
 - `get_document` and `get_task` return the node under its canonical ID even when asked by alias, carry the body once under `body`, and mark truncation by `max_bytes` with an in-text notice at the cut. `get_document` lists inbound links and edges in `links_in`.
 - `list_tasks` and `list_documents` return `has_more` and `next_offset`.
+- Read tools that accept `fields` (`get_task`, `get_document`, `list_tasks`, `list_documents`) reject unknown field names with `INVALID_PARAMS`, naming the unknown fields and listing the valid ones.
 - Statuses and transitions: [`references/TAXONOMY.md`](../references/TAXONOMY.md) ("Status Values and Transitions"). `blocked` is a computed condition, not a stored status. `settling` is server-managed (see Release).
 - Archived material stays in place and is hidden from hydration and default search; see [[pkb-rules]].
 - How long settled tasks are kept is curation policy ([[pkb-rules]]), not server behaviour. The server never deletes a task on a timer.
