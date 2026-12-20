@@ -1012,6 +1012,7 @@ fn test_item7_export_graph_strict_input_and_typed_output_schema() {
         "quantum",
         "probability",
         "weight",
+        "set_by",
     ] {
         assert!(
             edge_props.contains_key(key),

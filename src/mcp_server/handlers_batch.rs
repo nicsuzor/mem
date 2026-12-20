@@ -486,6 +486,10 @@ impl PkbSearchServer {
             .get("include_done")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let allow_full = args
+            .get("allow_full")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
         if !matches!(format, "dot" | "json" | "file") {
             return Err(McpError {
@@ -498,7 +502,7 @@ impl PkbSearchServer {
         }
 
         let graph = self.graph.read();
-        if format != "file" && focus.is_none() && project.is_none() {
+        if format != "file" && !allow_full && focus.is_none() && project.is_none() {
             let candidate_count =
                 graph.count_filtered_export_nodes(focus, max_depth, project, include_done);
             if candidate_count > EXPORT_GRAPH_INLINE_MAX_NODES {
@@ -506,7 +510,7 @@ impl PkbSearchServer {
                     code: ErrorCode::INVALID_PARAMS,
                     message: Cow::from(format!(
                         "Full graph has {candidate_count} nodes (exceeds inline limit of {EXPORT_GRAPH_INLINE_MAX_NODES}). \
-                         Pass `focus` or `project` (with `max_depth: 2`) for a bounded subgraph, or pass `format: \"file\"` for a full-graph file pointer."
+                         Pass `focus` or `project` (with `max_depth: 2`) for a bounded subgraph, `allow_full: true` with `format: \"json\"` for compact full-graph inline JSON, or `format: \"file\"` for a full-graph file pointer."
                     )),
                     data: None,
                 });
@@ -529,12 +533,13 @@ impl PkbSearchServer {
             }
             "json" => {
                 let (json, _, _) = graph
-                    .output_json_filtered_with_salience(
+                    .output_json_filtered_with_options(
                         focus,
                         max_depth,
                         project,
                         include_done,
                         Some(&salience_map),
+                        allow_full,
                     )
                     .map_err(|e| McpError {
                         code: ErrorCode::INTERNAL_ERROR,
@@ -545,12 +550,13 @@ impl PkbSearchServer {
             }
             "file" => {
                 let (json, node_count, edge_count) = graph
-                    .output_json_filtered_with_salience(
+                    .output_json_filtered_with_options(
                         focus,
                         max_depth,
                         project,
                         include_done,
                         Some(&salience_map),
+                        allow_full,
                     )
                     .map_err(|e| McpError {
                         code: ErrorCode::INTERNAL_ERROR,
