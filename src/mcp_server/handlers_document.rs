@@ -18,6 +18,24 @@ fn type_guard_matches(node_type: &str, guard: &str) -> bool {
             ))
 }
 
+pub(crate) const GET_DOCUMENT_FIELDS: &[&str] = &[
+    "body",
+    "body_bytes",
+    "contact",
+    "frontmatter",
+    "genre",
+    "id",
+    "links_in",
+    "salience",
+    "title",
+    "truncated",
+    "type",
+];
+
+pub(crate) const LIST_DOCUMENTS_FIELDS: &[&str] = &[
+    "id", "modified", "parent", "project", "status", "tags", "title", "type",
+];
+
 impl PkbSearchServer {
     pub(crate) fn handle_get_document(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         self.ensure_graph_fresh();
@@ -48,6 +66,7 @@ impl PkbSearchServer {
                 data: None,
             });
         }
+        super::parse_and_validate_fields_param(args, "get_document", GET_DOCUMENT_FIELDS)?;
 
         if let Some(id_array) = args.get("ids").and_then(|v| v.as_array()) {
             let mut items = Vec::new();
@@ -105,6 +124,8 @@ impl PkbSearchServer {
         &self,
         args: &JsonValue,
     ) -> Result<CallToolResult, McpError> {
+        let fields_filter =
+            super::parse_and_validate_fields_param(args, "get_document", GET_DOCUMENT_FIELDS)?;
         let query = args
             .get("id")
             .and_then(|v| v.as_str())
@@ -188,24 +209,6 @@ impl PkbSearchServer {
                 });
             }
         }
-
-        let fields_filter: Option<std::collections::HashSet<String>> =
-            args.get("fields").and_then(|v| {
-                if let Some(arr) = v.as_array() {
-                    Some(
-                        arr.iter()
-                            .filter_map(|s| s.as_str().map(|k| k.to_string()))
-                            .collect(),
-                    )
-                } else {
-                    v.as_str().map(|s| {
-                        s.split(',')
-                            .map(|k| k.trim().to_string())
-                            .filter(|k| !k.is_empty())
-                            .collect()
-                    })
-                }
-            });
 
         let max_bytes = args
             .get("max_bytes")
@@ -385,23 +388,8 @@ impl PkbSearchServer {
             "markdown"
         };
         let format = super::validate_format_param(args, &["markdown", "json"], default_fmt)?;
-        let fields_filter: Option<std::collections::HashSet<String>> =
-            args.get("fields").and_then(|v| {
-                if let Some(arr) = v.as_array() {
-                    Some(
-                        arr.iter()
-                            .filter_map(|s| s.as_str().map(|k| k.to_string()))
-                            .collect(),
-                    )
-                } else {
-                    v.as_str().map(|s| {
-                        s.split(',')
-                            .map(|k| k.trim().to_string())
-                            .filter(|k| !k.is_empty())
-                            .collect()
-                    })
-                }
-            });
+        let fields_filter =
+            super::parse_and_validate_fields_param(args, "list_documents", LIST_DOCUMENTS_FIELDS)?;
         let limit = args
             .get("limit")
             .and_then(|v| v.as_u64())

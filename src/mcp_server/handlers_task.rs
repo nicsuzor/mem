@@ -133,6 +133,108 @@ pub(crate) fn parse_status_filter(
     Ok(Some(statuses))
 }
 
+pub(crate) const GET_TASK_FIELDS: &[&str] = &[
+    "blocked",
+    "blocks",
+    "body",
+    "body_bytes",
+    "children",
+    "classification",
+    "closes",
+    "contributed_by",
+    "contributes_to",
+    "days_until_due",
+    "depends_on",
+    "display",
+    "explanation",
+    "flow",
+    "frontmatter",
+    "goals",
+    "id",
+    "links_in",
+    "links_out",
+    "parent",
+    "parse_warnings",
+    "project",
+    "routes",
+    "routes_truncated",
+    "salience",
+    "status",
+    "subtasks",
+    "title",
+    "truncated",
+];
+
+pub(crate) const LIST_TASKS_FIELDS: &[&str] = &[
+    "alias",
+    "aliases",
+    "assignee",
+    "blocked",
+    "body_excerpt",
+    "branch",
+    "classification",
+    "consequence",
+    "created",
+    "deadline_class",
+    "decision_value",
+    "depends_on",
+    "due",
+    "edge_template",
+    "effort",
+    "flow",
+    "flow_status",
+    "gain",
+    "goal_type",
+    "handled_at",
+    "handled_by",
+    "id",
+    "intent",
+    "links",
+    "links_in",
+    "links_out",
+    "loss_averted",
+    "modified",
+    "node_type",
+    "on_cliff",
+    "origin_agent",
+    "parent",
+    "pr_url",
+    "project",
+    "ready",
+    "reason",
+    "relationship_summary",
+    "release_summary",
+    "released_at",
+    "severity",
+    "status",
+    "superseded_by",
+    "tags",
+    "title",
+    "type",
+];
+
+pub(crate) const NESTED_TASKS_JSON_FIELDS: &[&str] = &[
+    "assignee",
+    "blocked",
+    "branch",
+    "children",
+    "complexity",
+    "created",
+    "decision_value",
+    "due",
+    "gain",
+    "id",
+    "intent",
+    "is_context",
+    "loss_averted",
+    "node_type",
+    "pr_url",
+    "project",
+    "status",
+    "title",
+    "type",
+];
+
 impl PkbSearchServer {
     pub(crate) fn handle_create_task(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         if args.get("path").is_some() {
@@ -693,6 +795,7 @@ impl PkbSearchServer {
                 });
             }
         }
+        super::parse_and_validate_fields_param(args, "get_task", GET_TASK_FIELDS)?;
 
         if let Some(id_array) = args.get("ids").and_then(|v| v.as_array()) {
             let mut items = Vec::new();
@@ -810,6 +913,8 @@ impl PkbSearchServer {
                 });
             }
         }
+        let fields_filter =
+            super::parse_and_validate_fields_param(args, "get_task", GET_TASK_FIELDS)?;
         let id = args
             .get("id")
             .and_then(|v| v.as_str())
@@ -1026,22 +1131,6 @@ impl PkbSearchServer {
                 .map(|due_date| (due_date - today).num_days())
         });
 
-        let fields_filter: Option<HashSet<String>> = args.get("fields").and_then(|v| {
-            if let Some(arr) = v.as_array() {
-                Some(
-                    arr.iter()
-                        .filter_map(|s| s.as_str().map(|k| k.to_string()))
-                        .collect(),
-                )
-            } else {
-                v.as_str().map(|s| {
-                    s.split(',')
-                        .map(|k| k.trim().to_string())
-                        .filter(|k| !k.is_empty())
-                        .collect()
-                })
-            }
-        });
         if fields_filter.is_some() {
             crate::otel::call_metrics::CallMetrics::record_fields_projected(true);
         }
@@ -1804,22 +1893,34 @@ impl PkbSearchServer {
                 "markdown"
             },
         );
-        let fields_filter: Option<HashSet<String>> = args.get("fields").and_then(|v| {
-            if let Some(arr) = v.as_array() {
-                Some(
-                    arr.iter()
-                        .filter_map(|s| s.as_str().map(|k| k.to_string()))
-                        .collect(),
-                )
-            } else {
-                v.as_str().map(|s| {
-                    s.split(',')
-                        .map(|k| k.trim().to_string())
-                        .filter(|k| !k.is_empty())
-                        .collect()
-                })
-            }
-        });
+        let nested = args
+            .get("nested")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || args
+                .get("view")
+                .and_then(|v| v.as_str())
+                .map(|v| v.eq_ignore_ascii_case("tree"))
+                .unwrap_or(false);
+
+        let is_ascii_tree = format.eq_ignore_ascii_case("tree")
+            || format.eq_ignore_ascii_case("ascii_tree")
+            || (nested
+                && (format.eq_ignore_ascii_case("markdown")
+                    || format.eq_ignore_ascii_case("tree")
+                    || format.eq_ignore_ascii_case("ascii_tree")));
+
+        let is_nested_json = format.eq_ignore_ascii_case("nested_json")
+            || format.eq_ignore_ascii_case("json_tree")
+            || (nested && format.eq_ignore_ascii_case("json"));
+
+        let allowed_fields = if is_nested_json {
+            NESTED_TASKS_JSON_FIELDS
+        } else {
+            LIST_TASKS_FIELDS
+        };
+        let fields_filter =
+            super::parse_and_validate_fields_param(args, "list_tasks", allowed_fields)?;
 
         // Before taking the graph read lock below: ensure_graph_fresh takes its
         // own locks internally, and parking_lot's RwLock is not safe to
@@ -2056,27 +2157,6 @@ impl PkbSearchServer {
             serde_json::Value::Null
         };
 
-        let nested = args
-            .get("nested")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-            || args
-                .get("view")
-                .and_then(|v| v.as_str())
-                .map(|v| v.eq_ignore_ascii_case("tree"))
-                .unwrap_or(false);
-
-        let is_ascii_tree = format.eq_ignore_ascii_case("tree")
-            || format.eq_ignore_ascii_case("ascii_tree")
-            || (nested
-                && (format.eq_ignore_ascii_case("markdown")
-                    || format.eq_ignore_ascii_case("tree")
-                    || format.eq_ignore_ascii_case("ascii_tree")));
-
-        let is_nested_json = format.eq_ignore_ascii_case("nested_json")
-            || format.eq_ignore_ascii_case("json_tree")
-            || (nested && format.eq_ignore_ascii_case("json"));
-
         if is_nested_json {
             let json_tasks = crate::graph_display::build_nested_task_json(&graph, &tasks);
             let mut tasks_val = serde_json::to_value(&json_tasks).unwrap_or(serde_json::json!([]));
@@ -2140,7 +2220,7 @@ impl PkbSearchServer {
                             today,
                             buffer_days,
                             filter.contains("relationship_summary"),
-                            filter.contains("body_excerpt") || filter.contains("excerpt"),
+                            filter.contains("body_excerpt"),
                             has_superseded_by.is_some(),
                             Some(filter),
                         )
@@ -2178,7 +2258,7 @@ impl PkbSearchServer {
 
             let wants_body_excerpt = fields_filter
                 .as_ref()
-                .map(|f| f.contains("body_excerpt") || f.contains("excerpt"))
+                .map(|f| f.contains("body_excerpt"))
                 .unwrap_or(false);
             let wants_rel_summary = fields_filter
                 .as_ref()
@@ -2486,6 +2566,18 @@ impl PkbSearchServer {
             "has_more": has_more,
             "next_offset": next_offset,
             "tasks": tasks.iter().map(|t| {
+                if let Some(ref filter) = fields_filter {
+                    return self.build_list_task_json_row(
+                        &graph,
+                        t,
+                        today,
+                        buffer_days,
+                        filter.contains("relationship_summary"),
+                        filter.contains("body_excerpt"),
+                        has_superseded_by.is_some(),
+                        Some(filter),
+                    );
+                }
                 let mut row = serde_json::json!({
                     "id": t.task_id.as_deref().unwrap_or(&t.id),
                     "title": t.label,
@@ -2518,36 +2610,6 @@ impl PkbSearchServer {
                     }
                     if let Some(ref v) = t.reason {
                         map.insert("reason".to_string(), serde_json::json!(v));
-                    }
-                    if let Some(ref filter) = fields_filter {
-                        if filter.contains("type") {
-                            map.insert("type".to_string(), serde_json::json!(t.node_type));
-                        }
-                        if filter.contains("node_type") {
-                            map.insert("node_type".to_string(), serde_json::json!(t.node_type));
-                        }
-                        if filter.contains("pr_url") && !map.contains_key("pr_url") {
-                            map.insert("pr_url".to_string(), serde_json::json!(t.pr_url));
-                        }
-                        if filter.contains("branch") && !map.contains_key("branch") {
-                            map.insert("branch".to_string(), serde_json::json!(t.branch));
-                        }
-                        if filter.contains("created") && !map.contains_key("created") {
-                            map.insert("created".to_string(), serde_json::json!(t.created));
-                        }
-                        if filter.contains("project") {
-                            map.insert("project".to_string(), serde_json::json!(t.project));
-                        }
-                        if filter.contains("parent") {
-                            map.insert("parent".to_string(), serde_json::json!(t.parent));
-                        }
-                        if filter.contains("flow") {
-                            map.insert("flow".to_string(), serde_json::json!(t.flow));
-                        }
-                        if filter.contains("links") {
-                            map.insert("links".to_string(), serde_json::json!(t.links));
-                        }
-                        map.retain(|k, _| filter.contains(k));
                     }
                 }
                 row
