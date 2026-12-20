@@ -232,7 +232,7 @@ A workflow (`type: work, genre: template`) is filed as `<snake_case id>.md`: the
 
 ### 4.1. Concurrent writers
 
-Fan out as many PKB writers as the work needs, on any nodes, overlapping or not; there is no store-wide write lane. Compare-and-swap is opt-in and is the writer's job: pass `expected_modified` (the `modified` value from your own last read or `locate`) on `upsert_section`, `update_body`, `edit_body` and `append` (log nodes only) whenever another writer may hold the node. On `stale_write`, re-read and merge before retrying; a blind retry re-derives the conflict or clobbers a third writer.
+Fan out as many PKB writers as the work needs, on any nodes, overlapping or not; there is no store-wide write lane. Compare-and-swap is opt-in and is the writer's job: pass `expected_modified` (the `modified` value from your own last read or `locate`) on `upsert_section`, `update_body`, `edit_body` and `append` (log nodes only) whenever another writer may hold the node. On `stale_write`, read the newer revision first: if it supersedes or contradicts your premise, halt rather than overwriting; otherwise merge against the current revision before retrying (a blind retry re-derives the conflict or clobbers a third writer).
 
 ### 4.2. Trust a success response
 

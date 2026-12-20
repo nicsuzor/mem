@@ -1147,16 +1147,18 @@ impl PkbSearchServer {
 
     /// Convert a `document_crud` write error into an `McpError`, giving a
     /// stale-write (CAS precondition failure) a distinct, structured shape so
-    /// a caller can tell "your snapshot is stale, re-read and merge" apart
-    /// from any other write failure — see `document_crud::StaleWrite`.
+    /// a caller can check whether the newer snapshot supersedes its premise
+    /// before merging — see `document_crud::StaleWrite`.
     pub(crate) fn write_error_to_mcp(action: &str, e: anyhow::Error) -> McpError {
         if let Some(stale) = e.downcast_ref::<crate::document_crud::StaleWrite>() {
             return McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(format!(
                     "Stale write rejected: the document changed since your read \
-                     (expected_modified={}, current modified={}). Re-read the \
-                     document and merge your changes before retrying.",
+                     (expected_modified={}, current modified={}). Read the newer \
+                     revision first: if it supersedes or contradicts your premise, \
+                     halt rather than overwriting; otherwise merge your changes \
+                     against the current revision before retrying.",
                     stale.expected_modified, stale.actual_modified
                 )),
                 data: Some(serde_json::json!({
