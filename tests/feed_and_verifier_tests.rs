@@ -903,6 +903,16 @@ fn test_feed_tool_schema_and_annotations() {
             "feed input_schema.properties missing '{key}'"
         );
     }
+    let feed_desc = feed.description.as_deref().unwrap_or("");
+    assert!(
+        feed_desc.contains("latest_seq") && feed_desc.contains("since_seq"),
+        "feed description must document omitted since_seq and latest_seq: {feed_desc}"
+    );
+    let since_seq_desc = props["since_seq"]["description"].as_str().unwrap_or("");
+    assert!(
+        since_seq_desc.contains("Omit") && since_seq_desc.contains("chronological"),
+        "feed.since_seq description must document omitted default: {since_seq_desc}"
+    );
     jsonschema::meta::validate(&in_schema)
         .unwrap_or_else(|e| panic!("feed input_schema invalid: {e}"));
 
@@ -926,6 +936,11 @@ fn test_feed_tool_schema_and_annotations() {
         out_schema.get("$schema").and_then(|v| v.as_str()),
         Some("https://json-schema.org/draft/2020-12/schema"),
         "feed output_schema must declare Draft 2020-12 $schema"
+    );
+    assert_eq!(
+        out_schema["properties"]["latest_seq"]["type"],
+        json!("integer"),
+        "feed output_schema must declare integer latest_seq"
     );
     jsonschema::meta::validate(&out_schema)
         .unwrap_or_else(|e| panic!("feed output_schema failed meta::validate: {e}"));
@@ -1209,6 +1224,14 @@ fn test_event_feed_mutations_sse_replay_broadcast_and_persistence() {
     );
 
     // Pagination check: since_seq + limit
+    let head_seq = feed_page["latest_seq"]
+        .as_u64()
+        .expect("feed response must include integer latest_seq");
+    assert!(
+        head_seq >= prev_seq,
+        "latest_seq {head_seq} must be >= last returned alpha seq {prev_seq}"
+    );
+
     let first_seq = events[0]["seq"].as_u64().unwrap();
     let paged = call_tool_ok(
         port,
@@ -1228,6 +1251,58 @@ fn test_event_feed_mutations_sse_replay_broadcast_and_persistence() {
     );
     assert_eq!(paged_events[0]["seq"], events[1]["seq"]);
     assert_eq!(paged_events[1]["seq"], events[2]["seq"]);
+    let paged_latest_seq = paged["latest_seq"]
+        .as_u64()
+        .expect("paged feed response must include integer latest_seq");
+    let paged_next_seq = paged["next_seq"]
+        .as_u64()
+        .expect("paged feed response must include integer next_seq");
+    assert_eq!(paged_latest_seq, head_seq);
+    assert!(
+        paged_latest_seq > paged_next_seq,
+        "latest_seq {paged_latest_seq} must exceed truncated next_seq {paged_next_seq}"
+    );
+
+    // Omitted since_seq returns the newest `limit` alpha events in chronological order
+    let newest_alpha = call_tool_ok(
+        port,
+        121,
+        "feed",
+        json!({
+            "project": "alpha",
+            "limit": 2
+        }),
+    );
+    let newest_alpha_events = newest_alpha["events"]
+        .as_array()
+        .expect("newest alpha events array");
+    assert_eq!(newest_alpha_events.len(), 2);
+    assert_eq!(
+        newest_alpha_events[0]["seq"],
+        events[events.len() - 2]["seq"]
+    );
+    assert_eq!(
+        newest_alpha_events[1]["seq"],
+        events[events.len() - 1]["seq"]
+    );
+    assert_eq!(newest_alpha["latest_seq"].as_u64(), Some(head_seq));
+
+    // Empty filtered query with omitted since_seq still reports current head latest_seq
+    let empty_filtered = call_tool_ok(
+        port,
+        122,
+        "feed",
+        json!({
+            "project": "nonexistent",
+            "limit": 10
+        }),
+    );
+    assert_eq!(
+        empty_filtered["events"].as_array().map(|a| a.len()),
+        Some(0)
+    );
+    assert_eq!(empty_filtered["latest_seq"].as_u64(), Some(head_seq));
+    assert!(head_seq > 0);
 
     // 9. SSE GET /events?project=alpha&since_seq=<first_seq> replay + live broadcast
     let mut sse = SseClient::connect(
