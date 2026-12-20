@@ -42,13 +42,13 @@ Called on a `type: work, genre: template` node, it instead creates a datestamped
 
 `reason` is also required for every status except `done`. `release_task` appends a timestamped evidence block to the task body, sets `released_at`, and emits the release events, including `task.ready` for newly unblocked dependents.
 
-Local checks that fail a `done` release: unticked acceptance items, open child tasks (unless `recursive=true`), a task already terminal or `settling`, a conflicting existing `verdict_id`. `settling` is server-managed: never write it by hand.
+Local checks that fail a `done` release before the verifier runs: unticked acceptance items, open child tasks (unless `recursive=true`), a task already terminal or `settling` on disk, unwritable/malformed frontmatter, `settling` or unwritable recursive descendants, and invalid scalar lengths. `settling` is server-managed: never write it by hand.
 
 Release verification is optional (`MEM_VERIFIER_URL`) and described in `specs/pkb-server-spec.md`. What an agent needs to know:
 
 - With a verifier configured, `done` goes through a two-phase release (`settling`, then `done` or remanded to `in_progress`), so a failed verification or write never strands a task. While a release is being verified the task rejects other mutations; this is not a general lock.
 - `UNAVAILABLE` (the verifier could not run) is never accepted, even with `MEM_VERIFIER_FAIL_OPEN`; the task stays or returns to `in_progress`.
-- A passing verdict stamps a `verdict_id` into frontmatter once. It is never changed afterwards, and `update_task`, `update_body` and `edit_body` reject attempts.
+- A passing verdict stamps `verdict_id` into frontmatter and appends a `## Verifier Verdict` block. While a task stays `done` or `settling`, `verdict_id` cannot be overwritten. When a `done` task is reopened to a non-`done` status (or a legacy already-reopened task transitions status), its prior `verdict_id` is retired into `verdict_history` (oldest-first, deduplicated) so earlier verdicts remain on record. Both `verdict_id` and `verdict_history` are server-managed: `update_task`, `batch_update`, `update_body` and `edit_body` reject manual edits.
 
 ### Intent
 

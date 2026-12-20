@@ -1834,7 +1834,7 @@ pub fn validate_scalar_lengths(key: &str, val: &serde_json::Value, max_len: usiz
 
 /// Keys that belong in the markdown body, not YAML frontmatter.
 /// If any of these appear in `updates`, they update the body section instead of frontmatter.
-const FRONTMATTER_EXCLUDED_KEYS: &[&str] = &["body", "content"];
+pub(crate) const FRONTMATTER_EXCLUDED_KEYS: &[&str] = &["body", "content"];
 
 /// Classification of raw YAML frontmatter in a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1972,6 +1972,172 @@ pub(crate) fn read_status_from_file(path: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
+#[derive(Debug)]
+pub(crate) struct WritableFrontmatterPreflight {
+    pub(crate) status: Option<String>,
+    pub(crate) verdict_id: Option<String>,
+}
+
+fn parse_writable_frontmatter(
+    path: &Path,
+    content: &str,
+) -> Result<(serde_json::Map<String, serde_json::Value>, String)> {
+    use gray_matter::engine::YAML;
+    use gray_matter::Matter;
+
+    let matter = Matter::<YAML>::new();
+    let result = matter.parse(content);
+
+    let mut fm: serde_json::Map<String, serde_json::Value> = result
+        .data
+        .as_ref()
+        .and_then(|d| d.deserialize::<serde_json::Value>().ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    // Bug 1: refuse to clobber unparseable or unterminated frontmatter.
+    //
+    // gray_matter silently yields `data: None` when the frontmatter block is
+    // invalid YAML — most commonly duplicate keys produced by a line-based
+    // merge of two task files (e.g. `status: ready` + `status: cancelled`), OR
+    // when the frontmatter terminator is malformed (e.g. `---# Title`).
+    // The old code then fell back to an EMPTY map and rewrote the file with
+    // only the fields the caller was changing, destroying id/title/type/
+    // depends_on/parent/tags. Detect "has an unterminated frontmatter block" or
+    // "has a non-empty frontmatter block but it didn't parse" and fail loud instead
+    // of writing a destructive subset.
+    if fm.is_empty() {
+        match extract_raw_frontmatter(content) {
+            RawFrontmatter::Unterminated => {
+                anyhow::bail!(
+                    "Refusing to update {}: frontmatter opens with '---' but has no valid closing \
+                     '---' delimiter (e.g. malformed or glued terminator). Restore the frontmatter \
+                     from server truth (or fix it by hand) before updating — writing now would destroy \
+                     id/title/type and other fields.",
+                    path.display()
+                );
+            }
+            RawFrontmatter::Present(raw) => {
+                if !raw.trim().is_empty() {
+                    // Duplicate top-level keys are the canonical recurrence: git's
+                    // default line merge of two task files interleaves both sides'
+                    // frontmatter into doubled keys (e.g. `status: ready` +
+                    // `status: cancelled`). serde_yaml would silently take the last
+                    // value — potentially the WRONG side of the conflict — so we
+                    // refuse outright and let a human restore from server truth.
+                    if let Some(dup) = first_duplicate_top_level_key(&raw) {
+                        anyhow::bail!(
+                            "Refusing to update {}: frontmatter has a duplicate top-level key '{}', \
+                             which usually means a bad line-based merge of two task files. Restore the \
+                             frontmatter from server truth (or fix it by hand) before updating — writing \
+                             now would silently resolve the conflict and could drop fields.",
+                            path.display(),
+                            dup
+                        );
+                    }
+                    match serde_yaml::from_str::<serde_json::Value>(&raw) {
+                        // gray_matter choked but serde_yaml can parse it — recover
+                        // the full map so the round-trip preserves every key. This
+                        // heals legacy single-value issues (e.g. a folded embedded
+                        // newline) without losing id/title/type.
+                        Ok(serde_json::Value::Object(map)) if !map.is_empty() => {
+                            fm = map;
+                        }
+                        // Genuinely empty / comment-only frontmatter — nothing to
+                        // lose, proceed with the (empty) map.
+                        Ok(serde_json::Value::Null) | Ok(serde_json::Value::Object(_)) => {}
+                        // Frontmatter is a scalar/array, not a mapping — refuse.
+                        Ok(_) => {
+                            anyhow::bail!(
+                                "Refusing to update {}: existing frontmatter is not a key/value mapping. \
+                                 Fix the frontmatter by hand before updating.",
+                                path.display()
+                            );
+                        }
+                        // Real parse failure (bad indentation, unclosed flow, …).
+                        Err(e) => {
+                            anyhow::bail!(
+                                "Refusing to update {}: existing frontmatter could not be parsed ({}). \
+                                 Restore the frontmatter from server truth (or fix it by hand) before \
+                                 updating — writing now would destroy id/title/type and other fields.",
+                                path.display(),
+                                e
+                            );
+                        }
+                    }
+                }
+            }
+            RawFrontmatter::None => {}
+        }
+    }
+
+    Ok((fm, result.content))
+}
+
+pub(crate) fn preflight_check_writable_non_settling(
+    path: &Path,
+) -> Result<WritableFrontmatterPreflight> {
+    with_path_lock(path, || {
+        let content = std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read: {}", path.display()))?;
+        let (fm, _) = parse_writable_frontmatter(path, &content)?;
+        if frontmatter_status_is_settling(&fm) {
+            return Err(settling_lock_error(path));
+        }
+        let status = fm
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let verdict_id = fm
+            .get("verdict_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        Ok(WritableFrontmatterPreflight { status, verdict_id })
+    })
+}
+
+fn retire_active_verdict(fm: &mut serde_json::Map<String, serde_json::Value>) {
+    let Some(old_vid) = fm
+        .get("verdict_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+    else {
+        return;
+    };
+
+    let mut history: Vec<String> = match fm.get("verdict_history") {
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect(),
+        Some(serde_json::Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![trimmed.to_string()]
+            }
+        }
+        _ => Vec::new(),
+    };
+
+    if !history.iter().any(|h| h == &old_vid) {
+        history.push(old_vid);
+    }
+
+    fm.insert("verdict_history".to_string(), serde_json::json!(history));
+    fm.remove("verdict_id");
+}
+
 pub(crate) fn ensure_not_settling_on_disk(path: &Path) -> Result<()> {
     with_path_lock(path, || {
         let content = std::fs::read_to_string(path)
@@ -2057,97 +2223,16 @@ fn update_document_inner(
             .map_err(|e| anyhow::Error::new(ValidationError(e)))?;
     }
 
-    use gray_matter::engine::YAML;
-    use gray_matter::Matter;
-
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read: {}", path.display()))?;
 
-    let matter = Matter::<YAML>::new();
-    let result = matter.parse(&content);
-
-    let mut fm: serde_json::Map<String, serde_json::Value> = result
-        .data
-        .as_ref()
-        .and_then(|d| d.deserialize::<serde_json::Value>().ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-
-    // Bug 1: refuse to clobber unparseable or unterminated frontmatter.
-    //
-    // gray_matter silently yields `data: None` when the frontmatter block is
-    // invalid YAML — most commonly duplicate keys produced by a line-based
-    // merge of two task files (e.g. `status: ready` + `status: cancelled`), OR
-    // when the frontmatter terminator is malformed (e.g. `---# Title`).
-    // The old code then fell back to an EMPTY map and rewrote the file with
-    // only the fields the caller was changing, destroying id/title/type/
-    // depends_on/parent/tags. Detect "has an unterminated frontmatter block" or
-    // "has a non-empty frontmatter block but it didn't parse" and fail loud instead
-    // of writing a destructive subset.
-    if fm.is_empty() {
-        match extract_raw_frontmatter(&content) {
-            RawFrontmatter::Unterminated => {
-                anyhow::bail!(
-                    "Refusing to update {}: frontmatter opens with '---' but has no valid closing \
-                     '---' delimiter (e.g. malformed or glued terminator). Restore the frontmatter \
-                     from server truth (or fix it by hand) before updating — writing now would destroy \
-                     id/title/type and other fields.",
-                    path.display()
-                );
-            }
-            RawFrontmatter::Present(raw) => {
-                if !raw.trim().is_empty() {
-                    // Duplicate top-level keys are the canonical recurrence: git's
-                    // default line merge of two task files interleaves both sides'
-                    // frontmatter into doubled keys (e.g. `status: ready` +
-                    // `status: cancelled`). serde_yaml would silently take the last
-                    // value — potentially the WRONG side of the conflict — so we
-                    // refuse outright and let a human restore from server truth.
-                    if let Some(dup) = first_duplicate_top_level_key(&raw) {
-                        anyhow::bail!(
-                            "Refusing to update {}: frontmatter has a duplicate top-level key '{}', \
-                             which usually means a bad line-based merge of two task files. Restore the \
-                             frontmatter from server truth (or fix it by hand) before updating — writing \
-                             now would silently resolve the conflict and could drop fields.",
-                            path.display(),
-                            dup
-                        );
-                    }
-                    match serde_yaml::from_str::<serde_json::Value>(&raw) {
-                        // gray_matter choked but serde_yaml can parse it — recover
-                        // the full map so the round-trip preserves every key. This
-                        // heals legacy single-value issues (e.g. a folded embedded
-                        // newline) without losing id/title/type.
-                        Ok(serde_json::Value::Object(map)) if !map.is_empty() => {
-                            fm = map;
-                        }
-                        // Genuinely empty / comment-only frontmatter — nothing to
-                        // lose, proceed with the (empty) map.
-                        Ok(serde_json::Value::Null) | Ok(serde_json::Value::Object(_)) => {}
-                        // Frontmatter is a scalar/array, not a mapping — refuse.
-                        Ok(_) => {
-                            anyhow::bail!(
-                                "Refusing to update {}: existing frontmatter is not a key/value mapping. \
-                                 Fix the frontmatter by hand before updating.",
-                                path.display()
-                            );
-                        }
-                        // Real parse failure (bad indentation, unclosed flow, …).
-                        Err(e) => {
-                            anyhow::bail!(
-                                "Refusing to update {}: existing frontmatter could not be parsed ({}). \
-                                 Restore the frontmatter from server truth (or fix it by hand) before \
-                                 updating — writing now would destroy id/title/type and other fields.",
-                                path.display(),
-                                e
-                            );
-                        }
-                    }
-                }
-            }
-            RawFrontmatter::None => {}
-        }
-    }
+    let (mut fm, existing_body) = parse_writable_frontmatter(path, &content)?;
+    let old_status = fm
+        .get("status")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
 
     // `blocked` is no longer a valid writable status. It is computed via `depends_on`.
     if !allow_from_settling && frontmatter_status_is_settling(&fm) {
@@ -2249,6 +2334,31 @@ fn update_document_inner(
         }
     }
 
+    // Retire any prior active verdict_id into verdict_history when reopening from
+    // `done` or transitioning a legacy already-reopened task (neither `done` nor
+    // `settling`) via a status update. Never retire on `done -> done` or
+    // `settling -> *` so active/injected verdicts remain immutable there.
+    if updates.contains_key("status") {
+        let old_is_done = old_status
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("done"));
+        let old_is_settling = old_status
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("settling"));
+        let new_is_done = fm
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .is_some_and(|s| s.eq_ignore_ascii_case("done"));
+        if !old_is_settling && (!old_is_done || !new_is_done) {
+            let existing_matches_stamp = stamp_verdict.is_some()
+                && fm.get("verdict_id").and_then(|v| v.as_str()).map(str::trim) == stamp_verdict;
+            if !existing_matches_stamp {
+                retire_active_verdict(&mut fm);
+            }
+        }
+    }
+
     // Auto-update modified timestamp
     if let Some(vid) = stamp_verdict {
         let existing_vid = fm
@@ -2310,7 +2420,7 @@ fn update_document_inner(
     let body = new_body_text
         .as_deref()
         .map(extract_body_content)
-        .unwrap_or_else(|| result.content.trim());
+        .unwrap_or_else(|| existing_body.trim());
 
     if new_body_text.is_some() || updates.contains_key("type") {
         if let Some(doc_type) = fm.get("type").and_then(|v| v.as_str()) {
@@ -3492,7 +3602,10 @@ fn apply_exact_or_section_edit(
     }
 }
 
-fn extract_verdict_id_state(content: &str) -> std::result::Result<Option<serde_json::Value>, ()> {
+fn extract_frontmatter_key_state(
+    content: &str,
+    key: &str,
+) -> std::result::Result<Option<serde_json::Value>, ()> {
     match extract_raw_frontmatter(content) {
         RawFrontmatter::None => Ok(None),
         RawFrontmatter::Unterminated => Err(()),
@@ -3505,7 +3618,7 @@ fn extract_verdict_id_state(content: &str) -> std::result::Result<Option<serde_j
             }
             match serde_yaml::from_str::<serde_json::Value>(&raw) {
                 Ok(serde_json::Value::Object(map)) => {
-                    Ok(map.get("verdict_id").filter(|v| !v.is_null()).cloned())
+                    Ok(map.get(key).filter(|v| !v.is_null()).cloned())
                 }
                 Ok(serde_json::Value::Null) => Ok(None),
                 Ok(_) | Err(_) => Err(()),
@@ -3514,54 +3627,66 @@ fn extract_verdict_id_state(content: &str) -> std::result::Result<Option<serde_j
     }
 }
 
-fn raw_frontmatter_has_verdict_id_key(content: &str) -> bool {
+fn raw_frontmatter_has_key(content: &str, key: &str) -> bool {
     let RawFrontmatter::Present(raw) = extract_raw_frontmatter(content) else {
         return false;
     };
+    let prefix = format!("{key}:");
     raw.lines().any(|line| {
         let trimmed = line.trim_start();
-        trimmed == "verdict_id:" || trimmed.starts_with("verdict_id:")
+        trimmed == prefix || trimmed.starts_with(&prefix)
     })
 }
 
-fn ensure_verdict_id_unchanged(old_content: &str, new_content: &str) -> Result<()> {
-    let old_state = extract_verdict_id_state(old_content);
-    let new_state = extract_verdict_id_state(new_content);
+fn ensure_immutable_frontmatter_key_unchanged(
+    old_content: &str,
+    new_content: &str,
+    key: &str,
+    authority: &str,
+) -> Result<()> {
+    let old_state = extract_frontmatter_key_state(old_content, key);
+    let new_state = extract_frontmatter_key_state(new_content, key);
     match (old_state, new_state) {
-        (Ok(Some(old_vid)), Ok(Some(new_vid))) if old_vid == new_vid => Ok(()),
-        (Ok(Some(_)), _) => Err(anyhow::Error::new(ValidationError(
-            "'verdict_id' is immutable and set only by the release_task verifier; \
-             it cannot be modified or cleared manually."
-                .to_string(),
-        ))),
+        (Ok(Some(old_val)), Ok(Some(new_val))) if old_val == new_val => Ok(()),
+        (Ok(Some(_)), _) => Err(anyhow::Error::new(ValidationError(format!(
+            "'{key}' is immutable and {authority}; it cannot be modified or cleared manually."
+        )))),
         (Ok(None), Ok(None)) => Ok(()),
-        (Ok(None), Ok(Some(_))) => Err(anyhow::Error::new(ValidationError(
-            "'verdict_id' is immutable and set only by the release_task verifier; \
-             it cannot be added or set manually."
-                .to_string(),
-        ))),
-        (Ok(None), Err(())) if raw_frontmatter_has_verdict_id_key(new_content) => {
-            Err(anyhow::Error::new(ValidationError(
-                "'verdict_id' is immutable and set only by the release_task verifier; \
-                 it cannot be added or set manually."
-                    .to_string(),
-            )))
+        (Ok(None), Ok(Some(_))) => Err(anyhow::Error::new(ValidationError(format!(
+            "'{key}' is immutable and {authority}; it cannot be added or set manually."
+        )))),
+        (Ok(None), Err(())) if raw_frontmatter_has_key(new_content, key) => {
+            Err(anyhow::Error::new(ValidationError(format!(
+                "'{key}' is immutable and {authority}; it cannot be added or set manually."
+            ))))
         }
         (Ok(None), Err(())) => Ok(()),
-        (Err(()), Ok(Some(_))) => Err(anyhow::Error::new(ValidationError(
-            "'verdict_id' is immutable and set only by the release_task verifier; \
-             it cannot be added or set manually."
-                .to_string(),
-        ))),
-        (Err(()), _) if raw_frontmatter_has_verdict_id_key(old_content) => {
-            Err(anyhow::Error::new(ValidationError(
-                "'verdict_id' is immutable and set only by the release_task verifier; \
-                 it cannot be modified or cleared manually."
-                    .to_string(),
-            )))
+        (Err(()), Ok(Some(_))) => Err(anyhow::Error::new(ValidationError(format!(
+            "'{key}' is immutable and {authority}; it cannot be added or set manually."
+        )))),
+        (Err(()), _) if raw_frontmatter_has_key(old_content, key) => {
+            Err(anyhow::Error::new(ValidationError(format!(
+                "'{key}' is immutable and {authority}; it cannot be modified or cleared manually."
+            ))))
         }
         (Err(()), _) => Ok(()),
     }
+}
+
+fn ensure_verdict_fields_unchanged(old_content: &str, new_content: &str) -> Result<()> {
+    ensure_immutable_frontmatter_key_unchanged(
+        old_content,
+        new_content,
+        "verdict_id",
+        "set only by the release_task verifier",
+    )?;
+    ensure_immutable_frontmatter_key_unchanged(
+        old_content,
+        new_content,
+        "verdict_history",
+        "managed only by the server",
+    )?;
+    Ok(())
 }
 
 fn edit_body_with_transform<F>(
@@ -3587,7 +3712,7 @@ where
     if !preserve_frontmatter {
         let body_chars_before = file_content.len();
         let (new_content, hunks_applied) = transform(&file_content)?;
-        ensure_verdict_id_unchanged(&file_content, &new_content)?;
+        ensure_verdict_fields_unchanged(&file_content, &new_content)?;
         if file_content_status_is_settling(&new_content) {
             return Err(anyhow::Error::new(ValidationError(
                 "'settling' is a server-managed lifecycle status and cannot be set manually."
@@ -3823,7 +3948,7 @@ fn rewrite_body_inner(
             // meaningless here, same as today's behaviour.
             let body_chars_before = file_content.len();
             let new_content = format!("{}\n", trimmed_body);
-            ensure_verdict_id_unchanged(&file_content, &new_content)?;
+            ensure_verdict_fields_unchanged(&file_content, &new_content)?;
             if file_content_status_is_settling(&new_content) {
                 return Err(anyhow::Error::new(ValidationError(
                     "'settling' is a server-managed lifecycle status and cannot be set manually."
@@ -6949,6 +7074,248 @@ mod tests {
         assert!(final_disk.contains("verdict_id: v-settled-1"));
     }
 
+    #[test]
+    fn reopening_done_task_retires_verdict_id_to_verdict_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("reopen.md");
+        fs::write(
+            &path,
+            "---\nid: reopen-1\ntitle: Reopen Test\ntype: task\nstatus: done\nverdict_id: v1\n---\n\nBody.\n",
+        )
+        .unwrap();
+
+        // Non-status edit on done task keeps active verdict_id intact
+        let mut tag_upd = HashMap::new();
+        tag_upd.insert("project".to_string(), serde_json::json!("alpha"));
+        update_document(&path, tag_upd).unwrap();
+        let after_tag = crate::pkb::parse_file(&path).unwrap().frontmatter.unwrap();
+        assert_eq!(after_tag["verdict_id"].as_str(), Some("v1"));
+        assert!(after_tag.get("verdict_history").is_none());
+
+        // Reopen done -> ready retires v1 into verdict_history and clears verdict_id
+        let mut reopen = HashMap::new();
+        reopen.insert("status".to_string(), serde_json::json!("ready"));
+        update_document(&path, reopen).unwrap();
+        let after_reopen = crate::pkb::parse_file(&path).unwrap().frontmatter.unwrap();
+        assert!(after_reopen.get("verdict_id").is_none());
+        assert_eq!(after_reopen["verdict_history"], serde_json::json!(["v1"]));
+
+        // Second completion stamps v2; history still holds v1
+        let mut close_2 = HashMap::new();
+        close_2.insert("status".to_string(), serde_json::json!("done"));
+        update_document_with_verdict(&path, close_2, Some("v2")).unwrap();
+        let after_close_2 = crate::pkb::parse_file(&path).unwrap().frontmatter.unwrap();
+        assert_eq!(after_close_2["verdict_id"].as_str(), Some("v2"));
+        assert_eq!(after_close_2["verdict_history"], serde_json::json!(["v1"]));
+
+        // Second reopen appends v2 oldest-first, then re-reopening deduplicates
+        let mut reopen_2 = HashMap::new();
+        reopen_2.insert("status".to_string(), serde_json::json!("in_progress"));
+        update_document(&path, reopen_2.clone()).unwrap();
+        let after_reopen_2 = crate::pkb::parse_file(&path).unwrap().frontmatter.unwrap();
+        assert!(after_reopen_2.get("verdict_id").is_none());
+        assert_eq!(
+            after_reopen_2["verdict_history"],
+            serde_json::json!(["v1", "v2"])
+        );
+
+        let mut close_3 = HashMap::new();
+        close_3.insert("status".to_string(), serde_json::json!("done"));
+        update_document_with_verdict(&path, close_3, Some("v1")).unwrap();
+        update_document(&path, reopen_2).unwrap();
+        let after_dedup = crate::pkb::parse_file(&path).unwrap().frontmatter.unwrap();
+        assert!(after_dedup.get("verdict_id").is_none());
+        assert_eq!(
+            after_dedup["verdict_history"],
+            serde_json::json!(["v1", "v2"])
+        );
+    }
+
+    #[test]
+    fn legacy_reopened_task_with_verdict_id_retires_to_history_on_status_change() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1. Legacy partial task with active verdict_id transitioning to settling
+        let legacy_path = tmp.path().join("legacy.md");
+        fs::write(
+            &legacy_path,
+            "---\nid: legacy-1\ntitle: Legacy Reopened\ntype: task\nstatus: partial\nverdict_id: v-old\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let mut to_settling = HashMap::new();
+        to_settling.insert("status".to_string(), serde_json::json!("settling"));
+        update_document_with_verdict_allow_internal(&legacy_path, to_settling, None).unwrap();
+        let after_settling = crate::pkb::parse_file(&legacy_path)
+            .unwrap()
+            .frontmatter
+            .unwrap();
+        assert_eq!(after_settling["status"].as_str(), Some("settling"));
+        assert!(after_settling.get("verdict_id").is_none());
+        assert_eq!(
+            after_settling["verdict_history"],
+            serde_json::json!(["v-old"])
+        );
+
+        // 2. Legacy partial task with active verdict_id closing straight to done with new verdict_id
+        let legacy_sync_path = tmp.path().join("legacy-sync.md");
+        fs::write(
+            &legacy_sync_path,
+            "---\nid: legacy-2\ntitle: Legacy Sync\ntype: task\nstatus: partial\nverdict_id: v-old\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let mut to_done = HashMap::new();
+        to_done.insert("status".to_string(), serde_json::json!("done"));
+        update_document_with_verdict(&legacy_sync_path, to_done.clone(), Some("v-new")).unwrap();
+        let after_sync = crate::pkb::parse_file(&legacy_sync_path)
+            .unwrap()
+            .frontmatter
+            .unwrap();
+        assert_eq!(after_sync["verdict_id"].as_str(), Some("v-new"));
+        assert_eq!(after_sync["verdict_history"], serde_json::json!(["v-old"]));
+
+        // 3. done -> done with conflicting verdict_id MUST still fail
+        let done_conflict =
+            update_document_with_verdict(&legacy_sync_path, to_done, Some("v-bad")).unwrap_err();
+        assert!(done_conflict.downcast_ref::<ValidationError>().is_some());
+        assert!(done_conflict
+            .to_string()
+            .contains("Cannot overwrite existing immutable verdict_id 'v-new' with 'v-bad'"));
+
+        // 4. settling -> done with injected conflicting verdict_id MUST still fail
+        let settling_path = tmp.path().join("settling-conflict.md");
+        fs::write(
+            &settling_path,
+            "---\nid: settle-1\ntitle: Settling Conflict\ntype: task\nstatus: settling\nverdict_id: v-injected\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let mut settle_done = HashMap::new();
+        settle_done.insert("status".to_string(), serde_json::json!("done"));
+        let settle_err =
+            update_document_from_settling(&settling_path, settle_done, Some("v-fresh"))
+                .unwrap_err();
+        assert!(settle_err.downcast_ref::<ValidationError>().is_some());
+        assert!(settle_err.to_string().contains(
+            "Cannot overwrite existing immutable verdict_id 'v-injected' with 'v-fresh'"
+        ));
+    }
+
+    #[test]
+    fn verdict_history_is_immutable_across_manual_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("history.md");
+        fs::write(
+            &path,
+            "---\nid: hist-1\ntitle: History\ntype: task\nstatus: done\nverdict_id: v2\nverdict_history:\n- v1\n---\n\nBody.\n",
+        )
+        .unwrap();
+
+        let mut upd = HashMap::new();
+        upd.insert("verdict_history".to_string(), serde_json::json!(["forged"]));
+        let upd_err = update_document(&path, upd).unwrap_err();
+        assert!(upd_err.downcast_ref::<ValidationError>().is_some());
+        assert!(upd_err.to_string().contains("verdict_history"));
+
+        let strip_err = rewrite_body(
+            &path,
+            "---\nid: hist-1\ntitle: History\ntype: task\nstatus: done\nverdict_id: v2\n---\n\nBody.\n",
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(strip_err.downcast_ref::<ValidationError>().is_some());
+        assert!(strip_err.to_string().contains("verdict_history"));
+
+        let alter_err = rewrite_body(
+            &path,
+            "---\nid: hist-1\ntitle: History\ntype: task\nstatus: done\nverdict_id: v2\nverdict_history:\n- forged\n---\n\nBody.\n",
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(alter_err.downcast_ref::<ValidationError>().is_some());
+
+        let edit_err =
+            edit_body_exact(&path, Some("- v1"), "- forged", None, false, None, false).unwrap_err();
+        assert!(edit_err.downcast_ref::<ValidationError>().is_some());
+
+        // Preserving verdict_history unchanged is permitted
+        rewrite_body(
+            &path,
+            "---\nid: hist-1\ntitle: History\ntype: task\nstatus: done\nverdict_id: v2\nverdict_history:\n- v1\n---\n\nUpdated body.\n",
+            false,
+            None,
+        )
+        .unwrap();
+
+        // Adding verdict_history manually when absent is rejected
+        let empty_path = tmp.path().join("no-history.md");
+        fs::write(
+            &empty_path,
+            "---\nid: hist-2\ntitle: No History\ntype: task\nstatus: ready\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let add_err = rewrite_body(
+            &empty_path,
+            "---\nid: hist-2\ntitle: No History\ntype: task\nstatus: ready\nverdict_history:\n- forged\n---\n\nBody.\n",
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(add_err.downcast_ref::<ValidationError>().is_some());
+    }
+
+    #[test]
+    fn preflight_check_writable_non_settling_rejects_settling_and_malformed() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let missing = tmp.path().join("missing.md");
+        assert!(preflight_check_writable_non_settling(&missing).is_err());
+
+        let settling = tmp.path().join("settling.md");
+        fs::write(
+            &settling,
+            "---\nid: s1\ntitle: Settling\ntype: task\nstatus: settling\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let settling_err = preflight_check_writable_non_settling(&settling).unwrap_err();
+        assert!(settling_err.downcast_ref::<ValidationError>().is_some());
+        assert!(settling_err.to_string().contains("settling"));
+
+        let unterminated = tmp.path().join("unterminated.md");
+        fs::write(
+            &unterminated,
+            "---\nid: u1\ntitle: Unterminated\nstatus: ready\nBody.\n",
+        )
+        .unwrap();
+        assert!(preflight_check_writable_non_settling(&unterminated).is_err());
+
+        let dup_key = tmp.path().join("dup.md");
+        fs::write(
+            &dup_key,
+            "---\nid: d1\ntitle: Dup\nstatus: ready\nstatus: done\n---\n\nBody.\n",
+        )
+        .unwrap();
+        assert!(preflight_check_writable_non_settling(&dup_key).is_err());
+
+        let bad_yaml = tmp.path().join("bad-yaml.md");
+        fs::write(
+            &bad_yaml,
+            "---\nid: b1\ntitle: [unclosed\nstatus: ready\n---\n\nBody.\n",
+        )
+        .unwrap();
+        assert!(preflight_check_writable_non_settling(&bad_yaml).is_err());
+
+        let valid = tmp.path().join("valid.md");
+        fs::write(
+            &valid,
+            "---\nid: v1\ntitle: Valid\ntype: task\nstatus: partial\nverdict_id: ver-1\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let pf = preflight_check_writable_non_settling(&valid).unwrap();
+        assert_eq!(pf.status.as_deref(), Some("partial"));
+        assert_eq!(pf.verdict_id.as_deref(), Some("ver-1"));
+    }
+
     // =====================================================================
     // Frontmatter duplication regression tests
     // =====================================================================
@@ -9183,6 +9550,9 @@ fn validate_update_field_with_options(
     }
     if key == "verdict_id" {
         return Err("'verdict_id' is immutable and set only by the release_task verifier; it cannot be modified or cleared manually.".to_string());
+    }
+    if key == "verdict_history" {
+        return Err("'verdict_history' is immutable and managed only by the server; it cannot be modified or cleared manually.".to_string());
     }
     if value.is_null() && !matches!(key, "_add_links" | "_remove_links") {
         if key == "title" {
