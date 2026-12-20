@@ -1601,6 +1601,9 @@ fn test_mcp_observations_stale_write() {
 
     assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
     assert!(err.message.contains("Stale write rejected"));
+    assert!(err
+        .message
+        .contains("supersedes or contradicts your premise"));
     let data = err.data.unwrap();
     assert_eq!(data["error_type"], "stale_write");
 }
@@ -2236,6 +2239,11 @@ fn test_update_body_concurrent_writers_stale_write_rejected_with_cas() {
             .and_then(|v| v.as_str()),
         Some("stale_write"),
         "failure must be specifically distinguishable as a stale write, got: {err:?}"
+    );
+    assert!(
+        err.message.contains("halt rather than overwriting"),
+        "stale_write message must warn against overwriting a conflicting revision, got: {}",
+        err.message
     );
 
     // Writer B's content must survive on disk — the whole point of the guard.

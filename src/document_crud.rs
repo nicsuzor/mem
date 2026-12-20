@@ -2462,8 +2462,8 @@ pub struct RewriteBodyResult {
 /// A write was rejected because the on-disk `modified` timestamp no longer
 /// matches the snapshot the caller read — i.e. someone else wrote this node
 /// since the caller's own read. This is a stale-snapshot rejection, not a
-/// generic I/O failure: the caller must re-read the node and merge before
-/// retrying, not blindly retry the same write.
+/// generic I/O failure: the caller must inspect the newer revision first and
+/// halt if it contradicts its premise, or merge before retrying.
 #[derive(Debug)]
 pub struct StaleWrite {
     pub expected_modified: String,
@@ -2475,7 +2475,8 @@ impl std::fmt::Display for StaleWrite {
         write!(
             f,
             "stale write rejected: expected modified={}, found modified={} — \
-             the document changed since your read; re-read and merge before retrying",
+             the document changed since your read; read the newer revision and \
+             halt if it supersedes or contradicts your premise, otherwise merge before retrying",
             self.expected_modified, self.actual_modified
         )
     }
