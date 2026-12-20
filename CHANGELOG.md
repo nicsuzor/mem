@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.8](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.7...mem-v2.0.0-pre.8) (2026-12-20)
+
+
+### Bug Fixes
+
+* **mcp:** guard stale_write error guidance against overwriting conflicting premises ([#924](https://github.com/nicsuzor/mem/issues/924)) ([16f96cd](https://github.com/nicsuzor/mem/commit/16f96cdbeeec5159b438bf3a6f2099ce196fabe8))
+
 ## [2.0.0-pre.7](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.6...mem-v2.0.0-pre.7) (2026-12-20)
 
 
