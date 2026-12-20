@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.9](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.8...mem-v2.0.0-pre.9) (2026-12-20)
+
+
+### Features
+
+* **feed:** return latest_seq and newest events when since_seq is omitted ([#921](https://github.com/nicsuzor/mem/issues/921)) ([c3fb793](https://github.com/nicsuzor/mem/commit/c3fb793179be6638d0c18b6ec9a11a96f23437af))
+
 ## [2.0.0-pre.8](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.7...mem-v2.0.0-pre.8) (2026-12-20)
 
 
