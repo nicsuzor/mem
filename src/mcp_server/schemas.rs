@@ -171,7 +171,8 @@ fn export_graph_edge_item_schema() -> serde_json::Value {
             "effect": { "type": ["string", "null"] },
             "quantum": { "type": ["number", "null"] },
             "probability": { "type": ["number", "null"] },
-            "weight": { "type": ["number", "null"] }
+            "weight": { "type": ["number", "null"] },
+            "set_by": { "type": ["string", "null"] }
         }
     })
 }
@@ -1187,7 +1188,11 @@ impl PkbSearchServer {
                         "focus": { "type": "string", "description": "Focus node ID, filename, or title (flexible resolution). If omitted, exports the full active graph." },
                         "max_depth": { "type": "integer", "description": "Traversal depth in hops from focus (1 to 5, default: 2). Ignored if focus is omitted." },
                         "project": { "type": "string", "description": "Filter to nodes whose project field matches exactly." },
-                        "include_done": { "type": "boolean", "description": "Include done/cancelled nodes (default: false)." }
+                        "include_done": { "type": "boolean", "description": "Include done/cancelled nodes (default: false)." },
+                        "allow_full": {
+                            "type": "boolean",
+                            "description": "Allow returning the full graph inline above the 100-node limit as compact JSON when format is 'json' (default: false)."
+                        }
                     }
                 }))
                 .unwrap(),

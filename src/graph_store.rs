@@ -53,6 +53,8 @@ pub struct ExportEdge {
     pub probability: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_by: Option<crate::graph::LinkSetBy>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -122,6 +124,8 @@ pub struct WeightDivergence {
 pub struct GraphStore {
     nodes: HashMap<String, GraphNode>,
     edges: Vec<Edge>,
+    /// Cosine similarity scores for `EdgeType::SimilarTo` edges keyed by `(source, target)`.
+    similarity_weights: HashMap<(String, String), f64>,
     ready: Vec<String>,
     blocked: Vec<String>,
     roots: Vec<String>,
@@ -261,10 +265,12 @@ impl GraphStore {
         nodes: HashMap<String, GraphNode>,
         pkb_root: &Path,
         prior_similarity_edges: Vec<Edge>,
+        prior_similarity_weights: HashMap<(String, String), f64>,
     ) -> Self {
         let nodes_vec: Vec<GraphNode> = nodes.into_values().collect();
         let mut g = Self::build_internal(nodes_vec, pkb_root, false, None, false);
         g.edges.extend(prior_similarity_edges);
+        g.similarity_weights = prior_similarity_weights;
         g
     }
 
@@ -549,14 +555,14 @@ impl GraphStore {
         // Tier-1 callers pass include_similarity=false to skip this O(N²)
         // step; they merge prior similarity edges in afterwards.
         let _t_sim = std::time::Instant::now();
-        let similarity_edges = if include_similarity {
+        let (similarity_edges, similarity_weights) = if include_similarity {
             if let Some(snapshot) = opt_embeddings {
                 compute_similarity_edges(&nodes, &edges, snapshot, 0.85)
             } else {
-                vec![]
+                (vec![], HashMap::new())
             }
         } else {
-            vec![]
+            (vec![], HashMap::new())
         };
         tracing::debug!(target: "perf::graph_rebuild", phase = "similarity_edges", n_nodes = nodes.len(), n_sim_edges = similarity_edges.len(), elapsed_ms = _t_sim.elapsed().as_secs_f64() * 1000.0);
 
@@ -633,6 +639,7 @@ impl GraphStore {
         GraphStore {
             nodes: node_map,
             edges,
+            similarity_weights,
             ready,
             blocked,
             roots,
@@ -871,6 +878,24 @@ impl GraphStore {
             .filter(|e| matches!(e.edge_type, EdgeType::SimilarTo))
             .cloned()
             .collect()
+    }
+
+    /// Extract a clone of the cosine similarity weights for `SimilarTo` edges.
+    /// Used alongside [`Self::similarity_edges_cloned`] on the Tier-1 rebuild path
+    /// so semantic edge weights survive incremental rebuilds.
+    pub fn similarity_weights_cloned(&self) -> HashMap<(String, String), f64> {
+        self.similarity_weights.clone()
+    }
+
+    /// Look up the stored cosine similarity weight for a `SimilarTo` edge pair.
+    pub fn similarity_weight(&self, source: &str, target: &str) -> Option<f64> {
+        self.similarity_weights
+            .get(&(source.to_string(), target.to_string()))
+            .or_else(|| {
+                self.similarity_weights
+                    .get(&(target.to_string(), source.to_string()))
+            })
+            .copied()
     }
 
     /// Replace `self.nodes[id]` with the supplied node, dropping any pre-existing
@@ -1301,6 +1326,8 @@ impl GraphStore {
         }
         self.resolution_map.retain(|_, target| target != id);
         self.edges.retain(|e| e.source != id && e.target != id);
+        self.similarity_weights
+            .retain(|(src, dst), _| src != id && dst != id);
         deduplicate_vec(&mut affected);
         affected
     }
@@ -2378,7 +2405,7 @@ impl GraphStore {
             },
             None => self.nodes.values().cloned().collect(),
         };
-        nodes.retain(|n| n.task_id.is_some());
+        nodes.retain(is_exportable_node);
         if !include_done {
             nodes.retain(|n| {
                 !crate::graph::COMPLETED_STATUSES.contains(&n.status.as_deref().unwrap_or(""))
@@ -2421,6 +2448,7 @@ impl GraphStore {
                 quantum: Some(fe.quantum),
                 probability: Some(fe.probability),
                 weight: Some(fe.strength()),
+                set_by: Some(fe.set_by),
             });
         }
 
@@ -2431,6 +2459,11 @@ impl GraphStore {
             if seen_flow.contains(&(e.source.clone(), e.target.clone(), e.edge_type.clone())) {
                 continue;
             }
+            let weight = if e.edge_type == EdgeType::SimilarTo {
+                self.similarity_weight(&e.source, &e.target)
+            } else {
+                None
+            };
             out.push(ExportEdge {
                 source: e.source.clone(),
                 target: e.target.clone(),
@@ -2439,7 +2472,8 @@ impl GraphStore {
                 effect: None,
                 quantum: None,
                 probability: None,
-                weight: None,
+                weight,
+                set_by: None,
             });
         }
 
@@ -2482,6 +2516,26 @@ impl GraphStore {
         include_done: bool,
         salience_scores: Option<&HashMap<String, f64>>,
     ) -> Result<(String, usize, usize)> {
+        self.output_json_filtered_with_options(
+            focus,
+            max_depth,
+            project,
+            include_done,
+            salience_scores,
+            false,
+        )
+    }
+
+    /// Full graph as JSON with optional salience map and compact serialization toggle.
+    pub fn output_json_filtered_with_options(
+        &self,
+        focus: Option<&str>,
+        max_depth: usize,
+        project: Option<&str>,
+        include_done: bool,
+        salience_scores: Option<&HashMap<String, f64>>,
+        compact: bool,
+    ) -> Result<(String, usize, usize)> {
         let (mut nodes, edges): (Vec<GraphNode>, Vec<Edge>) = match focus {
             Some(query) => match self.resolve(query).map(|n| n.id.clone()) {
                 Some(id) => crate::excalidraw::extract_ego_subgraph(self, &id, max_depth.max(1)),
@@ -2490,8 +2544,9 @@ impl GraphStore {
             None => (self.nodes.values().cloned().collect(), self.edges.clone()),
         };
 
-        // Only include nodes with explicit task_id (real tasks/targets/notes with explicit id)
-        nodes.retain(|n| n.task_id.is_some());
+        // Include real on-disk nodes (including bridge notes without frontmatter id)
+        // while excluding unresolved virtual ghost stubs.
+        nodes.retain(is_exportable_node);
 
         if !include_done {
             nodes.retain(|n| {
@@ -2608,11 +2663,12 @@ impl GraphStore {
             roots,
             cliff: cliff_list,
         };
-        Ok((
-            serde_json::to_string_pretty(&graph)?,
-            node_count,
-            edge_count,
-        ))
+        let json = if compact {
+            serde_json::to_string(&graph)?
+        } else {
+            serde_json::to_string_pretty(&graph)?
+        };
+        Ok((json, node_count, edge_count))
     }
 
     /// Full graph as JSON — all task nodes and their edges.
@@ -3455,6 +3511,12 @@ fn compute_inverses(
     }
 }
 
+fn is_exportable_node(node: &GraphNode) -> bool {
+    node.task_id.is_some()
+        || (!node.path.as_os_str().is_empty()
+            && !node.path.to_string_lossy().starts_with("/virtual/"))
+}
+
 /// Compute semantic similarity edges between nodes based on vector proximity.
 ///
 /// Skips pairs that already share an explicit edge (in either direction).
@@ -3463,11 +3525,12 @@ fn compute_similarity_edges(
     existing_edges: &[Edge],
     embeddings_by_path: &HashMap<String, Vec<f32>>,
     threshold: f64,
-) -> Vec<Edge> {
+) -> (Vec<Edge>, HashMap<(String, String), f64>) {
     let mut similarity_edges = Vec::new();
+    let mut similarity_weights = HashMap::new();
     let n = nodes.len();
     if n < 2 {
-        return vec![];
+        return (vec![], HashMap::new());
     }
 
     // Pre-build adjacency set for O(1) existence check
@@ -3494,7 +3557,7 @@ fn compute_similarity_edges(
     // We use rayon to parallelize the outer loop for performance on 1000+ nodes
     use rayon::prelude::*;
 
-    let results: Vec<Vec<Edge>> = (0..n)
+    let results: Vec<Vec<(Edge, f64)>> = (0..n)
         .into_par_iter()
         .map(|i| {
             let mut local_edges = Vec::new();
@@ -3518,11 +3581,14 @@ fn compute_similarity_edges(
 
                 let score = crate::distance::cosine_similarity(emb_a, emb_b) as f64;
                 if score >= threshold {
-                    local_edges.push(Edge {
-                        source: node_a.id.clone(),
-                        target: node_b.id.clone(),
-                        edge_type: EdgeType::SimilarTo,
-                    });
+                    local_edges.push((
+                        Edge {
+                            source: node_a.id.clone(),
+                            target: node_b.id.clone(),
+                            edge_type: EdgeType::SimilarTo,
+                        },
+                        score,
+                    ));
                 }
             }
             local_edges
@@ -3530,10 +3596,13 @@ fn compute_similarity_edges(
         .collect();
 
     for batch in results {
-        similarity_edges.extend(batch);
+        for (edge, score) in batch {
+            similarity_weights.insert((edge.source.clone(), edge.target.clone()), score);
+            similarity_edges.push(edge);
+        }
     }
 
-    similarity_edges
+    (similarity_edges, similarity_weights)
 }
 
 /// Compute indegree and outdegree for each node.
@@ -6935,8 +7004,10 @@ mod tests {
         }
 
         // 4. rebuild_from_nodes_skip_similarity
-        let g1_skip = GraphStore::rebuild_from_nodes_skip_similarity(map_cold1, root, vec![]);
-        let g2_skip = GraphStore::rebuild_from_nodes_skip_similarity(map_cold2, root, vec![]);
+        let g1_skip =
+            GraphStore::rebuild_from_nodes_skip_similarity(map_cold1, root, vec![], HashMap::new());
+        let g2_skip =
+            GraphStore::rebuild_from_nodes_skip_similarity(map_cold2, root, vec![], HashMap::new());
 
         for (id, n1) in &g1_skip.nodes {
             let n2 = g2_skip.nodes.get(id).expect("node must exist");
@@ -7694,5 +7765,27 @@ mod tests {
             assert!(node.get("focus_score").is_none());
             assert!(node.get("downstream_weight").is_none());
         }
+    }
+
+    #[test]
+    fn test_is_exportable_node_retains_on_disk_and_excludes_virtual_ghosts() {
+        let mut with_id = GraphNode::default();
+        with_id.id = "t1".to_string();
+        with_id.task_id = Some("t1".to_string());
+        assert!(is_exportable_node(&with_id));
+
+        let mut on_disk_note = GraphNode::default();
+        on_disk_note.id = "bridge-note".to_string();
+        on_disk_note.path = std::path::PathBuf::from("notes/bridge-note.md");
+        assert!(is_exportable_node(&on_disk_note));
+
+        let mut empty_path_ghost = GraphNode::default();
+        empty_path_ghost.id = "ghost-empty".to_string();
+        assert!(!is_exportable_node(&empty_path_ghost));
+
+        let mut virtual_path_ghost = GraphNode::default();
+        virtual_path_ghost.id = "ghost-virt".to_string();
+        virtual_path_ghost.path = std::path::PathBuf::from("/virtual/ghost-virt");
+        assert!(!is_exportable_node(&virtual_path_ghost));
     }
 }
