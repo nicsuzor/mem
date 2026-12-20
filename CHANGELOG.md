@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.7](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.6...mem-v2.0.0-pre.7) (2026-12-20)
+
+
+### Bug Fixes
+
+* **mcp:** reject unknown field names in read tools ([#923](https://github.com/nicsuzor/mem/issues/923)) ([def7737](https://github.com/nicsuzor/mem/commit/def7737507d010bfc17a199d601e756b30370c6c))
+* **release:** allow re-releasing reopened tasks with verdict_history and run local checks before verifier ([#922](https://github.com/nicsuzor/mem/issues/922)) ([a8c10ed](https://github.com/nicsuzor/mem/commit/a8c10ed86aeab2bd2a0903c6894277438ddf75f7))
+
+
+### Documentation
+
+* **mcp:** document feed tool and async release_task settling; clean taxonomy wording ([ffbdd0a](https://github.com/nicsuzor/mem/commit/ffbdd0a19cf17db83312e81e381a803e8631f954))
+
 ## [2.0.0-pre.6](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.5...mem-v2.0.0-pre.6) (2026-12-19)
 
 
