@@ -1,6 +1,6 @@
 # Mem PKB VS Code Extension
 
-VS Code extension for the Personal Knowledge Base (PKB) backed by `pkb lsp`, supporting both the Markdown text editor and **VS Code Markdown Preview windows**.
+Extension for VS Code and VS Code-based IDEs (such as Antigravity IDE) for the Personal Knowledge Base (PKB), backed by `pkb lsp` and supporting both the Markdown text editor and **Markdown Preview windows**.
 
 ## Features
 
@@ -29,6 +29,23 @@ VS Code extension for the Personal Knowledge Base (PKB) backed by `pkb lsp`, sup
 ## Requirements
 
 Requires the `pkb` CLI binary built with LSP support (`cargo install --path .` from the `mem` repository root).
+
+## Install
+
+From `editors/vscode/`, build and install into VS Code, Antigravity IDE, or another detected VS Code-based editor:
+
+```bash
+npm run install-extension
+```
+
+Or install a packaged `.vsix` directly:
+
+```bash
+code --install-extension mem-vscode-<version>.vsix
+antigravity-ide --install-extension mem-vscode-<version>.vsix
+```
+
+Note: Antigravity CLI (`agy`) and the Antigravity App do not support custom LSP servers; connect them to the PKB via `pkb mcp` instead.
 
 ## Extension Settings
 

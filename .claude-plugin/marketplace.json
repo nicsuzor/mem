@@ -1,0 +1,14 @@
+{
+  "name": "mem",
+  "description": "Personal Knowledge Base (PKB) plugins for Claude Code",
+  "owner": {
+    "name": "Nicolas Suzor"
+  },
+  "plugins": [
+    {
+      "name": "mem-lsp",
+      "source": "./editors/claude",
+      "description": "PKB language server for Markdown wikilinks and note references (powered by pkb lsp)"
+    }
+  ]
+}
