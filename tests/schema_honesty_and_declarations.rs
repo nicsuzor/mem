@@ -316,6 +316,8 @@ fn test_effort_vs_complexity_error_and_descriptions() {
 
 // ── 5. Sample 4: soft_depends_on accepted on create_task and create ──
 
+// ── 6. Sample 5: pkb_trace missing parameter rejection carries examples ──
+
 #[test]
 fn test_pkb_trace_missing_params_rejection_examples() {
     let (server, _tmp) = setup_fixture_pkb();

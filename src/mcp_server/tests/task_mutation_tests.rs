@@ -4368,6 +4368,123 @@ fn test_batch_update_add_and_remove_links_preserves_set_by_and_clears_empty() {
     );
 }
 
+#[tokio::test]
+async fn test_release_task_validation_errors_return_invalid_params_not_internal_error() {
+    let (tmp, server) = build_disk_backed_server(&[
+        (
+            "tasks/task-rel-val.md",
+            "---\nid: task-rel-val\ntitle: Release Validation Task\ntype: task\nstatus: ready\n---\n\n# Body\n",
+        ),
+        (
+            "tasks/parent-rel.md",
+            "---\nid: parent-rel\ntitle: Parent Rel\ntype: task\nstatus: ready\n---\n\n# Parent\n",
+        ),
+        (
+            "tasks/child-rel.md",
+            "---\nid: child-rel\ntitle: Child Rel\ntype: task\nstatus: ready\nparent: parent-rel\n---\n\n# Child\n",
+        ),
+    ]);
+
+    let task_path = tmp.path().join("tasks/task-rel-val.md");
+    let child_path = tmp.path().join("tasks/child-rel.md");
+
+    // 1. An invalid status returns INVALID_PARAMS (-32602), not INTERNAL_ERROR (-32603)
+    let err = server
+        .handle_release_task(&json!({
+            "id": "task-rel-val",
+            "status": "blocked",
+            "summary": "Completed work cleanly.",
+        }))
+        .expect_err("invalid status must be rejected");
+    assert_eq!(
+        err.code,
+        ErrorCode::INVALID_PARAMS,
+        "invalid status must return INVALID_PARAMS (-32602), got {:?}: {}",
+        err.code,
+        err.message
+    );
+    let unchanged = std::fs::read_to_string(&task_path).unwrap();
+    assert!(
+        unchanged.contains("status: ready"),
+        "task must remain unchanged on validation failure"
+    );
+    assert!(
+        !unchanged.contains("## Release:"),
+        "no release evidence may be appended on validation failure"
+    );
+
+    // 2. Through execute_tool_call (MCP transport), an invalid status yields CallToolResult(isError=true), not Err(-32603)
+    let transport_res = server
+        .execute_tool_call(
+            "release_task",
+            &json!({
+                "id": "task-rel-val",
+                "status": "blocked",
+                "summary": "Completed work cleanly.",
+            }),
+            None,
+            None,
+        )
+        .await
+        .expect("SEP-1303 must surface INVALID_PARAMS as CallToolResult(isError=true), not JSON-RPC error");
+    assert_eq!(transport_res.is_error, Some(true));
+
+    // 5. Validation runs before recursive child close
+    let rec_err = server
+        .handle_release_task(&json!({
+            "id": "parent-rel",
+            "status": "blocked",
+            "summary": "Done",
+            "recursive": true,
+        }))
+        .expect_err("recursive release with invalid status must fail");
+    assert_eq!(rec_err.code, ErrorCode::INVALID_PARAMS);
+    let child_disk = std::fs::read_to_string(&child_path).unwrap();
+    assert!(
+        child_disk.contains("status: ready"),
+        "child task must not be closed when parent validation fails:\n{child_disk}"
+    );
+
+    // 6. A long summary succeeds
+    let long_body_summary = "y".repeat(650);
+    server
+        .handle_release_task(&json!({
+            "id": "task-rel-val",
+            "status": "done",
+            "summary": long_body_summary,
+        }))
+        .expect("long summary must succeed");
+
+    // 7. Genuine I/O error (missing backing file) still returns INTERNAL_ERROR (-32603)
+    server
+        .handle_create_task(&json!({
+            "id": "task-io-err",
+            "title": "IO Err Task",
+            "slug": "io-err-task",
+            "parent": "parent-rel",
+            "project": "proj-alpha",
+        }))
+        .unwrap();
+    let io_path = {
+        let g = server.graph.read();
+        let n = g.resolve("task-io-err").unwrap();
+        tmp.path().join(&n.path)
+    };
+    std::fs::remove_file(&io_path).unwrap();
+    let io_err = server
+        .handle_release_task(&json!({
+            "id": "task-io-err",
+            "status": "done",
+            "summary": "Done",
+        }))
+        .expect_err("missing backing file must return error");
+    assert_eq!(
+        io_err.code,
+        ErrorCode::INTERNAL_ERROR,
+        "genuine I/O failure must still return INTERNAL_ERROR (-32603)"
+    );
+}
+
 #[test]
 fn test_update_task_recursive_done_rolls_back_on_multi_child_cascade_failure() {
     let (tmp, server) = build_disk_backed_server(&[
