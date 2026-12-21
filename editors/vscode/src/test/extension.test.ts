@@ -17,6 +17,7 @@ import {
   getOutputChannel,
   getTraceOutputChannel,
   handleActiveEditorChanged,
+  isPathInPkbRoot,
   isTaskNode,
   logDebug,
   logError,
@@ -1273,6 +1274,215 @@ Task description on disk.
       assert.ok(updatedOnDisk.includes('Task description on disk.'));
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves relative path suffixes in O(1) with exact precedence and normalization parity', () => {
+    const tmpPkb = fs.mkdtempSync(path.join(os.tmpdir(), 'pkb-suffix-test-'));
+    try {
+      const subDir = path.join(tmpPkb, 'area', 'tasks');
+      const altDir = path.join(tmpPkb, 'other', 'tasks');
+      fs.mkdirSync(subDir, { recursive: true });
+      fs.mkdirSync(altDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(subDir, 'shared-name.md'),
+        '---\nid: id-first\ntitle: First Shared\n---\n'
+      );
+      fs.writeFileSync(
+        path.join(altDir, 'shared-name.md'),
+        '---\nid: id-second\ntitle: Second Shared\n---\n'
+      );
+      fs.writeFileSync(
+        path.join(tmpPkb, 'tasks.md'),
+        '---\nid: root-tasks\ntitle: Root Tasks\n---\n'
+      );
+      fs.mkdirSync(path.join(tmpPkb, 'notes', 'tasks'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpPkb, 'notes', 'tasks.md'),
+        '---\nid: nested-tasks\ntitle: Nested Tasks\n---\n'
+      );
+      fs.writeFileSync(
+        path.join(tmpPkb, 'notes', 'tasks', 'foo.md.md'),
+        '---\nid: id-double-md\ntitle: Double MD\n---\n'
+      );
+      fs.writeFileSync(
+        path.join(subDir, 'foo.md'),
+        '---\nid: id-single-md\ntitle: Single MD\n---\n'
+      );
+
+      const index = new PkbPreviewIndex(tmpPkb);
+
+      // Exact relative path / stem beats nested suffix (including leading '/')
+      assert.strictEqual(index.resolve('tasks.md')?.id, 'root-tasks');
+      assert.strictEqual(index.resolve('/tasks.md')?.id, 'root-tasks');
+      assert.strictEqual(index.resolve('notes/tasks.md')?.id, 'nested-tasks');
+      assert.strictEqual(index.resolve('area/tasks/shared-name.md')?.id, 'id-first');
+      assert.strictEqual(index.resolve('other/tasks/shared-name.md')?.id, 'id-second');
+
+      // .md.md vs .md suffix non-collision
+      assert.strictEqual(index.resolve('tasks/foo.md')?.id, 'id-single-md');
+      assert.strictEqual(index.resolve('tasks/foo.md.md')?.id, 'id-double-md');
+      assert.strictEqual(index.resolve('foo.md.md')?.id, 'id-double-md');
+
+      // Isolated .md.md vs .md non-collision (no cross-map false hits)
+      const doubleOnlyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pkb-double-only-'));
+      const singleOnlyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pkb-single-only-'));
+      try {
+        fs.mkdirSync(path.join(doubleOnlyRoot, 'notes', 'tasks'), { recursive: true });
+        fs.writeFileSync(
+          path.join(doubleOnlyRoot, 'notes', 'tasks', 'foo.md.md'),
+          '---\nid: id-double-only\ntitle: Double Only\n---\n'
+        );
+        const doubleOnlyIdx = new PkbPreviewIndex(doubleOnlyRoot);
+        assert.strictEqual(doubleOnlyIdx.resolve('tasks/foo.md'), undefined);
+        assert.strictEqual(doubleOnlyIdx.resolve('tasks/foo.md.md')?.id, 'id-double-only');
+
+        fs.mkdirSync(path.join(singleOnlyRoot, 'area', 'tasks'), { recursive: true });
+        fs.writeFileSync(
+          path.join(singleOnlyRoot, 'area', 'tasks', 'foo.md'),
+          '---\nid: id-single-only\ntitle: Single Only\n---\n'
+        );
+        const singleOnlyIdx = new PkbPreviewIndex(singleOnlyRoot);
+        assert.strictEqual(singleOnlyIdx.resolve('tasks/foo.md.md'), undefined);
+        assert.strictEqual(singleOnlyIdx.resolve('tasks/foo.md')?.id, 'id-single-only');
+      } finally {
+        fs.rmSync(doubleOnlyRoot, { recursive: true, force: true });
+        fs.rmSync(singleOnlyRoot, { recursive: true, force: true });
+      }
+
+      // Multi-segment suffix lookup with leading/trailing slashes, backslashes, and .md stripping
+      assert.strictEqual(index.resolve('tasks/shared-name')?.id !== undefined, true);
+      assert.strictEqual(index.resolve('/other/tasks/shared-name.md')?.id, 'id-second');
+      assert.strictEqual(index.resolve('other\\tasks\\shared-name/')?.id, 'id-second');
+
+      // Missing targets return undefined immediately
+      assert.strictEqual(index.resolve('does/not/exist.md'), undefined);
+      assert.strictEqual(index.resolve('nonexistent-node'), undefined);
+    } finally {
+      fs.rmSync(tmpPkb, { recursive: true, force: true });
+    }
+  });
+
+  it('isPathInPkbRoot filters by root containment, .md extension, and ignored directories', () => {
+    const pkbRoot = path.join(os.tmpdir(), 'pkb-root-check');
+    assert.strictEqual(isPathInPkbRoot(path.join(pkbRoot, 'notes', 'note-1.md'), pkbRoot), true);
+    assert.strictEqual(isPathInPkbRoot(path.join(pkbRoot, 'README.MD'), pkbRoot), true);
+    assert.strictEqual(isPathInPkbRoot(path.join(pkbRoot, '..notes.md'), pkbRoot), true);
+    assert.strictEqual(isPathInPkbRoot(path.join(pkbRoot, 'notes', 'image.png'), pkbRoot), false);
+    assert.strictEqual(isPathInPkbRoot(path.join(pkbRoot, '.git', 'COMMIT_EDITMSG.md'), pkbRoot), false);
+    assert.strictEqual(isPathInPkbRoot(path.join(pkbRoot, 'node_modules', 'pkg', 'README.md'), pkbRoot), false);
+    assert.strictEqual(isPathInPkbRoot(path.join(pkbRoot + '-other', 'note.md'), pkbRoot), false);
+    assert.strictEqual(isPathInPkbRoot(pkbRoot, pkbRoot), false);
+  });
+
+  it('loadFromDirectoryAsync matches loadFromDirectory nodes and graph relationships', async () => {
+    const tmpPkb = fs.mkdtempSync(path.join(os.tmpdir(), 'pkb-async-load-'));
+    try {
+      const tasksDir = path.join(tmpPkb, 'tasks');
+      fs.mkdirSync(tasksDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(tasksDir, 'epic-1.md'),
+        '---\nid: epic-1\ntitle: Epic One\ntype: epic\nstatus: in_progress\n---\nEpic body.\n'
+      );
+      fs.writeFileSync(
+        path.join(tasksDir, 'sub-1.md'),
+        '---\nid: sub-1\ntitle: Sub One\ntype: subtask\nstatus: ready\nparent: [[epic-1]]\n---\nLinks [[epic-1]].\n'
+      );
+      fs.writeFileSync(
+        path.join(tasksDir, 'note-1.md'),
+        '---\nid: note-1\ntitle: Note One\ntype: note\n---\nMentions [[epic-1]] and [[sub-1]].\n'
+      );
+
+      const syncIdx = new PkbPreviewIndex(tmpPkb);
+      const asyncIdx = new PkbPreviewIndex();
+      await asyncIdx.loadFromDirectoryAsync(tmpPkb);
+
+      assert.strictEqual(asyncIdx.size, syncIdx.size);
+      for (const id of ['epic-1', 'sub-1', 'note-1']) {
+        const s = syncIdx.resolve(id);
+        const a = asyncIdx.resolve(id);
+        assert.ok(s && a, `Node ${id} must exist in both indices`);
+        assert.strictEqual(a.backlinkCount, s.backlinkCount);
+        assert.deepStrictEqual(a.children, s.children);
+        assert.deepStrictEqual(a.subtasks, s.subtasks);
+      }
+    } finally {
+      fs.rmSync(tmpPkb, { recursive: true, force: true });
+    }
+  });
+
+  it('applyFileUpdatesAsync incrementally adds, modifies, and removes nodes and graph relationships', async () => {
+    const tmpPkb = fs.mkdtempSync(path.join(os.tmpdir(), 'pkb-inc-update-'));
+    try {
+      const tasksDir = path.join(tmpPkb, 'tasks');
+      fs.mkdirSync(tasksDir, { recursive: true });
+
+      const parentPath = path.join(tasksDir, 'inc-parent.md');
+      const childPath = path.join(tasksDir, 'inc-child.md');
+      const extraPath = path.join(tasksDir, 'inc-extra.md');
+
+      fs.writeFileSync(
+        parentPath,
+        '---\nid: inc-parent\ntitle: Inc Parent\ntype: epic\nstatus: ready\n---\nParent.\n'
+      );
+      fs.writeFileSync(
+        childPath,
+        '---\nid: inc-child\ntitle: Inc Child\ntype: subtask\nstatus: ready\nparent: inc-parent\n---\nRef [[inc-parent]].\n'
+      );
+
+      const index = new PkbPreviewIndex();
+      await index.loadFromDirectoryAsync(tmpPkb);
+      assert.strictEqual(index.size, 2);
+      assert.strictEqual(index.resolve('inc-parent')?.backlinkCount, 1);
+      assert.deepStrictEqual(index.resolve('inc-parent')?.subtasks, ['inc-child']);
+
+      // Add a new file and modify existing child
+      fs.writeFileSync(
+        extraPath,
+        '---\nid: inc-extra\ntitle: Inc Extra\ntype: note\n---\nAlso refs [[inc-parent]].\n'
+      );
+      fs.writeFileSync(
+        childPath,
+        '---\nid: inc-child\ntitle: Inc Child Updated\ntype: subtask\nstatus: done\nparent: inc-parent\n---\nRef [[inc-parent]].\n'
+      );
+
+      const changed1 = await index.applyFileUpdatesAsync([extraPath, childPath], []);
+      assert.strictEqual(changed1, true);
+      assert.strictEqual(index.size, 3);
+      assert.strictEqual(index.resolve('inc-child')?.label, 'Inc Child Updated');
+      assert.strictEqual(index.resolve('inc-child')?.status, 'done');
+      assert.strictEqual(index.resolve('inc-parent')?.backlinkCount, 2);
+
+      // Delete inc-extra
+      fs.unlinkSync(extraPath);
+      const changed2 = await index.applyFileUpdatesAsync([], [extraPath]);
+      assert.strictEqual(changed2, true);
+      assert.strictEqual(index.size, 2);
+      assert.strictEqual(index.resolve('inc-extra'), undefined);
+      assert.strictEqual(index.resolve('inc-parent')?.backlinkCount, 1);
+
+      // Concurrent applyFileUpdatesAsync calls serialize cleanly without clobbering or resurrecting
+      const extraPath2 = path.join(tasksDir, 'inc-extra-2.md');
+      fs.writeFileSync(
+        extraPath2,
+        '---\nid: inc-extra-2\ntitle: Extra Two\ntype: note\n---\n'
+      );
+      fs.writeFileSync(
+        childPath,
+        '---\nid: inc-child\ntitle: Inc Child Concurrent\ntype: subtask\nstatus: in_progress\nparent: inc-parent\n---\n'
+      );
+      const pAddAndMod = index.applyFileUpdatesAsync([extraPath2, childPath], []);
+      fs.unlinkSync(extraPath2);
+      const pDelAndMod = index.applyFileUpdatesAsync([childPath], [extraPath2]);
+      await Promise.all([pAddAndMod, pDelAndMod]);
+
+      assert.strictEqual(index.resolve('inc-extra-2'), undefined, 'Deleted file must not be resurrected by concurrent update');
+      assert.strictEqual(index.resolve('inc-child')?.label, 'Inc Child Concurrent');
+      assert.strictEqual(index.resolve('inc-child')?.status, 'in_progress');
+    } finally {
+      fs.rmSync(tmpPkb, { recursive: true, force: true });
     }
   });
 
