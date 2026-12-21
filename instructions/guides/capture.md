@@ -1,6 +1,6 @@
 # Capturing and keeping knowledge
 
-Write knowledge so the next agent finds the current answer on its first search. The rule is synthesize-not-accrete: one note per subject, saying what is true now, rewritten in place rather than added to.
+Write knowledge so the next agent finds the current answer on its first search. The rule is synthesize-not-accrete: one note per subject, saying what is true now, rewritten in place.
 
 ## What is worth keeping
 
@@ -17,21 +17,16 @@ A fact earns a place in a note when it will still matter after the task that pro
 
 ## Putting right what you find
 
-When you come across a problem in the notes you are working with, fix it in the same pass:
-
-- **Conflicting**: keep the fact the evidence supports and delete the other. If the evidence can't settle it, write it as an open question, not as two facts.
-- **Duplicate**: merge it into the note that owns the subject, add its id to the survivor's `alias` list (`update_task` sets `alias` on any note) so links to it still resolve, then delete it.
-- **False**: correct it or delete it.
-- **Superseded** (an old progress summary, a status that no longer holds): delete it. Mark `status: archived` only on records the user asked to keep or evidence a current note cites. Age alone is no reason to archive or delete anything.
-
-Never fix a link to a deleted note by removing the link markers: point it at the survivor or add the old id to the survivor's `alias`.
+- **Conflicting**: keep the evidence-backed fact and delete the other, or record an open question if unsettled.
+- **Duplicate**: merge into the owning note, add the old id to the survivor's `alias` list (`update_task` sets `alias` on any note), then delete it.
+- **False or superseded**: correct or delete it. Mark `status: archived` only on records the user asked to keep or evidence a current note cites; age alone never justifies archiving or deleting.
+- Never strip link markers when deleting a note: repoint them at the survivor or keep the old id in `alias`.
 
 ## Records you keep
 
-- Don't delete anything under `archive/`, meeting notes, or notes about real external work (as opposed to framework and development work), even when date-stamped: they are the user's record of what happened. Take durable facts out of them into topic notes and leave the record as it is.
-- The user's own authored work (manuscripts, grant applications, reviews, legal cases) is their text: edit it when asked, but don't rewrite, merge or condense it while tidying.
+- Keep `archive/` files, meeting notes, and notes about real external work even when date-stamped; extract durable facts into topic notes and leave the record intact.
+- Authored work (manuscripts, grant applications, reviews, legal cases) is the user's text: edit when asked, never rewrite, merge or condense while tidying.
 
 ## Placement
 
-- Set `parent` to a project or a `type: index` note. If you find a note parented under a task, move it to a project or index note and link it from the task instead.
-- Keep `type: index` notes that list each cluster of related notes, so a cluster can be browsed as well as searched. Don't use `type: moc`; the server doesn't know it.
+- Set `parent` to a project or `type: index` note (move any note parented under a task and link it from the task instead). Maintain `type: index` notes for browsing clusters; never use unknown `type: moc`.

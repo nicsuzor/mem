@@ -4,27 +4,26 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 
 ## Before creating a task
 
-- Search open and settled tasks (`search` with `include_done: true`, so settled ones rank normally, or `list_tasks`). Extend an open task that covers the same deliverable, or reopen a settled one, rather than making another.
-- Create a task (`create_task`) only for a concrete deliverable or decision no existing task covers, with a short imperative title.
-- Parent it under the larger task it helps finish: the lasting component or multi-session initiative it belongs to. Put a child under a one-session task only when that task can't finish without it.
-- For work across several repositories, make one task per repository (`project` set to each) under a shared parent, ordered with `depends_on`.
+- Search open and settled tasks (`search` with `include_done: true`, or `list_tasks`). Extend an existing task or reopen a settled one rather than making a duplicate.
+- Call `create_task` only for a concrete deliverable or decision no existing task covers, with a short imperative title.
+- Parent it under the lasting component or multi-session initiative it helps finish. Put a child under a one-session task only when that task cannot finish without it.
+- For work across several repositories, create one task per repository (`project` set to each) under a shared parent, ordered with `depends_on` (mapped to `needs` links in the graph).
 
 ## Links
 
-- **`parent`**: the larger task this one helps finish. Group loosely by area with `project`, not `parent`.
-- **`depends_on`**: tasks that must be `done` before this one can start.
-- **`serves`**: what the work is worth to a `type: target`. Put it on the lasting component, the initiative, or a standalone major deliverable, priced as a whole (a `links` entry with `label: serves`, `quantum`, `probability` and `set_by: agent-proposed`) with the reason in its body. Child tasks carry none: they take their worth through `parent` and `depends_on`, and a `serves` link on each child counts the same worth twice.
-- Anything else a task relates to goes in its body as a `[[wikilink]]` under `## Pointers`, not as a link in frontmatter.
-- Leave out the retired `supports`, `soft_depends_on`, `settles` and `alternative` links (use a `[[wikilink]]` or `depends_on`), and the `intent`, `severity` and `stakeholder` fields: the ranking doesn't read them. There is no epic type; a task with children is the larger task.
+- **`parent`**: the larger task this helps finish. Group loosely by area with `project`, not `parent`.
+- **`depends_on`**: tasks that must be `done` before this one can start (mapped to `needs` links in the graph; `links` entries use `label: needs`).
+- **`serves`**: worth to a `type: target`, placed on the lasting component, initiative or standalone deliverable (`links` entry with `label: serves`, `quantum`, `probability`, `set_by: agent-proposed`) with the reason in its body. Child tasks carry none, inheriting worth through `parent` and `depends_on`.
+- Put other references in the body as `[[wikilinks]]` under `## Pointers`.
+- Omit retired `supports`, `soft_depends_on`, `settles`, `alternative` links and unused `intent`, `severity`, `stakeholder` fields. There is no epic type; a task with children is the container.
 
 ## The task body
 
-- **`## Ask`**: the user's words that authorise the task, quoted exactly, with the message or source id. Add later user words or relayed approvals as further quotes.
-- **`## Goal`**: the ask restated plainly. Where the ask is ambiguous, say so rather than inventing certainty.
-- **`## Acceptance`**: checkable items, each a deliverable the worker can complete and verify in one session.
-- **`## Pointers`**: links to context. Use durable or committed paths, never scratch paths.
+- Intake sections: **`## Ask`** (verbatim authorizing words with source id), **`## Goal`** (plain restatement, noting ambiguity), **`## Acceptance`** (checkable one-session deliverables), **`## Output`** (expected deliverable when distinct), and **`## Pointers`** (durable or committed paths, never scratch paths).
+- Only a workflow composer writes `## Instructions` and `## Appendix: Sources`, citing actual workflow template files. Non-composer surfaces write intake sections only; ordinary notes carry zero workflow authority.
+- Workers leave `## Ask` and `## Acceptance` as written (a convention, not a server lock; intake and consolidation still edit them).
 
-Nothing else. How to do the work comes from the workflow, not the task. No log, progress, report, verdict or handback sections and no "update" notes: when the work changes, rewrite the section in place. Set only the fields the task tools take. The worker leaves `## Ask` and `## Acceptance` as written, since the work is checked against them; the user, intake and consolidation may still edit them.
+Nothing else. How to do the work comes from the workflow, not the task. No log, progress, report, verdict or handback sections and no "update" notes: when the work changes, rewrite the section in place. Set only the fields the task tools take.
 
 ## Dates and size
 

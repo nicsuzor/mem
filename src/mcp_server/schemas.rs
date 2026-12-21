@@ -293,6 +293,7 @@ impl PkbSearchServer {
                         "limit": { "type": "integer" },
                         "offset": { "type": "integer" },
                         "type": { "type": "string" },
+                        "genre": { "type": "string", "description": "Optional work/log subtype filter (e.g. template, spec, review, daily)." },
                         "tiers": {
                             "description": "knowledge|log|archive|all",
                             "type": ["string", "array"],
@@ -403,6 +404,8 @@ impl PkbSearchServer {
                             "items": { "type": "string" }
                         },
                         "type": { "type": "string" },
+                        "genre": { "type": "string", "description": "Optional work/log subtype filter (e.g. template, spec, review, daily)." },
+                        "project": { "type": "string", "description": "Filter by project slug or registry alias (case-insensitive)." },
                         "status": { "type": "string" },
                         "title_contains": { "type": "string" },
                         "since": { "type": "string" },
@@ -1496,6 +1499,7 @@ impl PkbSearchServer {
                                 "id": { "type": "string" },
                                 "title": { "type": "string" },
                                 "type": { "type": ["string", "null"] },
+                                "genre": { "type": ["string", "null"] },
                                 "status": { "type": ["string", "null"] },
                                 "project": { "type": ["string", "null"] },
                                 "tags": { "type": "array", "items": { "type": "string" } },

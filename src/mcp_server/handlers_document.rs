@@ -32,8 +32,44 @@ pub(crate) const GET_DOCUMENT_FIELDS: &[&str] = &[
     "type",
 ];
 
+pub(super) fn resolve_type_and_genre_filter(
+    doc_type: Option<&str>,
+) -> (Option<&str>, Option<&'static str>) {
+    let Some(raw) = doc_type else {
+        return (None, None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(',') || trimmed.starts_with('!') {
+        return (doc_type, None);
+    }
+    let exact = trimmed.strip_prefix('=').unwrap_or(trimmed).trim();
+    if exact.eq_ignore_ascii_case("template") || exact.eq_ignore_ascii_case("workflow") {
+        (Some("work"), Some("template"))
+    } else {
+        (doc_type, None)
+    }
+}
+
+pub(super) fn matches_genre_filter(
+    node_genre: Option<&str>,
+    implied_genre: Option<&'static str>,
+    explicit_genre: Option<&str>,
+) -> bool {
+    if let Some(req) = implied_genre {
+        if !node_genre.is_some_and(|g| g.eq_ignore_ascii_case(req)) {
+            return false;
+        }
+    }
+    if let Some(req) = explicit_genre {
+        if !node_genre.is_some_and(|g| g.eq_ignore_ascii_case(req)) {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) const LIST_DOCUMENTS_FIELDS: &[&str] = &[
-    "id", "modified", "parent", "project", "status", "tags", "title", "type",
+    "genre", "id", "modified", "parent", "project", "status", "tags", "title", "type",
 ];
 
 impl PkbSearchServer {
@@ -388,6 +424,14 @@ impl PkbSearchServer {
             }
         });
         let doc_type = args.get("type").and_then(|v| v.as_str());
+        let (effective_doc_type, implied_genre) = resolve_type_and_genre_filter(doc_type);
+        let explicit_genre = args
+            .get("genre")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let resolved_project =
+            self.canonicalize_project_opt(args.get("project").and_then(|v| v.as_str()));
         let status = args.get("status").and_then(|v| v.as_str());
         let title_contains = args.get("title_contains").and_then(|v| v.as_str());
         let date_filter =
@@ -411,11 +455,31 @@ impl PkbSearchServer {
         let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
         let store = self.store.read();
-        let mut results = store.list_documents(tag, doc_type, status, &self.pkb_root);
+        let mut results = store.list_documents(tag, effective_doc_type, status, &self.pkb_root);
         drop(store);
 
         let graph = self.graph.read();
-        results.retain(|r| r.path.is_file() && graph.resolve(&r.id).is_some());
+        results.retain(|r| {
+            if !r.path.is_file() {
+                return false;
+            }
+            let Some(node) = graph.resolve(&r.id) else {
+                return false;
+            };
+            if !matches_genre_filter(node.genre.as_deref(), implied_genre, explicit_genre) {
+                return false;
+            }
+            if let Some(ref want_proj) = resolved_project {
+                if !node
+                    .project
+                    .as_deref()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(want_proj))
+                {
+                    return false;
+                }
+            }
+            true
+        });
 
         if let Some(ref req_tags) = tags_vec {
             results.retain(|r| {
@@ -516,6 +580,11 @@ impl PkbSearchServer {
                 }
                 if let Some(ref filter) = fields_filter {
                     if let Some(node) = graph.resolve(&r.id) {
+                        if filter.contains("genre") {
+                            if let Some(ref genre) = node.genre {
+                                obj["genre"] = serde_json::json!(genre);
+                            }
+                        }
                         if filter.contains("project") {
                             if let Some(ref proj) = node.project {
                                 obj["project"] = serde_json::json!(proj);
@@ -590,6 +659,11 @@ impl PkbSearchServer {
             }
             if let Some(ref filter) = fields_filter {
                 if let Some(node) = graph.resolve(&r.id) {
+                    if filter.contains("genre") {
+                        if let Some(ref genre) = node.genre {
+                            obj["genre"] = serde_json::json!(genre);
+                        }
+                    }
                     if filter.contains("project") {
                         if let Some(ref proj) = node.project {
                             obj["project"] = serde_json::json!(proj);

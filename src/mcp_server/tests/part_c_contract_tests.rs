@@ -1268,6 +1268,117 @@ fn test_read_resource_valid_and_unknown_uris() {
     assert_eq!(err_scheme.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
 }
 
+#[tokio::test]
+async fn test_read_resource_emits_server_span_for_valid_and_unknown_uris() {
+    let _lock = OTEL_TEST_MUTEX.lock().await;
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    opentelemetry::global::set_tracer_provider(provider.clone());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+
+    let req = http::Request::builder()
+        .header(
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        .header("x-session-id", "hdr-session-res")
+        .header("x-client-name", "hdr-client")
+        .body(())
+        .unwrap();
+    let (parts, _) = req.into_parts();
+    let meta_json = json!({
+        "session_id": "meta-session-res",
+        "io.modelcontextprotocol/clientInfo": { "name": "test-client", "version": "1.2.3" }
+    });
+    let meta = rmcp::model::RequestMetaObject(rmcp::model::MetaObject(
+        meta_json.as_object().unwrap().clone(),
+    ));
+
+    let ok_res = server
+        .execute_read_resource("pkb://guides/templates", Some(&parts), Some(&meta))
+        .expect("valid resource URI must succeed");
+    assert_eq!(ok_res.contents.len(), 1);
+
+    let err = server
+        .execute_read_resource("pkb://guides/does-not-exist", Some(&parts), None)
+        .expect_err("unknown resource URI must fail");
+    assert_eq!(err.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
+
+    let _ = provider.force_flush();
+    let spans = exporter.spans.lock().unwrap().clone();
+    let read_spans: Vec<_> = spans
+        .iter()
+        .filter(|s| s.name == "mcp.read_resource")
+        .collect();
+    assert_eq!(
+        read_spans.len(),
+        2,
+        "expected 2 mcp.read_resource spans, got {read_spans:?}"
+    );
+
+    let attrs_of = |span: &opentelemetry_sdk::trace::SpanData| -> std::collections::HashMap<String, String> {
+        span.attributes
+            .iter()
+            .map(|kv| (kv.key.as_str().to_string(), kv.value.as_str().into_owned()))
+            .collect()
+    };
+
+    let ok_span = read_spans
+        .iter()
+        .find(|s| attrs_of(s).get("mcp.resource.uri").map(String::as_str) == Some("pkb://guides/templates"))
+        .expect("span for pkb://guides/templates");
+    assert_eq!(ok_span.span_kind, opentelemetry::trace::SpanKind::Server);
+    assert_eq!(ok_span.status, opentelemetry::trace::Status::Ok);
+    assert_eq!(
+        ok_span.span_context.trace_id().to_string(),
+        "4bf92f3577b34da6a3ce929d0e0e4736"
+    );
+    let ok_attrs = attrs_of(ok_span);
+    assert_eq!(
+        ok_attrs.get("mcp.method.name").map(String::as_str),
+        Some("resources/read")
+    );
+    assert_eq!(
+        ok_attrs.get("session.id").map(String::as_str),
+        Some("meta-session-res")
+    );
+    assert_eq!(
+        ok_attrs.get("mcp.client.name").map(String::as_str),
+        Some("test-client")
+    );
+    assert!(ok_attrs.contains_key("mcp.response_bytes"));
+
+    let err_span = read_spans
+        .iter()
+        .find(|s| {
+            attrs_of(s).get("mcp.resource.uri").map(String::as_str)
+                == Some("pkb://guides/does-not-exist")
+        })
+        .expect("span for unknown URI");
+    assert_eq!(err_span.span_kind, opentelemetry::trace::SpanKind::Server);
+    assert!(matches!(
+        err_span.status,
+        opentelemetry::trace::Status::Error { .. }
+    ));
+    let err_attrs = attrs_of(err_span);
+    assert_eq!(
+        err_attrs.get("mcp.method.name").map(String::as_str),
+        Some("resources/read")
+    );
+    assert_eq!(
+        err_attrs.get("session.id").map(String::as_str),
+        Some("hdr-session-res")
+    );
+    assert_eq!(
+        err_attrs.get("mcp.client.name").map(String::as_str),
+        Some("hdr-client")
+    );
+}
+
 #[test]
 fn test_feed_omitted_since_seq_newest_window_explicit_catchup_and_latest_seq() {
     let tmp = tempfile::tempdir().unwrap();
