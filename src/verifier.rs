@@ -182,22 +182,6 @@ pub fn collect_artifacts(
     out
 }
 
-/// The block written on the task when the check accepts it (PASS or AMENDED):
-/// the verdict, its id and the judge's reasons, as returned.
-pub fn format_verdict_block(
-    timestamp: &str,
-    label: &str,
-    verdict_id: &str,
-    reasons: &[String],
-) -> String {
-    let mut block =
-        format!("\n\n## Verifier Verdict\n\n**{timestamp}** — `{label}` (`{verdict_id}`)\n");
-    for r in reasons {
-        block.push_str(&format!("\n{}\n", r.trim()));
-    }
-    block
-}
-
 /// Extract `{ ask, acceptance }` from task title and body.
 pub fn extract_task_fields(title: &str, body: &str) -> (String, String) {
     // `## Ask` is the requester's own words; `## Goal` is a later paraphrase.
@@ -609,16 +593,6 @@ Deliver clean feature.
             Err(VerifierError::Unavailable {
                 findings: vec!["Check unavailable: judge timed out".to_string()]
             })
-        );
-    }
-
-    #[test]
-    fn test_verdict_block_carries_label_id_and_reasons() {
-        let b = format_verdict_block("T0", "PASS", "verdict-1", &["[A]: ok".to_string()]);
-        assert!(
-            b.contains("## Verifier Verdict")
-                && b.contains("`PASS` (`verdict-1`)")
-                && b.contains("[A]: ok")
         );
     }
 

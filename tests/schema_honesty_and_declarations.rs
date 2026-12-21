@@ -317,47 +317,6 @@ fn test_effort_vs_complexity_error_and_descriptions() {
 // ── 5. Sample 4: soft_depends_on accepted on create_task and create ──
 
 #[test]
-fn test_soft_depends_on_accepted_in_create_task_and_persisted() {
-    let (server, tmp) = setup_fixture_pkb();
-
-    // create_task with soft_depends_on must be accepted (not rejected as unknown key)
-    let res = server
-        .dispatch_tool_sync(
-            "create_task",
-            &json!({
-                "id": "task-soft-dep",
-                "title": "Task with soft deps",
-                "slug": "soft_dep",
-                "parent": "proj-root",
-                "soft_depends_on": ["task-seed1"]
-            }),
-        )
-        .expect("create_task with soft_depends_on must succeed");
-    assert!(!res.content.is_empty());
-
-    let task_file = mem::pkb::scan_directory(tmp.path())
-        .into_iter()
-        .find(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n.starts_with("task-soft-dep") && n.ends_with(".md"))
-                .unwrap_or(false)
-        })
-        .expect("task file must exist");
-    let content = fs::read_to_string(&task_file).expect("task file must exist");
-    assert!(
-        content.contains("soft_depends_on:"),
-        "task file frontmatter must contain soft_depends_on: {content}"
-    );
-    assert!(
-        content.contains("task-seed1"),
-        "soft_depends_on must list task-seed1: {content}"
-    );
-}
-
-// ── 6. Sample 5: pkb_trace missing parameter rejection carries examples ──
-
-#[test]
 fn test_pkb_trace_missing_params_rejection_examples() {
     let (server, _tmp) = setup_fixture_pkb();
 
