@@ -274,7 +274,7 @@ Prefer the cheapest observation that could refute the claim, and check only load
 Status values, definitions and who may set them are in `references/TAXONOMY.md` ("Status Values and Transitions"). Operational rules:
 
 - **Task volume is not a problem.** Hundreds of open tasks is the healthy state, because ranking surfaces what matters. Never flag a high count or propose a clean-out for its own sake.
-- **Never schedule by calendar day.** Decompose work into tasks with typed dependency edges. `due` is only for real external or contractual deadlines and never expresses importance (Section 6.1).
+- **Never schedule by calendar day.** Decompose work into tasks with typed dependency edges. `due` is only for real external or contractual deadlines and never expresses importance (Section 6).
 - **Age is not staleness.** Age alone never justifies cancelling, archiving or deprioritising. The only valid cancellation reason is irrelevance: the opportunity closed, the request was withdrawn, the context was eliminated.
 - **Blocked is computed, not a status.** A dependency is a `depends_on` edge, never a hand-set `status: blocked`. An overdue blocked task with no linked blocker is an integrity defect.
 - **State lives in fields, never only in prose.** Readers decide done, blocked or ready from stored `status` and dependency edges, not body text. Set terminal states with `release_task`, which carries the evidence or reason. Never leave a status the body denies: pick the true value, or say on the node that none fits.
@@ -284,78 +284,17 @@ Status values, definitions and who may set them are in `references/TAXONOMY.md` 
 
 ## 6. Prioritisation
 
-The engine that consumes these values is `specs/flow-rule.md` and `specs/pkb-flow-engine.md`. It reads links and target `worth`; `intent`, `severity`, `stakeholder`, `waiting_since` and `consequence` are stored fields it never reads (`specs/pkb-flow-engine.md` §2.4).
+The engine, its edge fields and scales, target `worth` and the one queue ordering are specified in `specs/flow-rule.md`, `specs/pkb-flow-engine.md` and `specs/ranking.md`. These are the authoring rules around them.
 
-### 6.1. The signals are orthogonal
-
-Collapsing intent, stakes, likelihood and deadlines into one "importance" knob breaks deadline trust and inverts triage. Each has its own field:
-
-| Axis | Field | Meaning |
-| --- | --- | --- |
-| Intent | `intent` (0–4; lower is sooner) | The user's focus allocation (Section 6.3) |
-| Severity | `severity` (integer, targets only) | Worst realistic magnitude if the target fails (Section 6.2) |
-| Contribution | `contributes_to` edge: `stated_weight` and an optional certainty discount | How much of the target this work delivers, and how sure that is (Section 6.4) |
-| Clock | `due` (ISO date) | A real external or contractual deadline, never a proxy for urgency. A date never changes a flow figure; with `deadline_class: hard` it surfaces the node in the cliff lane as the date nears (`specs/flow-rule.md` §6) |
-| Rationale | `consequence` (text) | Why a severity was assigned. For readers; the engine never parses it |
-
-### 6.2. Severity
-
-- **Severity belongs only to targets.** Never write it on a task; work inherits stakes through `contributes_to`.
-- **The worst realistic consequence sets severity.** Likelihood belongs on the edge. Never lower a target's severity because failure seems unlikely: that double-counts the discount the edge already carries.
-- **Severity is the integer field**, never read from `consequence` prose or `severity-*` tags.
-- **Ladder.** SEV4 "Catastrophic": terminal, non-negotiable, existential failure (loss of employment, academic misconduct, bankruptcy, severe health failure). SEV3: severe institutional, legal or major compliance failure. SEV2: substantial professional deliverables and core commitments. SEV1: routine operational responsibilities and courtesies. SEV0: negligible.
-- **Calibration anchors** (user-confirmed): major contractual or regulatory deliverables SEV4 committed; institutional compliance (ethics, reporting, governance) SEV3 committed; peer-review obligations SEV2 committed; active collaborations with owed work SEV2; travel and accommodation arranged SEV2 committed; stakeholder responses SEV1; courtesy to loose contacts SEV1.
-- **Keep a small reusable set of failure-type targets**; do not mint bespoke targets per task.
-- **Uneven severity is not a defect.** Differentiation comes from target `worth` and link values. An empty SEV4 band means nothing is currently existential, which is the desired state (`specs/flow-rule.md` §3, "A floor outside the maths"). Never mint a SEV4 target to fill it.
-- **Link at creation.** A node with no link to a priced target is worth zero (`specs/flow-rule.md` §2.1).
-
-### 6.3. Intent
-
-`intent` (`priority` is a parser alias) bands 0–4: P0 Critical, P1 Active intent, P2 Active work, P3 Planned, P4 Backlog. It is the user's ranking of what matters.
-
-- **Agents may set `intent` on the user's behalf**, read from strategic context across the graph, never from the agent's impression of its own work, its tone or an incident's urgency.
-- **Never propagate a band**: do not inherit a parent's, copy a sibling's, or match a related task's. An inherited band stops reflecting what the user chose.
-- **Unset defaults to P4.** Leaving a task unset is curation by absence, not a gap to fill; when something seems to deserve the user's attention, surface it so the user decides.
-- **Do not hand-assign P0/P1 broadly.** Priority emerges from topology once dependency density is healthy.
-- A stored `priority:` key is current, not stale, and is not rewritten in passing.
-
-### 6.4. Contribution edges
-
-- **Weight and certainty are separate.** Weight is how much of the target the work delivers or protects; certainty is an optional discount, default 1.00. The engine reads a `contributes_to` edge as a `serves` link whose quantum is the stated weight (capped at 1.0) and whose probability is the certainty (`specs/pkb-flow-engine.md`, requirement R7). The scale itself is in `specs/flow-rule.md` §4.4.
-- **Type the verbal term exactly** (`ContributesTo::numeric_weight` in `src/graph.rs`). Matching forgives case only; an unrecognised or padded term scores zero.
-- **Anchors** describe the contributor's real relationship to the target: `certain`, the sole work delivering or unblocking it (use sparingly); `probable`, an owed deliverable with a stakeholder waiting; `expected`, one among several contributing efforts; `uncertain`, a speculative contribution.
-- **Quick wins get `unlikely` (0.15)**, the scale floor: real but small, visible without competing with substantial containers. Not `uncertain`, and not an omitted weight.
-- **An omitted weight is a deliberately unstated edge**, scoring zero without warning.
-- **Each edge carries a one-line justification** naming what the work contributes if it ships well and its ship risk.
-- **Use the default only when it is the honest answer.** Two members of one category at the same weight should be two things the user would trade one-for-one; if not, the weights are wrong.
-
-### 6.5. Scoring authority
-
-- **The working agent never values its own work.** Flow figures and every value feeding them (target `worth`, link quanta and probabilities, `stated_weight`) come from a supervised scorer reading the user's strategic context across the graph, not an agent rating the importance of the slice in front of it. A working agent asserts contribution (a `contributes_to` edge with its justification) and leaves `stated_weight` unset unless the user states it or a supervised scorer derives it.
-- **When a ranking looks wrong**, surface the discrepancy; never self-assign intent or weight as a shortcut.
-- **There is no `focus:` boost override.** Verbal-scale edge weights carry that job.
-- **A confirmed divergence is filed when confirmed.** When code, spec and doctrine disagree, or a user ruling changes what one should say, the agent that confirms it files a fix task in the same pass. A correction list written onto a memory or audit node is a record, not a filing: nothing dispatches from it.
-
-### 6.6. One ranking signal
-
-- The queue has exactly one ordering, `display_cmp` (`specs/ranking.md`): the hard-deadline cliff lane first, then `gain + loss_averted` descending. Never explain a queue position with another number.
-- **A visualisation projects that ordering and the flow figures; it is never a second engine.** Urgency is encoded once, through the ordering. Deadline borders, countdown badges and colour overrides double-count the deadline and present a partial measure. Severity is a separate axis with its own emphasis channel.
-
-### 6.7. Model fidelity before formula tuning
-
-The value layer must reflect reality before scoring formulas are tweaked; tuning against incomplete or wrong inputs fits noise and hides real defects.
-
-- **Proceed:** filling a missing `severity` or target `worth`; wiring absent or correcting misplaced `contributes_to` edges; bugs where a computed signal misreads the graph; rendering defects; doc corrections.
-- **Park until the value layer is complete:** rebalancing one term against another, rescaling multipliers, tie-breaker coefficients.
-- **Check readiness before values.** A task missing from the queue is first checked for triage (status, acceptance criteria, leaf, unmet dependencies). An untriaged task stays invisible whatever its value.
-
-### 6.8. Constraints on the scoring model
-
-- **Three channels of judgment stay apart.** Standing values are slow and structural: target worth is elicited once on anchor words and stored on the target. Episodic steering ("this week I want to push X") is a time-boxed boost with an explicit expiry, never a mutation of a stable field. In-the-moment triage (energy, mood) stays out of the stored graph. Priority bands rot when a transient intention is stored in a permanent field.
-- **Decay belongs only to the episodic boost.** An elicited weight going stale is a prompt to re-elicit, never an automatic decrement.
-- **Structural completeness is a triage lint, never a rank.** Acceptance criteria, body length and child count may gate inbox-to-ready classification; they never raise a rank.
-- **Pricing tests.** When these orderings come out wrong, the pricing is wrong, not the engine: an overdue task outranks its day-before self; an undated P0 sits above a low-value overdue email; a task a named stakeholder has long waited on sits above both; a certain contribution to a well-priced target sits above an overdue email tied to a barely-priced one.
-- Nothing infers or defaults a target's `worth`; an unpriced target has worth 0 and passes nothing to its work (`specs/pkb-flow-engine.md`, requirement R9). There is no separate expected-utility signal; the flow chains link probabilities along each path (`specs/flow-rule.md` §2.3).
+- **Value enters only through links and target `worth`.** `intent`, `severity`, `stakeholder`, `waiting_since` and `consequence` are stored fields the maths never reads (`specs/pkb-flow-engine.md` R1); setting them does not move a task.
+- **Link at creation.** A node with no `serves` path to a priced target is worth zero. Price the lasting component or initiative as a whole; children take their worth through `parent` and `depends_on`, and members that would all take the same value are wired once at their shared container.
+- **Agents propose, the user prices.** An agent writes `set_by: agent-proposed` and a one-line justification naming what the work delivers and its ship risk; the user adjusts. The working agent never inflates its own work, and never self-assigns intent or values to fix a ranking it dislikes: it surfaces the discrepancy.
+- **Severity prompts the price of a target.** Ladder: SEV4 existential (loss of employment, academic misconduct, bankruptcy, severe health failure); SEV3 severe institutional, legal or compliance failure; SEV2 substantial professional deliverables and core commitments; SEV1 routine responsibilities and courtesies; SEV0 negligible. User-confirmed anchors: major contractual or regulatory deliverables SEV4; institutional compliance SEV3; peer review, active collaborations with owed work, and arranged travel SEV2; stakeholder responses and courtesy to loose contacts SEV1. Keep a small reusable set of failure-type targets; an empty SEV4 band is the desired state.
+- **`due` only for a real external or contractual deadline**, with `deadline_class` (`specs/flow-rule.md` §6). Urgency, importance and age never set a date.
+- **Model fidelity before formula tuning.** When an ordering looks wrong, the pricing (links, worth) is wrong, not the engine: fix missing worth, misplaced links and readiness (status, acceptance criteria, unmet dependencies) first, and park re-weighting of terms until the value layer is complete.
+- **Three channels stay apart.** Standing values live on targets and links; time-boxed steering ("this week, push X") is a boost with an explicit expiry, never a change to a stable field; in-the-moment triage (energy, mood) stays out of the graph.
+- **One ordering.** The queue has exactly one ordering, `display_cmp` (`specs/ranking.md`). A visualisation projects it and the flow figures and never adds a second urgency signal (deadline borders, countdown badges, colour overrides).
+- **A confirmed divergence is filed when confirmed.** When code, spec and doctrine disagree, the agent that confirms it files a fix task in the same pass.
 
 ---
 
