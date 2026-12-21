@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.10](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.9...mem-v2.0.0-pre.10) (2026-12-21)
+
+
+### Features
+
+* **export_graph:** add allow_full compact JSON, bridge notes, set_by, and SimilarTo weights ([#927](https://github.com/nicsuzor/mem/issues/927)) ([a04935e](https://github.com/nicsuzor/mem/commit/a04935ef79ae269662816944c92b7e65f0243b97))
+
+
+### Bug Fixes
+
+* **excalidraw:** stop highlighting review and stakeholder nodes with red rings ([#934](https://github.com/nicsuzor/mem/issues/934)) ([e59e338](https://github.com/nicsuzor/mem/commit/e59e33844a517b6ad6a308ae65792cb84710d0a0))
+* exclude repo-root AGENTS.md, GEMINI.md, and README.md from indexing ([#935](https://github.com/nicsuzor/mem/issues/935)) ([e6607aa](https://github.com/nicsuzor/mem/commit/e6607aa96b651515a53f2f9b37e8746131097a84))
+* **mcp:** filter template/workflow lookups by genre, trace resources/read, tighten instructions ([#931](https://github.com/nicsuzor/mem/issues/931)) ([25e8cec](https://github.com/nicsuzor/mem/commit/25e8cecab600b9246996fc8d9ebc8b73d6f83c41))
+* **tasks:** allow consequence and waiting_since in the task-field allowlist ([#936](https://github.com/nicsuzor/mem/issues/936)) ([6597453](https://github.com/nicsuzor/mem/commit/6597453fc42d9d0fe2b6459d8390b0875a7e982c))
+
+
+### Documentation
+
+* **task-graph:** only create tasks someone can act on ([#937](https://github.com/nicsuzor/mem/issues/937)) ([f5baff2](https://github.com/nicsuzor/mem/commit/f5baff253b03073370223b13f12d9e938530d4a8))
+
 ## [2.0.0-pre.9](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.8...mem-v2.0.0-pre.9) (2026-12-20)
 
 
