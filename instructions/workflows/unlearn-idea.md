@@ -10,7 +10,7 @@ Remove a falsified or superseded idea from every PKB note and task that carries 
 ## Steps
 
 1. List the ways the old idea is expressed: terms, synonyms, field names, and the steps or checks it implies.
-2. Search for each one across everything (`search` with `tiers: "all"` and `include_done: true`). Read each hit in full and keep the ones that carry the idea. Archived and log records, the user's own work and anything that is evidence of what was said or found are the record: list them, never edit them.
+2. Search for each one across everything (`search` with `tiers: "all"` and `include_done: true`). Read each hit in full and keep the ones that carry the idea. Leave the user's own writing (their work, drafts, transcripts, interviews and meeting notes) as it is and list it. Every other note and task is editable, archived or not: ordinary notes are not research evidence.
 3. Give the caller the ids and count of the notes and tasks to change. Change more than one only once the caller approves that list.
 4. In each, delete every sentence carrying the old idea (`upsert_section` or `update_body`). Where the surrounding point depends on it, state the correction as current fact, with no note that it was corrected. Delete a note or task that exists only for the old idea, after moving anything durable it holds.
 5. List places outside the PKB that carry the old idea (`file:line`), then run every search from step 2 again to confirm nothing editable is left.
