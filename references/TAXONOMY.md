@@ -56,7 +56,7 @@ The tree is a spanning tree of the dependency graph: it keeps containment and dr
 | `partial` | Legitimately stopped at a scope seam, missing tool, external blocker, or context boundary before all ACs were met. | Executing worker via `release_task` (`partial` with required non-empty `reason` documenting unfinished items). |
 | `failed` | Terminal failure or check failure (e.g. QA check or review lens rejected deliverable) that cannot be completed in this task. | Executing worker or QA/verifier via `release_task` (`failed` with required non-empty `reason` documenting failure evidence and root cause). |
 | `cancelled` | Explicitly dropped, withdrawn, or superseded; will not be done. | User, or supervisor / `/reconcile` on verified obsolescence / user instruction ("drop X"), with required non-empty `reason`. |
-| `review` | Manual human hold applied directly by the user for inspection, sign-off, or approval. | User only (`assignee: user`). Automated agents and workers are strictly prohibited from setting or releasing `review`. |
+| `review` | Waiting on the user: the groundwork and a recommendation are in the body. | Worker via `release_task` (`review` with a `reason`), intake for a decision only the user can make (`assignee: user`), or the user. |
 | `paused` | Intentionally suspended mid-flight with explicit intent to resume later. | User or interactive supervisor during session hold or interruption. |
 | `someday` | Parked aspirational idea or backlog item; differs from `inbox` by explicit intentional deferral. | User or planner (`/strategize`). |
 | `archived` | Non-actionable historical record or retired knowledge document retained in place, hidden from default search and hydration. | Knowledge base custodian or `/reconcile` under the archive-vs-delete test. (Not used for active task workflows). |
@@ -91,7 +91,7 @@ The code defines these in `src/graph.rs`:
 
 A workflow template (`type: work, genre: template`, or legacy `type: template`) holds the canonical body and metadata for a recurring workflow (daily standup, retrospective, issue sweep, etc.). Templates are **never** directly worked or completed — they are instantiated.
 
-**To create an instance**: call `claim_task(id="<template-id>")`. The server creates a datestamped copy named `<slug>-<YYYYMMDD>-<HHMMSS>-<host>.md` and returns it as a normal `type: task`. The instance inherits the template body, tags, priority, project, and parent; it gets its own `id`, `status: inbox`, and a `template_id` back-reference.
+**To create an instance**: call `claim_task(id="<template-id>")`. The server creates a datestamped copy named `<slug>-<YYYYMMDD>-<HHMMSS>-<host>.md` and returns it as a normal `type: task`. The instance inherits the template body, tags, priority, project, and parent; it gets its own `id`, `status: in_progress`, and a `template_id` back-reference.
 
 **Placement**: a template is filed as `<snake_case id>.md` (id only, no title) in `workflows/`, or in `<project>/workflows/` when it has a `project`. `create` and `convert_document` route `type: work, genre: template` there by default.
 
