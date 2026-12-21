@@ -3232,8 +3232,13 @@ fn linkers_with_titles(
 
 fn still_linked_sentence(ids: &[String], pronoun: &str) -> String {
     format!(
-        " {} records still link to {pronoun}: {}. Repoint each link to the survivor or remove it now.",
+        " {} {} to {pronoun}: {}. Repoint or remove each link now.",
         ids.len(),
+        if ids.len() == 1 {
+            "record still links"
+        } else {
+            "records still link"
+        },
         ids.join(", ")
     )
 }

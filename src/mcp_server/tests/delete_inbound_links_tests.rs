@@ -54,8 +54,8 @@ fn test_delete_lists_records_still_linking_to_deleted_note() {
 
     let msg = val["message"].as_str().unwrap();
     assert!(
-        msg.contains("1 records still link to it: note-linker.")
-            && msg.contains("Repoint each link to the survivor or remove it now."),
+        msg.contains("1 record still links to it: note-linker.")
+            && msg.contains("Repoint or remove each link now."),
         "message must name the linker: {msg}"
     );
 }
