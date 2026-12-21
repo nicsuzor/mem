@@ -681,7 +681,6 @@ pub fn generate_excalidraw_scene(
             node.status.as_deref(),
             node.raw_node_type.as_deref().or(node.node_type.as_deref()),
         );
-        let red_ring = is_red_ring(node.stakeholder.is_some(), node.status.as_deref());
 
         // Card Container Shape
         let mut card_elem = ExcalidrawElement::default();
@@ -696,13 +695,8 @@ pub fn generate_excalidraw_scene(
         card_elem.width = card_w;
         card_elem.height = card_h;
         card_elem.background_color = color_style.bg_color.to_string();
-        if red_ring {
-            card_elem.stroke_color = "#e03131".to_string();
-            card_elem.stroke_width = 2.5;
-        } else {
-            card_elem.stroke_color = color_style.stroke_color.to_string();
-            card_elem.stroke_width = 1.5;
-        }
+        card_elem.stroke_color = color_style.stroke_color.to_string();
+        card_elem.stroke_width = 1.5;
         card_elem.stroke_style = color_style.stroke_style.to_string();
         card_elem.fill_style = color_style.fill_style.to_string();
         card_elem.opacity = color_style.opacity as f64;
