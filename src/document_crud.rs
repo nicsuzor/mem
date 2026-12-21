@@ -9565,6 +9565,8 @@ const TASK_WRITABLE_KEYS: &[&str] = &[
     "priority",
     "goal_type",
     "worth",
+    "consequence",
+    "waiting_since",
     "released_at",
     "handled_at",
     "handled_by",

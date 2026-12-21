@@ -748,6 +748,59 @@ fn test_release_and_retired_fields_leave_task_clean() {
 }
 
 #[test]
+fn test_stored_display_fields_are_writable() {
+    // `consequence` and `waiting_since` are stored fields the maths never reads
+    // (specs/pkb-rules.md); clients such as the dashboard read and write them,
+    // so the task tools must accept them.
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+    let fields = [
+        ("consequence", "Grant deadline slips"),
+        ("waiting_since", "2026-12-01"),
+    ];
+    for (field, value) in fields {
+        server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": "task-beta", "updates": {field: value}}),
+            )
+            .unwrap_or_else(|e| panic!("update_task must accept {field}: {e:?}"));
+    }
+    let created = server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Stored fields task",
+                "slug": "stored-fields",
+                "parent": "task-alpha",
+                "consequence": "Grant deadline slips",
+                "waiting_since": "2026-12-01"
+            }),
+        )
+        .expect("create_task must accept consequence and waiting_since");
+    let new_id = created.structured_content.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let graph = server.graph.read();
+    for id in ["task-beta", new_id.as_str()] {
+        let p = graph
+            .get_node(id)
+            .unwrap()
+            .canonical_abs_path
+            .clone()
+            .unwrap();
+        let content = std::fs::read_to_string(p).unwrap();
+        for (field, value) in fields {
+            assert!(
+                content.contains(field) && content.contains(value),
+                "{id} missing {field}:\n{content}"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_served_guides_and_workflows_readable_by_id() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
