@@ -24,7 +24,7 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 - **`## Acceptance`**: checkable items, each a deliverable the worker can complete and verify in one session.
 - **`## Pointers`**: links to context. Use durable or committed paths, never scratch paths.
 
-The worker doing a task leaves its `## Ask` and `## Acceptance` as written, because they are what the delivered work is checked against. This is a convention for that worker, not a lock on the note: the user, intake and consolidation still edit them, and the server doesn't enforce it.
+Nothing else. How to do the work comes from the workflow, not the task. No log, progress, report, verdict or handback sections and no "update" notes: when the work changes, rewrite the section in place. Set only the fields the task tools take. The worker leaves `## Ask` and `## Acceptance` as written, since the work is checked against them; the user, intake and consolidation may still edit them.
 
 ## Dates and size
 
@@ -35,8 +35,7 @@ The worker doing a task leaves its `## Ask` and `## Acceptance` as written, beca
 
 - A new task starts in `inbox`. The server treats a leaf task with acceptance items and no unmet dependencies as ready by itself, so set `ready` or `queued` only on purpose; both need a `project`. `claim_task` sets `in_progress`.
 - `review` means waiting on the user, with the groundwork and a recommendation written in the body.
-- `release_task` sets `done`, `review`, `cancelled`, `partial` or `failed`, with a `summary`; give a `reason` for anything but `done`. Update the body first, since `done` is checked against the ticked items in it. With verification on, `done` defaults to two-phase async `settling` (`wait: false`, HTTP `202`): exit immediately after `202` while the verifier settles `task.done` or `task.remanded` out-of-band.
-- Track lifecycle events with `feed(since_seq, project, task_id)` (or post via `post_comment`). Omitting `since_seq` returns the newest `limit` events in chronological order; passing `since_seq` catches up on `seq > since_seq`. Every response includes `latest_seq` (current head). Read `feed` with `since_seq` on turns and check-ins rather than polling in loops.
+- `release_task` sets `done`, `review`, `cancelled`, `partial` or `failed`, with a `summary`; give a `reason` for anything but `done`. Tick the acceptance items in the body first, since `done` is checked against them.
 - Age alone is never a reason to cancel or delete a task. Sending an old, untouched task back to `inbox` for re-triage is not cancelling it.
 
 ## Conventions
