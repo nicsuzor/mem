@@ -26,7 +26,7 @@ One unattended pass over what changed since the last run. Move what is worth kee
 ## What the run decides alone
 
 - If a cluster's truth depends on something the PKB can't show (repository code, a live system, an unsettled dispute), leave that cluster, file a task for the user with the exact question, and finish the rest. Nobody answers a scheduled run, so questions go on the graph.
-- Deletes and merges under these rules need no sign-off; git is the recovery. A change to what may be kept or deleted, or to the retention periods, goes to the user as a task with a recommendation.
+- The user's standing approval for this workflow covers exactly this scope: the edits, merges and deletes these rules allow, on records in the run's scope, excluding the records you keep. Git is the recovery. Anything wider (a change to what may be kept or deleted, or to the retention periods) goes to the user as a task with a recommendation.
 
 ## Evaluate and improve
 

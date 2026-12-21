@@ -198,7 +198,7 @@ Daily notes and settled tasks may be deleted once their durable content is captu
 
 ### 3.5. Clean first; git is the recovery
 
-Agents delete, merge and consolidate PKB nodes on the ratified rules in this specification alone. Git is the recovery path; there is no per-batch sign-off before a deletion or merge. The standing policy is to clean first rather than hold internal hygiene behind per-batch sign-offs, because git recovery covers internal mutations. The sole exception is anything going out to external stakeholders (a message, submission, publication, calendar invitation, or any change visible outside the owner's own systems), which still waits for explicit user sign-off.
+Curation deletes, merges and consolidates on these rules without per-batch sign-off; git is the recovery. The user's standing approval is scoped once, in the curation workflow (`instructions/workflows/curation.md`); a bulk change outside a workflow that carries such a scope needs the caller's approval naming the records. Anything visible outside the owner's own systems still waits for explicit user sign-off.
 
 ### 3.6. Grouping related work
 
