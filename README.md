@@ -144,7 +144,7 @@ cargo test --workspace --no-fail-fast
 cargo build --release          # or: make build
 ```
 
-Pull requests go to `main`; see [CONTRIBUTING.md](CONTRIBUTING.md). The `editors/` folder holds the editor extension, and `specs/` holds the design documents.
+Pull requests go to `main`; see [CONTRIBUTING.md](CONTRIBUTING.md). The `editors/` folder holds editor integrations: `editors/vscode/` (for VS Code and VS Code-based IDEs such as Antigravity IDE) and `editors/claude/` (the Claude Code LSP plugin, installable with `claude plugin marketplace add nicsuzor/mem && claude plugin install mem-lsp@mem`). Design documents live in `specs/`.
 
 ## Acknowledgments
 
