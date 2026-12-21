@@ -559,7 +559,9 @@ impl PkbSearchServer {
                             "links": { "type": "array", "items": link_item_schema() },
                             "_add_links": { "type": "array", "items": link_item_schema() },
                             "worth": { "type": ["number", "string"] },
-                            "deadline_class": { "type": "string", "enum": ["fake", "soft", "hard"] }
+                            "deadline_class": { "type": "string", "enum": ["fake", "soft", "hard"] },
+                            "consequence": { "type": "string" },
+                            "waiting_since": { "type": "string" }
                         },
                         "required": ["title", "slug"]
                     }))
@@ -599,6 +601,8 @@ impl PkbSearchServer {
                             "assignee": { "type": "string" },
                             "handled_at": { "type": "string" },
                             "handled_by": { "type": "string" },
+                            "consequence": { "type": "string" },
+                            "waiting_since": { "type": "string" },
                             "complexity": { "type": "string", "description": "Size S/M/L (use effort for durations)" },
                             "effort": { "type": "string", "description": "Duration 1d/2h (use complexity for sizes)" },
                             "goal_type": { "type": "string", "enum": ["committed", "aspirational", "learning"] },
