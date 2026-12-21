@@ -28,7 +28,7 @@ Tasks are how the PKB tracks multi-session work, dependencies and strategic work
 
 Statuses, valid transitions, who may set them and the `inbox → ready → queued` graduation are in `references/TAXONOMY.md` ("Status Values and Transitions"). New tasks default to `inbox`. The gate exists so agents do not pick up half-planned work.
 
-Every task has an `assignee`: `user` for human work needing judgment or outside context, `bot` for automatable work; unset means anyone (legacy). Every task can be traced to why it exists through its `parent` and `contributes_to` fields.
+Every task has an `assignee`: `user` only for the user's own work (something only they can do, recorded by them or for them, never by an agent that wants their input), `bot` for automatable work; unset means anyone (legacy). Every task can be traced to why it exists through its `parent` and `contributes_to` fields.
 
 ### Claiming
 

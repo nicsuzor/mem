@@ -34,11 +34,11 @@ The worker doing a task leaves its `## Ask` and `## Acceptance` as written, beca
 ## Statuses
 
 - A new task starts in `inbox`. The server treats a leaf task with acceptance items and no unmet dependencies as ready by itself, so set `ready` or `queued` only on purpose; both need a `project`. `claim_task` sets `in_progress`.
-- `review` means waiting on the user, with the groundwork and a recommendation written in the body.
+- `review` means a prepared decision on an action reserved to the user, with the groundwork and a recommendation written in the body. It has no assignee: Ida alone decides whether and when it reaches the user. Never assign a task to the user or word one as needing them; a blocked agent logs a framework fault or fixes the workflow instead.
 - `release_task` sets `done`, `review`, `cancelled`, `partial` or `failed`, with a `summary`; give a `reason` for anything but `done`. Update the body first, since `done` is checked against the ticked items in it. With verification on, `done` defaults to two-phase async `settling` (`wait: false`, HTTP `202`): exit immediately after `202` while the verifier settles `task.done` or `task.remanded` out-of-band.
 - Track lifecycle events with `feed(since_seq, project, task_id)` (or post via `post_comment`). Omitting `since_seq` returns the newest `limit` events in chronological order; passing `since_seq` catches up on `seq > since_seq`. Every response includes `latest_seq` (current head). Read `feed` with `since_seq` on turns and check-ins rather than polling in loops.
 - Age alone is never a reason to cancel or delete a task. Sending an old, untouched task back to `inbox` for re-triage is not cancelling it.
 
 ## Conventions
 
-By convention, an open question that needs investigation is a task with `classification: probe`, which the waiting work lists in `depends_on`; an offer not yet agreed is a task with `classification: opportunity`, in `review`, assigned to the user, with the options in its body.
+By convention, an open question that needs investigation is a task with `classification: probe`, which the waiting work lists in `depends_on`; an offer not yet agreed is a task with `classification: opportunity`, in `review`, unassigned, with the options in its body.
