@@ -791,7 +791,7 @@ fn test_stdio_resources_list_and_read() {
         instr.chars().count()
     );
 
-    // 2. resources/list returns all 8 pkb:// URIs
+    // 2. resources/list returns all 9 pkb:// URIs
     let list_resp = responses
         .iter()
         .find(|r| r.get("id") == Some(&json!(2)))
@@ -814,6 +814,7 @@ fn test_stdio_resources_list_and_read() {
             "pkb://workflows/task-consolidation",
             "pkb://workflows/topic-consolidation",
             "pkb://workflows/unlearn-idea",
+            "pkb://workflows/valuation",
         ]
     );
 
@@ -1226,7 +1227,7 @@ fn test_http_resources_list_and_read() {
     let resources = msg["result"]["resources"]
         .as_array()
         .expect("resources/list missing 'resources' array");
-    assert_eq!(resources.len(), 8);
+    assert_eq!(resources.len(), 9);
 
     let (status, _, body) = http_post_mcp(
         server.port,

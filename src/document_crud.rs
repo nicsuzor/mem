@@ -9531,6 +9531,63 @@ pub fn merge_node(
 
 /// Validate the format of a single field update. Shared by `update_task`, `batch_update`,
 /// and `update_document`. Unrecognised keys pass through untouched (`_ => Ok(())`).
+/// Frontmatter keys the task tools may set. `_add_*`/`_remove_*` list operations and
+/// `_`-prefixed envelope keys are exempt. Everything else (run metadata, retired
+/// fields) is rejected on write; files that already carry such keys stay readable and
+/// a `null` value is accepted so they can be stripped.
+const TASK_WRITABLE_KEYS: &[&str] = &[
+    "title",
+    "type",
+    "status",
+    "parent",
+    "project",
+    "depends_on",
+    "links",
+    "tags",
+    "alias",
+    "assignee",
+    "complexity",
+    "effort",
+    "due",
+    "deadline_class",
+    "classification",
+    "priority",
+    "goal_type",
+    "worth",
+    "released_at",
+    "handled_at",
+    "handled_by",
+    "role",
+    "genre",
+    "supersedes",
+    "contributes_to",
+    "body",
+    "content",
+];
+
+/// Reject any key a task write may not set. `extra` are call arguments that are not
+/// frontmatter (e.g. `slug` on create, `completion_evidence` on update).
+pub(crate) fn check_task_keys<'a>(
+    entries: impl Iterator<Item = (&'a String, &'a serde_json::Value)>,
+    extra: &[&str],
+) -> Result<(), String> {
+    for (key, value) in entries {
+        let k = key.as_str();
+        if k.starts_with('_')
+            || value.is_null()
+            || TASK_WRITABLE_KEYS.contains(&k)
+            || extra.contains(&k)
+        {
+            continue;
+        }
+        return Err(format!(
+            "'{k}' is not a task field. Task fields: {}. See pkb://guides/task-graph.",
+            TASK_WRITABLE_KEYS.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(), String> {
     validate_update_field_with_options(key, value, false)
 }

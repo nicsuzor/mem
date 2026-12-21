@@ -24,7 +24,10 @@ impl TierMask {
     }
 }
 
-fn parse_search_tier_mask(args: &JsonValue, doc_type: Option<&str>) -> Result<TierMask, McpError> {
+pub(super) fn parse_search_tier_mask(
+    args: &JsonValue,
+    doc_type: Option<&str>,
+) -> Result<TierMask, McpError> {
     if let Some(raw) = args.get("tiers").filter(|v| !v.is_null()) {
         let mut mask = TierMask {
             knowledge: false,
@@ -505,6 +508,19 @@ impl PkbSearchServer {
     }
 
     pub(crate) fn handle_pkb_search(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
+        match args.get("mode").and_then(|v| v.as_str()) {
+            None | Some("hybrid") => {}
+            Some("literal") => return self.handle_literal_search(args),
+            Some(other) => {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Invalid mode '{other}'. Valid values: hybrid, literal"
+                    )),
+                    data: None,
+                })
+            }
+        }
         self.ensure_graph_fresh();
         let search_start = std::time::Instant::now();
         let query = args
@@ -890,6 +906,7 @@ impl PkbSearchServer {
             let mut zero = serde_json::json!({
                 "query": query,
                 "total": total,
+                "pool_limit": fetch_limit,
                 "showing": 0,
                 "count": 0,
                 "offset": offset,
@@ -918,6 +935,7 @@ impl PkbSearchServer {
             let mut payload = serde_json::json!({
                 "query": query,
                 "total": total,
+                "pool_limit": fetch_limit,
                 "showing": id_list.len(),
                 "count": id_list.len(),
                 "offset": offset,
@@ -1038,6 +1056,7 @@ impl PkbSearchServer {
             let mut payload = serde_json::json!({
                 "query": query,
                 "total": total,
+                "pool_limit": fetch_limit,
                 "showing": json_results.len(),
                 "count": json_results.len(),
                 "offset": offset,
@@ -1134,6 +1153,7 @@ impl PkbSearchServer {
         let mut payload = serde_json::json!({
             "query": query,
             "total": total,
+            "pool_limit": fetch_limit,
             "showing": scored.len(),
             "count": scored.len(),
             "offset": offset,
@@ -2133,6 +2153,69 @@ mod search_status_projection_tests {
             .graph
             .write()
             .replace_node(crate::graph::GraphNode::from_pkb_document(&doc));
+    }
+
+    #[test]
+    fn test_literal_search_true_total_regex_and_filters() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = build_seeded_server(dir.path());
+        for i in 0..7 {
+            seed_extra_doc(
+                &server,
+                &format!("lit-{i}"),
+                &format!("Literal doc {i}"),
+                "knowledge",
+                "Intro line.\nThe Zyxwv token appears here.",
+            );
+        }
+        seed_extra_doc(
+            &server,
+            "lit-other",
+            "Other",
+            "knowledge",
+            "nothing relevant",
+        );
+        seed_extra_doc(&server, "lit-done", "Done lit", "task", "zyxwv in a task");
+        let run = |extra: serde_json::Value| -> serde_json::Value {
+            let mut args = serde_json::json!({"query": "zyxwv", "mode": "literal"});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            let res = server.handle_pkb_search(&args).expect("literal");
+            res.structured_content.expect("structured")
+        };
+        // total is the true match count, independent of limit.
+        let a = run(serde_json::json!({"limit": 2}));
+        assert_eq!(a["total"], 8);
+        assert_eq!(a["showing"], 2);
+        assert_eq!(a["has_more"], true);
+        let b = run(serde_json::json!({"limit": 100}));
+        assert_eq!(b["total"], 8);
+        assert_eq!(b["results"][0]["line"], 8);
+        assert!(b["results"][0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("Zyxwv"));
+        // case sensitivity and regex
+        assert_eq!(
+            run(serde_json::json!({"query": "Zyxwv", "case_sensitive": true}))["total"],
+            7
+        );
+        assert_eq!(
+            run(serde_json::json!({"query": "Zy.wv", "regex": true}))["total"],
+            8
+        );
+        // type filter
+        assert_eq!(run(serde_json::json!({"type": "task"}))["total"], 1);
+        // offset pagination
+        assert_eq!(run(serde_json::json!({"offset": 6}))["showing"], 2);
+        // bad regex and bad mode error out
+        assert!(server
+            .handle_pkb_search(&serde_json::json!({"query": "(", "mode": "literal", "regex": true}))
+            .is_err());
+        assert!(server
+            .handle_pkb_search(&serde_json::json!({"query": "x", "mode": "bogus"}))
+            .is_err());
     }
 
     #[test]

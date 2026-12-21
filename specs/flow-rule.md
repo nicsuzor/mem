@@ -29,7 +29,7 @@ node state (open/done/gone)┘  decision rule (§5)
 ```
 
 - **The maths reads** node state, target worths and edge fields.
-- **The maths never reads** dates, deadline classes, effort, node type, tags, stakeholder, severity or intent. Reason: a date or a label that leaks into the maths makes every figure depend on today's date or on how work happens to be filed.
+- **The maths never reads** dates, deadline classes, effort, node type, tags, stakeholder or intent. Reason: a date or a label that leaks into the maths makes every figure depend on today's date or on how work happens to be filed.
 - **Display reads what the maths wrote**, and anything else it likes. It never writes back into the maths.
 
 ## 2. The flow rule
@@ -260,7 +260,6 @@ The old ranking pipeline is gone (`CHANGELOG.md` lists the removals). These are 
 | Old measure | Outcome | Reason |
 |---|---|---|
 | `focus_score`, sort tuple | dropped | one rule replaces them; ordering is display |
-| `severity_gate`, severity ladder | moved | catastrophic obligations are hard-deadline cliffs or strongly negative targets; severity prompts pricing and is not read by the maths |
 | deadline multiplier, courtesy decay, `age_staleness_bonus` | dropped | dates and age are not worth; an unclassed date is `fake` |
 | `stakeholder_waiting` | moved | agent triage or a priced target |
 | `downstream_weight`, `unlock_breadth`, blast radius | dropped | a blocker carries the full worth of what it unblocks |

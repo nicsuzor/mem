@@ -4,13 +4,13 @@ Write knowledge so the next agent finds the current answer on its first search. 
 
 ## What is worth keeping
 
-Keep facts that still matter after the task ends: system constraints or invariants, findings with verified causes, standing decisions, and domain concepts. Task or project procedures belong in project repository workflow files or `genre: template` records, never ordinary knowledge notes. Leave out narration (what was tried, logs, diffs, commit hashes), checklist state, and facts another note already holds.
+Keep facts that still matter after the task ends: system constraints or invariants, findings with verified causes, standing decisions, and domain concepts. How to do something is never a note or task: a procedure for any project is a workflow (`pkb://guides/templates`), and knowledge or procedure for one codebase goes in that repository's docs. Leave out narration (what was tried, logs, diffs, commit hashes), checklist state, and facts another note already holds.
 
 ## Writing a note
 
-- Search first (`search`, `locate`) and extend the owning note; create a `type: knowledge` note (or `log` for dated records such as meetings) only when none exists.
+- Search first (`search`, `locate`) and extend the owning note; create a `type: knowledge` note (or `log` for dated records such as meetings) only when none exists. Use only the seven types: `knowledge`, `index`, `log`, `contact`, `work` (authored writing, workflows, specs), `task`, `target`. A spec (`work`, `genre: spec`) states the current intended design only: no history, proposals or decision narrative.
 - Rewrite the affected section whole instead of adding a contradicting fact with `edit_body` or `append`. Update linked notes affected by the change in the same pass.
-- Delete what is no longer true rather than marking it old. Omit changelogs, dated update blocks, and provenance fields (`sources:`, `consolidated:`, `last_reviewed:`); git keeps history.
+- Delete what is no longer true rather than marking it old. Omit changelogs, update notes, appended log, report or verdict sections, and frontmatter beyond the fields the write tools take (no `sources:`, `consolidated:`, `last_reviewed:`); git keeps history. This applies to task bodies too.
 - State concrete observations (names, numbers, verified behaviour), cited inline with `[[wikilinks]]` or `source`. Keep one subject per note; `knowledge` and `index` bodies cap at 8,000 bytes (split by subject rather than cutting facts).
 - Omit expiring detail (line numbers, scratch paths, version strings, timestamps). Tag personal, financial or confidential notes `sensitive` so default `search` and `hydrate` exclude them.
 

@@ -1960,10 +1960,8 @@ Integration test passes.
     assert_eq!(fm_amend["verdict_id"].as_str(), Some("verdict-amend-99"));
     let raw_amend = read_task_raw_on_disk(&pkb_root, &t_amend);
     assert!(
-        raw_amend.contains("## Verifier Verdict")
-            && raw_amend.contains("`AMENDED`")
-            && raw_amend.contains("Clarified scope qualifier"),
-        "wait=true AMENDED release must persist verifier findings on disk: {raw_amend}"
+        !raw_amend.contains("## Verifier Verdict"),
+        "the verdict must not be written on the task: {raw_amend}"
     );
 
     let feed_after_amend = call_tool_ok(
@@ -2392,8 +2390,7 @@ fn test_update_task_and_complete_task_verifier_gating() {
             "id": t_upd,
             "status": "done",
             "recursive": true,
-            "completion_evidence": "Initial update_task attempt",
-            "pr_url": "https://example.com/pr/50"
+            "completion_evidence": "Initial update_task attempt"
         }),
     );
     assert!(
@@ -2408,7 +2405,7 @@ fn test_update_task_and_complete_task_verifier_gating() {
         upd_req["summary"].as_str(),
         Some("Initial update_task attempt")
     );
-    assert_eq!(upd_req["artifacts"], json!(["https://example.com/pr/50"]));
+    assert_eq!(upd_req["artifacts"], json!([]));
 
     let fm_upd_after_revise = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
     assert_eq!(fm_upd_after_revise["status"].as_str(), Some("in_progress"));
@@ -2453,8 +2450,7 @@ fn test_update_task_and_complete_task_verifier_gating() {
             "id": t_upd,
             "status": "done",
             "recursive": true,
-            "completion_evidence": "Verified update_task closure",
-            "pr_url": "https://example.com/pr/50"
+            "completion_evidence": "Verified update_task closure"
         }),
     );
     assert_eq!(
@@ -2486,12 +2482,6 @@ fn test_update_task_and_complete_task_verifier_gating() {
         upd_released["verdict_id"].as_str(),
         Some("verdict-upd-pass-1"),
         "update_task task.released must carry verdict_id: {upd_released}"
-    );
-    assert!(
-        upd_released["artifacts"]
-            .as_array()
-            .is_some_and(|arr| arr.iter().any(|v| v == "https://example.com/pr/50")),
-        "update_task task.released must include pr_url artifact: {upd_released}"
     );
 
     // Verdict retirement on reopen: reopening retires verdict_id into verdict_history and clears
@@ -2820,11 +2810,8 @@ fn test_release_task_verdict_on_record_and_no_format_gate() {
     // C. The PASS verdict and its reasons are on the task.
     let raw = read_task_raw_on_disk(&pkb_root, &t);
     assert!(
-        raw.contains("## Verifier Verdict")
-            && raw.contains("`PASS`")
-            && raw.contains("verdict-record-1")
-            && raw.contains("[Fixed]: The widget was fixed and the test shown."),
-        "PASS verdict and reasons must be written on the task: {raw}"
+        !raw.contains("## Verifier Verdict"),
+        "the verdict must not be written on the task: {raw}"
     );
 }
 
@@ -2882,10 +2869,8 @@ fn test_release_task_wait_true_failure_writes_critique_on_task() {
     );
     let raw = read_task_raw_on_disk(&pkb_root, &t);
     assert!(
-        raw.contains("## Verifier Critique")
-            && raw.contains("`FAIL`")
-            && raw.contains("[Fixed]: unsupported"),
-        "wait=true failure must write the critique on the task: {raw}"
+        !raw.contains("## Verifier Critique"),
+        "the critique must not be written on the task: {raw}"
     );
 }
 
@@ -3057,8 +3042,8 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
     assert_eq!(fm_settling["status"].as_str(), Some("settling"));
     let raw_settling = read_task_raw_on_disk(&pkb_root, &t_up);
     assert!(
-        raw_settling.contains("[Work-Completed]"),
-        "handback must be persisted on disk while settling"
+        !raw_settling.contains("[Work-Completed]"),
+        "handback must not be written to the task body"
     );
 
     // Verify downstream depends_on task remains blocked while upstream is settling
@@ -3266,16 +3251,13 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
         "REVISE remand must leave verdict_id unstamped so re-release can pass: {fm_after_revise}"
     );
     assert!(
-        fm_after_revise["reason"]
-            .as_str()
-            .is_some_and(|r| r.contains("Missing boundary check")),
-        "REVISE remand must record critique on frontmatter: {fm_after_revise}"
+        fm_after_revise.get("reason").is_none(),
+        "REVISE remand must not stamp the critique on frontmatter: {fm_after_revise}"
     );
     let raw_after_revise = read_task_raw_on_disk(&pkb_root, &t_up);
     assert!(
-        raw_after_revise.contains("## Verifier Critique")
-            && raw_after_revise.contains("Missing boundary check"),
-        "REVISE remand must record critique in task body"
+        !raw_after_revise.contains("## Verifier Critique"),
+        "REVISE remand must not write a critique into the task body"
     );
     let down_after_revise = call_tool_ok(port, 9, "get_task_status", json!({ "id": t_down }));
     assert_eq!(down_after_revise["blocked"].as_bool(), Some(true));
@@ -3430,9 +3412,8 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
     );
     let raw_amend_async = read_task_raw_on_disk(&pkb_root, &t_amend_async);
     assert!(
-        raw_amend_async.contains("## Verifier Verdict")
-            && raw_amend_async.contains("Qualified conclusion scope"),
-        "wait=false AMENDED release must persist verifier findings on disk: {raw_amend_async}"
+        !raw_amend_async.contains("## Verifier Verdict"),
+        "the verdict must not be written on the task: {raw_amend_async}"
     );
 }
 
@@ -3976,8 +3957,8 @@ fn test_release_task_wait_false_atomic_cascade_and_parent_rollback() {
         "remanded parent '{p1}' must not retain '## Release: done': {raw_p1}"
     );
     assert!(
-        raw_p1.contains("## Verifier Critique"),
-        "remanded parent '{p1}' must record critique: {raw_p1}"
+        !raw_p1.contains("## Verifier Critique"),
+        "remanded parent '{p1}' must not gain a critique section: {raw_p1}"
     );
     let p1_graph = call_tool_ok(port, 7, "get_task_status", json!({ "id": p1 }));
     assert_eq!(p1_graph["status"].as_str(), Some("in_progress"));
@@ -4253,8 +4234,8 @@ fn test_release_task_wait_false_atomic_cascade_and_parent_rollback() {
         "post-cascade remanded parent '{p3}' must contain ZERO '## Release: done' blocks: {raw_p3}"
     );
     assert!(
-        raw_p3.contains("## Verifier Critique"),
-        "post-cascade remanded parent '{p3}' must record '## Verifier Critique': {raw_p3}"
+        !raw_p3.contains("## Verifier Critique"),
+        "post-cascade remanded parent '{p3}' must not gain a critique section: {raw_p3}"
     );
     let p3_graph = call_tool_ok(port, 20, "get_task_status", json!({ "id": p3 }));
     assert_eq!(p3_graph["status"].as_str(), Some("in_progress"));
@@ -4367,16 +4348,6 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
         got_async["frontmatter"]["verdict_history"],
         json!(["v-async-1"])
     );
-    let async_body = got_async["body"].as_str().unwrap();
-    assert!(
-        async_body.contains("v-async-1"),
-        "body must keep v-async-1: {async_body}"
-    );
-    assert!(
-        async_body.contains("v-async-2"),
-        "body must record v-async-2: {async_body}"
-    );
-
     // Manual verdict_history edits via update_task and update_body are rejected
     let upd_hist_err = call_tool_err_message(
         port,
@@ -4458,10 +4429,6 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
         got_sync["frontmatter"]["verdict_history"],
         json!(["v-sync-1", "v-sync-2"])
     );
-    let sync_body = got_sync["body"].as_str().unwrap();
-    for vid in ["v-sync-1", "v-sync-2", "v-sync-3"] {
-        assert!(sync_body.contains(vid), "body missing {vid}: {sync_body}");
-    }
 
     // 3. Legacy already-reopened tasks (status=partial, verdict_id set, no verdict_history)
     for (is_wait, slug, old_vid, new_vid) in [

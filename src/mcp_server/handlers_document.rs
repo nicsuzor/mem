@@ -172,6 +172,20 @@ impl PkbSearchServer {
                 data: None,
             })?;
 
+        if let Some(res) = super::served_resource(query) {
+            let mut doc = serde_json::json!({
+                "id": res.uri,
+                "title": res.name,
+                "type": "work",
+                "body": res.content,
+            });
+            if res.uri.starts_with("pkb://workflows/") {
+                doc["genre"] = serde_json::json!("template");
+            }
+            let text = serde_json::to_string(&doc).unwrap_or_default();
+            return Ok(Self::structured_result(text, doc));
+        }
+
         // Try ID/flexible resolution first (covers IDs, filename stems, titles, permalinks)
         let (path, label, node_id, node_type, node_genre, node_contact) = {
             let graph = self.graph.read();

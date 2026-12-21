@@ -7,6 +7,7 @@ pub mod handlers_batch;
 pub mod handlers_document;
 pub mod handlers_excalidraw;
 pub mod handlers_hydrate;
+pub mod handlers_literal;
 pub mod handlers_prompt;
 pub mod handlers_resolve;
 pub mod handlers_search;
@@ -3461,6 +3462,21 @@ pub fn build_http_router(
                 resp
             }
         }))
+}
+
+/// The served guide or workflow named by `pkb://guides/x`, `guides/x` or `workflows/x`.
+pub(crate) fn served_resource(
+    id: &str,
+) -> Option<&'static instructions_generated::InstructionResource> {
+    let id = id.trim();
+    let bare = id.strip_prefix("pkb://").unwrap_or(id);
+    if !(bare.starts_with("guides/") || bare.starts_with("workflows/") || id.starts_with("pkb://"))
+    {
+        return None;
+    }
+    instructions_generated::INSTRUCTION_RESOURCES
+        .iter()
+        .find(|r| r.uri.strip_prefix("pkb://") == Some(bare))
 }
 
 impl PkbSearchServer {

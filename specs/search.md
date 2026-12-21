@@ -174,7 +174,7 @@ Results are sorted by score descending, then `id` ascending, then `chunk_id` asc
 
 Before pagination, `collapse_repetitive_series` keeps at most `MAX_REPETITIVE_SERIES_SLOTS` (2) hits from each repetitive chronological series (`log`, `daily`, `transcript`) unless the caller's `type` filter asks for that series by name. This stops dated logs from filling the page. Relative order is kept and exact-ID hits are never dropped.
 
-`search` responses carry `total` (matches before pagination), `showing`, `count`, `offset`, `has_more`, `ranking`, `reranker_loaded` and `reranker_degraded`. The CLI and `task_search` truncate at `limit` instead.
+Hybrid `search` responses carry `total` (the size of the ranked candidate pool after the gates, not a count of matching documents), `pool_limit` (the pool cap, `fetch_limit` in §1: at least 200, and 5× `limit + offset`), `showing`, `count`, `offset`, `has_more`, `ranking`, `reranker_loaded` and `reranker_degraded`. The CLI and `task_search` truncate at `limit` instead.
 
 ## 9. Interface contracts
 
@@ -225,3 +225,7 @@ Read-only `locate(query, domain?)` points an agent at the canonical document bef
 ### 9.8. Telemetry
 
 The `mcp.search` and `mcp.hydrate` spans record the full ordered result IDs, result count, abstention, reranker and degraded flags, and embed, retrieve and total timings. Attribute names are in `src/mcp_server/mod.rs`.
+
+### 9.9. Literal search
+
+`search` with `mode: "literal"` skips embeddings, fusion and priors. `query` is matched as a case-insensitive substring (or a regex with `regex: true`; `case_sensitive: true` to match case) against each document's whole file, frontmatter included. Tier, `type`, privacy and superseded gates match hybrid search; `include_done` defaults to true. `total` is the true number of matching documents and does not depend on `limit` or `offset`. Hits are ordered title match first, then match count, then ID. Each hit has `id`, `title`, `type`, `status`, `matches`, `line` and a one-line `snippet`. Use it for exact strings, identifiers and counting; use hybrid search for meaning.

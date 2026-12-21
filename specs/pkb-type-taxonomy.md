@@ -40,11 +40,11 @@ Older frontmatter `type` values are mapped to a canonical type when the file is 
 
 ## Targets and tasks
 
-- **`target`** is an out-of-tree strategic destination. It may carry `severity` (SEV0–SEV4), `consequence` and `due`. Its standing value is its `worth` (`specs/flow-rule.md` §4.6; `specs/pkb-flow-engine.md` R9). Work reaches a target through `contributes_to` / `links` edges, never through `parent`.
+- **`target`** is an out-of-tree strategic destination. It may carry `consequence` and `due`. Its standing value is its `worth` (`specs/flow-rule.md` §4.6; `specs/pkb-flow-engine.md` R9). Work reaches a target through a `serves` link (`links`), never through `parent`.
 - **`task`** is an actionable item. A task with no `parent` is a root; a task with children is a container; a task without children is a leaf and can be claimed (`CLAIMABLE_TYPES`).
 
 The edge model (labels, the quantum and probability scales, what `set_by` means) is specified in `specs/flow-rule.md` §4. Storage is in `specs/pkb-flow-engine.md`.
 
 ## `classification`
 
-An optional free-form string on a task that says what kind of work it is. It is for display and filtering only and does not change graph behaviour or ranking. Common values include `bug`, `feature`, `spike` (time-boxed investigation), `chore`, `refactor`, `docs`, `action`, `milestone` and `decision`. Projects may add their own. A `review` classification marks a review task, which is different from a `work` note with `genre: review`.
+An optional free-form string on a task that says what kind of work it is. It is for display and filtering only and does not change graph behaviour or ranking. Common values include `bug`, `feature`, `spike` (time-boxed investigation), `chore`, `refactor`, `docs`, `action`, `milestone`, `decision`, `probe` (an open question other work `depends_on`) and `opportunity` (an offer not yet agreed). Projects may add their own. A `review` classification marks a review task, which is different from a `work` note with `genre: review`.

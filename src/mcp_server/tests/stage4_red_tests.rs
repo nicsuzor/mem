@@ -513,52 +513,6 @@ fn test_open_descendants_and_recursive_scoped_strictly_to_task_type() {
 }
 
 #[test]
-fn test_claim_task_and_release_task_done_clear_stale_reason_and_blocker() {
-    let tmp = tempfile::tempdir().unwrap();
-    let server = make_disk_server(tmp.path());
-
-    seed_note_and_index(
-        &server,
-        "tasks/stale-claim.md",
-        "---\nid: stale-claim\ntitle: Stale Blocked Claim\ntype: task\nstatus: ready\nreason: Waiting on upstream\nblocker: Upstream CI broken\n---\n\nBody.\n",
-    );
-    server
-        .handle_claim_task(&json!({"id": "stale-claim", "assignee": "helper"}))
-        .expect("claim_task must succeed");
-    let claimed_disk = std::fs::read_to_string(tmp.path().join("tasks/stale-claim.md")).unwrap();
-    assert!(
-        !claimed_disk.contains("reason:"),
-        "claim_task must clear stale reason:\n{claimed_disk}"
-    );
-    assert!(
-        !claimed_disk.contains("blocker:"),
-        "claim_task must clear stale blocker:\n{claimed_disk}"
-    );
-
-    seed_note_and_index(
-        &server,
-        "tasks/stale-release.md",
-        "---\nid: stale-release\ntitle: Stale Blocked Release\ntype: task\nstatus: in_progress\nreason: Previous failure\nblocker: Old blocker\n---\n\nBody.\n",
-    );
-    server
-        .handle_release_task(&json!({
-            "id": "stale-release",
-            "status": "done",
-            "summary": "Fixed cleanly"
-        }))
-        .expect("release_task(done) must succeed");
-    let released_disk = std::fs::read_to_string(tmp.path().join("tasks/stale-release.md")).unwrap();
-    assert!(
-        !released_disk.contains("reason:"),
-        "release_task(done) must clear stale reason:\n{released_disk}"
-    );
-    assert!(
-        !released_disk.contains("blocker:"),
-        "release_task(done) must clear stale blocker:\n{released_disk}"
-    );
-}
-
-#[test]
 fn test_empty_list_frontmatter_preserved_on_update_and_get_document_metadata_only() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_disk_server(tmp.path());

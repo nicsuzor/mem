@@ -563,18 +563,6 @@ fn test_enums_and_update_keys_in_schema() {
     assert!(status_enum.iter().any(|v| v.as_str() == Some("done")));
     assert!(status_enum.iter().any(|v| v.as_str() == Some("partial")));
 
-    // Check intent enum or integer
-    assert!(
-        props.get("intent").is_some(),
-        "intent must be in update_task properties"
-    );
-
-    // Check severity
-    assert!(
-        props.get("severity").is_some(),
-        "severity must be in update_task properties"
-    );
-
     // Check type
     assert!(
         props.get("type").is_some(),
@@ -584,7 +572,7 @@ fn test_enums_and_update_keys_in_schema() {
     // Check description mentions update keys or enum
     let desc = update_task_tool.description.as_deref().unwrap_or_default();
     assert!(
-        desc.contains("status") && desc.contains("type") && desc.contains("intent"),
+        desc.contains("status") && desc.contains("type"),
         "description must mention enumerated fields"
     );
 }

@@ -149,6 +149,18 @@ pub(crate) fn resolve_single_candidate(
             candidates: Vec::new(),
         };
     }
+    if let Some(res) = super::served_resource(q) {
+        return ResolveEntry {
+            query: raw_query.to_string(),
+            state: ResolveState::Exact,
+            id: Some(res.uri.to_string()),
+            title: Some(res.name.to_string()),
+            doc_type: Some("work".to_string()),
+            status: None,
+            tier: None,
+            candidates: Vec::new(),
+        };
+    }
     let q_lower = q.to_ascii_lowercase();
 
     // Tier 0: Exact ID / task_id / permalink via shared `matches_doc_identity`.
