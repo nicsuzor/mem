@@ -696,7 +696,6 @@ fn test_release_and_retired_fields_leave_task_clean() {
     for field in [
         "pr_url",
         "branch",
-        "origin_agent",
         "blocker",
         "soft_depends_on",
         "anything",
@@ -713,6 +712,35 @@ fn test_release_and_retired_fields_leave_task_clean() {
             "{field}: {msg}"
         );
     }
+
+    // origin_agent and severity are accepted by update_task and create_task.
+    server
+        .dispatch_tool_sync(
+            "update_task",
+            &json!({"id": "task-beta", "updates": {"origin_agent": "planner", "severity": 2}}),
+        )
+        .expect("origin_agent and severity must be accepted on update_task");
+
+    let created_target = server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Contract target",
+                "slug": "contract-target",
+                "type": "target",
+                "severity": 4,
+                "origin_agent": "planner"
+            }),
+        )
+        .expect("origin_agent and severity must be accepted on create_task");
+    let created_sc = created_target
+        .structured_content
+        .expect("create_task structured_content");
+    assert_eq!(created_sc["frontmatter"]["severity"].as_i64(), Some(4));
+    assert_eq!(
+        created_sc["frontmatter"]["origin_agent"].as_str(),
+        Some("planner")
+    );
 
     // release_task changes status only: no body append, no run metadata.
     server
@@ -801,7 +829,7 @@ fn test_stored_display_fields_are_writable() {
 }
 
 #[test]
-fn test_served_guides_and_workflows_readable_by_id() {
+fn test_served_guides_readable_by_id_and_workflows_not_intercepted() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
     for id in ["pkb://guides/task-graph", "guides/task-graph"] {
@@ -811,12 +839,29 @@ fn test_served_guides_and_workflows_readable_by_id() {
         let v = res.structured_content.unwrap();
         assert_eq!(v["id"], "pkb://guides/task-graph");
         assert!(v["body"].as_str().unwrap().contains("task graph"));
+        assert!(v.get("genre").is_none());
     }
-    let res = server
-        .dispatch_tool_sync("resolve", &json!({"ids": ["workflows/curation"]}))
+    let search_guide = server
+        .dispatch_tool_sync("get_document", &json!({"id": "pkb://guides/search"}))
+        .unwrap()
+        .structured_content
         .unwrap();
-    let v = res.structured_content.unwrap();
-    assert_eq!(v["resolved_ids"][0], "pkb://workflows/curation");
+    assert_eq!(search_guide["id"], "pkb://guides/search");
+    assert!(search_guide["body"]
+        .as_str()
+        .unwrap()
+        .contains("Searching and hydrating PKB records"));
+    for wf_id in ["workflows/curation", "pkb://workflows/curation"] {
+        let res = server
+            .dispatch_tool_sync("resolve", &json!({"ids": [wf_id]}))
+            .unwrap();
+        let v = res.structured_content.unwrap();
+        assert_eq!(v["resolved_ids"], json!([]));
+        assert_eq!(v["entries"][0]["state"], "unknown");
+        assert!(server
+            .dispatch_tool_sync("get_document", &json!({"id": wf_id}))
+            .is_err());
+    }
 }
 
 #[test]
@@ -1138,7 +1183,6 @@ fn test_item7_export_graph_strict_input_and_typed_output_schema() {
         "quantum",
         "probability",
         "weight",
-        "set_by",
     ] {
         assert!(
             edge_props.contains_key(key),
@@ -1209,18 +1253,19 @@ fn test_get_info_enables_resources_and_serves_byte_static_instructions() {
 
     for expected_uri in [
         "pkb://guides/capture",
+        "pkb://guides/search",
         "pkb://guides/task-graph",
         "pkb://guides/templates",
-        "pkb://workflows/curation",
-        "pkb://workflows/topic-consolidation",
-        "pkb://workflows/task-consolidation",
-        "pkb://workflows/unlearn-idea",
     ] {
         assert!(
             instr.contains(expected_uri),
             "instructions must reference {expected_uri}"
         );
     }
+    assert!(
+        !instr.contains("pkb://workflows/"),
+        "instructions must not reference removed pkb://workflows/ URIs"
+    );
 }
 
 #[test]
@@ -1231,18 +1276,15 @@ fn test_list_resources_returns_all_instruction_uris() {
     let res = server
         .handle_list_resources()
         .expect("handle_list_resources must succeed");
+    assert_eq!(res.ttl_ms, Some(300_000));
     let uris: Vec<&str> = res.resources.iter().map(|r| r.uri.as_str()).collect();
 
     let expected = vec![
         "pkb://guides/capture",
+        "pkb://guides/search",
         "pkb://guides/task-graph",
         "pkb://guides/templates",
         "pkb://instructions",
-        "pkb://workflows/curation",
-        "pkb://workflows/task-consolidation",
-        "pkb://workflows/topic-consolidation",
-        "pkb://workflows/unlearn-idea",
-        "pkb://workflows/valuation",
     ];
     assert_eq!(
         uris, expected,
@@ -1280,10 +1322,16 @@ fn test_read_resource_valid_and_unknown_uris() {
     let server = make_part_c_server(tmp.path());
 
     let list_res = server.handle_list_resources().unwrap();
+    assert_eq!(server.list_tools_result().ttl_ms, Some(300_000));
+    assert_eq!(
+        server.handle_list_prompts().unwrap().ttl_ms,
+        Some(300_000)
+    );
     for resource in &list_res.resources {
         let read_res = server
             .handle_read_resource(&resource.uri)
             .unwrap_or_else(|e| panic!("read_resource({}) failed: {e:?}", resource.uri));
+        assert_eq!(read_res.ttl_ms, Some(300_000));
         assert_eq!(read_res.contents.len(), 1);
         match &read_res.contents[0] {
             rmcp::model::ResourceContents::TextResourceContents {

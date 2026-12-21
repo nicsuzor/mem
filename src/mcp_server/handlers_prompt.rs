@@ -158,7 +158,7 @@ impl PkbSearchServer {
             ),
         ];
         Ok(ListPromptsResult::with_all_items(prompts)
-            .with_ttl_ms(86_400_000)
+            .with_ttl_ms(300_000)
             .with_cache_scope(CacheScope::Public))
     }
 
