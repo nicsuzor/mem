@@ -282,11 +282,14 @@ impl PkbSearchServer {
         let mut tools = vec![
             Tool::new(
                 "search",
-                "Hybrid ONNX embedding search (retry/back off on timeout). Detail: chunk|snippet|summary|full|metadata|ids.",
+                "Hybrid ONNX embedding search (retry/back off on timeout). Detail: chunk|snippet|summary|full|metadata|ids. mode=literal: exact substring/regex, true total.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
                         "query": { "type": "string" },
+                        "mode": { "type": "string", "enum": ["hybrid", "literal"], "default": "hybrid" },
+                        "regex": { "type": "boolean" },
+                        "case_sensitive": { "type": "boolean" },
                         "limit": { "type": "integer" },
                         "offset": { "type": "integer" },
                         "type": { "type": "string" },
@@ -1457,7 +1460,9 @@ impl PkbSearchServer {
                     "type": "object",
                     "properties": {
                         "query": { "type": "string" },
-                        "total": { "type": "integer" },
+                        "total": { "type": "integer", "description": "hybrid: candidate-pool size, not a match count" },
+                        "pool_limit": { "type": "integer" },
+                        "mode": { "type": "string" },
                         "showing": { "type": "integer" },
                         "count": { "type": "integer" },
                         "offset": { "type": "integer" },

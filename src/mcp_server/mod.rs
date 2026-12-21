@@ -7,6 +7,7 @@ pub mod handlers_batch;
 pub mod handlers_document;
 pub mod handlers_excalidraw;
 pub mod handlers_hydrate;
+pub mod handlers_literal;
 pub mod handlers_prompt;
 pub mod handlers_resolve;
 pub mod handlers_search;
