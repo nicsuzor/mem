@@ -15,7 +15,7 @@ One unattended pass over what changed since the last run. Move what is worth kee
 
 ## Delete what is no longer needed
 
-- **Settled tasks** (`done`, `cancelled`): once their durable content has moved, delete each at whichever comes first, 5 days after its parent closed or 30 days after it closed itself. Date it by `released_at`, the latest release if it was reopened; use `modified` only when `released_at` is missing, because this workflow's own edits change `modified`. These periods are the user's choice; the server doesn't apply them.
+- **Settled tasks** (`done`, `cancelled`): once their durable content has moved, delete each at whichever comes first, 5 days after its parent's `released_at` or 30 days after its own. Use the latest release if it was reopened, and `modified` only when `released_at` is missing, because this workflow's own edits change `modified`. These periods are the user's choice; the server doesn't apply them.
 - **Short-term notes**: delete once their content has been promoted.
 - **Empty stubs**: delete when the note has no content and every link to it can be pointed elsewhere.
 - Never delete the records listed under "Records you keep" in the capture guide. Check archive membership with `search` and `tiers: "archive"`; if you can't tell, don't delete.
