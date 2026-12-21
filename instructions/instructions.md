@@ -10,4 +10,4 @@ Personal knowledge base (PKB): notes, tasks and the links between them. Keep dur
 
 Read the matching guide before the work it covers, and run a workflow when asked to or when the situation fits it. Read one with `get_document` and its `pkb://` id:
 - Guides: `pkb://guides/capture` (writing and keeping notes; record types and specs), `pkb://guides/task-graph` (tasks, links, statuses), `pkb://guides/templates` (workflow templates)
-- Workflows: `pkb://workflows/curation` (scheduled tidy-up of recent changes), `pkb://workflows/topic-consolidation` (merge the notes on one topic), `pkb://workflows/task-consolidation` (merge overlapping open tasks), `pkb://workflows/unlearn-idea` (remove a falsified idea everywhere)
+- Workflows: `pkb://workflows/curation` (scheduled tidy-up of recent changes), `pkb://workflows/topic-consolidation` (merge the notes on one topic), `pkb://workflows/task-consolidation` (merge overlapping open tasks), `pkb://workflows/unlearn-idea` (remove a falsified idea everywhere), `pkb://workflows/valuation` (price targets, propose `serves` links)
