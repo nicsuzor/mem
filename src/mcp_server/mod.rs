@@ -7,6 +7,7 @@ pub mod handlers_batch;
 pub mod handlers_document;
 pub mod handlers_excalidraw;
 pub mod handlers_hydrate;
+pub mod handlers_literal;
 pub mod handlers_prompt;
 pub mod handlers_resolve;
 pub mod handlers_search;
@@ -2566,6 +2567,97 @@ impl PkbSearchServer {
         }
     }
 
+    fn push_client_context_attrs(
+        attrs: &mut Vec<opentelemetry::KeyValue>,
+        client_context: &crate::otel::client_context::ClientContext,
+        parent_cx: &opentelemetry::Context,
+    ) {
+        use opentelemetry::trace::TraceContextExt;
+
+        attrs.push(opentelemetry::KeyValue::new(
+            "aops.session.source",
+            client_context.session_source.as_str(),
+        ));
+        if parent_cx.span().span_context().is_valid() {
+            attrs.push(opentelemetry::KeyValue::new(
+                "trace.parent_sampled",
+                parent_cx.span().span_context().is_sampled(),
+            ));
+        }
+        if let Some(ref sid) = client_context.session_id {
+            attrs.push(opentelemetry::KeyValue::new("session.id", sid.clone()));
+            attrs.push(opentelemetry::KeyValue::new(
+                "gen_ai.conversation.id",
+                sid.clone(),
+            ));
+        }
+        if let Some(ref aid) = client_context.agent_id {
+            attrs.push(opentelemetry::KeyValue::new("agent.id", aid.clone()));
+        }
+        if let Some(ref pid) = client_context.prompt_id {
+            attrs.push(opentelemetry::KeyValue::new("prompt.id", pid.clone()));
+        }
+        if let Some(ref caller) = client_context.caller {
+            attrs.push(opentelemetry::KeyValue::new("caller", caller.clone()));
+        }
+        if let Some(ref proto_ver) = client_context.mcp_protocol_version {
+            attrs.push(opentelemetry::KeyValue::new(
+                "mcp.protocol.version",
+                proto_ver.clone(),
+            ));
+        }
+        if let Some(ref cname) = client_context.client_name {
+            attrs.push(opentelemetry::KeyValue::new("client.name", cname.clone()));
+            attrs.push(opentelemetry::KeyValue::new(
+                "mcp.client.name",
+                cname.clone(),
+            ));
+        }
+        if let Some(ref cver) = client_context.client_version {
+            attrs.push(opentelemetry::KeyValue::new("client.version", cver.clone()));
+            attrs.push(opentelemetry::KeyValue::new(
+                "mcp.client.version",
+                cver.clone(),
+            ));
+        }
+        if let Some(ref fua) = client_context.forwarded_user_agent {
+            attrs.push(opentelemetry::KeyValue::new(
+                "user_agent.original",
+                fua.clone(),
+            ));
+        }
+        if let Some(ref ts) = client_context.tracestate {
+            attrs.push(opentelemetry::KeyValue::new("trace.tracestate", ts.clone()));
+        }
+        if let Some(ref root_conv) = client_context.antigravity_root_conversation_id {
+            attrs.push(opentelemetry::KeyValue::new(
+                "antigravity.google/root_conversation_id",
+                root_conv.clone(),
+            ));
+        }
+        if let Some(ref conv) = client_context.antigravity_conversation_id {
+            attrs.push(opentelemetry::KeyValue::new(
+                "antigravity.google/conversation_id",
+                conv.clone(),
+            ));
+        }
+        for (bk, bv) in &client_context.baggage_entries {
+            attrs.push(opentelemetry::KeyValue::new(
+                format!("baggage.{bk}"),
+                bv.clone(),
+            ));
+        }
+        if client_context.session_id.is_none() {
+            attrs.push(opentelemetry::KeyValue::new("aops.session.missing", true));
+        }
+        if let Some(ref tid) = client_context.task_id {
+            attrs.push(opentelemetry::KeyValue::new(
+                "tag.tags",
+                format!("[\"task:{}\"]", tid),
+            ));
+        }
+    }
+
     pub async fn execute_tool_call(
         &self,
         tool_name: &str,
@@ -2582,7 +2674,6 @@ impl PkbSearchServer {
 
         let canonical_name = Self::canonical_tool_name(&tool_name).to_string();
 
-        let is_unattributed = client_context.session_id.is_none();
         let log_session_id = client_context.session_id.clone();
 
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -2606,6 +2697,7 @@ impl PkbSearchServer {
 
                 let parent_cx = client_context
                     .parent_context
+                    .clone()
                     .unwrap_or_else(opentelemetry::Context::current);
 
                 let tracer = opentelemetry::global::tracer("mem");
@@ -2627,90 +2719,8 @@ impl PkbSearchServer {
                     opentelemetry::KeyValue::new("gen_ai.tool.name", canonical_name_task.clone()),
                     opentelemetry::KeyValue::new("mcp.method.name", "tools/call"),
                     opentelemetry::KeyValue::new("mcp.tool.name", canonical_name_task.clone()),
-                    opentelemetry::KeyValue::new(
-                        "aops.session.source",
-                        client_context.session_source.as_str(),
-                    ),
                 ];
-
-                if parent_cx.span().span_context().is_valid() {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "trace.parent_sampled",
-                        parent_cx.span().span_context().is_sampled(),
-                    ));
-                }
-                if let Some(ref sid) = client_context.session_id {
-                    attrs.push(opentelemetry::KeyValue::new("session.id", sid.clone()));
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "gen_ai.conversation.id",
-                        sid.clone(),
-                    ));
-                }
-                if let Some(ref aid) = client_context.agent_id {
-                    attrs.push(opentelemetry::KeyValue::new("agent.id", aid.clone()));
-                }
-                if let Some(ref pid) = client_context.prompt_id {
-                    attrs.push(opentelemetry::KeyValue::new("prompt.id", pid.clone()));
-                }
-                if let Some(ref caller) = client_context.caller {
-                    attrs.push(opentelemetry::KeyValue::new("caller", caller.clone()));
-                }
-                if let Some(ref proto_ver) = client_context.mcp_protocol_version {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "mcp.protocol.version",
-                        proto_ver.clone(),
-                    ));
-                }
-                if let Some(ref cname) = client_context.client_name {
-                    attrs.push(opentelemetry::KeyValue::new("client.name", cname.clone()));
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "mcp.client.name",
-                        cname.clone(),
-                    ));
-                }
-                if let Some(ref cver) = client_context.client_version {
-                    attrs.push(opentelemetry::KeyValue::new("client.version", cver.clone()));
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "mcp.client.version",
-                        cver.clone(),
-                    ));
-                }
-                if let Some(ref fua) = client_context.forwarded_user_agent {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "user_agent.original",
-                        fua.clone(),
-                    ));
-                }
-                if let Some(ref ts) = client_context.tracestate {
-                    attrs.push(opentelemetry::KeyValue::new("trace.tracestate", ts.clone()));
-                }
-                if let Some(ref root_conv) = client_context.antigravity_root_conversation_id {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "antigravity.google/root_conversation_id",
-                        root_conv.clone(),
-                    ));
-                }
-                if let Some(ref conv) = client_context.antigravity_conversation_id {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "antigravity.google/conversation_id",
-                        conv.clone(),
-                    ));
-                }
-                for (bk, bv) in &client_context.baggage_entries {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        format!("baggage.{bk}"),
-                        bv.clone(),
-                    ));
-                }
-                if is_unattributed {
-                    attrs.push(opentelemetry::KeyValue::new("aops.session.missing", true));
-                }
-                if let Some(ref tid) = client_context.task_id {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "tag.tags",
-                        format!("[\"task:{}\"]", tid),
-                    ));
-                }
+                Self::push_client_context_attrs(&mut attrs, &client_context, &parent_cx);
 
                 let used_legacy_session_arg = args
                     .as_object()
@@ -3454,6 +3464,21 @@ pub fn build_http_router(
         }))
 }
 
+/// The served guide or workflow named by `pkb://guides/x`, `guides/x` or `workflows/x`.
+pub(crate) fn served_resource(
+    id: &str,
+) -> Option<&'static instructions_generated::InstructionResource> {
+    let id = id.trim();
+    let bare = id.strip_prefix("pkb://").unwrap_or(id);
+    if !(bare.starts_with("guides/") || bare.starts_with("workflows/") || id.starts_with("pkb://"))
+    {
+        return None;
+    }
+    instructions_generated::INSTRUCTION_RESOURCES
+        .iter()
+        .find(|r| r.uri.strip_prefix("pkb://") == Some(bare))
+}
+
 impl PkbSearchServer {
     pub(crate) fn handle_list_resources(&self) -> Result<ListResourcesResult, McpError> {
         let resources = instructions_generated::INSTRUCTION_RESOURCES
@@ -3490,6 +3515,71 @@ impl PkbSearchServer {
         ])
         .with_ttl_ms(86_400_000)
         .with_cache_scope(CacheScope::Public))
+    }
+
+    pub(crate) fn execute_read_resource(
+        &self,
+        uri: &str,
+        parts: Option<&http::request::Parts>,
+        meta: Option<&rmcp::model::RequestMetaObject>,
+    ) -> Result<ReadResourceResult, McpError> {
+        use opentelemetry::trace::{Span, Tracer};
+
+        let client_context = crate::otel::client_context::ClientContext::extract(
+            parts,
+            meta,
+            &serde_json::Value::Null,
+        );
+        let parent_cx = client_context
+            .parent_context
+            .clone()
+            .unwrap_or_else(opentelemetry::Context::current);
+        let tracer = opentelemetry::global::tracer("mem");
+        let project_name = crate::otel::config::OtelConfig::resolve_project_name();
+        let mut attrs = vec![
+            opentelemetry::KeyValue::new("openinference.project.name", project_name.clone()),
+            opentelemetry::KeyValue::new("project.name", project_name),
+            opentelemetry::KeyValue::new("mcp.method.name", "resources/read"),
+            opentelemetry::KeyValue::new("mcp.resource.uri", uri.to_string()),
+        ];
+        Self::push_client_context_attrs(&mut attrs, &client_context, &parent_cx);
+        let builder = tracer
+            .span_builder("mcp.read_resource")
+            .with_kind(opentelemetry::trace::SpanKind::Server)
+            .with_attributes(attrs);
+        let mut span = tracer.build_with_context(builder, &parent_cx);
+
+        let res = self.handle_read_resource(uri);
+        match &res {
+            Ok(ok) => {
+                let bytes: usize = ok
+                    .contents
+                    .iter()
+                    .map(|c| match c {
+                        ResourceContents::TextResourceContents { text, .. } => text.len(),
+                        ResourceContents::BlobResourceContents { blob, .. } => blob.len(),
+                        _ => 0,
+                    })
+                    .sum();
+                span.set_attribute(opentelemetry::KeyValue::new(
+                    "mcp.response_bytes",
+                    bytes as i64,
+                ));
+                span.set_status(opentelemetry::trace::Status::Ok);
+            }
+            Err(e) => {
+                let desc = if e.code == ErrorCode::RESOURCE_NOT_FOUND {
+                    "Resource not found"
+                } else {
+                    "Resource error"
+                };
+                span.set_status(opentelemetry::trace::Status::Error {
+                    description: Cow::Borrowed(desc),
+                });
+            }
+        }
+        span.end();
+        res
     }
 }
 
@@ -3590,13 +3680,15 @@ impl ServerHandler for PkbSearchServer {
     fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
+        context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> impl std::future::Future<Output = Result<rmcp::model::ReadResourceResponse, McpError>> + Send + '_
     {
-        std::future::ready(
-            self.handle_read_resource(&request.uri)
-                .map(rmcp::model::ReadResourceResponse::from),
-        )
+        let parts = context.extensions.get::<http::request::Parts>().cloned();
+        let meta = Self::merge_request_meta(request.meta.clone(), context.meta.clone());
+        let res = self
+            .execute_read_resource(&request.uri, parts.as_ref(), meta.as_ref())
+            .map(rmcp::model::ReadResourceResponse::from);
+        std::future::ready(res)
     }
 
     fn get_info(&self) -> rmcp::model::ServerConfig {

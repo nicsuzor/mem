@@ -93,11 +93,10 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
                 "title": "Completed task with metadata",
                 "slug": "done-meta",
                 "project": "proj-a",
-                "origin_agent": "coordinator-a",
                 "status": "ready"
             }),
         )
-        .expect("create_task with origin_agent must succeed");
+        .expect("create_task must succeed");
     assert_eq!(response_json(&created_done)["id"], "task-done-meta");
 
     server
@@ -107,9 +106,6 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
                 "id": "task-done-meta",
                 "status": "done",
                 "summary": "Implemented completion feed",
-                "pr_url": "https://github.com/example/repo/pull/42",
-                "branch": "feat/completion-feed",
-                "release_summary": "Indexed completion metadata and added feed filters"
             }),
         )
         .expect("release_task done must succeed");
@@ -134,7 +130,6 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
                 "title": "Failed task with reason",
                 "slug": "failed-meta",
                 "project": "proj-a",
-                "origin_agent": "coordinator-b",
                 "status": "ready"
             }),
         )
@@ -148,8 +143,6 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
                 "status": "failed",
                 "summary": "Build failed in CI",
                 "reason": "Missing upstream test fixture",
-                "branch": "fix/broken-fixture",
-                "release_summary": "Aborted after fixture mismatch"
             }),
         )
         .expect("release_task failed must succeed");
@@ -182,19 +175,8 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
             .is_some_and(|s| !s.is_empty()),
         "released_at must be returned: {done_row}"
     );
-    assert_eq!(done_row["origin_agent"], "coordinator-a");
     assert_eq!(done_row["handled_at"], "2026-11-23T06:30:00Z");
     assert_eq!(done_row["handled_by"], "coordinator-a");
-    assert_eq!(
-        done_row["pr_url"],
-        "https://github.com/example/repo/pull/42"
-    );
-    assert_eq!(done_row["branch"], "feat/completion-feed");
-    assert_eq!(
-        done_row["release_summary"],
-        "Indexed completion metadata and added feed filters"
-    );
-    assert!(done_row["reason"].is_null());
 
     let failed_row = tasks
         .iter()
@@ -202,15 +184,8 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
         .expect("task-failed-meta present");
     assert!(failed_row["created"].as_str().is_some());
     assert!(failed_row["released_at"].as_str().is_some());
-    assert_eq!(failed_row["origin_agent"], "coordinator-b");
     assert!(failed_row["handled_at"].is_null());
     assert!(failed_row["handled_by"].is_null());
-    assert_eq!(failed_row["branch"], "fix/broken-fixture");
-    assert_eq!(
-        failed_row["release_summary"],
-        "Aborted after fixture mismatch"
-    );
-    assert_eq!(failed_row["reason"], "Missing upstream test fixture");
 
     // Verify `fields` projection includes any requested subset cleanly
     let proj_res = server
@@ -229,8 +204,7 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
     assert_eq!(proj_tasks.len(), 1);
     let obj = proj_tasks[0].as_object().unwrap();
     assert_eq!(obj.len(), 10);
-    assert_eq!(obj["origin_agent"], "coordinator-a");
-    assert_eq!(obj["pr_url"], "https://github.com/example/repo/pull/42");
+    assert!(obj["pr_url"].is_null());
 
     // Verify markdown release-feed mode also surfaces release metadata in both text and structured_content
     let md_res = server
@@ -244,9 +218,6 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
         .expect("list_tasks markdown release feed must succeed");
     let md_text = response_text(&md_res);
     assert!(md_text.contains("| # | ID | Status | Released At | Origin | Handled | PR / Branch | Summary / Reason | Title |"));
-    assert!(md_text.contains("coordinator-a"));
-    assert!(md_text.contains("https://github.com/example/repo/pull/42"));
-    assert!(md_text.contains("Missing upstream test fixture"));
 
     let structured = md_res
         .structured_content
@@ -257,7 +228,6 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
         .iter()
         .find(|t| t["id"] == "task-done-meta")
         .unwrap();
-    assert_eq!(st_done["origin_agent"], "coordinator-a");
     assert_eq!(st_done["handled_by"], "coordinator-a");
     assert!(st_done["created"].as_str().is_some());
 }
@@ -647,7 +617,6 @@ fn test_release_task_clears_handled_markers_and_preserves_origin_agent() {
                 "title": "Partial task to re-release",
                 "slug": "partial-retry",
                 "project": "proj-a",
-                "origin_agent": "coordinator-a",
                 "status": "in_progress"
             }),
         )
@@ -696,9 +665,6 @@ fn test_release_task_clears_handled_markers_and_preserves_origin_agent() {
                 "id": "task-partial-retry",
                 "status": "done",
                 "summary": "Finished remaining phase",
-                "pr_url": "https://github.com/example/repo/pull/101",
-                "branch": "feat/phase-2",
-                "release_summary": "Shipped phase 2 cleanly"
             }),
         )
         .expect("re-releasing partial task must succeed");
@@ -711,10 +677,6 @@ fn test_release_task_clears_handled_markers_and_preserves_origin_agent() {
     let partial_fm = partial_doc["frontmatter"].as_object().unwrap();
     assert!(!partial_fm.contains_key("handled_at"));
     assert!(!partial_fm.contains_key("handled_by"));
-    assert_eq!(
-        partial_fm.get("origin_agent").and_then(|v| v.as_str()),
-        Some("coordinator-a")
-    );
 
     let after_partial_re = server
         .dispatch_tool_sync(
@@ -735,12 +697,8 @@ fn test_release_task_clears_handled_markers_and_preserves_origin_agent() {
         .iter()
         .find(|t| t["id"] == "task-partial-retry")
         .expect("re-released partial task must re-enter unhandled feed");
-    assert_eq!(row["origin_agent"], "coordinator-a");
     assert!(row["handled_at"].is_null());
     assert!(row["handled_by"].is_null());
-    assert_eq!(row["pr_url"], "https://github.com/example/repo/pull/101");
-    assert_eq!(row["branch"], "feat/phase-2");
-    assert_eq!(row["release_summary"], "Shipped phase 2 cleanly");
 
     // ── Case 2: failed task -> handled -> reopened via claim_task -> re-released as done ──
     server
@@ -751,7 +709,6 @@ fn test_release_task_clears_handled_markers_and_preserves_origin_agent() {
                 "title": "Failed task to retry",
                 "slug": "failed-retry",
                 "project": "proj-b",
-                "origin_agent": "coordinator-b",
                 "status": "in_progress"
             }),
         )
@@ -795,7 +752,6 @@ fn test_release_task_clears_handled_markers_and_preserves_origin_agent() {
                 "id": "task-failed-retry",
                 "status": "done",
                 "summary": "Retry succeeded",
-                "release_summary": "Green build on retry"
             }),
         )
         .expect("re-releasing reopened failed task must succeed");
@@ -808,10 +764,6 @@ fn test_release_task_clears_handled_markers_and_preserves_origin_agent() {
     let failed_fm = failed_doc["frontmatter"].as_object().unwrap();
     assert!(!failed_fm.contains_key("handled_at"));
     assert!(!failed_fm.contains_key("handled_by"));
-    assert_eq!(
-        failed_fm.get("origin_agent").and_then(|v| v.as_str()),
-        Some("coordinator-b")
-    );
 
     let after_failed_re = server
         .dispatch_tool_sync(
@@ -847,19 +799,12 @@ fn test_schemas_advertise_completion_feed_parameters_and_fields() {
         .iter()
         .any(|v| v.as_str() == Some("released_at_desc")));
 
-    let create_task = tools
-        .iter()
-        .find(|t| t.name.as_ref() == "create_task")
-        .expect("create_task published");
-    let ct_schema = serde_json::to_value(&create_task.input_schema).unwrap();
-    assert!(ct_schema["properties"]["origin_agent"].is_object());
-
     let update_task = tools
         .iter()
         .find(|t| t.name.as_ref() == "update_task")
         .expect("update_task published");
     let ut_schema = serde_json::to_value(&update_task.input_schema).unwrap();
-    for key in ["origin_agent", "handled_at", "handled_by"] {
+    for key in ["handled_at", "handled_by"] {
         assert!(
             ut_schema["properties"][key].is_object(),
             "update_task schema must advertise '{key}'"

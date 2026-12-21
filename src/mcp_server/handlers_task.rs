@@ -247,6 +247,27 @@ impl PkbSearchServer {
             });
         }
 
+        if let Some(obj) = args.as_object() {
+            crate::document_crud::check_task_keys(
+                obj.iter(),
+                &[
+                    "slug",
+                    "task_title",
+                    "id",
+                    "filename",
+                    "dir",
+                    "session_id",
+                    "allow_missing_parent",
+                    "force",
+                ],
+            )
+            .map_err(|e| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(e),
+                data: None,
+            })?;
+        }
+
         let slug = super::parse_and_validate_slug(args)?;
 
         let filename = args
@@ -427,7 +448,7 @@ impl PkbSearchServer {
                 .get("status")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            session_id: crate::mcp_server::effective_session_id(args),
+            session_id: None,
             issue_url: args
                 .get("issue_url")
                 .and_then(|v| v.as_str())
@@ -2777,6 +2798,13 @@ impl PkbSearchServer {
             })?;
         }
 
+        crate::document_crud::check_task_keys(updates.iter(), &["completion_evidence", "evidence"])
+            .map_err(|e| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(e),
+                data: None,
+            })?;
+
         if updates.is_empty() {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -3235,7 +3263,6 @@ impl PkbSearchServer {
             (None, Vec::new())
         };
         let verified_verdict_id = verified_outcome.as_ref().map(|o| o.verdict_id.clone());
-        let verified_amendments = verified_outcome.as_ref();
 
         let t = std::time::Instant::now();
         let newly_ready = self.commit_cascade_and_parent_with_rollback(
@@ -3250,21 +3277,6 @@ impl PkbSearchServer {
                     verified_verdict_id.as_deref(),
                 )
                 .map_err(|e| Self::write_error_to_mcp("update task", e))
-            },
-            || {
-                if let Some(ref evidence) = evidence_text {
-                    if setting_done && !evidence.trim().is_empty() {
-                        let amendments = verified_amendments.map(|o| {
-                            (
-                                o.verdict_label,
-                                o.verdict_id.as_str(),
-                                o.findings.as_slice(),
-                            )
-                        });
-                        Self::append_evidence(&path, evidence, pr_url_text.as_deref(), amendments)?;
-                    }
-                }
-                Ok(())
             },
         )?;
         let elapsed_write = t.elapsed();

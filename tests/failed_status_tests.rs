@@ -347,8 +347,8 @@ fn test_task_released_with_status_failed_leaves_active_listings() {
         "Disk must have status: failed, got: {disk}"
     );
     assert!(
-        disk.contains("reason: Upstream service was deprecated and no alternative exists"),
-        "Disk must contain reason: {disk}"
+        !disk.contains("reason:"),
+        "reason must not be stamped into frontmatter: {disk}"
     );
 
     // 4. Verify it leaves active listings

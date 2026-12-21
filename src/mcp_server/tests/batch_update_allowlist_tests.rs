@@ -104,13 +104,14 @@ fn update_task_and_batch_update_write_unrecognised_keys_and_leave_unmentioned_ke
     let server = make_server(root);
     let id = create_task(&server, "Unrecognised key fixture");
 
-    // 1. Write an unrecognised key via update_task (nested form)
+    // 1. Write an unrecognised key via batch_update (update_task now rejects non-task fields)
     let update_res = server
-        .handle_update_task(&json!({
-            "id": id,
+        .handle_batch_update(&json!({
+            "ids": [id],
             "updates": { "custom_unrecognised_key": "custom_value_1" },
+            "dry_run": false,
         }))
-        .expect("update_task must write an unrecognised key without refusing it");
+        .expect("batch_update must write an unrecognised key without refusing it");
     assert!(!update_res.is_error.unwrap_or(false));
 
     let doc = server
@@ -186,12 +187,10 @@ fn update_task_still_writes_branch_container_and_alias() {
         .handle_update_task(&json!({
             "id": id,
             "updates": {
-                "branch": "pr-2735",
-                "container": "worker-01",
                 "alias": ["custom_alias_1", "custom_alias_2"]
             }
         }))
-        .expect("update_task must write branch, container, and alias");
+        .expect("update_task must write alias");
     assert!(!res.is_error.unwrap_or(false));
 
     let doc = server
@@ -199,16 +198,6 @@ fn update_task_still_writes_branch_container_and_alias() {
         .expect("get_task should succeed");
     let fm = json_of(&doc);
     let frontmatter = fm.get("frontmatter").and_then(|v| v.as_object()).unwrap();
-    assert_eq!(
-        frontmatter.get("branch").and_then(|v| v.as_str()),
-        Some("pr-2735"),
-        "frontmatter must carry branch: pr-2735"
-    );
-    assert_eq!(
-        frontmatter.get("container").and_then(|v| v.as_str()),
-        Some("worker-01"),
-        "frontmatter must carry container: worker-01"
-    );
     let alias_arr = frontmatter
         .get("alias")
         .and_then(|v| v.as_array())

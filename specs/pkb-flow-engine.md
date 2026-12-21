@@ -117,7 +117,7 @@ Bare entries get `set_by: migrated`. When a node has both a mapped old key and a
 
 ### 2.4. Fields stored but not read by the maths
 
-`intent`/`priority`, `severity`, `goal_type`, `stakeholder`, `waiting_since`, `consequence`, `effort`, `confidence`, `affordable_loss`, and `edge_template` on `type: prototype` nodes (its old `weight` is replaced by template `quantum` and `probability`). They are returned as plain fields. The display layer reads `effort` for the cliff lane and benefit per effort.
+`intent`/`priority`, `goal_type`, `stakeholder`, `waiting_since`, `consequence`, `effort`, `confidence`, `affordable_loss`, and `edge_template` on `type: prototype` nodes (its old `weight` is replaced by template `quantum` and `probability`). They are returned as plain fields. The display layer reads `effort` for the cliff lane and benefit per effort.
 
 ---
 

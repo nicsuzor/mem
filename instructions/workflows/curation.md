@@ -10,23 +10,21 @@ One unattended pass over what changed since the last run. Move what is worth kee
 
 ## Promote before you delete
 
-- Work cluster by cluster with `pkb://workflows/topic-consolidation`. Sources are settled or changed tasks and short-term notes (daily notes, memories, observations, insights).
-- Slim the tasks you touch to the body shape in the task-graph guide, keeping `## Ask` and `## Acceptance`. Correct a status only when a linked record clearly shows it is wrong.
+- Work cluster by cluster with `pkb://workflows/topic-consolidation`. Sources are settled or changed tasks and short-term notes (daily notes, memories, observations, insights). Correct a status only when a linked record clearly shows it is wrong.
 - Add canonical notes that no index lists to the right `type: index` note.
 
 ## Delete what is no longer needed
 
-- **Settled tasks** (`done`, `cancelled`): once their durable content has moved, delete each at whichever comes first, 5 days after its parent closed or 30 days after it closed itself. Date it by `released_at`, the latest release if it was reopened; use `modified` only when `released_at` is missing, because this workflow's own edits change `modified`. These periods are the user's choice; the server doesn't apply them.
+- **Settled tasks** (`done`, `cancelled`): once their durable content has moved, delete each at whichever comes first, 5 days after its parent's `released_at` or 30 days after its own. Use the latest release if it was reopened, and `modified` only when `released_at` is missing, because this workflow's own edits change `modified`. These periods are the user's choice; the server doesn't apply them.
 - **Short-term notes**: delete once their content has been promoted.
 - **Empty stubs**: delete when the note has no content and every link to it can be pointed elsewhere.
 - Never delete the records listed under "Records you keep" in the capture guide. Check archive membership with `search` and `tiers: "archive"`; if you can't tell, don't delete.
 - Check each source against where its content went before deleting it. Don't write logs or lists of deleted records into the PKB.
-- Check with `resolve` that every link you changed resolves.
 
 ## What the run decides alone
 
 - If a cluster's truth depends on something the PKB can't show (repository code, a live system, an unsettled dispute), leave that cluster, file a task for the user with the exact question, and finish the rest. Nobody answers a scheduled run, so questions go on the graph.
-- Deletes and merges under these rules need no sign-off; git is the recovery. A change to what may be kept or deleted, or to the retention periods, goes to the user as a task with a recommendation.
+- The user's standing approval for this workflow covers exactly this scope: the edits, merges and deletes these rules allow, on records in the run's scope, excluding the records you keep. Git is the recovery. Anything wider (a change to what may be kept or deleted, or to the retention periods) goes to the user as a task with a recommendation.
 
 ## Evaluate and improve
 

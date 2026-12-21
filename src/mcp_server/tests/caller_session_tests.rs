@@ -325,9 +325,9 @@ async fn test_calls_without_session_id_succeed_and_baggage_populates_task_frontm
         .and_then(|v| v.get("frontmatter"))
         .expect("frontmatter");
     assert_eq!(
-        fm.get("session_id").and_then(|v| v.as_str()),
-        Some("baggage-sess-999"),
-        "create_task must populate frontmatter session_id from baggage['session.id']"
+        fm.get("session_id"),
+        None,
+        "create_task must not stamp session_id into frontmatter"
     );
 
     let claimed = server
@@ -346,8 +346,8 @@ async fn test_calls_without_session_id_succeed_and_baggage_populates_task_frontm
             .and_then(|v| v.get("frontmatter"))
             .and_then(|v| v.get("session_id"))
             .and_then(|v| v.as_str()),
-        Some("baggage-sess-999"),
-        "claim_task must populate frontmatter session_id from baggage['session.id']"
+        None,
+        "claim_task must not stamp session_id into frontmatter"
     );
 
     let released = server
@@ -551,9 +551,9 @@ async fn test_claim_task_without_prior_session_id_and_update_task_no_baggage_lea
         .and_then(|v| v.get("frontmatter"))
         .expect("claimed frontmatter");
     assert_eq!(
-        claimed_fm.get("session_id").and_then(|v| v.as_str()),
-        Some("claim-baggage-sess"),
-        "claim_task must persist session_id from baggage onto task created without session_id"
+        claimed_fm.get("session_id"),
+        None,
+        "claim_task must not stamp session_id into frontmatter"
     );
     assert_eq!(
         claimed_fm.get("status").and_then(|v| v.as_str()),

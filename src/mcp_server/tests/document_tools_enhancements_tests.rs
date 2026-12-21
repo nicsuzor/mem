@@ -282,3 +282,242 @@ fn test_convert_document_rename_note_title_and_slug_remains_reachable_by_old_id(
     assert_eq!(get_out["id"], "note-123");
     assert_eq!(get_out["title"], "Renamed Note Title");
 }
+
+fn seed_template_filter_corpus(root: &Path) -> PkbSearchServer {
+    std::fs::create_dir_all(root.join("works")).unwrap();
+    std::fs::create_dir_all(root.join("workflows")).unwrap();
+    std::fs::create_dir_all(root.join("templates")).unwrap();
+
+    let shared_body = "workflow checklist template fixture";
+    std::fs::write(
+        root.join("works/spec-alpha.md"),
+        format!(
+            "---\nid: spec-alpha\ntitle: Alpha Spec\ntype: work\ngenre: spec\nproject: proj-alpha\n---\n{shared_body}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("works/review-beta.md"),
+        format!(
+            "---\nid: review-beta\ntitle: Beta Review\ntype: work\ngenre: review\nproject: proj-beta\n---\n{shared_body}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("works/work-plain.md"),
+        format!(
+            "---\nid: work-plain\ntitle: Plain Work\ntype: work\nproject: proj-alpha\n---\n{shared_body}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("workflows/tmpl-work-alpha.md"),
+        format!(
+            "---\nid: tmpl-work-alpha\ntitle: Alpha Work Template\ntype: work\ngenre: template\nproject: proj-alpha\n---\n{shared_body}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("templates/tmpl-legacy-beta.md"),
+        format!(
+            "---\nid: tmpl-legacy-beta\ntitle: Beta Legacy Template\ntype: template\nproject: proj-beta\n---\n{shared_body}\n"
+        ),
+    )
+    .unwrap();
+
+    make_server(root)
+}
+
+fn id_set(items: &[serde_json::Value]) -> std::collections::BTreeSet<String> {
+    items
+        .iter()
+        .filter_map(|v| v.get("id").and_then(|id| id.as_str()).map(String::from))
+        .collect()
+}
+
+#[test]
+fn test_list_documents_template_workflow_genre_and_project_filters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = seed_template_filter_corpus(tmp.path());
+
+    let expected_templates: std::collections::BTreeSet<String> =
+        ["tmpl-legacy-beta", "tmpl-work-alpha"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+    let expected_all_work: std::collections::BTreeSet<String> = [
+        "review-beta",
+        "spec-alpha",
+        "tmpl-legacy-beta",
+        "tmpl-work-alpha",
+        "work-plain",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    for args in [
+        json!({ "type": "template", "format": "json" }),
+        json!({ "type": "=template", "format": "json" }),
+        json!({ "type": "workflow", "format": "json" }),
+        json!({ "type": "=workflow", "format": "json" }),
+        json!({ "genre": "template", "format": "json" }),
+        json!({ "type": "work", "genre": "template", "format": "json" }),
+    ] {
+        let res = server.handle_list_documents(&args).unwrap();
+        let out = json_of(&res);
+        let docs = out["documents"].as_array().unwrap();
+        assert_eq!(
+            id_set(docs),
+            expected_templates,
+            "unexpected documents for {args}: {docs:?}"
+        );
+    }
+
+    // Plain type="work" still returns all five work documents.
+    let all_work = json_of(
+        &server
+            .handle_list_documents(&json!({ "type": "work", "format": "json" }))
+            .unwrap(),
+    );
+    assert_eq!(
+        id_set(all_work["documents"].as_array().unwrap()),
+        expected_all_work
+    );
+
+    // Conflicting type="template" + genre="spec" returns zero results.
+    let conflict = json_of(
+        &server
+            .handle_list_documents(&json!({ "type": "template", "genre": "spec", "format": "json" }))
+            .unwrap(),
+    );
+    assert_eq!(conflict["total"], 0);
+
+    // Project filter narrows by literal slug and by registry alias (case-insensitive).
+    let alpha_only = json_of(
+        &server
+            .handle_list_documents(&json!({
+                "type": "template",
+                "project": "proj-alpha",
+                "fields": ["id", "title", "project", "genre"]
+            }))
+            .unwrap(),
+    );
+    let alpha_docs = alpha_only["documents"].as_array().unwrap();
+    assert_eq!(alpha_docs.len(), 1, "expected only alpha template: {alpha_docs:?}");
+    assert_eq!(alpha_docs[0]["id"], "tmpl-work-alpha");
+    assert_eq!(alpha_docs[0]["project"], "proj-alpha");
+    assert_eq!(alpha_docs[0]["genre"], "template");
+    let alpha_keys: std::collections::BTreeSet<&str> = alpha_docs[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        alpha_keys,
+        ["genre", "id", "project", "title"].into_iter().collect()
+    );
+
+    let beta_only = json_of(
+        &server
+            .handle_list_documents(&json!({
+                "type": "workflow",
+                "project": "ProjectBeta",
+                "fields": ["id", "title", "project", "genre"]
+            }))
+            .unwrap(),
+    );
+    let beta_docs = beta_only["documents"].as_array().unwrap();
+    assert_eq!(beta_docs.len(), 1, "expected only beta template: {beta_docs:?}");
+    assert_eq!(beta_docs[0]["id"], "tmpl-legacy-beta");
+    assert_eq!(beta_docs[0]["project"], "proj-beta");
+    assert_eq!(beta_docs[0]["genre"], "template");
+
+    // Schemas advertise the new parameters and output field.
+    let props_list = crate::mcp_server::schemas::published_tool_property_set("list_documents")
+        .expect("list_documents props");
+    assert!(props_list.contains("genre"));
+    assert!(props_list.contains("project"));
+    let list_tool = PkbSearchServer::get_published_tools()
+        .into_iter()
+        .find(|t| t.name == "list_documents")
+        .unwrap();
+    let out_schema = serde_json::to_value(list_tool.output_schema.unwrap()).unwrap();
+    assert!(
+        out_schema
+            .pointer("/properties/documents/items/properties/genre")
+            .is_some(),
+        "list_documents output schema must declare genre: {out_schema}"
+    );
+}
+
+#[test]
+fn test_search_template_workflow_and_genre_filters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = seed_template_filter_corpus(tmp.path());
+
+    let expected_templates: std::collections::BTreeSet<String> =
+        ["tmpl-legacy-beta", "tmpl-work-alpha"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+    let expected_all_work: std::collections::BTreeSet<String> = [
+        "review-beta",
+        "spec-alpha",
+        "tmpl-legacy-beta",
+        "tmpl-work-alpha",
+        "work-plain",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    for args in [
+        json!({ "query": "workflow checklist template fixture", "type": "template", "format": "json" }),
+        json!({ "query": "workflow checklist template fixture", "type": "=template", "format": "json" }),
+        json!({ "query": "workflow checklist template fixture", "type": "workflow", "format": "json" }),
+        json!({ "query": "workflow checklist template fixture", "type": "=workflow", "format": "json" }),
+        json!({ "query": "workflow checklist template fixture", "genre": "template", "format": "json" }),
+        json!({ "query": "workflow checklist template fixture", "type": "work", "genre": "template", "format": "json" }),
+    ] {
+        let res = server.handle_pkb_search(&args).unwrap();
+        let out = json_of(&res);
+        let results = out["results"].as_array().unwrap();
+        assert_eq!(
+            id_set(results),
+            expected_templates,
+            "unexpected search results for {args}: {results:?}"
+        );
+    }
+
+    let all_work = json_of(
+        &server
+            .handle_pkb_search(&json!({
+                "query": "workflow checklist template fixture",
+                "type": "work",
+                "format": "json"
+            }))
+            .unwrap(),
+    );
+    assert_eq!(
+        id_set(all_work["results"].as_array().unwrap()),
+        expected_all_work
+    );
+
+    let conflict = json_of(
+        &server
+            .handle_pkb_search(&json!({
+                "query": "workflow checklist template fixture",
+                "type": "template",
+                "genre": "spec",
+                "format": "json"
+            }))
+            .unwrap(),
+    );
+    assert_eq!(conflict["total"], 0);
+
+    let props_search = crate::mcp_server::schemas::published_tool_property_set("search")
+        .expect("search props");
+    assert!(props_search.contains("genre"));
+}
