@@ -1465,6 +1465,8 @@ impl PkbSearchServer {
             "released_at".to_string(),
             serde_json::Value::String(now.to_string()),
         );
+        done_updates.insert("handled_at".to_string(), serde_json::Value::Null);
+        done_updates.insert("handled_by".to_string(), serde_json::Value::Null);
 
         let newly_ready = self
             .commit_cascade_and_parent_with_rollback(
@@ -1512,6 +1514,8 @@ impl PkbSearchServer {
             "status".to_string(),
             serde_json::Value::String("in_progress".to_string()),
         );
+        remand_updates.insert("handled_at".to_string(), serde_json::Value::Null);
+        remand_updates.insert("handled_by".to_string(), serde_json::Value::Null);
 
         crate::document_crud::with_path_lock(&ctx.abs_path, || -> Result<(), String> {
             // Leave verdict_id unstamped on remand so subsequent re-release can succeed.
@@ -2183,6 +2187,8 @@ impl PkbSearchServer {
                     "status".to_string(),
                     serde_json::Value::String("settling".to_string()),
                 );
+                settling_updates.insert("handled_at".to_string(), serde_json::Value::Null);
+                settling_updates.insert("handled_by".to_string(), serde_json::Value::Null);
 
                 crate::document_crud::with_path_lock(&abs_path, || -> Result<(), McpError> {
                     let disk_status = crate::document_crud::read_status_from_file(&abs_path)
@@ -2438,6 +2444,8 @@ impl PkbSearchServer {
             "released_at".to_string(),
             serde_json::Value::String(now.clone()),
         );
+        updates.insert("handled_at".to_string(), serde_json::Value::Null);
+        updates.insert("handled_by".to_string(), serde_json::Value::Null);
 
         let t = std::time::Instant::now();
         let newly_ready = self.commit_cascade_and_parent_with_rollback(

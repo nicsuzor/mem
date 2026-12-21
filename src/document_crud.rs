@@ -9555,6 +9555,8 @@ const TASK_WRITABLE_KEYS: &[&str] = &[
     "goal_type",
     "worth",
     "released_at",
+    "handled_at",
+    "handled_by",
     "role",
     "genre",
     "supersedes",

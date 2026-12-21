@@ -594,6 +594,8 @@ impl PkbSearchServer {
                             "parent": { "type": "string" },
                             "depends_on": { "type": "array", "items": { "type": "string" } },
                             "assignee": { "type": "string" },
+                            "handled_at": { "type": "string" },
+                            "handled_by": { "type": "string" },
                             "complexity": { "type": "string", "description": "Size S/M/L (use effort for durations)" },
                             "effort": { "type": "string", "description": "Duration 1d/2h (use complexity for sizes)" },
                             "goal_type": { "type": "string", "enum": ["committed", "aspirational", "learning"] },

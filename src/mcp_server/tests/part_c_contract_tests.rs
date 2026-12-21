@@ -740,7 +740,6 @@ fn test_release_and_retired_fields_leave_task_clean() {
         "reason:",
         "session_id",
         "release_summary",
-        "handled_at",
         "blocker",
     ] {
         assert!(!after.contains(junk), "release stamped {junk}:\n{after}");
