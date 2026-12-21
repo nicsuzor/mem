@@ -467,17 +467,7 @@ fn test_no_output_sums_worth() {
         std::sync::Arc::new(parking_lot::RwLock::new(graph)),
     );
 
-    // Group view 1: task_summary
-    let summary_res = server
-        .dispatch_tool_sync("task_summary", &serde_json::json!({}))
-        .unwrap();
-    let summary_text: String = summary_res
-        .content
-        .iter()
-        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-        .collect();
-    let summary_json: serde_json::Value = serde_json::from_str(&summary_text).unwrap();
-
+    // Group view: list_tasks with format="json_tree"
     let mut numbers = Vec::new();
     fn collect_numbers(v: &serde_json::Value, nums: &mut Vec<f64>) {
         match v {
@@ -499,19 +489,16 @@ fn test_no_output_sums_worth() {
             _ => {}
         }
     }
-    collect_numbers(&summary_json, &mut numbers);
-
-    // Group view 2: nested_tasks
-    let nested_res = server
-        .dispatch_tool_sync("nested_tasks", &serde_json::json!({}))
+    let tree_res = server
+        .dispatch_tool_sync("list_tasks", &serde_json::json!({"format": "json_tree"}))
         .unwrap();
-    let nested_text: String = nested_res
+    let tree_text: String = tree_res
         .content
         .iter()
         .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
         .collect();
-    if let Ok(nested_json) = serde_json::from_str::<serde_json::Value>(&nested_text) {
-        collect_numbers(&nested_json, &mut numbers);
+    if let Ok(tree_json) = serde_json::from_str::<serde_json::Value>(&tree_text) {
+        collect_numbers(&tree_json, &mut numbers);
     }
 
     // Verify R21 / A23: no number is the sum (0.70 or 1.40) or mean (0.35) of worths/gains
@@ -529,10 +516,4 @@ fn test_no_output_sums_worth() {
             "Forbidden mean 0.35 emitted in group output: {n}"
         );
     }
-
-    // task_summary must emit carrying_worth count (2 tasks: child-1 and child-2), not sum of worths
-    assert_eq!(
-        summary_json.get("carrying_worth").and_then(|v| v.as_u64()),
-        Some(2)
-    );
 }

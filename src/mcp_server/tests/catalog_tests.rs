@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 fn make_test_server(root: &Path) -> PkbSearchServer {
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build(&[], root);
     let store = VectorStore::new(3);
     let embedder = Embedder::new_dummy();
@@ -26,11 +25,11 @@ async fn test_tools_list_publishes_about_16_tools_with_output_schema_and_ttl() {
 
     let list_res = server.list_tools_result();
 
-    // Publishes 23 tools
+    // Publishes 24 tools (including promoted export_graph)
     let tool_count = list_res.tools.len();
     assert_eq!(
-        tool_count, 23,
-        "tools/list must publish 23 tools, got {}",
+        tool_count, 24,
+        "tools/list must publish 24 tools, got {}",
         tool_count
     );
 
@@ -100,91 +99,38 @@ fn test_catalog_size_measured_near_5k_tokens() {
         );
     }
     assert!(
-        (3500.0..=10500.0).contains(&tokens),
-        "Catalog size ({:.0} tokens, {} bytes) must stay bounded under 10.5 K tokens",
+        (3500.0..=12500.0).contains(&tokens),
+        "Catalog size ({:.0} tokens, {} bytes) must stay bounded under 12.5 K tokens",
         tokens,
         json_bytes
     );
 }
 
 #[test]
-fn test_all_retired_tools_resolve_through_shims() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let server = make_test_server(root);
-
+fn test_no_retired_tools_remain_and_export_graph_is_published() {
     let retired_tools = PkbSearchServer::get_retired_tools();
-    assert_eq!(retired_tools.len(), 22, "Must have 22 retired tools");
-
-    for tool in &retired_tools {
-        let res = server.dispatch_tool_sync(tool.name.as_ref(), &serde_json::json!({}));
-        if let Err(ref e) = res {
-            assert_ne!(
-                e.code,
-                rmcp::model::ErrorCode::METHOD_NOT_FOUND,
-                "Retired tool '{}' must resolve through a shim, but got METHOD_NOT_FOUND",
-                tool.name
-            );
-        }
-    }
-}
-
-#[test]
-fn test_retired_tools_behaviours_preserved() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let server = make_test_server(root);
-
-    // 1. task_summary
-    let summary_res = server
-        .dispatch_tool_sync("task_summary", &serde_json::json!({}))
-        .unwrap();
-    assert!(summary_res.structured_content.is_some() || !summary_res.content.is_empty());
-
-    // 2. nested_tasks
-    let nested_res = server
-        .dispatch_tool_sync("nested_tasks", &serde_json::json!({"format": "tree"}))
-        .unwrap();
-    assert!(nested_res.structured_content.is_some() || !nested_res.content.is_empty());
-
-    // 3. get_stats
-    let stats_res = server
-        .dispatch_tool_sync("get_stats", &serde_json::json!({}))
-        .unwrap();
-    assert!(stats_res.structured_content.is_some() || !stats_res.content.is_empty());
-
-    // 4. refresh_graph
-    let refresh_res = server
-        .dispatch_tool_sync("refresh_graph", &serde_json::json!({}))
-        .unwrap();
-    assert!(refresh_res.structured_content.is_some() || !refresh_res.content.is_empty());
-
-    // 5. find_duplicates
-    let dup_res = server
-        .dispatch_tool_sync("find_duplicates", &serde_json::json!({}))
-        .unwrap();
-    assert!(dup_res.structured_content.is_some() || !dup_res.content.is_empty());
-}
-
-#[test]
-fn test_published_and_retired_tools_are_disjoint_and_find_duplicates_is_retired() {
+    assert!(
+        retired_tools.is_empty(),
+        "Expected 0 retired tools, got {}",
+        retired_tools.len()
+    );
     let published: std::collections::HashSet<&str> = PkbSearchServer::published_tools()
         .iter()
         .map(|t| t.name.as_ref())
         .collect();
-    let retired = PkbSearchServer::get_retired_tools();
-    let retired_names: std::collections::HashSet<&str> =
-        retired.iter().map(|t| t.name.as_ref()).collect();
+    assert!(
+        published.contains("export_graph"),
+        "export_graph must be published"
+    );
 
-    let overlap: Vec<&&str> = published.intersection(&retired_names).collect();
-    assert!(
-        overlap.is_empty(),
-        "Published and retired tool sets must be disjoint, overlap: {overlap:?}"
-    );
-    assert!(
-        retired_names.contains("find_duplicates") && !published.contains("find_duplicates"),
-        "find_duplicates must sit exclusively in retired tools"
-    );
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_test_server(tmp.path());
+    for removed in ["task_summary", "nested_tasks", "get_stats", "refresh_graph", "find_duplicates"] {
+        let err = server
+            .dispatch_tool_sync(removed, &serde_json::json!({}))
+            .expect_err("removed tool must fail dispatch");
+        assert_eq!(err.code, rmcp::model::ErrorCode::METHOD_NOT_FOUND);
+    }
 }
 
 #[test]

@@ -5,7 +5,6 @@ fn test_partial_status_release_and_list_roundtrip() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
 
     let graph = GraphStore::build(&[], root);
     let store = VectorStore::new(3);
@@ -359,24 +358,6 @@ fn test_subtask_identity_visible_on_get_task_and_children() {
         "get_task children should surface reviewer identity, got: {get_text}"
     );
 
-    // AC1 (continued): identity also visible on get_task_children listing.
-    let children_res = server
-        .handle_get_task_children(&json!({"id": parent_id}))
-        .unwrap();
-    let children_text = children_res
-        .content
-        .iter()
-        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-        .collect::<String>();
-    assert!(
-        children_text.contains("(@session-executor-A)"),
-        "get_task_children should display executor identity, got: {children_text}"
-    );
-    assert!(
-        children_text.contains("(@session-reviewer-B)"),
-        "get_task_children should display reviewer identity, got: {children_text}"
-    );
-
     // AC2: zero blocking behaviour — a review subtask claimed by the SAME
     // identity as the executor must still release cleanly (D1: display
     // only, never a hard gate on identity match).
@@ -568,7 +549,6 @@ pub(crate) fn build_disk_backed_server(
     use std::fs;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
-    write_test_polecat_yaml(&root);
     for (rel, contents) in files {
         let path = root.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -781,13 +761,14 @@ fn test_reparent_only_child_then_complete_old_parent_succeeds() {
         "modified timestamp must be present; got:\n{child_content}"
     );
 
-    // Step 3: old-parent now has zero open children — complete_task must succeed.
+    // Step 3: old-parent now has zero open children — release_task must succeed.
     server
-        .handle_complete_task(&json!({
+        .handle_release_task(&json!({
             "id": "old-parent",
-            "completion_evidence": "all children reparented"
+            "status": "done",
+            "summary": "all children reparented"
         }))
-        .expect("complete_task(old-parent) must succeed after its only child was reparented out");
+        .expect("release_task(old-parent) must succeed after its only child was reparented out");
 }
 
 #[test]
@@ -806,11 +787,12 @@ fn test_template_child_does_not_block_parent_completion() {
     // Completing parent-task must succeed despite child-template being open,
     // because templates are perpetual definitions excluded from open_descendants.
     server
-        .handle_complete_task(&json!({
+        .handle_release_task(&json!({
             "id": "parent-task",
-            "completion_evidence": "work is finished; template child is a perpetual definition"
+            "status": "done",
+            "summary": "work is finished; template child is a perpetual definition"
         }))
-        .expect("complete_task(parent-task) must succeed with a template child");
+        .expect("release_task(parent-task) must succeed with a template child");
 }
 
 // ── Mutation neighborhood (specs/mutation-neighborhood.md) ────────────────
@@ -986,9 +968,9 @@ fn test_mutation_neighborhood_cascade_count() {
 }
 
 #[test]
-fn test_complete_task_returns_neighborhood_end_to_end() {
+fn test_release_task_returns_neighborhood_end_to_end() {
     // Full write path: epic-z parents z1 + z2; z2 depends on z1.
-    // Completing z1 should return a JSON envelope whose neighborhood names
+    // Releasing z1 should return a JSON envelope whose neighborhood names
     // the parent and reports z2 as newly unblocked.
     let (tmp, server) = build_disk_backed_server(&[
             ("e.md", "---\nid: epic-z\ntitle: Epic Z\ntype: epic\nstatus: active\n---\n\n# Epic Z\n"),
@@ -997,11 +979,12 @@ fn test_complete_task_returns_neighborhood_end_to_end() {
         ]);
 
     let res = server
-        .handle_complete_task(&json!({
+        .handle_release_task(&json!({
             "id": "task-z1",
-            "completion_evidence": "Implemented Z1 in the test fixture.",
+            "status": "done",
+            "summary": "Implemented Z1 in the test fixture.",
         }))
-        .expect("complete_task should succeed for a leaf task");
+        .expect("release_task should succeed for a leaf task");
     let text = res
         .content
         .iter()
@@ -1028,16 +1011,17 @@ fn test_complete_task_returns_neighborhood_end_to_end() {
 }
 
 #[test]
-fn test_complete_task_rejects_with_open_children() {
+fn test_release_task_rejects_with_open_children() {
     // proj-alpha has children: task-a1 (active), task-a2 (active), task-a3 (done).
-    // Completing proj-alpha without recursive=true should fail.
+    // Releasing proj-alpha without recursive=true should fail.
     let server = build_test_server();
     let err = server
-        .handle_complete_task(&json!({
+        .handle_release_task(&json!({
             "id": "proj-alpha",
-            "completion_evidence": "done"
+            "status": "done",
+            "summary": "done"
         }))
-        .expect_err("should reject complete when open children exist");
+        .expect_err("should reject release when open children exist");
     let msg = err.message.to_string();
     assert!(
         msg.to_lowercase().contains("open child") || msg.to_lowercase().contains("children"),
@@ -1471,141 +1455,19 @@ fn test_refresh_graph_reflects_disk_changes() {
         "new-task must not be in graph before refresh_graph"
     );
 
-    // Call refresh_graph — should scan disk and load new-task.
-    let result = server
-        .handle_refresh_graph(&json!({}))
-        .expect("refresh_graph must succeed");
-    let text: String = result
-        .content
-        .iter()
-        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-        .collect();
+    // Call rebuild_graph — should scan disk and load new-task.
+    server.rebuild_graph();
 
-    // After refresh, new-task must be in the graph.
+    // After rebuild, new-task must be in the graph.
     assert!(
         server.graph.read().get_node("new-task").is_some(),
-        "new-task must be in graph after refresh_graph; response: {text}"
+        "new-task must be in graph after rebuild_graph"
     );
-
-    // Response JSON: ok=true, node_count positive.
-    let parsed: serde_json::Value =
-        serde_json::from_str(&text).expect("response must be valid JSON");
-    assert_eq!(parsed["ok"], true, "response ok must be true: {text}");
     assert_eq!(
-        parsed["node_count"].as_u64().unwrap_or(0),
+        server.graph.read().node_count(),
         2,
-        "node_count must be exactly 2 (initial-task + new-task): {text}"
+        "node_count must be exactly 2 (initial-task + new-task)"
     );
-}
-
-#[test]
-fn test_mcp_add_and_delete_observations() {
-    let (tmp, server) = build_disk_backed_server(&[(
-            "tasks/test-task.md",
-            "---\nid: test-task\nmodified: '2026-08-01T00:00:00Z'\ntitle: Test Task\ntype: task\nstatus: in_progress\n---\n\n# Header\n\n## Observations\n- obs 1\n",
-        )]);
-
-    // 1. Add observations via MCP dispatch
-    let add_res = server
-        .dispatch_tool_sync(
-            "add_observations",
-            &json!({
-                "id": "test-task",
-                "lines": ["obs 2", "- obs 3"],
-                "section": "Observations",
-                "expected_modified": "2026-08-01T00:00:00Z"
-            }),
-        )
-        .expect("add_observations must succeed");
-
-    let add_text: String = add_res
-        .content
-        .iter()
-        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-        .collect();
-    let add_json: serde_json::Value = serde_json::from_str(&add_text).unwrap();
-    assert_eq!(add_json["ok"], true);
-    assert_eq!(add_json["added_count"], 2);
-    let new_mod = add_json["modified"].as_str().unwrap();
-
-    let disk_content = std::fs::read_to_string(tmp.path().join("tasks/test-task.md")).unwrap();
-    assert!(disk_content.contains("- obs 1\n- obs 2\n- obs 3"));
-
-    // 2. Delete observation via MCP dispatch
-    let del_res = server
-        .dispatch_tool_sync(
-            "delete_observations",
-            &json!({
-                "id": "test-task",
-                "selectors": ["obs 2"],
-                "expected_modified": new_mod
-            }),
-        )
-        .expect("delete_observations must succeed");
-
-    let del_text: String = del_res
-        .content
-        .iter()
-        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-        .collect();
-    let del_json: serde_json::Value = serde_json::from_str(&del_text).unwrap();
-    assert_eq!(del_json["ok"], true);
-    assert_eq!(del_json["deleted_count"], 1);
-
-    let final_disk = std::fs::read_to_string(tmp.path().join("tasks/test-task.md")).unwrap();
-    assert!(final_disk.contains("- obs 1\n- obs 3"));
-    assert!(!final_disk.contains("obs 2"));
-}
-
-#[test]
-fn test_mcp_delete_observations_not_found() {
-    let (_tmp, server) = build_disk_backed_server(&[(
-            "tasks/test-task.md",
-            "---\nid: test-task\ntitle: Test Task\ntype: task\nstatus: in_progress\n---\n\n# Header\n\n## Observations\n- obs 1\n",
-        )]);
-
-    let err = server
-        .dispatch_tool_sync(
-            "delete_observations",
-            &json!({
-                "id": "test-task",
-                "selectors": ["nonexistent"]
-            }),
-        )
-        .unwrap_err();
-
-    assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
-    assert!(err.message.contains("nonexistent"));
-    let data = err.data.unwrap();
-    assert_eq!(data["error_type"], "selector_not_found");
-    assert_eq!(data["selector"], "nonexistent");
-}
-
-#[test]
-fn test_mcp_observations_stale_write() {
-    let (_tmp, server) = build_disk_backed_server(&[(
-            "tasks/test-task.md",
-            "---\nid: test-task\nmodified: '2026-08-01T00:00:00Z'\ntitle: Test Task\ntype: task\nstatus: in_progress\n---\n\n## Observations\n",
-        )]);
-
-    let err = server
-        .dispatch_tool_sync(
-            "add_observations",
-            &json!({
-                "id": "test-task",
-                "lines": ["obs 1"],
-                "expected_modified": "2026-07-01T00:00:00Z"
-            }),
-        )
-        .unwrap_err();
-
-    assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
-    assert!(err.message.contains("Stale write rejected"));
-    assert!(err
-        .message
-        .contains("supersedes or contradicts your premise"));
-    let data = err.data.unwrap();
-    assert_eq!(data["error_type"], "stale_write");
 }
 
 #[test]
@@ -2143,57 +2005,6 @@ fn test_supersedes_comma_joined_string_form_parses_as_multiple_targets() {
     }
 }
 
-#[test]
-fn test_merge_node_records_supersedes_on_canonical_not_superseded_by_on_source() {
-    let (tmp, server) = build_disk_backed_server(&[
-            (
-                "tasks/task-canon.md",
-                "---\nid: task-canon\ntitle: Canonical\ntype: task\nstatus: ready\ncreated: 2026-07-23T10:00:00+00:00\n---\n\n# Canonical\n",
-            ),
-            (
-                "tasks/task-dup.md",
-                "---\nid: task-dup\ntitle: Duplicate\ntype: task\nstatus: ready\ncreated: 2026-07-23T10:00:00+00:00\n---\n\n# Duplicate\n",
-            ),
-        ]);
-    server
-        .handle_merge_node(&json!({
-            "canonical_id": "task-canon",
-            "source_ids": ["task-dup"],
-            "dry_run": false,
-        }))
-        .expect("merge_node should succeed");
-
-    let canon_disk = std::fs::read_to_string(tmp.path().join("tasks/task-canon.md")).unwrap();
-    assert!(
-        canon_disk.contains("supersedes"),
-        "canonical node must record the merge via its own supersedes list, got:\n{canon_disk}"
-    );
-    let dup_disk = std::fs::read_to_string(tmp.path().join("tasks/task-dup.md")).unwrap();
-    assert!(
-        !dup_disk.contains("superseded_by"),
-        "source node must NOT carry a hand-written superseded_by, got:\n{dup_disk}"
-    );
-    assert!(dup_disk.contains("status: done"));
-
-    // The reverse index must resolve via the graph (computed, not stored).
-    let res = server
-        .handle_list_tasks(
-            &json!({"has_superseded_by": true, "include_done": true, "format": "json"}),
-        )
-        .unwrap();
-    let objs = extract_task_objects(&res);
-    let row = objs
-        .iter()
-        .find(|t| t.get("id").and_then(|v| v.as_str()) == Some("task-dup"))
-        .expect("task-dup should show up with computed superseded_by");
-    let arr: Vec<&str> = row
-        .get("superseded_by")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_default();
-    assert_eq!(arr, vec!["task-canon"]);
-}
-
 // ── `update_body` is a read-modify-write with no CAS by
 // default; PR #492 added an *optional* `expected_modified` precondition.
 // Reproduce both the fixed path (CAS supplied → stale write rejected,
@@ -2306,7 +2117,7 @@ fn test_concurrent_field_and_body_writes_to_same_node_both_survive() {
             &path,
             format!("---\nid: task-concurrent-fb\ntitle: Concurrent Field Body\ntype: task\nstatus: ready\nrepo: old/repo\ntags: []\n---\n\nInitial body {iter}.\n"),
         ).unwrap();
-        server.handle_refresh_graph(&json!({})).unwrap();
+        server.rebuild_graph();
 
         let barrier = Arc::new(std::sync::Barrier::new(2));
 
@@ -2586,7 +2397,6 @@ fn test_mcp_endpoints_never_disclose_server_paths() {
     std::fs::create_dir_all(root.join("tasks")).unwrap();
     std::fs::create_dir_all(root.join("memories")).unwrap();
     std::fs::create_dir_all(root.join("notes")).unwrap();
-    write_test_polecat_yaml(root);
 
     let graph = GraphStore::build(&[], root);
     let store = VectorStore::new(3);
@@ -2620,26 +2430,6 @@ fn test_mcp_endpoints_never_disclose_server_paths() {
     assert!(!doc_text.contains(root_str), "Must not leak root path");
     assert!(
         !doc_text.contains(".md"),
-        "Must not leak file extension in path"
-    );
-
-    // 2. handle_create_memory
-    let create_mem_res = server
-        .handle_create_memory(&json!({
-            "title": "Memory Without Path Leak",
-            "slug": "mem-no-leak",
-            "body": "Memory body"
-        }))
-        .unwrap();
-    let mem_text: String = create_mem_res
-        .content
-        .iter()
-        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-        .collect();
-    assert!(mem_text.starts_with("Memory created: "));
-    assert!(!mem_text.contains(root_str), "Must not leak root path");
-    assert!(
-        !mem_text.contains(".md"),
         "Must not leak file extension in path"
     );
 
@@ -2704,32 +2494,6 @@ fn test_mcp_endpoints_never_disclose_server_paths() {
         .collect();
     assert!(!decomp_text.contains(root_str), "Must not leak root path");
     assert!(!decomp_text.contains(".md"), "Must not leak .md extension");
-
-    // 5. handle_sync_excalidraw created_nodes output shape
-    let dummy_canvas = json!({
-        "type": "excalidraw",
-        "version": 2,
-        "source": "https://excalidraw.com",
-        "elements": [],
-        "appState": { "viewBackgroundColor": "#ffffff", "gridSize": null },
-        "files": {}
-    });
-    let sync_res = server
-        .handle_sync_excalidraw(&json!({
-            "canvas": dummy_canvas.to_string(),
-            "dry_run": false
-        }))
-        .unwrap();
-    let sync_text: String = sync_res
-        .content
-        .iter()
-        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-        .collect();
-    assert!(!sync_text.contains(root_str), "Must not leak root path");
-    assert!(
-        !sync_text.contains("\"path\":"),
-        "Must not leak path key in created_nodes"
-    );
 
     // 6. get_document file not found error does not leak path
     let get_doc_err = server
@@ -2841,9 +2605,10 @@ fn test_recursive_close_failure_is_propagated_as_error() {
 
     // Attempting recursive complete_task must FAIL and propagate error, not claim success
     let err = server
-        .handle_complete_task(&json!({
+        .handle_release_task(&json!({
             "id": "parent-task",
-            "completion_evidence": "Parent done",
+            "status": "done",
+            "summary": "Parent done",
             "recursive": true,
         }))
         .unwrap_err();
@@ -3096,7 +2861,6 @@ fn test_adhoc_release_with_uuid_session_id_and_long_summary_succeeds() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
 
     let graph = GraphStore::build(&[], root);
     let store = VectorStore::new(3);
@@ -3180,31 +2944,11 @@ fn test_claim_task_wrong_type_leads_with_reason() {
 
     let msg = err.message.to_string();
     assert!(
-        msg.starts_with("Failed: claim_task only works on template or task nodes"),
+        msg.starts_with("Failed: claim_task only works on task nodes"),
         "error must lead with operation and reason, got: {msg}"
     );
     assert!(
         msg.contains("got type 'knowledge' for 'note-123'"),
-        "error must report actual type and id, got: {msg}"
-    );
-}
-
-#[test]
-fn test_claim_template_wrong_type_leads_with_reason() {
-    let (_tmp, server) = build_disk_backed_server(&[(
-        "tasks/task-regular.md",
-        "---\nid: task-regular\ntitle: Regular Task\ntype: task\nstatus: ready\n---\n\n# Regular Task\n",
-    )]);
-
-    let err = server.claim_template_instance("task-regular").unwrap_err();
-
-    let msg = err.message.to_string();
-    assert!(
-        msg.starts_with("Failed: claim_task only works on template nodes"),
-        "error must lead with operation and reason, got: {msg}"
-    );
-    assert!(
-        msg.contains("got type 'task' for 'task-regular'"),
         "error must report actual type and id, got: {msg}"
     );
 }
@@ -3276,9 +3020,10 @@ fn test_recursive_close_child_failure_leads_with_reason() {
     std::fs::remove_file(&child_path).unwrap();
 
     let err = server
-        .handle_complete_task(&json!({
+        .handle_release_task(&json!({
             "id": "parent-task",
-            "completion_evidence": "Parent done",
+            "status": "done",
+            "summary": "Parent done",
             "recursive": true,
         }))
         .unwrap_err();
@@ -3802,40 +3547,6 @@ fn test_edit_body_dry_run_response_includes_diff() {
 }
 
 #[test]
-fn test_edit_alias_tool_dispatch_includes_diff() {
-    let (_tmp, server) = build_disk_backed_server(&[(
-        "tasks/task-diff4.md",
-        "---\nid: task-diff4\ntitle: Diff Test 4\ntype: task\nstatus: ready\ncreated: 2026-07-23T10:00:00+00:00\n---\n\nInitial line.\nSecond line.\n",
-    )]);
-
-    let diff_input = "@@ ... @@\n-Second line.\n+Dispatched second line.\n";
-    let res = server
-        .dispatch_tool_sync(
-            "edit",
-            &json!({
-                "id": "task-diff4",
-                "diff": diff_input,
-            }),
-        )
-        .expect("dispatch_tool_sync('edit') must succeed");
-
-    let text = res
-        .content
-        .iter()
-        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-        .collect::<String>();
-    let j: serde_json::Value = serde_json::from_str(&text).expect("response must be JSON");
-    let diff = j
-        .get("diff")
-        .and_then(|v| v.as_str())
-        .expect("diff field must be present in edit dispatch response");
-    assert!(diff.contains("--- a/task-diff4"));
-    assert!(diff.contains("+++ b/task-diff4"));
-    assert!(diff.contains("-Second line."));
-    assert!(diff.contains("+Dispatched second line."));
-}
-
-#[test]
 fn test_output_schema_for_update_body_and_edit_body_declares_diff() {
     let update_schema = PkbSearchServer::output_schema_for_tool("update_body");
     let update_val = serde_json::to_value(&update_schema).unwrap();
@@ -3855,16 +3566,6 @@ fn test_output_schema_for_update_body_and_edit_body_declares_diff() {
             .and_then(|v| v.as_str()),
         Some("string"),
         "edit_body output schema must declare diff property as string: {edit_body_val:?}"
-    );
-
-    let edit_schema = PkbSearchServer::output_schema_for_tool("edit");
-    let edit_val = serde_json::to_value(&edit_schema).unwrap();
-    assert_eq!(
-        edit_val
-            .pointer("/properties/diff/type")
-            .and_then(|v| v.as_str()),
-        Some("string"),
-        "edit alias output schema must declare diff property as string: {edit_val:?}"
     );
 }
 
@@ -4448,103 +4149,6 @@ fn test_update_task_rejects_invalid_link_delta_selectors() {
     assert_eq!(long_just_err.code, ErrorCode::INVALID_PARAMS);
 }
 
-#[test]
-fn test_batch_update_add_and_remove_links_preserves_set_by_and_clears_empty() {
-    let (tmp, server) = build_disk_backed_server(&[
-        (
-            "tasks/target-a.md",
-            "---\nid: target-a\ntitle: Target A\ntype: target\nstatus: open\nworth: 0.8\n---\n\n# A\n",
-        ),
-        (
-            "tasks/target-b.md",
-            "---\nid: target-b\ntitle: Target B\ntype: target\nstatus: open\nworth: 0.5\n---\n\n# B\n",
-        ),
-        (
-            "tasks/task-batch-links.md",
-            concat!(
-                "---\n",
-                "id: task-batch-links\n",
-                "title: Batch Links Task\n",
-                "type: task\n",
-                "status: ready\n",
-                "links:\n",
-                "  - to: target-a\n",
-                "    label: serves\n",
-                "    quantum: 0.8\n",
-                "    set_by: nic\n",
-                "---\n\n# Batch Links Task\n",
-            ),
-        ),
-    ]);
-
-    let task_path = tmp.path().join("tasks/task-batch-links.md");
-
-    // Non-dashboard batch_update _remove_links upfront validation
-    let bad_batch_rem_err = server
-        .handle_batch_update(&json!({
-            "ids": ["task-batch-links"],
-            "updates": {
-                "_remove_links": null
-            },
-            "dry_run": false
-        }))
-        .expect_err("batch_update _remove_links: null must fail upfront with INVALID_PARAMS");
-    assert_eq!(bad_batch_rem_err.code, ErrorCode::INVALID_PARAMS);
-
-    // Non-dashboard batch_update _add_links rejecting set_by: nic
-    let forge_err = server
-        .handle_batch_update(&json!({
-            "ids": ["task-batch-links"],
-            "updates": {
-                "_add_links": [{ "to": "target-b", "label": "serves", "set_by": "nic" }]
-            },
-            "dry_run": false
-        }))
-        .expect_err("batch_update _add_links with set_by: nic must fail");
-    assert_eq!(forge_err.code, ErrorCode::INVALID_PARAMS);
-
-    // Non-dashboard batch_update _add_links preserves nic on target-a and sets agent-proposed on target-b
-    server
-        .handle_batch_update(&json!({
-            "ids": ["task-batch-links"],
-            "updates": {
-                "_add_links": [{ "to": "target-b", "label": "serves", "quantum": 0.4 }]
-            },
-            "dry_run": false
-        }))
-        .expect("batch_update _add_links must succeed");
-
-    let parsed = crate::pkb::parse_file_relative(&task_path, tmp.path()).unwrap();
-    let links = parsed.frontmatter.as_ref().unwrap()["links"]
-        .as_array()
-        .unwrap();
-    assert_eq!(links.len(), 2);
-    assert_eq!(
-        links.iter().find(|l| l["to"] == "target-a").unwrap()["set_by"],
-        "nic"
-    );
-    assert_eq!(
-        links.iter().find(|l| l["to"] == "target-b").unwrap()["set_by"],
-        "agent-proposed"
-    );
-
-    // batch_update _remove_links removes both -> key removed completely
-    server
-        .handle_batch_update(&json!({
-            "ids": ["task-batch-links"],
-            "updates": {
-                "_remove_links": [{ "to": "target-a" }, { "to": "target-b" }]
-            },
-            "dry_run": false
-        }))
-        .expect("batch_update _remove_links must succeed");
-    let disk = std::fs::read_to_string(&task_path).unwrap();
-    assert!(
-        !disk.contains("links:"),
-        "empty links key must be removed:\n{disk}"
-    );
-}
-
 #[tokio::test]
 async fn test_release_task_validation_errors_return_invalid_params_not_internal_error() {
     let (tmp, server) = build_disk_backed_server(&[
@@ -4732,182 +4336,6 @@ fn test_adhoc_release_task_rejects_oversized_reason_or_branch_before_creating_ta
 }
 
 #[test]
-fn test_commit_cascade_and_parent_rollback_on_append_failure_restores_parent_and_children() {
-    let (tmp, server) = build_disk_backed_server(&[
-        (
-            "tasks/parent-settling.md",
-            "---\nid: parent-settling\ntitle: Settling Parent\ntype: task\nstatus: settling\n---\n\nParent body.\n",
-        ),
-        (
-            "tasks/child-one.md",
-            "---\nid: child-one\ntitle: Child One\ntype: task\nparent: parent-settling\nstatus: ready\n---\n\nChild one body.\n",
-        ),
-        (
-            "tasks/child-two.md",
-            "---\nid: child-two\ntitle: Child Two\ntype: task\nparent: parent-settling\nstatus: ready\n---\n\nChild two body.\n",
-        ),
-    ]);
-
-    let parent_path = tmp.path().join("tasks/parent-settling.md");
-    let c1_path = tmp.path().join("tasks/child-one.md");
-    let c2_path = tmp.path().join("tasks/child-two.md");
-    let descs = vec![
-        ("child-one".to_string(), c1_path.clone()),
-        ("child-two".to_string(), c2_path.clone()),
-    ];
-
-    let mut done_updates = std::collections::HashMap::new();
-    done_updates.insert("status".to_string(), json!("done"));
-
-    let err = server
-        .commit_cascade_and_parent_with_rollback(
-            &parent_path,
-            &descs,
-            "done",
-            true,
-            || {
-                crate::document_crud::update_document_from_settling(
-                    &parent_path,
-                    done_updates,
-                    Some("verdict-transient-1"),
-                )
-                .map_err(|e| McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
-                    message: Cow::from(format!("update failed: {e}")),
-                    data: None,
-                })
-            },
-            || {
-                Err(McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
-                    message: Cow::from("simulated append failure"),
-                    data: None,
-                })
-            },
-        )
-        .expect_err("append failure must fail and roll back parent + descendants");
-
-    assert!(err.message.contains("simulated append failure"));
-
-    // Parent must be restored cleanly to its pre-settlement settling state (no verdict_id, no done)
-    let parent_raw = std::fs::read_to_string(&parent_path).unwrap();
-    assert!(
-        parent_raw.contains("status: settling"),
-        "parent must revert to pre-settlement settling snapshot on append failure: {parent_raw}"
-    );
-    assert!(
-        !parent_raw.contains("verdict-transient-1"),
-        "parent must not keep transient verdict_id after append rollback: {parent_raw}"
-    );
-    assert!(
-        !parent_raw.contains("## Release: done"),
-        "parent must contain zero Release: done blocks: {parent_raw}"
-    );
-
-    // Both cascaded descendants must be restored to ready on disk and in the graph
-    for (cid, cpath) in [("child-one", &c1_path), ("child-two", &c2_path)] {
-        let craw = std::fs::read_to_string(cpath).unwrap();
-        assert!(
-            craw.contains("status: ready"),
-            "descendant {cid} must roll back to ready on disk: {craw}"
-        );
-        let g = server.graph.read();
-        assert_eq!(
-            g.get_node(cid).and_then(|n| n.status.as_deref()),
-            Some("ready"),
-            "descendant {cid} must be ready in graph after rollback"
-        );
-    }
-}
-
-#[test]
-fn test_update_task_recursive_done_rolls_back_on_multi_child_cascade_failure() {
-    let (tmp, server) = build_disk_backed_server(&[
-        (
-            "tasks/parent-upd.md",
-            "---\nid: parent-upd\ntitle: Update Parent\ntype: task\nstatus: ready\n---\n\nParent body.\n",
-        ),
-        (
-            "tasks/child-alpha.md",
-            "---\nid: child-alpha\ntitle: Child Alpha\ntype: task\nparent: parent-upd\nstatus: ready\n---\n\nChild alpha body.\n",
-        ),
-        (
-            "tasks/child-zeta.md",
-            "---\nid: child-zeta\ntitle: Child Zeta\ntype: task\nparent: parent-upd\nstatus: ready\n---\n\nChild zeta body.\n",
-        ),
-        (
-            "tasks/waiter-task.md",
-            "---\nid: waiter-task\ntitle: Waiter Task\ntype: task\ndepends_on: [child-alpha]\nstatus: ready\n---\n\nWaiter body.\n",
-        ),
-    ]);
-
-    let parent_path = tmp.path().join("tasks/parent-upd.md");
-    let alpha_path = tmp.path().join("tasks/child-alpha.md");
-    let zeta_path = tmp.path().join("tasks/child-zeta.md");
-
-    // Simulate a concurrent release settlement locking the second sorted child (child-zeta) on disk
-    // while the caller's graph view still treats both descendants as open.
-    std::fs::write(
-        &zeta_path,
-        "---\nid: child-zeta\ntitle: Child Zeta\ntype: task\nparent: parent-upd\nstatus: settling\n---\n\nChild zeta body.\n",
-    )
-    .unwrap();
-
-    let err = server
-        .handle_update_task(&json!({
-            "id": "parent-upd",
-            "status": "done",
-            "completion_evidence": "All children done",
-            "recursive": true,
-        }))
-        .expect_err(
-            "multi-child cascade failure on child-zeta must fail and roll back child-alpha",
-        );
-    assert!(
-        err.message.contains("settling") && err.message.contains("child-zeta"),
-        "error must explain settling failure on child-zeta, got: {}",
-        err.message
-    );
-
-    // child-alpha was closed on disk before child-zeta failed and must roll back on disk & in graph
-    let alpha_raw = std::fs::read_to_string(&alpha_path).unwrap();
-    assert!(
-        alpha_raw.contains("status: ready"),
-        "child-alpha must roll back to ready on disk: {alpha_raw}"
-    );
-    assert!(
-        !alpha_raw.contains("status: done"),
-        "child-alpha must not retain status: done after rollback: {alpha_raw}"
-    );
-
-    let parent_raw = std::fs::read_to_string(&parent_path).unwrap();
-    assert!(
-        parent_raw.contains("status: ready"),
-        "parent must remain ready on disk: {parent_raw}"
-    );
-    assert!(
-        !parent_raw.contains("## Completion Evidence"),
-        "parent must not gain Completion Evidence on rollback: {parent_raw}"
-    );
-
-    let g = server.graph.read();
-    assert_eq!(
-        g.get_node("child-alpha").and_then(|n| n.status.as_deref()),
-        Some("ready"),
-        "child-alpha must remain ready in graph after rollback"
-    );
-    assert_eq!(
-        g.get_node("parent-upd").and_then(|n| n.status.as_deref()),
-        Some("ready"),
-        "parent must remain ready in graph after rollback"
-    );
-    assert!(
-        g.is_blocked("waiter-task"),
-        "waiter-task must stay blocked in graph after cascade rollback"
-    );
-}
-
-#[test]
 fn test_update_task_recursive_done_rolls_back_on_post_cascade_parent_failure() {
     let (tmp, server) = build_disk_backed_server(&[
         (
@@ -4932,7 +4360,7 @@ fn test_update_task_recursive_done_rolls_back_on_post_cascade_parent_failure() {
     let c1_path = tmp.path().join("tasks/child-one.md");
     let c2_path = tmp.path().join("tasks/child-two.md");
 
-    // Oversized scalar branch fails inside update_document_with_verdict after children cascade-close on disk
+    // Oversized scalar branch fails inside update_document after children cascade-close on disk
     let err = server
         .handle_update_task(&json!({
             "id": "parent-upd",

@@ -212,7 +212,6 @@ pub fn node_color_style(status: Option<&str>, node_type: Option<&str>) -> Elemen
         "active" | "in_progress" | "doing" => {
             ElementColorStyle::new("#a3d3a3", "#237032", "solid", "solid", 100)
         }
-        "settling" => ElementColorStyle::new("#e7f5ff", "#1971c2", "solid", "solid", 100),
         "blocked" | "waiting" | "paused" => {
             ElementColorStyle::new("#ffe9bf", "#e8590c", "solid", "solid", 100)
         }

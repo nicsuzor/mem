@@ -12,7 +12,6 @@ use super::*;
 
 fn make_server(root: &Path) -> PkbSearchServer {
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build(&[], root);
     let store = VectorStore::new(3);
     let embedder = Embedder::new_dummy();
@@ -50,32 +49,6 @@ fn frontmatter_has_key(get_task_res: &CallToolResult, key: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Error strings from a `batch_update` summary's `errors[]`. A `dry_run`
-/// summary is prefixed with a human-readable warning banner before the JSON
-/// body, so strip that first.
-fn batch_errors(res: &CallToolResult) -> Vec<String> {
-    let text = text_of(res);
-    let json_start = text.find('{').unwrap_or(0);
-    let val: serde_json::Value = serde_json::from_str(&text[json_start..])
-        .unwrap_or_else(|_| panic!("expected batch_update JSON, got: {text}"));
-    val.get("errors")
-        .and_then(|e| e.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|e| e.get("error").and_then(|s| s.as_str()).map(String::from))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn batch_changed(res: &CallToolResult) -> u64 {
-    let text = text_of(res);
-    let json_start = text.find('{').unwrap_or(0);
-    let val: serde_json::Value = serde_json::from_str(&text[json_start..])
-        .unwrap_or_else(|_| panic!("expected batch_update JSON, got: {text}"));
-    val.get("changed").and_then(|v| v.as_u64()).unwrap_or(0)
-}
-
 fn create_task(server: &PkbSearchServer, title: &str) -> String {
     let res = server
         .handle_create_task(&json!({
@@ -98,7 +71,7 @@ fn create_task(server: &PkbSearchServer, title: &str) -> String {
 /// writes a key it does not recognise without refusing it, and leaves unrecognised
 /// keys alone when they are not mentioned.
 #[test]
-fn update_task_and_batch_update_write_unrecognised_keys_and_leave_unmentioned_keys_alone() {
+fn update_task_writes_unrecognised_keys_and_leaves_unmentioned_keys_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let server = make_server(root);
@@ -126,22 +99,7 @@ fn update_task_and_batch_update_write_unrecognised_keys_and_leave_unmentioned_ke
         "unrecognised key must be written to frontmatter"
     );
 
-    // 2. Write a second unrecognised key via batch_update while leaving the first unmentioned
-    let batch_res = server
-        .handle_batch_update(&json!({
-            "ids": [id],
-            "updates": { "second_unrecognised_key": "custom_value_2" },
-            "dry_run": false,
-        }))
-        .expect("handle_batch_update must succeed");
-    assert_eq!(
-        batch_errors(&batch_res),
-        Vec::<String>::new(),
-        "batch_update must not refuse unrecognised keys"
-    );
-    assert_eq!(batch_changed(&batch_res), 1);
-
-    // 3. Subsequent update to a known key leaves both unrecognised keys untouched
+    // 2. Subsequent update to a known key leaves the unrecognised key untouched
     server
         .handle_update_task(&json!({
             "id": id,
@@ -163,13 +121,6 @@ fn update_task_and_batch_update_write_unrecognised_keys_and_leave_unmentioned_ke
             .and_then(|v| v.as_str()),
         Some("custom_value_1"),
         "unmentioned unrecognised key 1 must be left alone"
-    );
-    assert_eq!(
-        frontmatter_after
-            .get("second_unrecognised_key")
-            .and_then(|v| v.as_str()),
-        Some("custom_value_2"),
-        "unmentioned unrecognised key 2 must be left alone"
     );
 }
 
@@ -224,7 +175,7 @@ fn update_task_still_writes_branch_container_and_alias() {
 /// `pr_url`, `session_id`) were already freely settable via `update_task`
 /// with no such restriction. Both entry points accept and clear it identically.
 #[test]
-fn released_at_is_clearable_through_both_update_task_and_batch_update() {
+fn released_at_is_clearable_through_update_task() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let server = make_server(root);
@@ -248,160 +199,5 @@ fn released_at_is_clearable_through_both_update_task_and_batch_update() {
     assert!(
         !frontmatter_has_key(&after_clear, "released_at"),
         "released_at must be gone after clearing via update_task"
-    );
-
-    let id2 = create_task(&server, "Un-release fixture, batch path");
-    let set_res = server
-        .handle_batch_update(&json!({
-            "ids": [id2],
-            "updates": { "released_at": "2026-08-27T05:15:39Z" },
-            "dry_run": false,
-        }))
-        .unwrap();
-    assert_eq!(
-        batch_errors(&set_res),
-        Vec::<String>::new(),
-        "batch_update must accept released_at"
-    );
-    assert_eq!(batch_changed(&set_res), 1);
-
-    let clear_res = server
-        .handle_batch_update(&json!({
-            "ids": [id2],
-            "updates": { "released_at": null },
-            "dry_run": false,
-        }))
-        .unwrap();
-    assert_eq!(
-        batch_errors(&clear_res),
-        Vec::<String>::new(),
-        "batch_update must be able to clear released_at, matching update_task"
-    );
-    assert_eq!(batch_changed(&clear_res), 1);
-    let doc2 = server.handle_get_task(&json!({ "id": id2 })).unwrap();
-    assert!(
-        !frontmatter_has_key(&doc2, "released_at"),
-        "released_at must be gone after clearing via batch_update"
-    );
-}
-
-/// Second guard closed by the same fix: `release_task` refuses to release a
-/// single node to a handback status (blocked/cancelled/review/partial)
-/// without a non-empty `reason`/`blocker`. `batch_update` writing
-/// `status: cancelled` directly must enforce the identical contract, so a
-/// bulk write cannot silently produce a terminal node with no record of why.
-#[test]
-fn batch_update_to_cancelled_requires_a_reason() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let server = make_server(root);
-    let id = create_task(&server, "Bulk terminal-status fixture");
-
-    let no_reason_res = server
-        .handle_batch_update(&json!({
-            "ids": [id],
-            "updates": { "status": "cancelled" },
-            "dry_run": false,
-        }))
-        .unwrap();
-    assert_eq!(
-        batch_changed(&no_reason_res),
-        0,
-        "must not apply status=cancelled with no reason"
-    );
-    let errors = batch_errors(&no_reason_res);
-    assert!(
-        errors.iter().any(|e| e.to_lowercase().contains("reason")),
-        "batch_update to status=cancelled with no reason must be refused, matching \
-         release_task's evidence-or-failure-reason contract. Got errors: {errors:?}"
-    );
-
-    // With a reason supplied, the same call must succeed.
-    let with_reason_res = server
-        .handle_batch_update(&json!({
-            "ids": [id],
-            "updates": { "status": "cancelled", "reason": "superseded by a rewrite" },
-            "dry_run": false,
-        }))
-        .unwrap();
-    assert_eq!(batch_errors(&with_reason_res), Vec::<String>::new());
-    assert_eq!(batch_changed(&with_reason_res), 1);
-
-    let doc = server.handle_get_task(&json!({ "id": id })).unwrap();
-    assert_eq!(
-        json_of(&doc).get("status").and_then(|v| v.as_str()),
-        Some("cancelled"),
-        "status must have been written once a reason was supplied"
-    );
-}
-
-#[test]
-fn batch_update_and_batch_archive_enforce_settling_lock_and_reject_manual_settling() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let server = make_server(root);
-    let id = create_task(&server, "Batch settling guard fixture");
-
-    // 1. batch_update(status="settling") must be rejected
-    let manual_res = server
-        .handle_batch_update(&json!({
-            "ids": [id],
-            "updates": { "status": "settling" },
-            "dry_run": false,
-        }))
-        .unwrap();
-    assert_eq!(batch_changed(&manual_res), 0);
-    let manual_errors = batch_errors(&manual_res);
-    assert!(
-        manual_errors.iter().any(|e| e.contains("settling")),
-        "expected manual status=settling error in batch_update: {manual_errors:?}"
-    );
-
-    // 2. Put task into settling internally and rebuild graph
-    let abs_path = {
-        let g = server.graph.read();
-        let node = g.resolve(&id).unwrap();
-        server.abs_path_for_node(node, Some(&g)).unwrap()
-    };
-    let mut to_settling = std::collections::HashMap::new();
-    to_settling.insert("status".to_string(), json!("settling"));
-    crate::document_crud::update_document_with_verdict_allow_internal(&abs_path, to_settling, None)
-        .unwrap();
-    server.rebuild_graph();
-
-    // 3. batch_update must refuse to modify a settling task
-    let upd_settling = server
-        .handle_batch_update(&json!({
-            "ids": [id],
-            "updates": { "title": "Tampered Title" },
-            "dry_run": false,
-        }))
-        .unwrap();
-    assert_eq!(batch_changed(&upd_settling), 0);
-    let upd_errors = batch_errors(&upd_settling);
-    assert!(
-        upd_errors.iter().any(|e| e.contains("settling")),
-        "batch_update must reject settling task: {upd_errors:?}"
-    );
-
-    // 4. batch_archive must refuse to archive a settling task
-    let arch_settling = server
-        .handle_batch_archive(&json!({
-            "ids": [id],
-            "reason": "Trying to archive while settling",
-            "dry_run": false,
-        }))
-        .unwrap();
-    assert_eq!(batch_changed(&arch_settling), 0);
-    let arch_errors = batch_errors(&arch_settling);
-    assert!(
-        arch_errors.iter().any(|e| e.contains("settling")),
-        "batch_archive must reject settling task: {arch_errors:?}"
-    );
-
-    let after = server.handle_get_task(&json!({ "id": id })).unwrap();
-    assert_eq!(
-        json_of(&after).get("status").and_then(|v| v.as_str()),
-        Some("settling")
     );
 }

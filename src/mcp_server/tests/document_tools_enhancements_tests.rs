@@ -1,7 +1,6 @@
 use super::*;
 
 fn make_server(root: &Path) -> PkbSearchServer {
-    write_test_polecat_yaml(root);
     let docs: Vec<_> = crate::pkb::scan_directory_all(root)
         .into_iter()
         .filter_map(|p| crate::pkb::parse_file_relative(&p, root))

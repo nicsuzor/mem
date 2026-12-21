@@ -860,8 +860,8 @@ fn check_frontmatter(
                 Severity::Warning,
                 "fm-deprecated-project-type",
                 "'type: project' is retired — the node is read as a task. \
-                          Reclassify to 'task' (e.g. via batch_reclassify); 'project' \
-                          is now the polecat.yaml routing slug in the 'project:' field.",
+                          Reclassify to 'task'; 'project' is now the project slug \
+                          in the 'project:' field.",
                 None,
                 true,
             ));
@@ -2620,8 +2620,8 @@ fn apply_fixes(
         // (requires cross-file reference updates)
 
         // (Former Fix 5c removed: an explicit `project:` value is no longer
-        // deprecated — it is the polecat.yaml routing slug that declares or
-        // overrides the project for this node and its subtree.)
+        // deprecated — it is the project slug that declares or overrides the
+        // project for this node and its subtree.)
 
         // Fix: Drop retired frontmatter keys
         for key in RETIRED_KEYS.iter().filter(|k| fm.contains_key(**k)) {
@@ -3454,18 +3454,11 @@ pub fn lint_directory_with_cap_scoped(
         HashMap::new()
     };
 
-    // ── Project slug validation ──
+    // ── Project slug syntax validation ──
     let (project_slug_diags, project_alias_fixes): (
         HashMap<PathBuf, Diagnostic>,
         HashMap<PathBuf, (String, String)>,
     ) = {
-        let registry = match crate::polecat_config::PolecatRegistry::load(pkb_root) {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!("lint: failed to load polecat.yaml: {e:#}");
-                None
-            }
-        };
         let mut diags_map = HashMap::new();
         let mut fixes_map = HashMap::new();
 
@@ -3483,7 +3476,7 @@ pub fn lint_directory_with_cap_scoped(
                 if project_val.is_empty() {
                     return None;
                 }
-                match crate::polecat_config::resolve_with(registry.as_ref(), project_val) {
+                match crate::document_crud::validate_project_slug(project_val) {
                     Ok(canonical) => {
                         if canonical != project_val {
                             Some((
@@ -3508,7 +3501,7 @@ pub fn lint_directory_with_cap_scoped(
                         p.clone(),
                         Diagnostic::simple(
                             Severity::Warning,
-                            "fm-unregistered-project",
+                            "fm-invalid-project-slug",
                             format!("{e:#}"),
                             None,
                             false,
@@ -4999,11 +4992,6 @@ Body.\n",
     fn test_lint_directory_flags_and_fixes_project_alias() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        std::fs::write(
-            root.join("polecat.yaml"),
-            "projects:\n  aops:\n    aliases: [academicOps, acaops]\nproject_aliases:\n  ao: aops\n",
-        )
-        .unwrap();
 
         let goal_file = root.join("root-11223344.md");
         std::fs::write(
@@ -5015,11 +5003,11 @@ Body.\n",
         let task_file = root.join("item-11223344.md");
         std::fs::write(
             &task_file,
-            "---\nid: item-11223344\ntitle: Test Alias\ntype: task\nstatus: ready\nparent: root-11223344\nproject: academicOps\n---\n\nBody.\n\n## Acceptance criteria\n- Verified\n",
+            "---\nid: item-11223344\ntitle: Test Case\ntype: task\nstatus: ready\nparent: root-11223344\nproject: MyProject\n---\n\nBody.\n\n## Acceptance criteria\n- Verified\n",
         )
         .unwrap();
 
-        // 1. Lint without fix: should flag fm-project-alias
+        // 1. Lint without fix: should flag fm-project-alias for non-lowercase slug
         let (results, summary) = lint_directory(root, false, false);
         assert_eq!(summary.files_with_issues, 1);
         let task_res = results.iter().find(|r| r.path == task_file).unwrap();
@@ -5029,7 +5017,7 @@ Body.\n",
                 .iter()
                 .any(|d| d.rule == "fm-project-alias"
                     && d.message
-                        .contains("Project 'academicOps' should be canonical 'aops'")),
+                        .contains("Project 'MyProject' should be canonical 'myproject'")),
             "expected fm-project-alias diagnostic, got: {:?}",
             task_res.diagnostics
         );
@@ -5041,12 +5029,12 @@ Body.\n",
 
         let content_after = std::fs::read_to_string(&task_file).unwrap();
         assert!(
-            content_after.contains("project: aops"),
-            "project should be canonicalized to 'aops', got:\n{content_after}"
+            content_after.contains("project: myproject"),
+            "project should be normalized to 'myproject', got:\n{content_after}"
         );
         assert!(
-            !content_after.contains("academicOps"),
-            "academicOps should be replaced, got:\n{content_after}"
+            !content_after.contains("MyProject"),
+            "MyProject should be replaced, got:\n{content_after}"
         );
 
         // 3. Post-fix lint should have 0 issues
@@ -5055,10 +5043,9 @@ Body.\n",
     }
 
     #[test]
-    fn test_lint_directory_flags_unregistered_project() {
+    fn test_lint_directory_flags_invalid_project_slug() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        std::fs::write(root.join("polecat.yaml"), "projects:\n  aops: {}\n").unwrap();
 
         let goal_file = root.join("root-11223355.md");
         std::fs::write(
@@ -5070,7 +5057,7 @@ Body.\n",
         let task_file = root.join("item-11223355.md");
         std::fs::write(
             &task_file,
-            "---\nid: item-11223355\ntitle: Test Unreg\ntype: task\nstatus: ready\nparent: root-11223355\nproject: non-existent-project\n---\n\nBody.\n\n## Acceptance criteria\n- Verified\n",
+            "---\nid: item-11223355\ntitle: Test Invalid Slug\ntype: task\nstatus: ready\nparent: root-11223355\nproject: -bad slug\n---\n\nBody.\n\n## Acceptance criteria\n- Verified\n",
         )
         .unwrap();
 
@@ -5081,8 +5068,8 @@ Body.\n",
             task_res
                 .diagnostics
                 .iter()
-                .any(|d| d.rule == "fm-unregistered-project"),
-            "expected fm-unregistered-project diagnostic, got: {:?}",
+                .any(|d| d.rule == "fm-invalid-project-slug"),
+            "expected fm-invalid-project-slug diagnostic, got: {:?}",
             task_res.diagnostics
         );
     }

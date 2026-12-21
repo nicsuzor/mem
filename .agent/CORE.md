@@ -4,7 +4,7 @@
 
 Check `specs/` first for design intent, feature behaviour and architecture. Specs describe the approved current state only, so write changes into the spec itself. Do not add change memos or ADRs that narrate how things changed: they go stale beside the spec and agents read them as current.
 
-Tool catalogue, retired tools, `release_task` and verifier behaviour, size limits and node types each have one home. Read them there rather than from this file: `specs/pkb-server-spec.md` (tools, release, HTTP routes, environment), `specs/pkb-type-taxonomy.md` (node types, size limits), and the schemas in `src/mcp_server/schemas.rs` (parameters).
+Tool catalogue, `release_task` behaviour, size limits and node types each have one home. Read them there rather than from this file: `specs/pkb-server-spec.md` (tools, release, HTTP routes, environment), `specs/pkb-type-taxonomy.md` (node types, size limits), and the schemas in `src/mcp_server/schemas.rs` (parameters).
 
 ## Working rules
 

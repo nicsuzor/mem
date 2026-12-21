@@ -19,8 +19,6 @@ fn pkb_binary() -> PathBuf {
 
 fn seed_pkb() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
-    // Register the `aops` slug so inherited project values pass validation.
-    std::fs::write(tmp.path().join("polecat.yaml"), "projects:\n  aops: {}\n").unwrap();
     let projects_dir = tmp.path().join("projects");
     std::fs::create_dir_all(&projects_dir).unwrap();
 
@@ -241,7 +239,7 @@ fn test_decompose_task_indexing() {
         ),
         tool_call_request(
             4,
-            "get_task_children",
+            "get_task",
             json!({
                 "id": "task-parent"
             }),
@@ -269,17 +267,17 @@ fn test_decompose_task_indexing() {
     let text = get_res["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("Subtask 1"), "task body should contain title");
 
-    let children_res = &responses[3];
+    let parent_res = &responses[3];
     assert!(
-        children_res.get("result").is_some(),
-        "get_task_children failed: {:?}",
-        children_res
+        parent_res.get("result").is_some(),
+        "get_task(parent) failed: {:?}",
+        parent_res
     );
-    let children_text = children_res["result"]["content"][0]["text"]
+    let parent_text = parent_res["result"]["content"][0]["text"]
         .as_str()
         .unwrap();
     assert!(
-        children_text.contains("task-sub1"),
-        "children response should contain the subtask ID"
+        parent_text.contains("task-sub1"),
+        "parent get_task response should contain the subtask ID: {parent_text}"
     );
 }

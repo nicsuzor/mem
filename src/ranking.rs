@@ -430,7 +430,7 @@ pub fn compute_m_status_for_query(status: Option<&str>, include_done: bool) -> f
     match s.as_str() {
         "ready" | "in_progress" | "active" => 1.05,
         "inbox" | "queued" => 1.00,
-        "review" | "paused" | "someday" | "partial" | "settling" => 0.85,
+        "review" | "paused" | "someday" | "partial" => 0.85,
         "done" | "complete" | "completed" => {
             if include_done {
                 1.00
@@ -1506,7 +1506,6 @@ mod tests {
         assert_eq!(compute_m_status(Some("paused")), 0.85);
         assert_eq!(compute_m_status(Some("someday")), 0.85);
         assert_eq!(compute_m_status(Some("partial")), 0.85);
-        assert_eq!(compute_m_status(Some("settling")), 0.85);
         assert_eq!(compute_m_status(Some("done")), 0.60);
         assert_eq!(compute_m_status(Some("completed")), 0.60);
         assert_eq!(compute_m_status(Some("cancelled")), 0.30);

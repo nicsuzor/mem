@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 fn make_test_server(root: &Path) -> PkbSearchServer {
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build(&[], root);
     let store = VectorStore::new(3);
     let embedder = Embedder::new_dummy();
@@ -174,70 +173,6 @@ fn test_zero_matches_return_json_envelope() {
     assert!(
         structured.get("items").is_none(),
         "items key must not be present on search (single payload contract)"
-    );
-}
-
-#[test]
-fn test_task_search_list_memories_and_search_by_tag_zero_match_structured_content() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let server = make_test_server(root);
-
-    // 1. task_search on empty graph / no match
-    let res = server
-        .handle_task_search(&json!({"query": "nonexistent"}))
-        .expect("task_search should succeed");
-    assert!(
-        res.structured_content.is_some(),
-        "task_search must return structured content on zero match"
-    );
-    let structured = res.structured_content.as_ref().unwrap();
-    assert_eq!(structured.get("total").and_then(|v| v.as_u64()), Some(0));
-    assert_eq!(structured.get("showing").and_then(|v| v.as_u64()), Some(0));
-    assert_eq!(
-        structured
-            .get("items")
-            .and_then(|v| v.as_array())
-            .map(|a| a.len()),
-        Some(0)
-    );
-
-    // 2. list_memories on empty graph / no match
-    let res = server
-        .handle_list_memories(&json!({}))
-        .expect("list_memories should succeed");
-    assert!(
-        res.structured_content.is_some(),
-        "list_memories must return structured content on zero match"
-    );
-    let structured = res.structured_content.as_ref().unwrap();
-    assert_eq!(structured.get("total").and_then(|v| v.as_u64()), Some(0));
-    assert_eq!(structured.get("showing").and_then(|v| v.as_u64()), Some(0));
-    assert_eq!(
-        structured
-            .get("items")
-            .and_then(|v| v.as_array())
-            .map(|a| a.len()),
-        Some(0)
-    );
-
-    // 3. search_by_tag on empty graph / no match
-    let res = server
-        .handle_search_by_tag(&json!({"tags": ["nonexistent_tag"]}))
-        .expect("search_by_tag should succeed");
-    assert!(
-        res.structured_content.is_some(),
-        "search_by_tag must return structured content on zero match"
-    );
-    let structured = res.structured_content.as_ref().unwrap();
-    assert_eq!(structured.get("total").and_then(|v| v.as_u64()), Some(0));
-    assert_eq!(structured.get("showing").and_then(|v| v.as_u64()), Some(0));
-    assert_eq!(
-        structured
-            .get("items")
-            .and_then(|v| v.as_array())
-            .map(|a| a.len()),
-        Some(0)
     );
 }
 
@@ -644,45 +579,6 @@ fn test_mutations_return_summary_with_modified() {
     assert!(
         release_val.get("modified").is_some(),
         "release_task must return modified timestamp"
-    );
-}
-
-#[test]
-fn test_complete_task_returns_structured_summary_with_modified() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let server = make_test_server(root);
-
-    let doc_path = root.join("tasks/task-comp.md");
-    std::fs::write(
-        &doc_path,
-        "---\nid: task-comp\ntitle: Complete me\ntype: task\nstatus: ready\nmodified: 2026-01-01T00:00:00Z\n---\n\nInitial body\n",
-    )
-    .unwrap();
-    let doc = crate::pkb::parse_file_relative(&doc_path, root).unwrap();
-    server.rebuild_graph_for_pkb_document(&doc);
-
-    let comp_res = server
-        .handle_complete_task(&json!({
-            "id": "task-comp",
-            "completion_evidence": "All tests passed and verified"
-        }))
-        .expect("complete_task should succeed");
-
-    assert!(
-        comp_res.structured_content.is_some(),
-        "complete_task must return structured content"
-    );
-    let val = comp_res.structured_content.unwrap();
-    assert_eq!(val.get("id").and_then(|v| v.as_str()), Some("task-comp"));
-    assert_eq!(
-        val.get("title").and_then(|v| v.as_str()),
-        Some("Complete me")
-    );
-    assert_eq!(val.get("status").and_then(|v| v.as_str()), Some("done"));
-    assert!(
-        val.get("modified").is_some(),
-        "complete_task must return new modified timestamp in structured content"
     );
 }
 
@@ -1231,7 +1127,7 @@ fn test_get_task_and_get_document_metadata_and_summary_omit_heavy_links() {
         )
         .unwrap();
     }
-    server.handle_refresh_graph(&json!({})).unwrap();
+    server.rebuild_graph();
 
     // 1. get_task detail="metadata", metadata_only=true, and detail="summary" omit heavy graph blobs
     for args in [
@@ -1322,7 +1218,6 @@ fn test_list_documents_honours_fields_in_default_and_markdown_modes() {
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
     std::fs::create_dir_all(root.join("notes")).unwrap();
-    write_test_polecat_yaml(root);
 
     std::fs::write(
         root.join("tasks/proj-alpha.md"),
@@ -1416,7 +1311,7 @@ fn test_list_tasks_honours_type_field_and_offset_pagination() {
         )
         .unwrap();
     }
-    server.handle_refresh_graph(&json!({})).unwrap();
+    server.rebuild_graph();
 
     // 1. fields=["id","title","type"] must return "type"
     let res_fields = server

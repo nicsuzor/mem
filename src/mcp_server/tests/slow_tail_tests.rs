@@ -4,7 +4,6 @@ use std::time::Instant;
 
 fn make_test_server(root: &Path) -> PkbSearchServer {
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build(&[], root);
     let store = VectorStore::new(3);
     let embedder = Embedder::new_dummy();
@@ -113,7 +112,6 @@ fn test_server_concurrent_five_pkb_searches_do_not_serialise() {
     let root = tmp.path();
 
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build(&[], root);
     let store = VectorStore::new(3);
     let mut embedder = Embedder::new_dummy();
@@ -400,10 +398,11 @@ fn test_list_documents_honours_budget_ms_and_returns_timed_out() {
 
     for i in 0..10 {
         server
-            .handle_create_memory(&json!({
+            .handle_create_document(&json!({
                 "id": format!("doc-{i}"),
                 "title": format!("Document {i}"),
                 "slug": format!("doc-{i}"),
+                "type": "knowledge",
                 "body": format!("Body {i}"),
             }))
             .unwrap();

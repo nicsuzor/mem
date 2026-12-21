@@ -6,7 +6,6 @@
 use super::*;
 
 fn make_server(root: &Path) -> PkbSearchServer {
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build_from_directory(root);
     PkbSearchServer::new(
         Arc::new(RwLock::new(VectorStore::new(3))),
@@ -91,7 +90,7 @@ fn create_template_with_project_lands_in_project_workflows() {
 }
 
 #[test]
-fn create_template_canonicalises_project_alias() {
+fn create_template_normalizes_project_slug() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let server = make_server(root);
@@ -107,13 +106,13 @@ fn create_template_canonicalises_project_alias() {
         }))
         .unwrap();
 
-    let path = root.join("proj-alpha/workflows/wf_alpha_flow.md");
+    let path = root.join("projectalpha/workflows/wf_alpha_flow.md");
     assert!(path.exists(), "expected {}", path.display());
-    assert_eq!(frontmatter(&path)["project"], "proj-alpha");
+    assert_eq!(frontmatter(&path)["project"], "projectalpha");
 }
 
 #[test]
-fn create_template_rejects_unregistered_project() {
+fn create_template_rejects_invalid_project_slug() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let server = make_server(root);
@@ -124,10 +123,10 @@ fn create_template_rejects_unregistered_project() {
         "type": "work",
         "genre": "template",
         "id": "wf-ghost",
-        "project": "no-such-project",
+        "project": "invalid slug!",
     }));
     assert!(res.is_err());
-    assert!(!root.join("no-such-project").exists());
+    assert!(!root.join("invalid slug!").exists());
 }
 
 #[test]
@@ -171,7 +170,7 @@ fn create_non_template_filename_unchanged() {
 }
 
 #[test]
-fn create_non_template_persists_canonical_project_and_rejects_unregistered() {
+fn create_non_template_normalizes_project_and_rejects_invalid_syntax() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let server = make_server(root);
@@ -188,7 +187,7 @@ fn create_non_template_persists_canonical_project_and_rejects_unregistered() {
 
     let path = root.join("notes/note-proj_some_note.md");
     assert!(path.exists(), "knowledge doc should still land in notes/");
-    assert_eq!(frontmatter(&path)["project"].as_str(), Some("proj-alpha"));
+    assert_eq!(frontmatter(&path)["project"].as_str(), Some("projectalpha"));
 
     let err = server
         .handle_create_document(&json!({
@@ -196,7 +195,7 @@ fn create_non_template_persists_canonical_project_and_rejects_unregistered() {
             "slug": "bad_note",
             "type": "knowledge",
             "id": "note-bad-proj",
-            "project": "not-a-registered-project",
+            "project": "-invalid-project",
         }))
         .unwrap_err();
     assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);

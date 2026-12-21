@@ -443,30 +443,6 @@ fn test_ac2_route2_agent_cannot_attribute_nic() {
     );
     let err_decompose = res_decompose.unwrap_err();
     assert_eq!(err_decompose.code, ErrorCode::INVALID_PARAMS);
-
-    // 5. Agent batch_update with set_by: nic must fail
-    let res_batch = server.dispatch_tool_sync(
-        "batch_update",
-        &json!({
-            "ids": ["demo-task-1"],
-            "updates": {
-                "links": [
-                    {
-                        "to": "demo-target-1",
-                        "label": "serves",
-                        "quantum": 0.5,
-                        "set_by": "nic"
-                    }
-                ]
-            }
-        }),
-    );
-    assert!(
-        res_batch.is_err(),
-        "AC2 Route 2 failure: agent batch_update with set_by: nic must be rejected!"
-    );
-    let err_batch = res_batch.unwrap_err();
-    assert_eq!(err_batch.code, ErrorCode::INVALID_PARAMS);
 }
 
 #[test]

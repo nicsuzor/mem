@@ -613,163 +613,6 @@ impl PkbSearchServer {
     // GRAPH/TASK TOOLS (7)
     // =========================================================================
 
-    pub(crate) fn handle_create_memory(
-        &self,
-        args: &JsonValue,
-    ) -> Result<CallToolResult, McpError> {
-        if args.get("path").is_some() {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(
-                    "The 'path' parameter is no longer supported. Please use 'dir' instead.",
-                ),
-                data: None,
-            });
-        }
-
-        let slug = super::parse_and_validate_slug(args)?;
-
-        let filename = args
-            .get("filename")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
-
-        let title = args
-            .get("title")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("Missing required parameter: title"),
-                data: None,
-            })?;
-
-        if let Some(body) = args.get("body").and_then(|v| v.as_str()) {
-            self.reject_machine_paths(body, None)?;
-        }
-
-        let fields = crate::document_crud::MemoryFields {
-            title: title.to_string(),
-            id: args.get("id").and_then(|v| v.as_str()).map(String::from),
-            filename,
-            slug: Some(slug),
-            tags: args
-                .get("tags")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            body: args.get("body").and_then(|v| v.as_str()).map(String::from),
-            memory_type: args
-                .get("memory_type")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            source: args
-                .get("source")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            confidence: args.get("confidence").and_then(|v| v.as_f64()),
-            supersedes: args
-                .get("supersedes")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            project: args
-                .get("project")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            dir: args.get("dir").and_then(|v| v.as_str()).map(String::from),
-        };
-
-        if fields.id.is_some() {
-            let (explicit_id, target_path) =
-                crate::document_crud::preview_memory_path(&self.pkb_root, &fields).map_err(
-                    |e| McpError {
-                        code: ErrorCode::INVALID_PARAMS,
-                        message: Cow::from(e.to_string()),
-                        data: None,
-                    },
-                )?;
-            self.check_create_duplicate_id(Some(&explicit_id), &target_path)?;
-        }
-
-        let doc_project = fields.project.clone();
-        let t_total = std::time::Instant::now();
-
-        let t = std::time::Instant::now();
-        let path = crate::document_crud::create_memory(&self.pkb_root, fields).map_err(|e| {
-            let msg = e.to_string();
-            let code = if e
-                .downcast_ref::<crate::document_crud::ValidationError>()
-                .is_some()
-                || msg.contains("is too long")
-                || msg.contains("exceeds")
-                || msg.contains("Invalid memory type")
-            {
-                ErrorCode::INVALID_PARAMS
-            } else {
-                ErrorCode::INTERNAL_ERROR
-            };
-            McpError {
-                code,
-                message: Cow::from(format!("Failed to create memory: {msg}")),
-                data: None,
-            }
-        })?;
-        let elapsed_write = t.elapsed();
-        tracing::debug!(target: "perf::create_memory", phase = "write_file", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
-
-        let t = std::time::Instant::now();
-        let parsed = crate::pkb::parse_file_relative(&path, &self.pkb_root);
-        let elapsed_parse = t.elapsed();
-        tracing::debug!(target: "perf::create_memory", phase = "parse", elapsed_ms = elapsed_parse.as_secs_f64() * 1000.0);
-
-        let filename = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let mem_id = parsed
-            .as_ref()
-            .map(|d| d.id())
-            .unwrap_or_else(|| filename.clone());
-
-        if let Some(doc) = parsed {
-            let t = std::time::Instant::now();
-            self.rebuild_graph_for_pkb_document(&doc);
-            let elapsed_graph = t.elapsed();
-            tracing::debug!(target: "perf::create_memory", phase = "rebuild_graph_fast", elapsed_ms = elapsed_graph.as_secs_f64() * 1000.0);
-
-            let t = std::time::Instant::now();
-            self.try_upsert_document(&doc);
-            let elapsed_upsert = t.elapsed();
-            tracing::debug!(target: "perf::create_memory", phase = "vector_upsert_and_save", elapsed_ms = elapsed_upsert.as_secs_f64() * 1000.0);
-        } else {
-            tracing::warn!(
-                "Incremental parse failed for {:?}, doing full rebuild",
-                path
-            );
-            let t = std::time::Instant::now();
-            self.rebuild_graph();
-            tracing::debug!(target: "perf::create_memory", phase = "rebuild_graph_full", elapsed_ms = t.elapsed().as_secs_f64() * 1000.0);
-        }
-
-        tracing::debug!(target: "perf::create_memory", phase = "TOTAL", elapsed_ms = t_total.elapsed().as_secs_f64() * 1000.0);
-
-        self.emit_knowledge_updated(
-            &mem_id,
-            doc_project.as_deref(),
-            format!("Created memory {mem_id}"),
-        );
-
-        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-            "Memory created: `{filename}` (`{mem_id}`)"
-        ))]))
-    }
-
     pub(crate) fn handle_create_document(
         &self,
         args: &JsonValue,
@@ -1241,16 +1084,6 @@ impl PkbSearchServer {
             message: Cow::from(format!("Document not found: {id}")),
             data: None,
         })?;
-        if node.status.as_deref() == Some("settling") {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(format!(
-                    "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be appended to until settlement completes."
-                )),
-                data: None,
-            });
-        }
-
         let abs_path = self.abs_path_for_node(node, Some(&graph))?;
         let canonical_id = node.id.clone();
         let node_project = self.resolve_node_project_in_graph(&graph, &canonical_id);
@@ -1391,15 +1224,6 @@ impl PkbSearchServer {
                 message: Cow::from(format!("Document not found: {id}")),
                 data: None,
             })?;
-            if node.status.as_deref() == Some("settling") {
-                return Err(McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(format!(
-                        "Failed: task \"{id}\" is currently settling (release verification in flight); body cannot be updated until settlement completes."
-                    )),
-                    data: None,
-                });
-            }
             (
                 self.abs_path_for_node(node, Some(&graph))?,
                 node.id.clone(),
@@ -1537,15 +1361,6 @@ impl PkbSearchServer {
                 message: Cow::from(format!("Document not found: {id}")),
                 data: None,
             })?;
-            if node.status.as_deref() == Some("settling") {
-                return Err(McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(format!(
-                        "Failed: task \"{id}\" is currently settling (release verification in flight); body cannot be edited until settlement completes."
-                    )),
-                    data: None,
-                });
-            }
             (
                 self.abs_path_for_node(node, Some(&graph))?,
                 node.id.clone(),
@@ -1623,224 +1438,6 @@ impl PkbSearchServer {
         Ok(Self::structured_result(response_text, response_payload))
     }
 
-    pub(crate) fn handle_add_observations(
-        &self,
-        args: &JsonValue,
-    ) -> Result<CallToolResult, McpError> {
-        let id = args
-            .get("id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("Missing required parameter: id"),
-                data: None,
-            })?;
-
-        let lines = args
-            .get("lines")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(
-                    "Missing required parameter: lines (must be an array of strings)",
-                ),
-                data: None,
-            })?;
-
-        let lines_vec: Vec<String> = lines
-            .iter()
-            .map(|v| {
-                v.as_str().map(|s| s.to_string()).ok_or_else(|| McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from("Each item in 'lines' must be a string"),
-                    data: None,
-                })
-            })
-            .collect::<Result<Vec<String>, McpError>>()?;
-
-        if lines_vec.is_empty() {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("Parameter 'lines' must contain at least one observation line"),
-                data: None,
-            });
-        }
-
-        let section = args.get("section").and_then(|v| v.as_str());
-        let timestamped = args
-            .get("timestamped")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let expected_modified = args.get("expected_modified").and_then(|v| v.as_str());
-
-        let (abs_path, canonical_id, label) = {
-            let graph = self.graph.read();
-            let node = graph.resolve(id).ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(format!("Document not found: {id}")),
-                data: None,
-            })?;
-            (
-                self.abs_path_for_node(node, Some(&graph))?,
-                node.id.clone(),
-                node.label.clone(),
-            )
-        };
-
-        self.reject_machine_paths(&lines_vec.join("\n"), None)?;
-
-        let result = crate::document_crud::add_observations(
-            &abs_path,
-            &lines_vec,
-            section,
-            timestamped,
-            expected_modified,
-        )
-        .map_err(|e| Self::write_error_to_mcp("add observations", e))?;
-
-        if let Some(doc) = crate::pkb::parse_file_relative(&abs_path, &self.pkb_root) {
-            self.rebuild_graph_for_pkb_document(&doc);
-            self.try_upsert_document(&doc);
-        } else {
-            tracing::warn!(
-                "Incremental parse failed for {:?}, doing full rebuild",
-                abs_path
-            );
-            self.rebuild_graph();
-        }
-
-        self.emit_knowledge_updated(
-            &canonical_id,
-            None,
-            format!(
-                "Added {} observation(s) to {canonical_id}: {label}",
-                result.added_count
-            ),
-        );
-
-        let response_payload = serde_json::json!({
-            "ok": true,
-            "id": id,
-            "title": label,
-            "added_count": result.added_count,
-            "body_chars_before": result.body_chars_before,
-            "body_chars_after": result.body_chars_after,
-            "modified": result.modified
-        });
-        let response_text = serde_json::to_string(&response_payload).map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Failed to serialize response: {e}")),
-            data: None,
-        })?;
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            response_text,
-        )]))
-    }
-
-    pub(crate) fn handle_delete_observations(
-        &self,
-        args: &JsonValue,
-    ) -> Result<CallToolResult, McpError> {
-        let id = args
-            .get("id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("Missing required parameter: id"),
-                data: None,
-            })?;
-
-        let selectors = args
-            .get("selectors")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(
-                    "Missing required parameter: selectors (must be an array of strings)",
-                ),
-                data: None,
-            })?;
-
-        let selectors_vec: Vec<String> = selectors
-            .iter()
-            .map(|v| {
-                v.as_str().map(|s| s.to_string()).ok_or_else(|| McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from("Each item in 'selectors' must be a string"),
-                    data: None,
-                })
-            })
-            .collect::<Result<Vec<String>, McpError>>()?;
-
-        if selectors_vec.is_empty() {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("Parameter 'selectors' must contain at least one selector"),
-                data: None,
-            });
-        }
-
-        let expected_modified = args.get("expected_modified").and_then(|v| v.as_str());
-
-        let (abs_path, canonical_id, label) = {
-            let graph = self.graph.read();
-            let node = graph.resolve(id).ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(format!("Document not found: {id}")),
-                data: None,
-            })?;
-            (
-                self.abs_path_for_node(node, Some(&graph))?,
-                node.id.clone(),
-                node.label.clone(),
-            )
-        };
-
-        let result =
-            crate::document_crud::delete_observations(&abs_path, &selectors_vec, expected_modified)
-                .map_err(|e| Self::write_error_to_mcp("delete observations", e))?;
-
-        if let Some(doc) = crate::pkb::parse_file_relative(&abs_path, &self.pkb_root) {
-            self.rebuild_graph_for_pkb_document(&doc);
-            self.try_upsert_document(&doc);
-        } else {
-            tracing::warn!(
-                "Incremental parse failed for {:?}, doing full rebuild",
-                abs_path
-            );
-            self.rebuild_graph();
-        }
-
-        self.emit_knowledge_updated(
-            &canonical_id,
-            None,
-            format!(
-                "Deleted {} observation(s) from {canonical_id}: {label}",
-                result.deleted_count
-            ),
-        );
-
-        let response_payload = serde_json::json!({
-            "ok": true,
-            "id": id,
-            "title": label,
-            "deleted_count": result.deleted_count,
-            "body_chars_before": result.body_chars_before,
-            "body_chars_after": result.body_chars_after,
-            "modified": result.modified
-        });
-        let response_text = serde_json::to_string(&response_payload).map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Failed to serialize response: {e}")),
-            data: None,
-        })?;
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            response_text,
-        )]))
-    }
-
     pub(crate) fn handle_delete_document(
         &self,
         args: &JsonValue,
@@ -1893,18 +1490,6 @@ impl PkbSearchServer {
                         failed_count += 1;
                         continue;
                     }
-                }
-
-                if node.status.as_deref() == Some("settling") {
-                    results.push(serde_json::json!({
-                        "id": id,
-                        "deleted": false,
-                        "error": format!(
-                            "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be deleted until settlement completes."
-                        ),
-                    }));
-                    failed_count += 1;
-                    continue;
                 }
 
                 let abs_path = match self.abs_path_for_node(&node, Some(&graph)) {
@@ -1981,16 +1566,6 @@ impl PkbSearchServer {
             message: Cow::from(format!("Document not found: {id}")),
             data: None,
         })?;
-        if node.status.as_deref() == Some("settling") {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(format!(
-                    "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be deleted until settlement completes."
-                )),
-                data: None,
-            });
-        }
-
         // Optional type guard: matches canonical primitive or normalized legacy alias
         // without coercing unrecognized guard names to `"work"`.
         if let Some(guard) = args.get("type").and_then(|v| v.as_str()) {
@@ -2089,15 +1664,6 @@ impl PkbSearchServer {
                 message: Cow::from(format!("Document not found: {id}")),
                 data: None,
             })?;
-            if node.status.as_deref() == Some("settling") {
-                return Err(McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(format!(
-                        "Failed: task \"{id}\" is currently settling (release verification in flight) and cannot be converted until settlement completes."
-                    )),
-                    data: None,
-                });
-            }
             if let (Some(t), Some(ref parent_id)) = (new_type, &node.parent) {
                 if let Err(msg) = graph.reject_non_task_child_of_task(parent_id, t) {
                     return Err(McpError {
@@ -2186,237 +1752,13 @@ impl PkbSearchServer {
         Ok(Self::structured_result(payload.to_string(), payload))
     }
 
-    /// Build the compact "mutation neighborhood" returned by `complete_task` and
+    /// Build the compact "mutation neighborhood" returned by `release_task`.
     /// `release_task`. See `specs/mutation-neighborhood.md`. Computed against the
     /// post-write graph, so statuses, `siblings_open`, and `unblocked` reflect the
     /// just-applied close. Returns `Value::Null` when no field carries signal.
     ///
     /// `cascade_closed` is the number of descendants closed by a recursive cascade
     /// (0 when the close was non-recursive).
-    pub(crate) fn handle_retrieve_memory(
-        &self,
-        args: &JsonValue,
-    ) -> Result<CallToolResult, McpError> {
-        self.ensure_graph_fresh();
-        let query = args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("Missing required parameter: query"),
-                data: None,
-            })?;
-        let limit =
-            (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize).min(MAX_RESULTS);
-        let tags: Option<Vec<String>> = args.get("tags").and_then(|v| v.as_array()).map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        });
-
-        let query_embedding = self.embedder.encode(query).map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("embedder_unavailable: {e}")),
-            data: None,
-        })?;
-
-        let store = self.store.read();
-        let results = store.search(
-            &query_embedding,
-            limit * 3,
-            &self.pkb_root,
-            None,
-            None,
-            None,
-            None,
-        );
-
-        let graph = self.graph.read();
-
-        let memory_types = ["memory", "note", "insight", "observation"];
-        let mut scored_results = Vec::new();
-
-        for r in results {
-            let is_memory = r
-                .doc_type
-                .as_deref()
-                .map(|t| memory_types.iter().any(|mt| t.eq_ignore_ascii_case(mt)))
-                .unwrap_or(false);
-            if !is_memory {
-                continue;
-            }
-
-            if let Some(ref required_tags) = tags {
-                let has_all = required_tags
-                    .iter()
-                    .all(|rt| r.tags.iter().any(|t| t.eq_ignore_ascii_case(rt)));
-                if !has_all {
-                    continue;
-                }
-            }
-
-            let confidence = graph
-                .get_node(&r.id)
-                .and_then(|n| n.confidence)
-                .unwrap_or(1.0);
-
-            // Adjust score by confidence (tie-breaker)
-            let combined_score = r.score + (confidence as f32 * 0.0001);
-            scored_results.push((r, combined_score, confidence));
-        }
-
-        // Re-sort by combined score
-        scored_results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-
-        let mut output = String::new();
-        let mut count = 0;
-
-        for (r, _score, confidence) in scored_results {
-            if count >= limit {
-                break;
-            }
-
-            count += 1;
-            output.push_str(&format!(
-                "### {}. {} (score: {:.3}, confidence: {:.2})\n",
-                count, r.title, r.score, confidence
-            ));
-
-            // Check if superseded and get display ID
-            let display_id = if let Some(node) = graph.get_node(&r.id) {
-                let incoming = graph.get_incoming_edges(&node.id);
-                let superseders: Vec<_> = incoming
-                    .iter()
-                    .filter(|e| e.edge_type == crate::graph::EdgeType::Supersedes)
-                    .collect();
-                for edge in &superseders {
-                    let superseder_label = graph
-                        .get_node(&edge.source)
-                        .map(|n| n.label.as_str())
-                        .unwrap_or("?");
-                    output.push_str(&format!(
-                        "⚠️ **SUPERSEDED BY:** `{}` ({})\n",
-                        edge.source, superseder_label
-                    ));
-                }
-                node.task_id.as_deref().unwrap_or(&node.id).to_string()
-            } else {
-                "?".to_string()
-            };
-            output.push_str(&format!("**ID:** `{display_id}`\n"));
-            if !r.tags.is_empty() {
-                output.push_str(&format!("**Tags:** {}\n", r.tags.join(", ")));
-            }
-            // Show full body for memories (typically short)
-            let abs_path = graph
-                .get_node(&r.id)
-                .and_then(|n| self.abs_path_for_node(n, Some(&graph)).ok())
-                .unwrap_or_else(|| {
-                    if r.path.as_os_str().is_empty() {
-                        PathBuf::new()
-                    } else {
-                        r.path.clone()
-                    }
-                });
-            if !abs_path.as_os_str().is_empty() {
-                if let Ok(content) = std::fs::read_to_string(&abs_path) {
-                    let body = if content.starts_with("---") {
-                        content.splitn(3, "---").nth(2).unwrap_or("").trim()
-                    } else {
-                        content.trim()
-                    };
-                    if !body.is_empty() {
-                        output.push_str(&format!("\n{body}\n"));
-                    }
-                }
-            }
-            output.push('\n');
-        }
-
-        if count == 0 {
-            let zero = serde_json::json!({
-                "total": 0,
-                "showing": 0,
-                "items": [],
-                "memories": [],
-            });
-            return Ok(Self::structured_result(
-                "No memories found matching query.".to_string(),
-                zero,
-            ));
-        }
-
-        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-            "**Found {count} memories for:** \"{query}\"\n\n{output}"
-        ))]))
-    }
-
-    pub(crate) fn handle_list_memories(
-        &self,
-        args: &JsonValue,
-    ) -> Result<CallToolResult, McpError> {
-        self.ensure_graph_fresh();
-        let limit =
-            (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize).min(MAX_RESULTS);
-        let tags: Option<Vec<String>> = args.get("tags").and_then(|v| v.as_array()).map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        });
-
-        let memory_types = ["memory", "note", "insight", "observation"];
-        let store = self.store.read();
-
-        let mut memories: Vec<_> = store
-            .list_documents(None, None, None, &self.pkb_root)
-            .into_iter()
-            .filter(|r| {
-                r.doc_type
-                    .as_deref()
-                    .map(|t| memory_types.iter().any(|mt| t.eq_ignore_ascii_case(mt)))
-                    .unwrap_or(false)
-            })
-            .collect();
-
-        if let Some(ref required_tags) = tags {
-            memories.retain(|r| {
-                required_tags
-                    .iter()
-                    .all(|rt| r.tags.iter().any(|t| t.eq_ignore_ascii_case(rt)))
-            });
-        }
-
-        memories.truncate(limit);
-
-        if memories.is_empty() {
-            let zero = serde_json::json!({
-                "total": 0,
-                "showing": 0,
-                "items": [],
-                "memories": [],
-            });
-            return Ok(Self::structured_result(
-                "No memories found.".to_string(),
-                zero,
-            ));
-        }
-
-        let total = memories.len();
-        let mut output = format!("**{total} memories**\n\n");
-
-        for r in &memories {
-            output.push_str(&format!("- **{}**", r.title));
-            if !r.tags.is_empty() {
-                output.push_str(&format!(" ({})", r.tags.join(", ")));
-            }
-            let id = &r.id;
-            output.push_str(&format!(" — `{id}`\n"));
-        }
-
-        Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
-    }
-
     pub(crate) fn handle_upsert_section(
         &self,
         args: &JsonValue,
@@ -2461,15 +1803,6 @@ impl PkbSearchServer {
                 message: Cow::from(format!("Document not found: {id}")),
                 data: None,
             })?;
-            if node.status.as_deref() == Some("settling") {
-                return Err(McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(format!(
-                        "Failed: task \"{id}\" is currently settling (release verification in flight); section cannot be updated until settlement completes."
-                    )),
-                    data: None,
-                });
-            }
             (
                 self.abs_path_for_node(node, Some(&graph))?,
                 node.id.clone(),

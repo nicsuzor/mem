@@ -2445,11 +2445,10 @@ async fn main() -> Result<()> {
                         );
                     }
                     if let Some(proj) = project {
-                        // Validate + canonicalize against polecat.yaml — this
-                        // path calls update_document directly, bypassing the
-                        // MCP server's update handler.
-                        let canonical = match mem::polecat_config::resolve_project(&pkb_root, &proj)
-                        {
+                        // Validate + normalize project slug syntax — this path
+                        // calls update_document directly, bypassing the MCP
+                        // server's update handler.
+                        let canonical = match mem::document_crud::validate_project_slug(&proj) {
                             Ok(c) => c,
                             Err(e) => {
                                 eprintln!("error: {e:#}");

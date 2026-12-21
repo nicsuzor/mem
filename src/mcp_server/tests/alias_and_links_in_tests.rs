@@ -5,7 +5,6 @@ use std::sync::Arc;
 fn make_test_server(root: &Path) -> PkbSearchServer {
     std::fs::create_dir_all(root.join("tasks")).unwrap();
     std::fs::create_dir_all(root.join("notes")).unwrap();
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build(&[], root);
     let store = VectorStore::new(3);
     let embedder = Embedder::new_dummy();
@@ -43,7 +42,7 @@ This is the body.
     std::fs::write(notes_dir.join("note-canon-1.md"), note_content).unwrap();
 
     // Refresh graph so it indexes the new file
-    server.handle_refresh_graph(&json!({})).unwrap();
+    server.rebuild_graph();
 
     // 1. Single read by alias
     let res = server
@@ -80,7 +79,7 @@ aliases:
     std::fs::create_dir_all(&notes_dir).unwrap();
     std::fs::write(notes_dir.join("note-canon-batch.md"), note_content).unwrap();
 
-    server.handle_refresh_graph(&json!({})).unwrap();
+    server.rebuild_graph();
 
     // Batch read by alias
     let res = server
@@ -121,7 +120,7 @@ alias: task-shortcut-alias
     std::fs::create_dir_all(&tasks_dir).unwrap();
     std::fs::write(tasks_dir.join("task-canon-alias.md"), task_content).unwrap();
 
-    server.handle_refresh_graph(&json!({})).unwrap();
+    server.rebuild_graph();
 
     // 1. Single get_task by alias
     let single_res = server
@@ -179,7 +178,7 @@ type: note
     std::fs::write(notes_dir.join("note-target-wikilink.md"), target_note).unwrap();
     std::fs::write(notes_dir.join("doc-source-wikilink.md"), source_doc).unwrap();
 
-    server.handle_refresh_graph(&json!({})).unwrap();
+    server.rebuild_graph();
 
     // Read target note via get_document
     let res = server
@@ -256,7 +255,7 @@ depends_on:
     std::fs::write(notes_dir.join("note-dep-target.md"), target_note).unwrap();
     std::fs::write(tasks_dir.join("task-dep-source.md"), source_task).unwrap();
 
-    server.handle_refresh_graph(&json!({})).unwrap();
+    server.rebuild_graph();
 
     let res = server
         .handle_get_document(&json!({"id": "note-dep-target"}))

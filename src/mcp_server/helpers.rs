@@ -123,20 +123,6 @@ impl PkbSearchServer {
         Ok(self.abs_path(&node.path))
     }
 
-    /// Resolve a relative path to absolute, rejecting empty paths with a ghost node error.
-    pub(crate) fn abs_path_checked(
-        &self,
-        rel: &Path,
-        node_id: Option<&str>,
-        graph: Option<&crate::graph_store::GraphStore>,
-    ) -> Result<PathBuf, McpError> {
-        if rel.as_os_str().is_empty() {
-            let id = node_id.unwrap_or("<unknown>");
-            return Err(Self::ghost_node_error(id, graph));
-        }
-        Ok(self.abs_path(rel))
-    }
-
     pub(crate) fn truncate_body_with_info(
         body: String,
         max_bytes: Option<usize>,
@@ -227,37 +213,13 @@ impl PkbSearchServer {
     /// the bulk-update path.
     pub(crate) const FAILURE_HANDBACK_STATUSES: &[&str] = crate::graph::FAILURE_HANDBACK_STATUSES;
 
-    /// Validate that completion_evidence is present and non-empty.
-    pub(crate) fn require_evidence(evidence: Option<&str>) -> Result<&str, McpError> {
-        let ev = evidence.ok_or_else(|| McpError {
-            code: ErrorCode::INVALID_PARAMS,
-            message: Cow::from(
-                "completion_evidence is required. Describe what was done before completing this task. \
-                 Example: complete_task(id=\"...\", completion_evidence=\"...\")",
-            ),
-            data: None,
-        })?;
-        if !ev.chars().any(|c| !c.is_whitespace()) {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(
-                    "completion_evidence is required. Describe what was done before completing this task. \
-                     Example: complete_task(id=\"...\", completion_evidence=\"...\")",
-                ),
-                data: None,
-            });
-        }
-        Ok(ev)
-    }
-
     /// Append a "## Completion Evidence" section to a document.
     pub(crate) fn append_evidence(
         path: &std::path::Path,
         evidence: &str,
         pr_url: Option<&str>,
-        verdict: Option<(&str, &str, &[String])>,
     ) -> Result<(), McpError> {
-        let mut evidence_block = if let Some(url) = pr_url {
+        let evidence_block = if let Some(url) = pr_url {
             format!(
                 "\n\n## Completion Evidence\n\n{}\n\nPR: {}\n",
                 evidence.trim(),
@@ -266,12 +228,6 @@ impl PkbSearchServer {
         } else {
             format!("\n\n## Completion Evidence\n\n{}\n", evidence.trim())
         };
-        if let Some((label, verdict_id, reasons)) = verdict {
-            let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-            evidence_block.push_str(&crate::verifier::format_verdict_block(
-                &now, label, verdict_id, reasons,
-            ));
-        }
         if let Ok(existing) = std::fs::read_to_string(path) {
             let normalized = existing.replace("\r\n", "\n");
             if normalized.contains(evidence_block.trim()) {

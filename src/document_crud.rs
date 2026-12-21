@@ -103,9 +103,7 @@ pub struct DocumentFields {
     pub links: Vec<serde_json::Value>,
     pub worth: Option<serde_json::Value>,
     pub deadline_class: Option<String>,
-    /// Project slug, canonicalised against polecat.yaml and written to
-    /// frontmatter. For workflow templates (`type: work, genre: template`) it
-    /// also sets the default directory (`<project>/workflows`).
+    /// Project slug, validated for syntax and lowercased, written to frontmatter.
     pub project: Option<String>,
     /// Override subdirectory placement (e.g. "notes", "projects")
     pub dir: Option<String>,
@@ -229,6 +227,26 @@ fn is_workflow_template(doc_type: &str, genre: Option<&str>) -> bool {
                 .unwrap_or(false))
 }
 
+/// Validate and normalize a project slug using syntax only (`^[a-z0-9][a-z0-9_-]{0,63}$`).
+/// Trims whitespace and lowercases ASCII characters.
+pub fn validate_project_slug(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let valid = !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-');
+    if !valid {
+        return Err(anyhow::Error::new(ValidationError(format!(
+            "Invalid project slug '{raw}': expected syntax ^[a-z0-9][a-z0-9_-]{{0,63}}$ (after trimming/lowercasing)."
+        ))));
+    }
+    Ok(lower)
+}
+
 /// Preview the canonical `(id, target_abs_path)` for a `DocumentFields` create request without touching disk.
 pub fn preview_document_path(root: &Path, fields: &DocumentFields) -> Result<(String, PathBuf)> {
     let is_template = is_workflow_template(&fields.doc_type, fields.genre.as_deref());
@@ -238,7 +256,7 @@ pub fn preview_document_path(root: &Path, fields: &DocumentFields) -> Result<(St
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(raw) => Some(crate::polecat_config::resolve_project(root, raw)?),
+        Some(raw) => Some(validate_project_slug(raw)?),
         None => None,
     };
     let tp = type_prefix(&fields.doc_type);
@@ -280,7 +298,7 @@ pub fn preview_task_path(root: &Path, fields: &TaskFields) -> Result<(String, Pa
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(raw) => Some(crate::polecat_config::resolve_project(root, raw)?),
+        Some(raw) => Some(validate_project_slug(raw)?),
         None => None,
     };
     let id = match &fields.id {
@@ -420,12 +438,6 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
         );
     }
     if let Some(ref status) = fields.status {
-        if status.trim() == "settling" {
-            return Err(anyhow::Error::new(ValidationError(
-                "'settling' is a server-managed lifecycle status and cannot be set manually."
-                    .to_string(),
-            )));
-        }
         let is_task = crate::graph::TASK_TYPES.contains(&fields.doc_type.as_str());
         if is_task && !crate::graph::is_valid_status(status) {
             anyhow::bail!("Invalid status for task type: {}", status);
@@ -456,8 +468,7 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
         crate::graph::validate_deadline_class_value(&dc_val).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
 
-    // Validate + canonicalize the project slug against polecat.yaml, as
-    // create_task does. Workflow templates also use `project` for directory placement.
+    // Validate + normalize the project slug syntax, as create_task does.
     let is_template = is_workflow_template(&fields.doc_type, fields.genre.as_deref());
     let project = match fields
         .project
@@ -465,10 +476,7 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(raw) => Some(
-            crate::polecat_config::resolve_project(root, raw)
-                .map_err(|e| anyhow::Error::new(ValidationError(format!("{e:#}"))))?,
-        ),
+        Some(raw) => Some(validate_project_slug(raw)?),
         None => None,
     };
 
@@ -930,12 +938,6 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
                 "Invalid status: {status}"
             ))));
         }
-        if status == "settling" {
-            return Err(anyhow::Error::new(ValidationError(
-                "'settling' is a server-managed lifecycle status and cannot be set manually."
-                    .to_string(),
-            )));
-        }
     }
     if let Some(intent) = fields.intent {
         if !crate::graph::is_valid_intent(intent) {
@@ -962,16 +964,14 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
         crate::graph::validate_deadline_class_value(&dc_val).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
 
-    // Validate + canonicalize the project slug against polecat.yaml before it
-    // is used anywhere (ID prefix, frontmatter). Builtin slugs (`task`,
-    // `adhoc-sessions`) pass without a registry; anything else must resolve.
+    // Validate + normalize the project slug syntax before it is used anywhere.
     let project = match fields
         .project
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(raw) => Some(crate::polecat_config::resolve_project(root, raw)?),
+        Some(raw) => Some(validate_project_slug(raw)?),
         None => None,
     };
 
@@ -1212,252 +1212,6 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
         .with_context(|| format!("Failed to write task file: {}", path.display()))?;
 
     let commit_msg = format!("create(task): {} - {}", id, fields.title);
-    let _ = git_commit_file(&path, &commit_msg);
-
-    Ok(path)
-}
-
-/// Fields for instantiating a template task via `claim_task`.
-#[derive(Debug, Clone, Default)]
-pub struct TemplateInstanceFields {
-    /// Title of the template — used to derive the instance title (appends date) and slug.
-    pub template_title: String,
-    /// Markdown body from the template (without frontmatter).
-    pub template_body: String,
-    /// Tags inherited from the template.
-    pub tags: Vec<String>,
-    /// Intent inherited from the template.
-    pub intent: Option<i32>,
-    /// Project inherited from the template frontmatter.
-    pub project: Option<String>,
-    /// Parent inherited from the template frontmatter.
-    pub parent: Option<String>,
-    /// Consequence inherited from the template frontmatter.
-    pub consequence: Option<String>,
-    /// Contributes_to inherited from the template frontmatter.
-    pub contributes_to: Vec<serde_json::Value>,
-    /// Depends_on inherited from the template frontmatter.
-    pub depends_on: Vec<String>,
-    /// Soft_depends_on inherited from the template frontmatter.
-    pub soft_depends_on: Vec<String>,
-    /// Goal_type inherited from the template frontmatter.
-    pub goal_type: Option<String>,
-    /// Severity inherited from the template frontmatter.
-    pub severity: Option<i32>,
-    /// Stakeholder inherited from the template frontmatter.
-    pub stakeholder: Option<String>,
-    /// The template task ID (written as `template_id:` for back-reference).
-    pub template_id: String,
-    /// Assignee inherited from the template (optional).
-    pub assignee: Option<String>,
-}
-
-/// Create a datestamped task instance from a template.
-///
-/// Instance naming: `<template-slug>-<YYYYMMDD>-<HHMMSS>-<host>.md`
-///
-/// The instance inherits the template body and metadata but gets its own
-/// `id`, `status: inbox`, `created`, `modified`, and a `template_id` back-reference.
-/// The template file is not modified.
-pub fn claim_template_instance(root: &Path, fields: TemplateInstanceFields) -> Result<PathBuf> {
-    let max_len = max_frontmatter_scalar_len();
-    validate_str_scalar("template_title", &fields.template_title, max_len)?;
-    validate_str_scalar("template_id", &fields.template_id, max_len)?;
-    if let Some(ref s) = fields.assignee {
-        validate_str_scalar("assignee", s, max_len)?;
-    }
-    if let Some(ref s) = fields.consequence {
-        validate_str_scalar("consequence", s, max_len)?;
-    }
-    if let Some(ref s) = fields.stakeholder {
-        validate_str_scalar("stakeholder", s, max_len)?;
-    }
-    if let Some(ref s) = fields.project {
-        validate_str_scalar("project", s, max_len)?;
-    }
-    if let Some(ref s) = fields.parent {
-        validate_str_scalar("parent", s, max_len)?;
-    }
-    for tag in &fields.tags {
-        validate_str_scalar("tags", tag, max_len)?;
-    }
-    for dep in &fields.depends_on {
-        validate_str_scalar("depends_on", dep, max_len)?;
-    }
-    for dep in &fields.soft_depends_on {
-        validate_str_scalar("soft_depends_on", dep, max_len)?;
-    }
-
-    // Validate + canonicalize the inherited project slug against polecat.yaml,
-    // same as every other path that writes an explicit `project:` value. A
-    // template whose slug was deregistered/renamed must fail here rather than
-    // stamping the stale value onto every future instance; the
-    // fm-unregistered-project lint rule surfaces such templates ahead of time.
-    let project = match fields
-        .project
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => Some(crate::polecat_config::resolve_project(root, raw)?),
-        None => None,
-    };
-
-    let now = chrono::Utc::now();
-    // The slug/title date names a *local calendar day* — a
-    // stored instant is UTC, but the datestamp a human reads on a filename
-    // must reflect their local clock, or a run in the first ~10 hours of a
-    // Brisbane (UTC+10) day is misdated to the previous day. Convert to
-    // local time before formatting; `now`/`created_at` below stay UTC.
-    let local_now = chrono::Local::now();
-    let date_str = local_now.format("%Y%m%d").to_string();
-    let time_str = local_now.format("%H%M%S").to_string();
-
-    // Derive hostname: try env vars then /etc/hostname, fall back to "local".
-    let raw_host = std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("HOST"))
-        .or_else(|_| std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()))
-        .unwrap_or_else(|_| "local".to_string());
-    let host = sanitize_prefix(&raw_host);
-    // Use floor_char_boundary to safely truncate multi-byte host strings.
-    let host_truncated = &host[..host.floor_char_boundary(12)];
-
-    let template_slug_full = slugify(&fields.template_title);
-    // Reserve room for "-YYYYMMDD-HHMMSS-<host12>" suffix (~29 chars) so the
-    // full instance_id stays comfortably under 100 characters.
-    let template_slug = truncate_slug(&template_slug_full, 60);
-    let instance_id = format!(
-        "{}-{}-{}-{}",
-        template_slug, date_str, time_str, host_truncated
-    );
-    let filename = format!("{}.md", instance_id);
-
-    let tasks_dir = root.join("tasks");
-    let dir = if tasks_dir.is_dir() {
-        tasks_dir
-    } else {
-        root.to_path_buf()
-    };
-    let path = dir.join(&filename);
-
-    if path.exists() {
-        anyhow::bail!("Instance file already exists: {}", path.display());
-    }
-
-    let created_at = now.to_rfc3339();
-    let instance_title = format!(
-        "{} — {}",
-        fields.template_title,
-        local_now.format("%Y-%m-%d")
-    );
-
-    let mut fm = String::from("---\n");
-    fm.push_str(&format!("id: {}\n", instance_id));
-    fm.push_str(&format!(
-        "title: \"{}\"\n",
-        yaml_escape_double_quoted(&instance_title)
-    ));
-    fm.push_str("type: task\n");
-    fm.push_str("status: in_progress\n");
-    // #1905: do NOT force a default intent. Mirror create_task — only stamp
-    // `intent:` when a value is explicitly supplied (copied from the template).
-    // Template instances with no curated intent are created with NO intent
-    // field so they remain distinct from an explicit P2/P3 at read time.
-    if let Some(p) = fields.intent {
-        fm.push_str(&format!("intent: {}\n", p));
-    }
-
-    if let Some(ref parent) = fields.parent {
-        fm.push_str(&format!("parent: {}\n", parent));
-    }
-
-    if let Some(ref project) = project {
-        fm.push_str(&format!("project: {}\n", project));
-    }
-
-    if let Some(ref consequence) = fields.consequence {
-        fm.push_str(&format!(
-            "consequence: \"{}\"\n",
-            yaml_escape_double_quoted(consequence)
-        ));
-    }
-
-    if !fields.contributes_to.is_empty() {
-        let resolved = materialise_edge_inheritance(root, fields.contributes_to);
-        if let Ok(yaml) = serde_yaml::to_string(&resolved) {
-            fm.push_str("contributes_to:\n");
-            for line in yaml.trim_start_matches("---\n").lines() {
-                if !line.is_empty() {
-                    fm.push_str(&format!("  {}\n", line));
-                }
-            }
-        }
-    }
-
-    if !fields.depends_on.is_empty() {
-        fm.push_str("depends_on:\n");
-        for dep in &fields.depends_on {
-            fm.push_str(&format!("  - {}\n", dep));
-        }
-    }
-
-    if !fields.soft_depends_on.is_empty() {
-        fm.push_str("soft_depends_on:\n");
-        for dep in &fields.soft_depends_on {
-            fm.push_str(&format!("  - {}\n", dep));
-        }
-    }
-
-    if let Some(ref goal_type) = fields.goal_type {
-        fm.push_str(&format!("goal_type: {}\n", goal_type));
-    }
-
-    if let Some(severity) = fields.severity {
-        fm.push_str(&format!("severity: {}\n", severity));
-    }
-
-    if let Some(ref stakeholder) = fields.stakeholder {
-        fm.push_str(&format!(
-            "stakeholder: \"{}\"\n",
-            yaml_escape_double_quoted(stakeholder)
-        ));
-    }
-
-    fm.push_str(&format!(
-        "template_id: \"{}\"\n",
-        yaml_escape_double_quoted(&fields.template_id)
-    ));
-    fm.push_str(&format!("created: {}\n", created_at));
-    fm.push_str(&format!("modified: {}\n", created_at));
-
-    if !fields.tags.is_empty() {
-        fm.push_str("tags:\n");
-        for tag in &fields.tags {
-            fm.push_str(&format!("  - {}\n", tag));
-        }
-    }
-
-    if let Some(ref assignee) = fields.assignee {
-        fm.push_str(&format!(
-            "assignee: \"{}\"\n",
-            yaml_escape_double_quoted(assignee)
-        ));
-    }
-
-    fm.push_str("---\n\n");
-    fm.push_str(&fields.template_body);
-    if !fields.template_body.ends_with('\n') {
-        fm.push('\n');
-    }
-
-    validate_frontmatter_before_write(&fm)?;
-    atomic_write_file(&path, &fm, "instantiate_template")
-        .with_context(|| format!("Failed to write instance file: {}", path.display()))?;
-
-    let commit_msg = format!(
-        "instantiate(template): {} - {}",
-        instance_id, fields.template_title
-    );
     let _ = git_commit_file(&path, &commit_msg);
 
     Ok(path)
@@ -1919,65 +1673,6 @@ fn first_duplicate_top_level_key(raw: &str) -> Option<String> {
     None
 }
 
-/// Update frontmatter fields in an existing document file.
-///
-fn frontmatter_status_is_settling(fm: &serde_json::Map<String, serde_json::Value>) -> bool {
-    fm.get("status")
-        .and_then(|v| v.as_str())
-        .is_some_and(|s| s.trim() == "settling")
-}
-
-fn file_content_status_is_settling(content: &str) -> bool {
-    let RawFrontmatter::Present(raw) = extract_raw_frontmatter(content) else {
-        return false;
-    };
-    if raw.trim().is_empty() {
-        return false;
-    }
-    match serde_yaml::from_str::<serde_json::Value>(&raw) {
-        Ok(serde_json::Value::Object(map)) => frontmatter_status_is_settling(&map),
-        Ok(_) => false,
-        Err(_) => raw.lines().any(|line| {
-            let trimmed = line.trim();
-            trimmed == "status: settling"
-                || trimmed == "status: \"settling\""
-                || trimmed == "status: 'settling'"
-        }),
-    }
-}
-
-fn settling_lock_error(path: &Path) -> anyhow::Error {
-    anyhow::Error::new(ValidationError(format!(
-        "Task at {} is currently settling (release verification in flight) and is locked against mutations until settlement resolves.",
-        path.display()
-    )))
-}
-
-pub(crate) fn read_status_from_file(path: &Path) -> Result<Option<String>> {
-    let content = std::fs::read_to_string(path)
-        .with_context(|| format!("Failed to read: {}", path.display()))?;
-    if let RawFrontmatter::Present(raw) = extract_raw_frontmatter(&content) {
-        if !raw.trim().is_empty() {
-            if let Ok(serde_json::Value::Object(map)) =
-                serde_yaml::from_str::<serde_json::Value>(&raw)
-            {
-                return Ok(map
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty()));
-            }
-        }
-    }
-    Ok(None)
-}
-
-#[derive(Debug)]
-pub(crate) struct WritableFrontmatterPreflight {
-    pub(crate) status: Option<String>,
-    pub(crate) verdict_id: Option<String>,
-}
-
 fn parse_writable_frontmatter(
     path: &Path,
     content: &str,
@@ -2074,78 +1769,18 @@ fn parse_writable_frontmatter(
     Ok((fm, result.content))
 }
 
-pub(crate) fn preflight_check_writable_non_settling(
-    path: &Path,
-) -> Result<WritableFrontmatterPreflight> {
+pub(crate) fn preflight_check_writable(path: &Path) -> Result<Option<String>> {
     with_path_lock(path, || {
         let content = std::fs::read_to_string(path)
             .with_context(|| format!("Failed to read: {}", path.display()))?;
         let (fm, _) = parse_writable_frontmatter(path, &content)?;
-        if frontmatter_status_is_settling(&fm) {
-            return Err(settling_lock_error(path));
-        }
         let status = fm
             .get("status")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
-        let verdict_id = fm
-            .get("verdict_id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
-        Ok(WritableFrontmatterPreflight { status, verdict_id })
-    })
-}
-
-fn retire_active_verdict(fm: &mut serde_json::Map<String, serde_json::Value>) {
-    let Some(old_vid) = fm
-        .get("verdict_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-    else {
-        return;
-    };
-
-    let mut history: Vec<String> = match fm.get("verdict_history") {
-        Some(serde_json::Value::Array(arr)) => arr
-            .iter()
-            .filter_map(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect(),
-        Some(serde_json::Value::String(s)) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                Vec::new()
-            } else {
-                vec![trimmed.to_string()]
-            }
-        }
-        _ => Vec::new(),
-    };
-
-    if !history.iter().any(|h| h == &old_vid) {
-        history.push(old_vid);
-    }
-
-    fm.insert("verdict_history".to_string(), serde_json::json!(history));
-    fm.remove("verdict_id");
-}
-
-pub(crate) fn ensure_not_settling_on_disk(path: &Path) -> Result<()> {
-    with_path_lock(path, || {
-        let content = std::fs::read_to_string(path)
-            .with_context(|| format!("Failed to read: {}", path.display()))?;
-        if file_content_status_is_settling(&content) {
-            return Err(settling_lock_error(path));
-        }
-        Ok(())
+        Ok(status)
     })
 }
 
@@ -2156,57 +1791,14 @@ pub(crate) fn ensure_not_settling_on_disk(path: &Path) -> Result<()> {
 /// Special handling: if `updates` contains a `body` or `content` key, the value
 /// is written to the markdown body section (after `---`) rather than frontmatter.
 pub fn update_document(path: &Path, updates: HashMap<String, serde_json::Value>) -> Result<()> {
-    with_path_lock(path, || {
-        update_document_inner(path, updates, None, false, false)
-    })
-}
-
-/// Internal helper for `release_task` / `complete_task` / `update_task` to atomically
-/// update frontmatter and stamp an immutable `verdict_id` (only when unset or matching),
-/// while rejecting mutations on tasks currently in `settling`.
-pub(crate) fn update_document_with_verdict(
-    path: &Path,
-    updates: HashMap<String, serde_json::Value>,
-    verdict_id: Option<&str>,
-) -> Result<()> {
-    with_path_lock(path, || {
-        update_document_inner(path, updates, verdict_id, false, false)
-    })
-}
-
-/// Internal helper strictly for `handle_release_task` Phase 2 to transition a non-settling
-/// task into `status: "settling"`. Rejects tasks already in `settling` under `with_path_lock`.
-pub(crate) fn update_document_with_verdict_allow_internal(
-    path: &Path,
-    updates: HashMap<String, serde_json::Value>,
-    verdict_id: Option<&str>,
-) -> Result<()> {
-    with_path_lock(path, || {
-        update_document_inner(path, updates, verdict_id, true, false)
-    })
-}
-
-/// Internal helper strictly for detached settlement (`execute_background_settlement` and
-/// remand recovery) to settle (`settling -> done`) or remand (`settling -> in_progress`).
-pub(crate) fn update_document_from_settling(
-    path: &Path,
-    updates: HashMap<String, serde_json::Value>,
-    verdict_id: Option<&str>,
-) -> Result<()> {
-    with_path_lock(path, || {
-        update_document_inner(path, updates, verdict_id, false, true)
-    })
+    with_path_lock(path, || update_document_inner(path, updates))
 }
 
 fn update_document_inner(
     path: &Path,
     updates: HashMap<String, serde_json::Value>,
-    verdict_id: Option<&str>,
-    allow_new_settling: bool,
-    allow_from_settling: bool,
 ) -> Result<()> {
-    let stamp_verdict = verdict_id.map(str::trim).filter(|s| !s.is_empty());
-    if updates.is_empty() && stamp_verdict.is_none() {
+    if updates.is_empty() {
         return Ok(());
     }
 
@@ -2227,24 +1819,6 @@ fn update_document_inner(
         .with_context(|| format!("Failed to read: {}", path.display()))?;
 
     let (mut fm, existing_body) = parse_writable_frontmatter(path, &content)?;
-    let old_status = fm
-        .get("status")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-
-    // `blocked` is no longer a valid writable status. It is computed via `depends_on`.
-    if !allow_from_settling && frontmatter_status_is_settling(&fm) {
-        return Err(settling_lock_error(path));
-    }
-    if allow_from_settling && !frontmatter_status_is_settling(&fm) {
-        return Err(anyhow::Error::new(ValidationError(format!(
-            "Task at {} is not in 'settling' status (found '{}') and cannot be settled via update_document_from_settling.",
-            path.display(),
-            fm.get("status").and_then(|v| v.as_str()).unwrap_or("<unset>")
-        ))));
-    }
 
     // Preserve old `id` in `alias` when a node's `id` is renamed via update
     // (unless the caller explicitly sets `alias`/`aliases`).
@@ -2278,7 +1852,7 @@ fn update_document_inner(
         }
 
         // Validation for updated fields
-        validate_update_field_with_options(key, value, allow_new_settling)
+        validate_update_field(key, value)
             .map_err(|e| anyhow::Error::new(ValidationError(e)))?;
 
         if key == "status" {
@@ -2334,53 +1908,6 @@ fn update_document_inner(
         }
     }
 
-    // Retire any prior active verdict_id into verdict_history when reopening from
-    // `done` or transitioning a legacy already-reopened task (neither `done` nor
-    // `settling`) via a status update. Never retire on `done -> done` or
-    // `settling -> *` so active/injected verdicts remain immutable there.
-    if updates.contains_key("status") {
-        let old_is_done = old_status
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case("done"));
-        let old_is_settling = old_status
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case("settling"));
-        let new_is_done = fm
-            .get("status")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .is_some_and(|s| s.eq_ignore_ascii_case("done"));
-        if !old_is_settling && (!old_is_done || !new_is_done) {
-            let existing_matches_stamp = stamp_verdict.is_some()
-                && fm.get("verdict_id").and_then(|v| v.as_str()).map(str::trim) == stamp_verdict;
-            if !existing_matches_stamp {
-                retire_active_verdict(&mut fm);
-            }
-        }
-    }
-
-    // Auto-update modified timestamp
-    if let Some(vid) = stamp_verdict {
-        let existing_vid = fm
-            .get("verdict_id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        match existing_vid {
-            None => {
-                fm.insert(
-                    "verdict_id".to_string(),
-                    serde_json::Value::String(vid.to_string()),
-                );
-            }
-            Some(existing) if existing == vid => {}
-            Some(existing) => {
-                return Err(anyhow::Error::new(ValidationError(format!(
-                    "Cannot overwrite existing immutable verdict_id '{existing}' with '{vid}'"
-                ))));
-            }
-        }
-    }
     if let Some(old_id) = renamed_old_id {
         if !updates.contains_key("alias") && !updates.contains_key("aliases") {
             let mut aliases = Vec::new();
@@ -3007,10 +2534,6 @@ fn add_observations_inner(
         }
     }
 
-    if frontmatter_status_is_settling(&fm) {
-        return Err(settling_lock_error(path));
-    }
-
     if let Some(expected) = expected_modified {
         let actual = fm.get("modified").and_then(|v| v.as_str()).unwrap_or("");
         let actual_lm = fm.get("last_modified").and_then(|v| v.as_str());
@@ -3262,10 +2785,6 @@ fn delete_observations_inner(
                 }
             }
         }
-    }
-
-    if frontmatter_status_is_settling(&fm) {
-        return Err(settling_lock_error(path));
     }
 
     if let Some(expected) = expected_modified {
@@ -3603,93 +3122,6 @@ fn apply_exact_or_section_edit(
     }
 }
 
-fn extract_frontmatter_key_state(
-    content: &str,
-    key: &str,
-) -> std::result::Result<Option<serde_json::Value>, ()> {
-    match extract_raw_frontmatter(content) {
-        RawFrontmatter::None => Ok(None),
-        RawFrontmatter::Unterminated => Err(()),
-        RawFrontmatter::Present(raw) => {
-            if raw.trim().is_empty() {
-                return Ok(None);
-            }
-            if first_duplicate_top_level_key(&raw).is_some() {
-                return Err(());
-            }
-            match serde_yaml::from_str::<serde_json::Value>(&raw) {
-                Ok(serde_json::Value::Object(map)) => {
-                    Ok(map.get(key).filter(|v| !v.is_null()).cloned())
-                }
-                Ok(serde_json::Value::Null) => Ok(None),
-                Ok(_) | Err(_) => Err(()),
-            }
-        }
-    }
-}
-
-fn raw_frontmatter_has_key(content: &str, key: &str) -> bool {
-    let RawFrontmatter::Present(raw) = extract_raw_frontmatter(content) else {
-        return false;
-    };
-    let prefix = format!("{key}:");
-    raw.lines().any(|line| {
-        let trimmed = line.trim_start();
-        trimmed == prefix || trimmed.starts_with(&prefix)
-    })
-}
-
-fn ensure_immutable_frontmatter_key_unchanged(
-    old_content: &str,
-    new_content: &str,
-    key: &str,
-    authority: &str,
-) -> Result<()> {
-    let old_state = extract_frontmatter_key_state(old_content, key);
-    let new_state = extract_frontmatter_key_state(new_content, key);
-    match (old_state, new_state) {
-        (Ok(Some(old_val)), Ok(Some(new_val))) if old_val == new_val => Ok(()),
-        (Ok(Some(_)), _) => Err(anyhow::Error::new(ValidationError(format!(
-            "'{key}' is immutable and {authority}; it cannot be modified or cleared manually."
-        )))),
-        (Ok(None), Ok(None)) => Ok(()),
-        (Ok(None), Ok(Some(_))) => Err(anyhow::Error::new(ValidationError(format!(
-            "'{key}' is immutable and {authority}; it cannot be added or set manually."
-        )))),
-        (Ok(None), Err(())) if raw_frontmatter_has_key(new_content, key) => {
-            Err(anyhow::Error::new(ValidationError(format!(
-                "'{key}' is immutable and {authority}; it cannot be added or set manually."
-            ))))
-        }
-        (Ok(None), Err(())) => Ok(()),
-        (Err(()), Ok(Some(_))) => Err(anyhow::Error::new(ValidationError(format!(
-            "'{key}' is immutable and {authority}; it cannot be added or set manually."
-        )))),
-        (Err(()), _) if raw_frontmatter_has_key(old_content, key) => {
-            Err(anyhow::Error::new(ValidationError(format!(
-                "'{key}' is immutable and {authority}; it cannot be modified or cleared manually."
-            ))))
-        }
-        (Err(()), _) => Ok(()),
-    }
-}
-
-fn ensure_verdict_fields_unchanged(old_content: &str, new_content: &str) -> Result<()> {
-    ensure_immutable_frontmatter_key_unchanged(
-        old_content,
-        new_content,
-        "verdict_id",
-        "set only by the release_task verifier",
-    )?;
-    ensure_immutable_frontmatter_key_unchanged(
-        old_content,
-        new_content,
-        "verdict_history",
-        "managed only by the server",
-    )?;
-    Ok(())
-}
-
 fn edit_body_with_transform<F>(
     path: &Path,
     preserve_frontmatter: bool,
@@ -3706,20 +3138,9 @@ where
     let file_content = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read: {}", path.display()))?;
 
-    if file_content_status_is_settling(&file_content) {
-        return Err(settling_lock_error(path));
-    }
-
     if !preserve_frontmatter {
         let body_chars_before = file_content.len();
         let (new_content, hunks_applied) = transform(&file_content)?;
-        ensure_verdict_fields_unchanged(&file_content, &new_content)?;
-        if file_content_status_is_settling(&new_content) {
-            return Err(anyhow::Error::new(ValidationError(
-                "'settling' is a server-managed lifecycle status and cannot be set manually."
-                    .to_string(),
-            )));
-        }
         let body_chars_after = new_content.len();
 
         let doc_id = path
@@ -3924,10 +3345,6 @@ fn rewrite_body_inner(
     let file_content = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read: {}", path.display()))?;
 
-    if file_content_status_is_settling(&file_content) {
-        return Err(settling_lock_error(path));
-    }
-
     let body_to_write = if preserve_frontmatter {
         extract_body_content(new_body)
     } else {
@@ -3949,13 +3366,6 @@ fn rewrite_body_inner(
             // meaningless here, same as today's behaviour.
             let body_chars_before = file_content.len();
             let new_content = format!("{}\n", trimmed_body);
-            ensure_verdict_fields_unchanged(&file_content, &new_content)?;
-            if file_content_status_is_settling(&new_content) {
-                return Err(anyhow::Error::new(ValidationError(
-                    "'settling' is a server-managed lifecycle status and cannot be set manually."
-                        .to_string(),
-                )));
-            }
             let body_chars_after = new_content.len();
             let doc_id = path
                 .file_stem()
@@ -4216,10 +3626,6 @@ fn upsert_section_inner(
         }
     }
 
-    if frontmatter_status_is_settling(&fm) {
-        return Err(settling_lock_error(path));
-    }
-
     if let Some(expected) = expected_modified {
         let actual = fm.get("modified").and_then(|v| v.as_str()).unwrap_or("");
         let actual_lm = fm.get("last_modified").and_then(|v| v.as_str());
@@ -4390,10 +3796,6 @@ fn append_to_document_inner(
         }
     }
 
-    if !allow_non_log_internal && frontmatter_status_is_settling(&fm) {
-        return Err(settling_lock_error(path));
-    }
-
     if !allow_non_log_internal {
         let raw_type = fm.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let canonical_type = if raw_type.trim().is_empty() {
@@ -4522,12 +3924,6 @@ pub fn delete_document(path: &Path) -> Result<PathBuf> {
         }
 
         let content_opt = std::fs::read_to_string(&abs_path).ok();
-        if let Some(ref content) = content_opt {
-            if file_content_status_is_settling(content) {
-                return Err(settling_lock_error(&abs_path));
-            }
-        }
-
         let matter = Matter::<YAML>::new();
         let doc_id = content_opt
             .and_then(|content| {
@@ -4687,12 +4083,6 @@ fn convert_document_inner(
     let fm_str = |k: &str| fm.get(k).and_then(|v| v.as_str()).map(String::from);
     let old_type = fm_str("type");
     let old_status = fm_str("status");
-    if old_status
-        .as_deref()
-        .is_some_and(|s| s.trim() == "settling")
-    {
-        return Err(settling_lock_error(abs_path));
-    }
     let old_title = fm_str("title").unwrap_or_else(|| title.to_string());
 
     let effective_type = match new_type {
@@ -4716,12 +4106,6 @@ fn convert_document_inner(
     if let Some(s) = status {
         if !crate::graph::is_valid_status(s) {
             anyhow::bail!("Invalid status: {}", s);
-        }
-        if s == "settling" {
-            return Err(anyhow::Error::new(ValidationError(
-                "'settling' is a server-managed lifecycle status and cannot be set manually."
-                    .to_string(),
-            )));
         }
     }
 
@@ -5184,25 +4568,6 @@ pub fn expand_env_vars(input: &str) -> String {
     result
 }
 
-/// Convert a title to a URL-safe slug.
-fn slugify(title: &str) -> String {
-    title
-        .to_lowercase()
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
-}
-
 /// Maximum allowed character length for a PKB filename (including the `.md` extension).
 /// Keeps filenames short and descriptive, preventing run-on titles from ballooning filenames.
 pub const MAX_FILENAME_LEN: usize = 80;
@@ -5358,30 +4723,9 @@ pub fn generate_filename(prefix: &str, title: &str) -> Result<String> {
     }
 }
 
-/// Truncate a slug to `max_len` characters, trimming trailing hyphens.
-///
-/// Uses `floor_char_boundary` for correctness, though post-`slugify` slugs are
-/// always ASCII so byte and char lengths coincide.
-fn truncate_slug(slug: &str, max_len: usize) -> &str {
-    if slug.len() <= max_len {
-        return slug;
-    }
-    let cut = slug.floor_char_boundary(max_len);
-    slug[..cut].trim_end_matches('-')
-}
-
 #[cfg(test)]
 mod tests {
 
-    /// Write a minimal polecat.yaml registering the slugs tests use, so
-    /// project values pass registry validation.
-    fn write_test_polecat_yaml(root: &std::path::Path, slugs: &[&str]) {
-        let mut content = String::from("projects:\n");
-        for s in slugs {
-            content.push_str(&format!("  {}: {{}}\n", s));
-        }
-        std::fs::write(root.join("polecat.yaml"), content).unwrap();
-    }
     use super::*;
     use std::fs;
 
@@ -5523,7 +4867,6 @@ mod tests {
     fn test_bulk_reparent_dry_run() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let subdir = root.join("archive");
         fs::create_dir_all(&subdir).unwrap();
 
@@ -5559,7 +4902,6 @@ mod tests {
     fn test_bulk_reparent_apply() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let subdir = root.join("tasks");
         fs::create_dir_all(&subdir).unwrap();
 
@@ -5587,7 +4929,6 @@ mod tests {
     fn test_bulk_reparent_skips_self() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let subdir = root.join("docs");
         fs::create_dir_all(&subdir).unwrap();
 
@@ -5615,7 +4956,6 @@ mod tests {
     fn test_bulk_reparent_skips_already_parented() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let subdir = root.join("notes");
         fs::create_dir_all(&subdir).unwrap();
 
@@ -5703,38 +5043,9 @@ mod tests {
     }
 
     #[test]
-    fn slugify_basic() {
-        assert_eq!(slugify("Hello World"), "hello-world");
-        assert_eq!(slugify("foo--bar"), "foo-bar");
-        assert_eq!(slugify("  spaces  "), "spaces");
-    }
-
-    #[test]
-    fn truncate_slug_short_passthrough() {
-        let s = "hello-world";
-        assert_eq!(truncate_slug(s, 80), s);
-    }
-
-    #[test]
-    fn truncate_slug_long_is_capped() {
-        let long = "a".repeat(100);
-        let result = truncate_slug(&long, 80);
-        assert!(result.len() <= 80, "truncated slug must be <= 80 chars");
-    }
-
-    #[test]
-    fn truncate_slug_trims_trailing_hyphen() {
-        // "aaa-bbb" truncated at 5 chars hits the hyphen — should be trimmed.
-        let s = "aaa-bbb";
-        let result = truncate_slug(s, 4); // "aaa-" → trim → "aaa"
-        assert_eq!(result, "aaa");
-    }
-
-    #[test]
     fn create_task_over_limit_filename_rejected_and_writes_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let tasks_dir = root.join("tasks");
         fs::create_dir_all(&tasks_dir).unwrap();
 
@@ -5765,7 +5076,6 @@ mod tests {
     fn create_task_short_filename_succeeds() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let tasks_dir = root.join("tasks");
         fs::create_dir_all(&tasks_dir).unwrap();
 
@@ -5790,7 +5100,6 @@ mod tests {
     fn convert_document_over_limit_filename_rejected_and_writes_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let notes_dir = root.join("notes");
         fs::create_dir_all(&notes_dir).unwrap();
         let overlong_id = "a".repeat(85);
@@ -5842,7 +5151,6 @@ mod tests {
     fn convert_document_overlong_title_succeeds_and_bounds_filename() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let notes_dir = root.join("notes");
         fs::create_dir_all(&notes_dir).unwrap();
         let old_path = notes_dir.join("note-001.md");
@@ -5879,7 +5187,6 @@ mod tests {
     fn create_task_does_not_write_last_modified() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let fields = TaskFields {
@@ -6007,7 +5314,6 @@ mod tests {
     fn create_task_writes_project_type_status() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let tasks_dir = root.join("tasks");
         fs::create_dir_all(&tasks_dir).unwrap();
 
@@ -6053,7 +5359,6 @@ mod tests {
         // After collapsing epic into task, tasks are allowed to be root-level (parent omitted).
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let task = TaskFields {
@@ -6070,7 +5375,6 @@ mod tests {
         // must produce ID `aops-<hash>` and filename `aops-<hash>-foo.md`.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let fields = TaskFields {
@@ -6103,7 +5407,6 @@ mod tests {
         // created without an explicit intent must have NO `intent:` field.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let fields = TaskFields {
@@ -6127,7 +5430,6 @@ mod tests {
         // #1905: a caller-supplied intent must still be written verbatim.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let fields = TaskFields {
@@ -6151,7 +5453,6 @@ mod tests {
     fn create_task_defaults_type_and_status() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let tasks_dir = root.join("tasks");
         fs::create_dir_all(&tasks_dir).unwrap();
 
@@ -6189,7 +5490,6 @@ mod tests {
         // An explicit intent=0 passed to create_task must be persisted as-is.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let fields = TaskFields {
@@ -6208,106 +5508,9 @@ mod tests {
     }
 
     #[test]
-    fn claim_template_instance_does_not_force_intent() {
-        // #1905: claim_template_instance must NOT stamp any default intent when
-        // the template supplies none. Mirrors create_task absence semantics so an
-        // uncurated instance stays distinct from an explicit intent band.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
-        fs::create_dir_all(root.join("tasks")).unwrap();
-
-        let fields = TemplateInstanceFields {
-            template_title: "Template Task".to_string(),
-            template_body: "Body".to_string(),
-            template_id: "task-template-123".to_string(),
-            ..Default::default()
-        };
-        let path = claim_template_instance(root, fields).unwrap();
-        let content = fs::read_to_string(&path).unwrap();
-
-        assert!(
-            !content.contains("intent:"),
-            "claim_template_instance must not stamp any intent when none is supplied: {content}"
-        );
-    }
-
-    #[test]
-    fn claim_template_instance_slug_and_title_use_local_calendar_day() {
-        // The instance slug/title must name the LOCAL calendar
-        // day, not the UTC one — a stored `created`/`modified` instant stays
-        // UTC (unaffected), but the human-facing datestamp embedded in the
-        // filename/title must match the operator's own clock, or every run
-        // in the first ~10 hours of a UTC+10 (e.g. Brisbane) day is silently
-        // misdated to the previous day.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
-        fs::create_dir_all(root.join("tasks")).unwrap();
-
-        let fields = TemplateInstanceFields {
-            template_title: "Daily Note".to_string(),
-            template_body: "Body".to_string(),
-            template_id: "tpl_daily".to_string(),
-            ..Default::default()
-        };
-        let path = claim_template_instance(root, fields).unwrap();
-        let content = fs::read_to_string(&path).unwrap();
-
-        let expected_local_date = chrono::Local::now().format("%Y%m%d").to_string();
-        let expected_local_title_date = chrono::Local::now().format("%Y-%m-%d").to_string();
-        assert!(
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .contains(&expected_local_date),
-            "slug must embed the local calendar day {expected_local_date}, got path: {path:?}"
-        );
-        assert!(
-            content.contains(&expected_local_title_date),
-            "title must embed the local calendar day {expected_local_title_date}, got:\n{content}"
-        );
-
-        // created/modified stay UTC instants — unaffected by this fix.
-        let created_line = content
-            .lines()
-            .find(|l| l.starts_with("created:"))
-            .expect("created field must be present");
-        assert!(
-            created_line.ends_with('Z') || created_line.contains("+00:00"),
-            "created must remain a UTC instant, got: {created_line}"
-        );
-    }
-
-    #[test]
-    fn claim_template_instance_honours_explicit_intent() {
-        // An intent copied from the template must be written verbatim.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
-        fs::create_dir_all(root.join("tasks")).unwrap();
-
-        let fields = TemplateInstanceFields {
-            template_title: "Template Task".to_string(),
-            template_body: "Body".to_string(),
-            template_id: "task-template-123".to_string(),
-            intent: Some(1),
-            ..Default::default()
-        };
-        let path = claim_template_instance(root, fields).unwrap();
-        let content = fs::read_to_string(&path).unwrap();
-
-        assert!(
-            content.contains("intent: 1"),
-            "template-supplied intent must be honoured: {content}"
-        );
-    }
-
-    #[test]
     fn create_task_allows_missing_project() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let tasks_dir = root.join("tasks");
         fs::create_dir_all(&tasks_dir).unwrap();
 
@@ -6329,7 +5532,6 @@ mod tests {
         // lists, and blank lines — is preserved verbatim.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let tasks_dir = root.join("tasks");
         fs::create_dir_all(&tasks_dir).unwrap();
 
@@ -6392,7 +5594,6 @@ mod tests {
         // handling at all. Confirm the body round-trips byte-for-byte.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["mem"]);
         fs::create_dir_all(root.join("notes")).unwrap();
 
         let body = long_fenced_multisection_body();
@@ -6426,7 +5627,6 @@ mod tests {
         // value, while the real body defaulted to just the title.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let body = long_fenced_multisection_body();
@@ -6471,7 +5671,6 @@ mod tests {
         // and downstream tools rendered the task as having no metadata.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
         let multiline = "Single biggest token sink in the framework.\nEach cron \
                          firing reuses the prior context window.\nBlows up over time.";
@@ -6532,7 +5731,6 @@ mod tests {
         // ID, knows the title, and defaults type=task).
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         let tasks_dir = root.join("tasks");
         fs::create_dir_all(&tasks_dir).unwrap();
 
@@ -6659,7 +5857,6 @@ mod tests {
     fn rewrite_body_roundtrip_equality() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let fields = TaskFields {
@@ -6705,7 +5902,6 @@ mod tests {
     fn rewrite_body_preserves_frontmatter() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let fields = TaskFields {
@@ -6754,7 +5950,6 @@ mod tests {
     fn rewrite_body_idempotent_on_same_content() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let body = "## Stable\n\nContent that doesn't change.\n";
@@ -6846,477 +6041,6 @@ mod tests {
         assert!(on_disk.contains("Existing body content."));
     }
 
-    #[test]
-    fn rewrite_and_edit_body_preserve_false_reject_verdict_id_mutation() {
-        let tmp = tempfile::tempdir().unwrap();
-        let stamped_path = tmp.path().join("stamped.md");
-        let stamped_orig = "---\nid: stamped\ntitle: Stamped\ntype: task\nverdict_id: v-immutable-1\n---\n\nBody.\n";
-        fs::write(&stamped_path, stamped_orig).unwrap();
-
-        let strip_err = rewrite_body(
-            &stamped_path,
-            "---\nid: stamped\ntitle: Stamped\ntype: task\n---\n\nBody.\n",
-            false,
-            None,
-        )
-        .unwrap_err();
-        assert!(strip_err.downcast_ref::<ValidationError>().is_some());
-
-        let alter_err = rewrite_body(
-            &stamped_path,
-            "---\nid: stamped\ntitle: Stamped\ntype: task\nverdict_id: v-tampered\n---\n\nBody.\n",
-            false,
-            None,
-        )
-        .unwrap_err();
-        assert!(alter_err.downcast_ref::<ValidationError>().is_some());
-
-        let edit_err = edit_body_exact(
-            &stamped_path,
-            Some("v-immutable-1"),
-            "v-tampered",
-            None,
-            false,
-            None,
-            false,
-        )
-        .unwrap_err();
-        assert!(edit_err.downcast_ref::<ValidationError>().is_some());
-
-        // Keeping verdict_id unchanged is permitted
-        rewrite_body(
-            &stamped_path,
-            "---\nid: stamped\ntitle: Stamped\ntype: task\nverdict_id: v-immutable-1\n---\n\nUpdated body.\n",
-            false,
-            None,
-        )
-        .unwrap();
-        assert!(fs::read_to_string(&stamped_path)
-            .unwrap()
-            .contains("verdict_id: v-immutable-1"));
-
-        let unstamped_path = tmp.path().join("unstamped.md");
-        fs::write(
-            &unstamped_path,
-            "---\nid: unstamped\ntitle: Unstamped\ntype: task\n---\n\nBody.\n",
-        )
-        .unwrap();
-        let add_err = rewrite_body(
-            &unstamped_path,
-            "---\nid: unstamped\ntitle: Unstamped\ntype: task\nverdict_id: v-forged\n---\n\nBody.\n",
-            false,
-            None,
-        )
-        .unwrap_err();
-        assert!(add_err.downcast_ref::<ValidationError>().is_some());
-    }
-
-    #[test]
-    fn settling_tasks_reject_external_mutations_and_manual_settling_writes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        write_test_polecat_yaml(root, &["alpha"]);
-        fs::create_dir_all(root.join("tasks")).unwrap();
-
-        // 1. External create_task / create_document reject status="settling"
-        let create_task_err = create_task(
-            root,
-            TaskFields {
-                title: "Manual Settling Task".to_string(),
-                project: Some("alpha".to_string()),
-                status: Some("settling".to_string()),
-                ..Default::default()
-            },
-        )
-        .unwrap_err();
-        assert!(create_task_err.downcast_ref::<ValidationError>().is_some());
-
-        let create_doc_err = create_document(
-            root,
-            DocumentFields {
-                title: "Manual Settling Doc".to_string(),
-                doc_type: "task".to_string(),
-                project: Some("alpha".to_string()),
-                status: Some("settling".to_string()),
-                ..Default::default()
-            },
-        )
-        .unwrap_err();
-        assert!(create_doc_err.downcast_ref::<ValidationError>().is_some());
-
-        let create_nontask_ws_err = create_document(
-            root,
-            DocumentFields {
-                title: "Manual Settling Knowledge".to_string(),
-                doc_type: "knowledge".to_string(),
-                project: Some("alpha".to_string()),
-                status: Some(" settling ".to_string()),
-                ..Default::default()
-            },
-        )
-        .unwrap_err();
-        assert!(create_nontask_ws_err
-            .downcast_ref::<ValidationError>()
-            .is_some());
-
-        let task_path = create_task(
-            root,
-            TaskFields {
-                title: "Active Task".to_string(),
-                id: Some("alpha-active-1".to_string()),
-                project: Some("alpha".to_string()),
-                status: Some("in_progress".to_string()),
-                body: Some("## Body\nOriginal body.\n".to_string()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-
-        // 2. External update_document and preserve_frontmatter=false writes reject manual status="settling"
-        let mut manual_settling = HashMap::new();
-        manual_settling.insert(
-            "status".to_string(),
-            serde_json::Value::String("settling".to_string()),
-        );
-        let upd_err = update_document(&task_path, manual_settling.clone()).unwrap_err();
-        assert!(upd_err.downcast_ref::<ValidationError>().is_some());
-
-        let orig = fs::read_to_string(&task_path).unwrap();
-        let forged = orig.replace("status: in_progress", "status: settling");
-        let rw_forged = rewrite_body(&task_path, &forged, false, None).unwrap_err();
-        assert!(rw_forged.downcast_ref::<ValidationError>().is_some());
-        let ed_forged = edit_body_exact(
-            &task_path,
-            Some("status: in_progress"),
-            "status: settling",
-            None,
-            false,
-            None,
-            false,
-        )
-        .unwrap_err();
-        assert!(ed_forged.downcast_ref::<ValidationError>().is_some());
-
-        // 3. Internal transition into settling succeeds once, then locks out external writes & duplicate settling
-        update_document_with_verdict_allow_internal(&task_path, manual_settling.clone(), None)
-            .unwrap();
-        let dup_settling =
-            update_document_with_verdict_allow_internal(&task_path, manual_settling, None)
-                .unwrap_err();
-        assert!(dup_settling.downcast_ref::<ValidationError>().is_some());
-
-        let mut title_patch = HashMap::new();
-        title_patch.insert(
-            "title".to_string(),
-            serde_json::Value::String("Mutated Title".to_string()),
-        );
-        assert!(update_document(&task_path, title_patch)
-            .unwrap_err()
-            .downcast_ref::<ValidationError>()
-            .is_some());
-        assert!(rewrite_body(&task_path, "New body.\n", true, None)
-            .unwrap_err()
-            .downcast_ref::<ValidationError>()
-            .is_some());
-        let settling_raw = fs::read_to_string(&task_path).unwrap();
-        assert!(rewrite_body(
-            &task_path,
-            &settling_raw.replace("Original body.", "Tampered body."),
-            false,
-            None,
-        )
-        .unwrap_err()
-        .downcast_ref::<ValidationError>()
-        .is_some());
-        assert!(edit_body_exact(
-            &task_path,
-            Some("Original body."),
-            "Tampered body.",
-            None,
-            false,
-            None,
-            false,
-        )
-        .unwrap_err()
-        .downcast_ref::<ValidationError>()
-        .is_some());
-        assert!(upsert_section(&task_path, "Body", "Tampered.", None)
-            .unwrap_err()
-            .downcast_ref::<ValidationError>()
-            .is_some());
-        assert!(delete_document(&task_path)
-            .unwrap_err()
-            .downcast_ref::<ValidationError>()
-            .is_some());
-        assert!(convert_document(
-            root,
-            &task_path,
-            "alpha-active-1",
-            "Active Task",
-            Some("knowledge"),
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap_err()
-        .downcast_ref::<ValidationError>()
-        .is_some());
-
-        // 4. Internal settlement from settling succeeds
-        let mut settle_done = HashMap::new();
-        settle_done.insert(
-            "status".to_string(),
-            serde_json::Value::String("done".to_string()),
-        );
-        update_document_from_settling(&task_path, settle_done, Some("v-settled-1")).unwrap();
-        let final_disk = fs::read_to_string(&task_path).unwrap();
-        assert!(final_disk.contains("status: done"));
-        assert!(final_disk.contains("verdict_id: v-settled-1"));
-    }
-
-    #[test]
-    fn reopening_done_task_retires_verdict_id_to_verdict_history() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("reopen.md");
-        fs::write(
-            &path,
-            "---\nid: reopen-1\ntitle: Reopen Test\ntype: task\nstatus: done\nverdict_id: v1\n---\n\nBody.\n",
-        )
-        .unwrap();
-
-        // Non-status edit on done task keeps active verdict_id intact
-        let mut tag_upd = HashMap::new();
-        tag_upd.insert("project".to_string(), serde_json::json!("alpha"));
-        update_document(&path, tag_upd).unwrap();
-        let after_tag = crate::pkb::parse_file(&path).unwrap().frontmatter.unwrap();
-        assert_eq!(after_tag["verdict_id"].as_str(), Some("v1"));
-        assert!(after_tag.get("verdict_history").is_none());
-
-        // Reopen done -> ready retires v1 into verdict_history and clears verdict_id
-        let mut reopen = HashMap::new();
-        reopen.insert("status".to_string(), serde_json::json!("ready"));
-        update_document(&path, reopen).unwrap();
-        let after_reopen = crate::pkb::parse_file(&path).unwrap().frontmatter.unwrap();
-        assert!(after_reopen.get("verdict_id").is_none());
-        assert_eq!(after_reopen["verdict_history"], serde_json::json!(["v1"]));
-
-        // Second completion stamps v2; history still holds v1
-        let mut close_2 = HashMap::new();
-        close_2.insert("status".to_string(), serde_json::json!("done"));
-        update_document_with_verdict(&path, close_2, Some("v2")).unwrap();
-        let after_close_2 = crate::pkb::parse_file(&path).unwrap().frontmatter.unwrap();
-        assert_eq!(after_close_2["verdict_id"].as_str(), Some("v2"));
-        assert_eq!(after_close_2["verdict_history"], serde_json::json!(["v1"]));
-
-        // Second reopen appends v2 oldest-first, then re-reopening deduplicates
-        let mut reopen_2 = HashMap::new();
-        reopen_2.insert("status".to_string(), serde_json::json!("in_progress"));
-        update_document(&path, reopen_2.clone()).unwrap();
-        let after_reopen_2 = crate::pkb::parse_file(&path).unwrap().frontmatter.unwrap();
-        assert!(after_reopen_2.get("verdict_id").is_none());
-        assert_eq!(
-            after_reopen_2["verdict_history"],
-            serde_json::json!(["v1", "v2"])
-        );
-
-        let mut close_3 = HashMap::new();
-        close_3.insert("status".to_string(), serde_json::json!("done"));
-        update_document_with_verdict(&path, close_3, Some("v1")).unwrap();
-        update_document(&path, reopen_2).unwrap();
-        let after_dedup = crate::pkb::parse_file(&path).unwrap().frontmatter.unwrap();
-        assert!(after_dedup.get("verdict_id").is_none());
-        assert_eq!(
-            after_dedup["verdict_history"],
-            serde_json::json!(["v1", "v2"])
-        );
-    }
-
-    #[test]
-    fn legacy_reopened_task_with_verdict_id_retires_to_history_on_status_change() {
-        let tmp = tempfile::tempdir().unwrap();
-
-        // 1. Legacy partial task with active verdict_id transitioning to settling
-        let legacy_path = tmp.path().join("legacy.md");
-        fs::write(
-            &legacy_path,
-            "---\nid: legacy-1\ntitle: Legacy Reopened\ntype: task\nstatus: partial\nverdict_id: v-old\n---\n\nBody.\n",
-        )
-        .unwrap();
-        let mut to_settling = HashMap::new();
-        to_settling.insert("status".to_string(), serde_json::json!("settling"));
-        update_document_with_verdict_allow_internal(&legacy_path, to_settling, None).unwrap();
-        let after_settling = crate::pkb::parse_file(&legacy_path)
-            .unwrap()
-            .frontmatter
-            .unwrap();
-        assert_eq!(after_settling["status"].as_str(), Some("settling"));
-        assert!(after_settling.get("verdict_id").is_none());
-        assert_eq!(
-            after_settling["verdict_history"],
-            serde_json::json!(["v-old"])
-        );
-
-        // 2. Legacy partial task with active verdict_id closing straight to done with new verdict_id
-        let legacy_sync_path = tmp.path().join("legacy-sync.md");
-        fs::write(
-            &legacy_sync_path,
-            "---\nid: legacy-2\ntitle: Legacy Sync\ntype: task\nstatus: partial\nverdict_id: v-old\n---\n\nBody.\n",
-        )
-        .unwrap();
-        let mut to_done = HashMap::new();
-        to_done.insert("status".to_string(), serde_json::json!("done"));
-        update_document_with_verdict(&legacy_sync_path, to_done.clone(), Some("v-new")).unwrap();
-        let after_sync = crate::pkb::parse_file(&legacy_sync_path)
-            .unwrap()
-            .frontmatter
-            .unwrap();
-        assert_eq!(after_sync["verdict_id"].as_str(), Some("v-new"));
-        assert_eq!(after_sync["verdict_history"], serde_json::json!(["v-old"]));
-
-        // 3. done -> done with conflicting verdict_id MUST still fail
-        let done_conflict =
-            update_document_with_verdict(&legacy_sync_path, to_done, Some("v-bad")).unwrap_err();
-        assert!(done_conflict.downcast_ref::<ValidationError>().is_some());
-        assert!(done_conflict
-            .to_string()
-            .contains("Cannot overwrite existing immutable verdict_id 'v-new' with 'v-bad'"));
-
-        // 4. settling -> done with injected conflicting verdict_id MUST still fail
-        let settling_path = tmp.path().join("settling-conflict.md");
-        fs::write(
-            &settling_path,
-            "---\nid: settle-1\ntitle: Settling Conflict\ntype: task\nstatus: settling\nverdict_id: v-injected\n---\n\nBody.\n",
-        )
-        .unwrap();
-        let mut settle_done = HashMap::new();
-        settle_done.insert("status".to_string(), serde_json::json!("done"));
-        let settle_err =
-            update_document_from_settling(&settling_path, settle_done, Some("v-fresh"))
-                .unwrap_err();
-        assert!(settle_err.downcast_ref::<ValidationError>().is_some());
-        assert!(settle_err.to_string().contains(
-            "Cannot overwrite existing immutable verdict_id 'v-injected' with 'v-fresh'"
-        ));
-    }
-
-    #[test]
-    fn verdict_history_is_immutable_across_manual_writes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("history.md");
-        fs::write(
-            &path,
-            "---\nid: hist-1\ntitle: History\ntype: task\nstatus: done\nverdict_id: v2\nverdict_history:\n- v1\n---\n\nBody.\n",
-        )
-        .unwrap();
-
-        let mut upd = HashMap::new();
-        upd.insert("verdict_history".to_string(), serde_json::json!(["forged"]));
-        let upd_err = update_document(&path, upd).unwrap_err();
-        assert!(upd_err.downcast_ref::<ValidationError>().is_some());
-        assert!(upd_err.to_string().contains("verdict_history"));
-
-        let strip_err = rewrite_body(
-            &path,
-            "---\nid: hist-1\ntitle: History\ntype: task\nstatus: done\nverdict_id: v2\n---\n\nBody.\n",
-            false,
-            None,
-        )
-        .unwrap_err();
-        assert!(strip_err.downcast_ref::<ValidationError>().is_some());
-        assert!(strip_err.to_string().contains("verdict_history"));
-
-        let alter_err = rewrite_body(
-            &path,
-            "---\nid: hist-1\ntitle: History\ntype: task\nstatus: done\nverdict_id: v2\nverdict_history:\n- forged\n---\n\nBody.\n",
-            false,
-            None,
-        )
-        .unwrap_err();
-        assert!(alter_err.downcast_ref::<ValidationError>().is_some());
-
-        let edit_err =
-            edit_body_exact(&path, Some("- v1"), "- forged", None, false, None, false).unwrap_err();
-        assert!(edit_err.downcast_ref::<ValidationError>().is_some());
-
-        // Preserving verdict_history unchanged is permitted
-        rewrite_body(
-            &path,
-            "---\nid: hist-1\ntitle: History\ntype: task\nstatus: done\nverdict_id: v2\nverdict_history:\n- v1\n---\n\nUpdated body.\n",
-            false,
-            None,
-        )
-        .unwrap();
-
-        // Adding verdict_history manually when absent is rejected
-        let empty_path = tmp.path().join("no-history.md");
-        fs::write(
-            &empty_path,
-            "---\nid: hist-2\ntitle: No History\ntype: task\nstatus: ready\n---\n\nBody.\n",
-        )
-        .unwrap();
-        let add_err = rewrite_body(
-            &empty_path,
-            "---\nid: hist-2\ntitle: No History\ntype: task\nstatus: ready\nverdict_history:\n- forged\n---\n\nBody.\n",
-            false,
-            None,
-        )
-        .unwrap_err();
-        assert!(add_err.downcast_ref::<ValidationError>().is_some());
-    }
-
-    #[test]
-    fn preflight_check_writable_non_settling_rejects_settling_and_malformed() {
-        let tmp = tempfile::tempdir().unwrap();
-
-        let missing = tmp.path().join("missing.md");
-        assert!(preflight_check_writable_non_settling(&missing).is_err());
-
-        let settling = tmp.path().join("settling.md");
-        fs::write(
-            &settling,
-            "---\nid: s1\ntitle: Settling\ntype: task\nstatus: settling\n---\n\nBody.\n",
-        )
-        .unwrap();
-        let settling_err = preflight_check_writable_non_settling(&settling).unwrap_err();
-        assert!(settling_err.downcast_ref::<ValidationError>().is_some());
-        assert!(settling_err.to_string().contains("settling"));
-
-        let unterminated = tmp.path().join("unterminated.md");
-        fs::write(
-            &unterminated,
-            "---\nid: u1\ntitle: Unterminated\nstatus: ready\nBody.\n",
-        )
-        .unwrap();
-        assert!(preflight_check_writable_non_settling(&unterminated).is_err());
-
-        let dup_key = tmp.path().join("dup.md");
-        fs::write(
-            &dup_key,
-            "---\nid: d1\ntitle: Dup\nstatus: ready\nstatus: done\n---\n\nBody.\n",
-        )
-        .unwrap();
-        assert!(preflight_check_writable_non_settling(&dup_key).is_err());
-
-        let bad_yaml = tmp.path().join("bad-yaml.md");
-        fs::write(
-            &bad_yaml,
-            "---\nid: b1\ntitle: [unclosed\nstatus: ready\n---\n\nBody.\n",
-        )
-        .unwrap();
-        assert!(preflight_check_writable_non_settling(&bad_yaml).is_err());
-
-        let valid = tmp.path().join("valid.md");
-        fs::write(
-            &valid,
-            "---\nid: v1\ntitle: Valid\ntype: task\nstatus: partial\nverdict_id: ver-1\n---\n\nBody.\n",
-        )
-        .unwrap();
-        let pf = preflight_check_writable_non_settling(&valid).unwrap();
-        assert_eq!(pf.status.as_deref(), Some("partial"));
-        assert_eq!(pf.verdict_id.as_deref(), Some("ver-1"));
-    }
-
     // =====================================================================
     // Frontmatter duplication regression tests
     // =====================================================================
@@ -7348,7 +6072,6 @@ mod tests {
     fn rewrite_body_with_get_document_wrapper_does_not_duplicate_frontmatter() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let fields = TaskFields {
@@ -7422,7 +6145,6 @@ read_timestamp_utc: 2026-08-31T01:38:00.370857830Z\n";
     fn rewrite_body_with_raw_frontmatter_in_new_body_does_not_duplicate_frontmatter() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let fields = TaskFields {
@@ -7500,7 +6222,6 @@ Clean new body without duplicates\n";
     fn rewrite_body_stale_write_rejected_preserves_first_writers_content() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let fields = TaskFields {
@@ -7568,7 +6289,6 @@ Clean new body without duplicates\n";
     fn rewrite_body_expected_modified_matching_snapshot_succeeds() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let fields = TaskFields {
@@ -7598,7 +6318,6 @@ Clean new body without duplicates\n";
     fn rewrite_body_without_expected_modified_remains_unconditional() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let fields = TaskFields {
@@ -7627,7 +6346,6 @@ Clean new body without duplicates\n";
     fn append_to_document_stale_write_rejected_preserves_first_writers_content() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("logs")).unwrap();
 
         let fields = DocumentFields {
@@ -7672,7 +6390,6 @@ Clean new body without duplicates\n";
     fn concurrent_append_and_update_body_same_node_fails_loudly_and_preserves_append() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("logs")).unwrap();
 
         let fields = DocumentFields {
@@ -7717,7 +6434,6 @@ Clean new body without duplicates\n";
     fn setup_pkb_with_prototype(template_yaml: &str) -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
-        write_test_polecat_yaml(&root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
         fs::create_dir_all(root.join("notes")).unwrap();
 
@@ -7880,7 +6596,6 @@ Clean new body without duplicates\n";
     fn edge_without_inherits_from_passes_through_unchanged() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let edge = serde_json::json!({
@@ -7907,7 +6622,6 @@ Clean new body without duplicates\n";
     fn inherits_from_with_missing_prototype_passes_through() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         let edge = serde_json::json!({
@@ -8107,7 +6821,6 @@ Clean new body without duplicates\n";
 
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         // Create a task with an explicit intent so there is a value to clear.
@@ -8170,7 +6883,6 @@ Clean new body without duplicates\n";
 
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("personal")).unwrap();
         fs::create_dir_all(root.join("projects")).unwrap();
 
@@ -8233,7 +6945,6 @@ Clean new body without duplicates\n";
 
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("projects")).unwrap();
         let p = root.join("projects/child.md");
         fs::write(
@@ -8265,7 +6976,6 @@ Clean new body without duplicates\n";
 
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         fs::create_dir_all(root.join("tasks")).unwrap();
 
         for (name, id) in [("canon.md", "canon-1"), ("src.md", "src-1")] {
@@ -8493,7 +7203,6 @@ Clean new body without duplicates\n";
     fn ensure_adhoc_sessions_root_writes_canonical_id() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
 
         ensure_adhoc_sessions_root(root).unwrap();
 
@@ -8519,7 +7228,6 @@ Clean new body without duplicates\n";
     fn ensure_adhoc_sessions_root_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
 
         // First call creates the file
         ensure_adhoc_sessions_root(root).unwrap();
@@ -8807,7 +7515,6 @@ Clean new body without duplicates\n";
     fn test_create_task_rejects_long_prose_scalars() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write_test_polecat_yaml(root, &["aops", "mem"]);
         std::fs::create_dir_all(root.join("tasks")).unwrap();
 
         let long_consequence = "c".repeat(501);
@@ -9532,14 +8239,6 @@ pub fn merge_node(
 /// Validate the format of a single field update. Shared by `update_task`, `batch_update`,
 /// and `update_document`. Unrecognised keys pass through untouched (`_ => Ok(())`).
 pub fn validate_update_field(key: &str, value: &serde_json::Value) -> Result<(), String> {
-    validate_update_field_with_options(key, value, false)
-}
-
-fn validate_update_field_with_options(
-    key: &str,
-    value: &serde_json::Value,
-    allow_internal_status: bool,
-) -> Result<(), String> {
     if key == "blocked" {
         return Err("'blocked' is a reserved computed keyword and cannot be set manually. Use 'depends_on' to add hard dependencies.".to_string());
     }
@@ -9549,12 +8248,6 @@ fn validate_update_field_with_options(
     if key == "follow_up_tasks" {
         return Err("'follow_up_tasks' is no longer supported and cannot be set. The PKB no longer accepts follow-up task input.".to_string());
     }
-    if key == "verdict_id" {
-        return Err("'verdict_id' is immutable and set only by the release_task verifier; it cannot be modified or cleared manually.".to_string());
-    }
-    if key == "verdict_history" {
-        return Err("'verdict_history' is immutable and managed only by the server; it cannot be modified or cleared manually.".to_string());
-    }
     if value.is_null() && !matches!(key, "_add_links" | "_remove_links") {
         if key == "title" {
             return Err("title cannot be null or empty; task must have a title".to_string());
@@ -9563,6 +8256,13 @@ fn validate_update_field_with_options(
     }
 
     match key {
+        "verdict_id" => {
+            if value.is_string() {
+                Ok(())
+            } else {
+                Err(format!("verdict_id must be a string or null; got {value}"))
+            }
+        }
         "title" => {
             if let Some(s) = value.as_str() {
                 if s.trim().is_empty() {
@@ -9580,9 +8280,6 @@ fn validate_update_field_with_options(
                         "Invalid status \"{s}\". Must be one of: {}.",
                         crate::graph::VALID_STATUSES.join(", ")
                     ));
-                }
-                if !allow_internal_status && s == "settling" {
-                    return Err("'settling' is a server-managed lifecycle status and cannot be set manually; use release_task(status=\"done\") instead.".to_string());
                 }
                 Ok(())
             } else {
@@ -10192,7 +8889,6 @@ mod additional_tests {
     fn create_paths_omit_alias_and_redundant_permalink() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        std::fs::write(root.join("polecat.yaml"), "projects:\n  mem: {}\n").unwrap();
 
         let doc_path = create_document(
             root,
@@ -10284,26 +8980,6 @@ mod additional_tests {
         assert!(
             !mem_text.contains("\npermalink:"),
             "create_memory must not write redundant permalink: {mem_text}"
-        );
-
-        let tpl_path = claim_template_instance(
-            root,
-            TemplateInstanceFields {
-                template_title: "Daily Review".to_string(),
-                template_body: "Check items".to_string(),
-                template_id: "tpl_daily".to_string(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let tpl_text = std::fs::read_to_string(&tpl_path).unwrap();
-        assert!(
-            !tpl_text.contains("\nalias:"),
-            "claim_template_instance must not write alias: {tpl_text}"
-        );
-        assert!(
-            !tpl_text.contains("\npermalink:"),
-            "claim_template_instance must not write redundant permalink: {tpl_text}"
         );
 
         ensure_adhoc_sessions_root(root).unwrap();

@@ -15,14 +15,12 @@ Tasks are how the PKB tracks multi-session work, dependencies and strategic work
 | Tool | Purpose |
 | --- | --- |
 | `create_task` | Create a task or target |
-| `claim_task` | Claim a task (`in_progress`), or instantiate a workflow template |
+| `claim_task` | Claim a task (`in_progress`) |
 | `get_task` | Task details and relationship context |
-| `update_task` | Non-terminal field changes (tags, assignee, body, intent) |
-| `release_task` | Hand back or close a task, with a required summary |
+| `update_task` | Non-terminal field changes (tags, assignee, body, intent, `handled_at`, `handled_by`, `verdict_id`) |
+| `release_task` | Synchronously hand back or close a task, with a required summary |
 | `list_tasks` | List and filter tasks |
 | `decompose_task` | Break a task into subtasks |
-
-`complete_task` and `task_search` are legacy shims: still dispatched by `tools/call`, not the way to work.
 
 ## Lifecycle
 
@@ -32,23 +30,15 @@ Every task has an `assignee`: `user` for human work needing judgment or outside 
 
 ### Claiming
 
-`claim_task(id)` moves a task to `in_progress` for the claimant.
-
-Called on a `type: work, genre: template` node, it instead creates a datestamped instance with `status: in_progress` and leaves the template untouched. Templates are pre-planned work with known acceptance criteria, so instances skip the `inbox → ready` gate. The instance copies the template's title (datestamped), tags, priority, project, parent, consequence, `contributes_to`, `depends_on`, `soft_depends_on`, `goal_type`, severity, stakeholder and assignee where present, and records `template_id`.
+`claim_task(id)` moves a `type: task` node to `in_progress` for the claimant. To start work from a `type: work, genre: template` note, read it with `get_document` and create a task with `create_task`.
 
 ### Releasing
 
-`release_task` is the way to make every terminal or handoff transition (`done`, `review`, `cancelled`, `partial`, `failed`). It takes flat parameters and always requires a `summary`, so information is harder to lose than to capture. (`update_task` once required a nested `updates` object that agents often serialised as a string or dropped on retry.) `update_task` is for non-terminal field changes and hints toward `release_task` when it sees a terminal status.
+`release_task` is the way to make every terminal or handoff transition (`done`, `review`, `cancelled`, `partial`, `failed`). It takes flat parameters and always requires a `summary`, so information is harder to lose than to capture. `update_task` is for field changes and hints toward `release_task` when it sees a terminal status.
 
-`reason` is also required for every status except `done`. `release_task` appends a timestamped evidence block to the task body, sets `released_at`, and emits the release events, including `task.ready` for newly unblocked dependents.
+`reason` is also required for every status except `done`. `release_task` is always synchronous: it validates local checks (valid status, non-empty `summary`, unticked acceptance items for `done`, open child tasks unless `recursive=true`, task not already terminal on disk, writable frontmatter, and scalar length limits), appends a timestamped `## Release: <status>` block to the task body, sets `released_at`, clears `handled_at` and `handled_by` (and `reason`/`blocker` for `done`), and emits `task.released` plus `task.ready` for newly unblocked dependents.
 
-Local checks that fail a `done` release before the verifier runs: unticked acceptance items, open child tasks (unless `recursive=true`), a task already terminal or `settling` on disk, unwritable/malformed frontmatter, `settling` or unwritable recursive descendants, and invalid scalar lengths. `settling` is server-managed: never write it by hand.
-
-Release verification is optional (`MEM_VERIFIER_URL`) and described in `specs/pkb-server-spec.md`. What an agent needs to know:
-
-- With a verifier configured, `done` goes through a two-phase release (`settling`, then `done` or remanded to `in_progress`), so a failed verification or write never strands a task. While a release is being verified the task rejects other mutations; this is not a general lock.
-- `UNAVAILABLE` (the verifier could not run) is never accepted, even with `MEM_VERIFIER_FAIL_OPEN`; the task stays or returns to `in_progress`.
-- A passing verdict stamps `verdict_id` into frontmatter and appends a `## Verifier Verdict` block. While a task stays `done` or `settling`, `verdict_id` cannot be overwritten. When a `done` task is reopened to a non-`done` status (or a legacy already-reopened task transitions status), its prior `verdict_id` is retired into `verdict_history` (oldest-first, deduplicated) so earlier verdicts remain on record. Both `verdict_id` and `verdict_history` are server-managed: `update_task`, `batch_update`, `update_body` and `edit_body` reject manual edits.
+`verdict_id`, `handled_at`, `handled_by` and `reason` are ordinary nullable frontmatter fields editable via `update_task`. External release verification, if used, is orchestrated outside `mem`.
 
 ### Intent
 
