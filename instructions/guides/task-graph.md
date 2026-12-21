@@ -22,6 +22,7 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 - Intake sections: **`## Ask`** (verbatim authorizing words with source id), **`## Goal`** (plain restatement, noting ambiguity), **`## Acceptance`** (checkable one-session deliverables), **`## Output`** (expected deliverable when distinct), and **`## Pointers`** (durable or committed paths, never scratch paths).
 - Only a workflow composer writes `## Instructions` and `## Appendix: Sources`, citing actual workflow template files. Non-composer surfaces write intake sections only; ordinary notes carry zero workflow authority.
 - Workers leave `## Ask` and `## Acceptance` as written (a convention, not a server lock; intake and consolidation still edit them).
+- On a task tagged `active-objective`, never edit `## Next step`: the wall curator owns it and it is shown verbatim on the user's wall. Record your own progress on your own task.
 
 ## Dates, size and statuses
 
