@@ -261,9 +261,8 @@ impl PkbSearchServer {
             });
         }
 
-        let is_dashboard = super::is_dashboard_client(args);
         let mut updates_obj = updates.clone();
-        super::prepare_tool_links_updates(&mut updates_obj, is_dashboard)?;
+        super::prepare_tool_links_updates(&mut updates_obj)?;
 
         let graph = self.graph.read();
         // Reject target/goal nodes as structural parents when the batch sets `parent`.

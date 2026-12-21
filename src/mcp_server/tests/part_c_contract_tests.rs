@@ -696,7 +696,6 @@ fn test_release_and_retired_fields_leave_task_clean() {
     for field in [
         "pr_url",
         "branch",
-        "origin_agent",
         "blocker",
         "soft_depends_on",
         "anything",
@@ -713,6 +712,35 @@ fn test_release_and_retired_fields_leave_task_clean() {
             "{field}: {msg}"
         );
     }
+
+    // origin_agent and severity are accepted by update_task and create_task.
+    server
+        .dispatch_tool_sync(
+            "update_task",
+            &json!({"id": "task-beta", "updates": {"origin_agent": "planner", "severity": 2}}),
+        )
+        .expect("origin_agent and severity must be accepted on update_task");
+
+    let created_target = server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Contract target",
+                "slug": "contract-target",
+                "type": "target",
+                "severity": 4,
+                "origin_agent": "planner"
+            }),
+        )
+        .expect("origin_agent and severity must be accepted on create_task");
+    let created_sc = created_target
+        .structured_content
+        .expect("create_task structured_content");
+    assert_eq!(created_sc["frontmatter"]["severity"].as_i64(), Some(4));
+    assert_eq!(
+        created_sc["frontmatter"]["origin_agent"].as_str(),
+        Some("planner")
+    );
 
     // release_task changes status only: no body append, no run metadata.
     server
@@ -1138,7 +1166,6 @@ fn test_item7_export_graph_strict_input_and_typed_output_schema() {
         "quantum",
         "probability",
         "weight",
-        "set_by",
     ] {
         assert!(
             edge_props.contains_key(key),

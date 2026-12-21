@@ -338,8 +338,7 @@ impl PkbSearchServer {
             self.reject_machine_paths(body, None)?;
         }
 
-        let is_dashboard = super::is_dashboard_client(args);
-        let links_opt = super::prepare_tool_links_create(args, is_dashboard)?;
+        let links_opt = super::prepare_tool_links_create(args)?;
         if let Some(worth_val) = args.get("worth") {
             crate::graph::validate_worth_value(worth_val).map_err(|e| McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -2879,8 +2878,7 @@ impl PkbSearchServer {
             }
         }
 
-        let is_dashboard = super::is_dashboard_client(args);
-        super::prepare_tool_links_updates(&mut updates, is_dashboard)?;
+        super::prepare_tool_links_updates(&mut updates)?;
         if let Some(worth_val) = updates.get("worth") {
             crate::graph::validate_worth_value(worth_val).map_err(|e| McpError {
                 code: ErrorCode::INVALID_PARAMS,

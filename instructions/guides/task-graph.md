@@ -14,9 +14,9 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 
 - **`parent`**: the larger task this helps finish. Group loosely by area with `project`, not `parent`.
 - **`depends_on`**: tasks that must be `done` before this one can start (mapped to `needs` links in the graph; `links` entries use `label: needs`).
-- **`serves`**: worth to a `type: target`, placed on the lasting component, initiative or standalone deliverable (`links` entry with `label: serves`, `quantum`, `probability`, `set_by: agent-proposed`) with the reason in its body. Child tasks carry none, inheriting worth through `parent` and `depends_on`.
+- **`serves`**: worth to a `type: target` (or priced node), placed as a `links` entry (`label: serves`, `quantum`, `probability`) with the reason in its body. Worth flows only through `serves` and `depends_on` (`needs`), never `parent` (`part_of`, quantum 0.0), so actionable tasks need a `serves` or `depends_on` path to carry worth.
 - Put other references in the body as `[[wikilinks]]` under `## Pointers`.
-- Omit retired `supports`, `soft_depends_on`, `settles`, `alternative` links and unused `intent`, `severity`, `stakeholder` fields. There is no epic type; a task with children is the container.
+- Omit retired `supports`, `soft_depends_on`, `settles`, `alternative` links and unused `intent`, `stakeholder` fields. There is no epic type; a task with children is the container.
 
 ## The task body
 

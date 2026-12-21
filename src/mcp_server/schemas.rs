@@ -24,7 +24,6 @@ fn link_item_schema() -> serde_json::Value {
             "quantum": { "type": "number" },
             "probability": { "type": "number" },
             "edge_type": { "type": "string" },
-            "set_by": { "type": "string" },
             "set_at": { "type": "string" }
         }
     })
@@ -171,8 +170,7 @@ fn export_graph_edge_item_schema() -> serde_json::Value {
             "effect": { "type": ["string", "null"] },
             "quantum": { "type": ["number", "null"] },
             "probability": { "type": ["number", "null"] },
-            "weight": { "type": ["number", "null"] },
-            "set_by": { "type": ["string", "null"] }
+            "weight": { "type": ["number", "null"] }
         }
     })
 }
@@ -543,8 +541,10 @@ impl PkbSearchServer {
                             "tags": { "type": "array", "items": { "type": "string" } },
                             "depends_on": { "type": "array", "items": { "type": "string" } },
                             "assignee": { "type": "string" },
+                            "origin_agent": { "type": "string" },
                             "complexity": { "type": "string", "description": "Size S/M/L (use effort for durations)" },
                             "effort": { "type": "string", "description": "Duration 1d/2h (use complexity for sizes)" },
+                            "severity": { "type": "integer" },
                             "goal_type": { "type": "string", "enum": GOAL_TYPE_ENUM },
                             "classification": { "type": "string" },
                             "body": { "type": "string" },
@@ -599,12 +599,14 @@ impl PkbSearchServer {
                             "parent": { "type": "string" },
                             "depends_on": { "type": "array", "items": { "type": "string" } },
                             "assignee": { "type": "string" },
+                            "origin_agent": { "type": "string" },
                             "handled_at": { "type": "string" },
                             "handled_by": { "type": "string" },
                             "consequence": { "type": "string" },
                             "waiting_since": { "type": "string" },
                             "complexity": { "type": "string", "description": "Size S/M/L (use effort for durations)" },
                             "effort": { "type": "string", "description": "Duration 1d/2h (use complexity for sizes)" },
+                            "severity": { "type": "integer" },
                             "goal_type": { "type": "string", "enum": ["committed", "aspirational", "learning"] },
                             "body": { "type": "string" },
                             "content": { "type": "string" },

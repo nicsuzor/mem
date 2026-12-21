@@ -370,7 +370,7 @@ pub fn patch_file_text(
                             let indent = &line[..dash_idx];
                             let raw_before = line.clone();
                             let raw_after = format!(
-                                "{indent}- quantum: {SUPPORTS_QUANTUM}\n{indent}  set_by: migrated\n{indent}  to: {entry_str}\n"
+                                "{indent}- quantum: {SUPPORTS_QUANTUM}\n{indent}  to: {entry_str}\n"
                             );
                             new_lines.push(raw_after.clone());
                             rows.push(FlowMigrationRow {
@@ -380,8 +380,7 @@ pub fn patch_file_text(
                                 value_before: serde_json::Value::String(entry_str.to_string()),
                                 value_after: serde_json::json!({
                                     "to": entry_str,
-                                    "quantum": SUPPORTS_QUANTUM,
-                                    "set_by": "migrated"
+                                    "quantum": SUPPORTS_QUANTUM
                                 }),
                                 raw_before,
                                 raw_after,
@@ -503,7 +502,7 @@ pub fn patch_file_text(
                                     format!("{prob}")
                                 };
                                 let raw_after = format!(
-                                    "{item_indent}quantum: {q}\n{item_indent}probability: {prob_str}\n{item_indent}set_by: migrated\n"
+                                    "{item_indent}quantum: {q}\n{item_indent}probability: {prob_str}\n"
                                 );
                                 new_lines.push(raw_after.clone());
                                 let mut after_obj = ct_obj.clone();
@@ -518,10 +517,6 @@ pub fn patch_file_text(
                                     serde_json::Value::Number(
                                         serde_json::Number::from_f64(prob).unwrap(),
                                     ),
-                                );
-                                after_obj.insert(
-                                    "set_by".to_string(),
-                                    serde_json::Value::String("migrated".to_string()),
                                 );
                                 rows.push(FlowMigrationRow {
                                     node_id: node_id.to_string(),

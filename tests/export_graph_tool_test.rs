@@ -601,17 +601,23 @@ fn test_export_graph_serializes_set_by_provenance() {
             .unwrap_or_else(|| panic!("missing edge {src} -> {dst} ({etype}): {edges:?}"))
     };
 
-    assert_eq!(
-        find_edge("t_proposed", "target_a", "contributes_to")["set_by"].as_str(),
-        Some("agent-proposed")
+    assert!(
+        find_edge("t_proposed", "target_a", "contributes_to")
+            .get("set_by")
+            .is_none(),
+        "export_graph must omit set_by"
     );
-    assert_eq!(
-        find_edge("t_owner", "target_a", "contributes_to")["set_by"].as_str(),
-        Some("nic")
+    assert!(
+        find_edge("t_owner", "target_a", "contributes_to")
+            .get("set_by")
+            .is_none(),
+        "export_graph must omit set_by"
     );
-    assert_eq!(
-        find_edge("t_default", "target_a", "contributes_to")["set_by"].as_str(),
-        Some("unattributed")
+    assert!(
+        find_edge("t_default", "target_a", "contributes_to")
+            .get("set_by")
+            .is_none(),
+        "export_graph must omit set_by"
     );
     assert!(
         find_edge("t_default", "t_owner", "link")

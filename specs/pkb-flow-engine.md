@@ -16,7 +16,7 @@ tags:
 
 # PKB engine and tools for the flow rule
 
-This spec says what the PKB server stores, computes and returns under the flow rule and edge model in [`flow-rule.md`](flow-rule.md). It owns: the stored schema for edges and target worth, failure semantics, the explanation contract, who may write `set_by`, and what each tool returns. Ordering, the ready/blocked predicate, the build pipeline and determinism are in [`ranking.md`](ranking.md); the labels, quantum and probability scales and worth anchor words are in `flow-rule.md` §4. The `flow-*` lint rules are in [`graph-lint.md`](graph-lint.md). Tool parameters are the schemas in `src/mcp_server/schemas.rs`.
+This spec says what the PKB server stores, computes and returns under the flow rule and edge model in [`flow-rule.md`](flow-rule.md). It owns: the stored schema for edges and target worth, failure semantics, the explanation contract, and what each tool returns. Ordering, the ready/blocked predicate, the build pipeline and determinism are in [`ranking.md`](ranking.md); the labels, quantum and probability scales and worth anchor words are in `flow-rule.md` §4. The `flow-*` lint rules are in [`graph-lint.md`](graph-lint.md). Tool parameters are the schemas in `src/mcp_server/schemas.rs`.
 
 The engine has five parts: one stored edge form, one stored target worth, one maths module (`src/flow.rs`), one display layer with one ordering (`src/display_rank.rs`), and tool outputs that carry gain, loss averted, decision value and their routes and no other ranking number.
 
@@ -27,9 +27,9 @@ The engine has five parts: one stored edge form, one stored target worth, one ma
 ```text
 frontmatter            parse (graph.rs)        maths: src/flow.rs              display: src/display_rank.rs        tools / CLI
 links: [...]     ─►    Link {from,to,label,    FlowInput {ids, state,    ─►    FlowOutput per open node      ─►    ready / blocked, cliff lane,
-worth: ±x              quantum,prob,effect,    worth, edges}                   gain, loss_averted,                 display order, get_task,
-status                 set_by}                 SCC + baseline + knockouts      decision_value, stake,              list_tasks, export_graph, CLI
-deadline_class, due    ParseWarning per entry  decision rule (EVPI)            loop_extra, flow_status
+worth: ±x              quantum,prob,effect}    worth, edges}                   gain, loss_averted,                 display order, get_task,
+status                 ParseWarning per entry  SCC + baseline + knockouts      decision_value, stake,              list_tasks, export_graph, CLI
+deadline_class, due                            decision rule (EVPI)            loop_extra, flow_status
                                                routes (on demand)
 ```
 
@@ -64,20 +64,12 @@ links:
     probability: probable      # number or word; omitted → 1.00
     effect: helps              # helps | harms; omitted → helps
     justification: "Second chapter of the monograph"   # optional free text
-    set_by: nic                # nic | agent-proposed | migrated | unattributed; omitted → unattributed
 ```
 
 - **`to`** is the natural form for work ("this task serves that target").
 - **`from`** is the natural form for blocked work: `{from: X, label: needs}` on the blocked task. In the maths the edge always runs from the work to what it serves.
 - **Words are stored as written** and mapped to numbers on parse, so Nic's words stay visible in the file.
 - **Duplicates.** One logical edge declared at both ends is read once. If the declarations disagree, the parser emits a `ParseWarning` and reads the entry on the `from` node.
-
-**R27. Who may write `set_by`.** `set_by: nic` is written only by the dashboard or by Nic's own git commits. An omitted `set_by` reads as `unattributed`, never `nic`. Reason: the graph must never attribute to Nic something he did not set.
-
-- The MCP write tools fill an omitted `set_by` with `agent-proposed`, and reject a call that passes `set_by: nic` ("Agents cannot attribute links to nic").
-- Migration commits write `migrated`.
-- `validate_git_commit_attribution` in `src/lint.rs` checks a commit's identity against the `set_by` values it adds, but nothing in the repo's hooks or CI calls it yet (open question).
-- `set_by` is provenance only. The engine computes identical figures whatever its value, and agent-proposed links count at their stated quantum and probability from the start.
 
 **R5. Parsing.** Each entry is parsed on its own.
 
@@ -89,7 +81,7 @@ links:
 
 **R6. `parent: P`** is read as `{to: P, label: part_of}` at quantum 0.0. An explicit `part_of` entry with no quantum also takes 0.0.
 
-**R7. Old keys during migration.** Until the migration retires them, the engine reads bare ids and map entries `{to, quantum, probability, effect, set_by, justification}` inside the four old keys:
+**R7. Old keys during migration.** Until the migration retires them, the engine reads bare ids and map entries `{to, quantum, probability, effect, justification}` inside the four old keys:
 
 | Old key | Read as | Default quantum |
 |---|---|---|
@@ -98,7 +90,7 @@ links:
 | `contributes_to` | `{to: X, label: serves}` | the old word's number, capped at 1.0 |
 | `parent` | `{to: X, label: part_of}` | 0.0 |
 
-Bare entries get `set_by: migrated`. When a node has both a mapped old key and a `links` entry for the same pair and label, the `links` entry wins, with a `ParseWarning`.
+When a node has both a mapped old key and a `links` entry for the same pair and label, the `links` entry wins, with a `ParseWarning`.
 
 **R8. Not edges of the flow:** wikilinks, `supersedes`, `closes` and similarity edges. They stay as they are for search, `pkb_trace` and display. Reason: reading wikilinks as edges would put a large part of the graph into one loop and give untriaged notes phantom worth.
 
@@ -117,7 +109,7 @@ Bare entries get `set_by: migrated`. When a node has both a mapped old key and a
 
 ### 2.4. Fields stored but not read by the maths
 
-`intent`/`priority`, `goal_type`, `stakeholder`, `waiting_since`, `consequence`, `effort`, `confidence`, `affordable_loss`, and `edge_template` on `type: prototype` nodes (its old `weight` is replaced by template `quantum` and `probability`). They are returned as plain fields. The display layer reads `effort` for the cliff lane and benefit per effort.
+`intent`/`priority`, `severity`, `goal_type`, `stakeholder`, `waiting_since`, `consequence`, `effort`, `confidence`, `affordable_loss`, and `edge_template` on `type: prototype` nodes (its old `weight` is replaced by template `quantum` and `probability`). They are returned as plain fields. The display layer reads `effort` for the cliff lane and benefit per effort.
 
 ---
 

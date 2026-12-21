@@ -14,7 +14,7 @@ tags:
 
 `pkb lint` (`src/lint.rs`) checks that the inputs the flow model reads are things its maths can read. If they are not, a number goes quietly wrong. The linter reports on inputs. It never computes or changes a worth, and it never reads what is displayed (order, rank, filters, menus), or today's date.
 
-This spec is the one home for the `flow-*` rules: their id, what fires them, severity and fix authority. The flow concepts they refer to are defined in [`flow-rule.md`](flow-rule.md) (edge model, worth, decisions, deadlines, loops) and [`pkb-flow-engine.md`](pkb-flow-engine.md) (storage, `set_by`, failure semantics). Read those for what a quantum, a saturated loop or a deadline class is.
+This spec is the one home for the `flow-*` rules: their id, what fires them, severity and fix authority. The flow concepts they refer to are defined in [`flow-rule.md`](flow-rule.md) (edge model, worth, decisions, deadlines, loops) and [`pkb-flow-engine.md`](pkb-flow-engine.md) (storage, failure semantics). Read those for what a quantum, a saturated loop or a deadline class is.
 
 Not covered here: file hygiene rules (`fm-*`, `doc-*`, `md-*`, id and project checks).
 
@@ -40,7 +40,7 @@ Each diagnostic carries `severity`, `rule`, `message`, optional `line`, `fixable
 **Fix authority** says whether an agent may fix the problem without being asked:
 
 - **yes**: the fix keeps the meaning and needs no judgement (trimming stray spaces around a word). `--fix` or any agent may apply it.
-- **propose**: an agent may put a value in a proposal marked `set_by: agent-proposed` with a justification. Anything that sets a value (a price, a quantum, a deadline class) is the user's to approve, so it is never done unasked. How proposals count in flow is in `pkb-flow-engine.md`.
+- **propose**: an agent may propose a value (a price, a quantum, a deadline class) with a justification. Anything that sets a value is the user's to approve, so it is never done unasked. How proposals count in flow is in `pkb-flow-engine.md`.
 - **no**: the fix needs a judgement about the world. The agent reports it.
 
 **Matching.** Words (labels, effects, scale words, deadline classes) match regardless of letter case. A word padded with spaces does not match and scores zero, which is why trimming it is the one value-adjacent fix allowed unasked.
@@ -66,16 +66,13 @@ Each table row: what fires it, severity, and whether an agent may fix it unasked
 | `flow-edge-negative` | `quantum` or `probability` is below 0. The sign belongs in `effect`; `-0.3` may be a typo or a harm, which is a judgement | error | no |
 | `flow-edge-effect-ignored` | `effect: harms` on an `alternative` or `settles` edge. The flow does not read these edges | warning | no |
 
-### 3.3. Edge values and provenance (`flow-rule.md` §4.3–4.5; `pkb-flow-engine.md` R27)
+### 3.3. Edge values (`flow-rule.md` §4.3–4.5)
 
 | Rule | Fires when | Severity | Fix |
 |---|---|---|---|
 | `flow-edge-quantum-invalid` | `quantum` is not a number in 0..=1 or a quantum scale word (includes values above 1 and likelihood words such as `probable`) | error | yes if only padding differs; else propose |
 | `flow-edge-probability-invalid` | `probability` is not a number in 0..=1 or an accepted probability word | error | yes if only padding differs; else propose |
 | `flow-edge-unvalued` | An edge states no quantum, so it is read at the default | style | propose |
-| `flow-edge-set-by-invalid` | `set_by` is not a recognised provenance value | error | no |
-| `flow-edge-unattributed` | A link has no `set_by` (reads as `unattributed`) | style | propose |
-| `flow-edge-proposal-unjustified` | An `agent-proposed` edge has no `justification`. Only the proposer can say why | warning | no |
 
 ### 3.4. Edge endpoints and duplicates
 

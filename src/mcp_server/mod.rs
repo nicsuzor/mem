@@ -2431,8 +2431,6 @@ impl PkbSearchServer {
         } else {
             let fallback_cx = DispatchCallerContext {
                 session_id: extract_fallback_session_from_args(args),
-                is_dashboard: args.get("_client").and_then(|v| v.as_str())
-                    == Some(DASHBOARD_CLIENT),
             };
             _guard = Some(CallerContextGuard::enter(fallback_cx));
             let (stripped, _) = strip_envelope_and_legacy_keys(args);
@@ -2765,7 +2763,6 @@ impl PkbSearchServer {
                 let (clean_args, _) = strip_envelope_and_legacy_keys(&args);
                 let dispatch_cx = DispatchCallerContext {
                     session_id: client_context.session_id.clone(),
-                    is_dashboard: client_context.client_name.as_deref() == Some(DASHBOARD_CLIENT),
                 };
                 let _caller_guard = CallerContextGuard::enter(dispatch_cx);
                 let res = match this_task.dispatch_tool_sync(&canonical_name_task, &clean_args) {
@@ -3708,26 +3705,9 @@ impl ServerHandler for PkbSearchServer {
 
 impl FactsProvider for PkbSearchServer {}
 
-/// Client name identifying the dashboard in stateless `_meta["io.modelcontextprotocol/clientInfo"]["name"]` (or `x-client-name`).
-pub(crate) const DASHBOARD_CLIENT: &str = "overwhelm-dashboard";
-
-/// Set the server-owned `_client` marker from the request's client identity.
-/// Any caller-supplied `_client` is dropped first, so an agent cannot claim
-/// dashboard identity through tool arguments and attribute links to Nic.
-#[cfg(test)]
-pub(crate) fn apply_client_identity(args: &mut JsonValue, client_name: Option<&str>) {
-    if let Some(obj) = args.as_object_mut() {
-        obj.remove("_client");
-        if client_name == Some(DASHBOARD_CLIENT) {
-            obj.insert("_client".to_string(), serde_json::json!(DASHBOARD_CLIENT));
-        }
-    }
-}
-
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DispatchCallerContext {
     pub session_id: Option<String>,
-    pub is_dashboard: bool,
 }
 
 thread_local! {
@@ -3829,47 +3809,6 @@ pub(crate) fn validate_known_published_params(
             )),
             data: None,
         });
-    }
-    Ok(())
-}
-
-/// Whether this call came from the dashboard. Reads the dispatch caller
-/// context when inside `execute_tool_call`, or `_client` on direct handler calls.
-pub(crate) fn is_dashboard_client(args: &JsonValue) -> bool {
-    let from_guard =
-        DISPATCH_CALLER_CONTEXT.with(|cell| cell.borrow().as_ref().map(|cx| cx.is_dashboard));
-    match from_guard {
-        Some(v) => v,
-        None => args.get("_client").and_then(|v| v.as_str()) == Some(DASHBOARD_CLIENT),
-    }
-}
-
-pub(crate) fn process_tool_links(
-    links_val: &mut JsonValue,
-    is_dashboard: bool,
-) -> Result<(), McpError> {
-    if let Some(links_arr) = links_val.as_array_mut() {
-        for link_val in links_arr.iter_mut() {
-            if let Some(obj) = link_val.as_object_mut() {
-                let set_by = obj.get("set_by").and_then(|v| v.as_str());
-                if !is_dashboard {
-                    if set_by.and_then(crate::graph::LinkSetBy::from_str)
-                        == Some(crate::graph::LinkSetBy::Nic)
-                    {
-                        return Err(McpError {
-                            code: ErrorCode::INVALID_PARAMS,
-                            message: Cow::from(
-                                "Agents cannot attribute links to nic; use set_by: 'agent-proposed' with justification",
-                            ),
-                            data: None,
-                        });
-                    }
-                    if set_by.is_none() {
-                        obj.insert("set_by".to_string(), serde_json::json!("agent-proposed"));
-                    }
-                }
-            }
-        }
     }
     Ok(())
 }
@@ -3976,11 +3915,8 @@ pub(crate) fn parse_and_validate_fields_param(
     Ok(Some(parsed))
 }
 
-/// Validate and normalize `links` or `_add_links` on document/task creation.
-pub(crate) fn prepare_tool_links_create(
-    args: &JsonValue,
-    is_dashboard: bool,
-) -> Result<Option<JsonValue>, McpError> {
+/// Validate `links` or `_add_links` on document/task creation.
+pub(crate) fn prepare_tool_links_create(args: &JsonValue) -> Result<Option<JsonValue>, McpError> {
     let has_links = args.get("links").is_some_and(|v| !v.is_null());
     let has_add_links = args.get("_add_links").is_some_and(|v| !v.is_null());
     if has_links && has_add_links {
@@ -3997,7 +3933,7 @@ pub(crate) fn prepare_tool_links_create(
     } else {
         return Ok(None);
     };
-    if let Some(mut links_val) = raw_val {
+    if let Some(links_val) = raw_val {
         if !links_val.is_array() {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -4007,7 +3943,6 @@ pub(crate) fn prepare_tool_links_create(
                 data: None,
             });
         }
-        process_tool_links(&mut links_val, is_dashboard)?;
         crate::graph::validate_links_value_for(field_name, &links_val).map_err(|e| McpError {
             code: ErrorCode::INVALID_PARAMS,
             message: Cow::from(e),
@@ -4019,10 +3954,9 @@ pub(crate) fn prepare_tool_links_create(
     }
 }
 
-/// Validate and normalize `links`, `_add_links`, and `_remove_links` inside an update map.
+/// Validate `links`, `_add_links`, and `_remove_links` inside an update map.
 pub(crate) fn prepare_tool_links_updates(
     updates: &mut serde_json::Map<String, JsonValue>,
-    is_dashboard: bool,
 ) -> Result<(), McpError> {
     if updates.contains_key("links")
         && (updates.contains_key("_add_links") || updates.contains_key("_remove_links"))
@@ -4033,15 +3967,14 @@ pub(crate) fn prepare_tool_links_updates(
             data: None,
         });
     }
-    if let Some(links_val) = updates.get_mut("links") {
-        process_tool_links(links_val, is_dashboard)?;
+    if let Some(links_val) = updates.get("links") {
         crate::graph::validate_links_value_for("links", links_val).map_err(|e| McpError {
             code: ErrorCode::INVALID_PARAMS,
             message: Cow::from(e),
             data: None,
         })?;
     }
-    if let Some(add_links_val) = updates.get_mut("_add_links") {
+    if let Some(add_links_val) = updates.get("_add_links") {
         if !add_links_val.is_array() {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -4051,7 +3984,6 @@ pub(crate) fn prepare_tool_links_updates(
                 data: None,
             });
         }
-        process_tool_links(add_links_val, is_dashboard)?;
         crate::graph::validate_links_value_for("_add_links", add_links_val).map_err(|e| {
             McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -4070,28 +4002,6 @@ pub(crate) fn prepare_tool_links_updates(
         })?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod client_identity_tests {
-    use super::*;
-
-    #[test]
-    fn caller_supplied_client_marker_is_dropped_for_agents() {
-        let mut args = serde_json::json!({"_client": DASHBOARD_CLIENT, "title": "x"});
-        apply_client_identity(&mut args, Some("claude-code"));
-        assert!(!is_dashboard_client(&args));
-        apply_client_identity(&mut args, None);
-        assert!(!is_dashboard_client(&args));
-        assert_eq!(args["title"], "x");
-    }
-
-    #[test]
-    fn dashboard_session_sets_marker() {
-        let mut args = serde_json::json!({"_client": "spoof"});
-        apply_client_identity(&mut args, Some(DASHBOARD_CLIENT));
-        assert!(is_dashboard_client(&args));
-    }
 }
 
 #[cfg(test)]

@@ -3834,12 +3834,12 @@ fn test_update_task_add_links_preserves_surviving_attribution_and_enforces_agent
         "existing quantum word must remain verbatim"
     );
     let link_d = links_arr.iter().find(|l| l["to"] == "target-d").unwrap();
-    assert_eq!(
-        link_d["set_by"], "agent-proposed",
-        "newly added agent link must default to agent-proposed"
+    assert!(
+        link_d.get("set_by").is_none(),
+        "newly added link must not inject set_by"
     );
 
-    // Verify get_task links_out attributions match
+    // Verify get_task links_out omits set_by
     let get_res = server
         .handle_get_task(&json!({ "id": "task-links" }))
         .unwrap();
@@ -3850,29 +3850,14 @@ fn test_update_task_add_links_preserves_surviving_attribution_and_enforces_agent
         .collect();
     let task_json: serde_json::Value = serde_json::from_str(&get_text).unwrap();
     let links_out = task_json["links_out"].as_array().unwrap();
-    assert_eq!(
-        links_out.iter().find(|l| l["to"] == "target-c").unwrap()["set_by"],
-        "unattributed"
+    assert!(
+        links_out.iter().find(|l| l["to"] == "target-c").unwrap().get("set_by").is_none()
     );
-    assert_eq!(
-        links_out.iter().find(|l| l["to"] == "target-d").unwrap()["set_by"],
-        "agent-proposed"
+    assert!(
+        links_out.iter().find(|l| l["to"] == "target-d").unwrap().get("set_by").is_none()
     );
 
-    // 2. Non-dashboard agent cannot forge set_by: "nic" (or case/whitespace variants) via _add_links
-    for bad_set_by in ["nic", "Nic", " nic "] {
-        let forge_err = server
-            .handle_update_task(&json!({
-                "id": "task-links",
-                "_add_links": [
-                    { "to": "target-e", "label": "serves", "quantum": 0.9, "set_by": bad_set_by }
-                ]
-            }))
-            .expect_err("agent forging nic attribution in _add_links must fail");
-        assert_eq!(forge_err.code, ErrorCode::INVALID_PARAMS);
-    }
-
-    // 3. Adding duplicate (to, label) does not duplicate or overwrite surviving nic attribution
+    // 2. Adding duplicate (to, label) does not duplicate or overwrite surviving entry
     server
         .handle_update_task(&json!({
             "id": "task-links",
@@ -3889,27 +3874,25 @@ fn test_update_task_add_links_preserves_surviving_attribution_and_enforces_agent
     assert_eq!(
         links_dup.iter().find(|l| l["to"] == "target-a").unwrap()["set_by"],
         "nic",
-        "existing nic link must not be overwritten"
+        "existing link entry must be preserved verbatim"
     );
 
-    // 4. Dashboard client can add set_by: "nic" via _add_links
+    // 3. Adding another link succeeds without needing special client identity
     server
         .handle_update_task(&json!({
             "id": "task-links",
-            "_client": "overwhelm-dashboard",
             "_add_links": [
-                { "to": "target-e", "label": "serves", "quantum": 0.9, "set_by": "nic" }
+                { "to": "target-e", "label": "serves", "quantum": 0.9 }
             ]
         }))
-        .expect("dashboard _add_links with set_by: nic must succeed");
-    let parsed_dash = crate::pkb::parse_file_relative(&task_path, tmp.path()).unwrap();
-    let links_dash = parsed_dash.frontmatter.as_ref().unwrap()["links"]
+        .expect("_add_links must succeed");
+    let parsed_e = crate::pkb::parse_file_relative(&task_path, tmp.path()).unwrap();
+    let links_e = parsed_e.frontmatter.as_ref().unwrap()["links"]
         .as_array()
         .unwrap();
-    assert_eq!(links_dash.len(), 5);
-    assert_eq!(
-        links_dash.iter().find(|l| l["to"] == "target-e").unwrap()["set_by"],
-        "nic"
+    assert_eq!(links_e.len(), 5);
+    assert!(
+        links_e.iter().find(|l| l["to"] == "target-e").unwrap().get("set_by").is_none()
     );
 }
 
@@ -4145,9 +4128,8 @@ fn test_update_task_atomic_remove_and_add_links_and_conflict_rejection() {
         links.iter().find(|l| l["to"] == "target-c").unwrap()["set_by"],
         "nic"
     );
-    assert_eq!(
-        links.iter().find(|l| l["to"] == "target-b").unwrap()["set_by"],
-        "agent-proposed"
+    assert!(
+        links.iter().find(|l| l["to"] == "target-b").unwrap().get("set_by").is_none()
     );
 
     let conflict_err = server
@@ -4314,19 +4296,7 @@ fn test_batch_update_add_and_remove_links_preserves_set_by_and_clears_empty() {
         .expect_err("batch_update _remove_links: null must fail upfront with INVALID_PARAMS");
     assert_eq!(bad_batch_rem_err.code, ErrorCode::INVALID_PARAMS);
 
-    // Non-dashboard batch_update _add_links rejecting set_by: nic
-    let forge_err = server
-        .handle_batch_update(&json!({
-            "ids": ["task-batch-links"],
-            "updates": {
-                "_add_links": [{ "to": "target-b", "label": "serves", "set_by": "nic" }]
-            },
-            "dry_run": false
-        }))
-        .expect_err("batch_update _add_links with set_by: nic must fail");
-    assert_eq!(forge_err.code, ErrorCode::INVALID_PARAMS);
-
-    // Non-dashboard batch_update _add_links preserves nic on target-a and sets agent-proposed on target-b
+    // batch_update _add_links preserves existing link entry on target-a and adds target-b without injecting set_by
     server
         .handle_batch_update(&json!({
             "ids": ["task-batch-links"],
@@ -4346,9 +4316,8 @@ fn test_batch_update_add_and_remove_links_preserves_set_by_and_clears_empty() {
         links.iter().find(|l| l["to"] == "target-a").unwrap()["set_by"],
         "nic"
     );
-    assert_eq!(
-        links.iter().find(|l| l["to"] == "target-b").unwrap()["set_by"],
-        "agent-proposed"
+    assert!(
+        links.iter().find(|l| l["to"] == "target-b").unwrap().get("set_by").is_none()
     );
 
     // batch_update _remove_links removes both -> key removed completely

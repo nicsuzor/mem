@@ -905,8 +905,7 @@ impl PkbSearchServer {
             self.reject_machine_paths(body, None)?;
         }
 
-        let is_dashboard = super::is_dashboard_client(args);
-        let links_opt = super::prepare_tool_links_create(args, is_dashboard)?;
+        let links_opt = super::prepare_tool_links_create(args)?;
         if let Some(worth_val) = args.get("worth") {
             crate::graph::validate_worth_value(worth_val).map_err(|e| McpError {
                 code: ErrorCode::INVALID_PARAMS,

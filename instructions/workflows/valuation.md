@@ -11,10 +11,10 @@ Price the targets and propose the `serves` links that give ranking its worth. Li
 
 ## Propose `serves` links
 
-1. Take candidates in this order: links awaiting calibration, links at `set_by: agent-proposed`, links with no quantum.
-2. Put each link at the highest node where the answer holds for everything beneath it; child tasks carry none.
+1. Take candidates in this order: links awaiting calibration, unreviewed links, links with no quantum.
+2. Put each link at the node whose deliverables carry that contribution, avoiding duplicate edges across identical siblings.
 3. Ground quantum and probability in primary sources (code, specs, publications), not other agents' accounts.
-4. Work down by reach (target worth times proposed strength), at most 50 per run. Write each as `set_by: agent-proposed` with a one-sentence justification.
+4. Work down by reach (target worth times proposed strength), at most 50 per run. Write each with a one-sentence justification.
 5. Correct plain mechanical errors on the way.
 
 Report the targets priced and the links written, each with its reason.
