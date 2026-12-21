@@ -5561,14 +5561,14 @@ mod tests {
         let docs = vec![
             make_doc_with_fields(
                 "tasks/review-task.md",
-                "DECISION (Nic): push the rtk worker image",
+                "Prepared decision: publish worker image",
                 "task",
                 "review",
                 "review-task-1",
                 None,
                 &[],
-                Some("Nic"),
-                &["decision", "needs-nic", "human-approval"],
+                None,
+                &["decision", "release"],
             ),
             make_doc_with_fields(
                 "tasks/claimable-work.md",

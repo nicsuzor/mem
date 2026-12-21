@@ -1499,7 +1499,7 @@ pub fn resolve_status_alias(status: &str) -> &str {
         // In-progress spellings (decomposing = was active work mid-flight)
         "in-progress" | "in-preparation" | "decomposing" | "growing" => "in_progress",
 
-        // Review-family: awaiting human or external decision
+        // Review-family: prepared decision or external review
         "in_review"
         | "in-review"
         | "ready-for-review"
