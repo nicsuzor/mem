@@ -4,16 +4,15 @@ Write knowledge so the next agent finds the current answer on its first search. 
 
 ## What is worth keeping
 
-A fact earns a place in a note when it will still matter after the task that produced it is finished: a constraint or invariant of a system, a finding with a verified cause, a standing decision, or a domain concept. Leave out narration (what was tried, logs, diffs, commit hashes), checklist state, and anything a note already says. How to do something is not a note: a procedure for any project is a workflow (`pkb://guides/templates`), and knowledge or procedure for one codebase goes in that repository's docs.
+Keep facts that still matter after the task ends: system constraints or invariants, findings with verified causes, standing decisions, and domain concepts. How to do something is never a note or task: a procedure for any project is a workflow (`pkb://guides/templates`), and knowledge or procedure for one codebase goes in that repository's docs. Leave out narration (what was tried, logs, diffs, commit hashes), checklist state, and facts another note already holds.
 
 ## Writing a note
 
-- Search first (`search`, `locate`) and add to the note that owns the subject. Create a `type: knowledge` note (or `log` for dated records such as meetings) only when no note does. Use only the seven types: `knowledge`, `index`, `log`, `contact`, `work` (authored writing, workflows, specs), `task`, `target`. A spec (`work`, `genre: spec`) states the current intended design only: no history, proposals or decision narrative.
-- Rewrite the affected section whole. Don't use `edit_body` or `append` to put a new fact next to the sentence it contradicts. If the change affects notes the section links to, update them in the same pass.
-- State the current fact and delete what is no longer true rather than marking it old. No changelogs, "Update"/clarification notes, appended log, report or verdict sections, and no frontmatter beyond the fields the write tools take (no `sources:`, `consolidated:`, `last_reviewed:`); git keeps the history.
-- Write from concrete observations (names, numbers, verified behaviour), not generic explanation, and leave out detail that expires quickly (line numbers, scratch paths, version strings). Cite non-trivial claims inline with a `[[wikilink]]` or the note's `source` field.
-- Keep each note to one subject. The server rejects a `knowledge` or `index` body over 8,000 bytes; when a note outgrows that, split it by subject rather than cutting facts.
-- Tag personal, financial or confidential notes `sensitive`; default `search` and `hydrate` then leave them out.
+- Search first (`search`, `locate`) and extend the owning note; create a `type: knowledge` note (or `log` for dated records such as meetings) only when none exists. Use only the seven types: `knowledge`, `index`, `log`, `contact`, `work` (authored writing, workflows, specs), `task`, `target`. A spec (`work`, `genre: spec`) states the current intended design only: no history, proposals or decision narrative.
+- Rewrite the affected section whole instead of adding a contradicting fact with `edit_body` or `append`. Update linked notes affected by the change in the same pass.
+- Delete what is no longer true rather than marking it old. Omit changelogs, update notes, appended log, report or verdict sections, and frontmatter beyond the fields the write tools take (no `sources:`, `consolidated:`, `last_reviewed:`); git keeps history. This applies to task bodies too.
+- State concrete observations (names, numbers, verified behaviour), cited inline with `[[wikilinks]]` or `source`. Keep one subject per note; `knowledge` and `index` bodies cap at 8,000 bytes (split by subject rather than cutting facts).
+- Omit expiring detail (line numbers, scratch paths, version strings, timestamps). Tag personal, financial or confidential notes `sensitive` so default `search` and `hydrate` exclude them.
 
 ## Putting right what you find
 

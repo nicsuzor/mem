@@ -23,20 +23,10 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 - Only a workflow composer writes `## Instructions` and `## Appendix: Sources`, citing actual workflow template files. Non-composer surfaces write intake sections only; ordinary notes carry zero workflow authority.
 - Workers leave `## Ask` and `## Acceptance` as written (a convention, not a server lock; intake and consolidation still edit them).
 
-Nothing else. How to do the work comes from the workflow, not the task. No log, progress, report, verdict or handback sections and no "update" notes: when the work changes, rewrite the section in place. Set only the fields the task tools take.
+## Dates, size and statuses
 
-## Dates and size
-
-- Set `due` only for a real deadline, with `deadline_class`: `hard` if missing it causes real loss or the user says it is hard, `soft` if the date is agreed, otherwise `fake` (the default). Urgency alone never sets a date.
-- `effort` is a duration (`2h`, `1d`); `complexity` is a size (S/M/L).
-
-## Statuses
-
-- A new task starts in `inbox`. The server treats a leaf task with acceptance items and no unmet dependencies as ready by itself, so set `ready` or `queued` only on purpose; both need a `project`. `claim_task` sets `in_progress`.
-- `review` means waiting on the user, with the groundwork and a recommendation written in the body.
-- `release_task` sets `done`, `review`, `cancelled`, `partial` or `failed`, with a `summary`; give a `reason` for anything but `done`. Tick the acceptance items in the body first, since `done` is checked against them.
-- Age alone is never a reason to cancel or delete a task. Sending an old, untouched task back to `inbox` for re-triage is not cancelling it.
-
-## Conventions
-
-By convention, an open question that needs investigation is a task with `classification: probe`, which the waiting work lists in `depends_on`; an offer not yet agreed is a task with `classification: opportunity`, in `review`, assigned to the user, with the options in its body.
+- Set `due` only for real deadlines, with `deadline_class`: `hard` (real loss or user-stated), `soft` (agreed), else `fake`. Urgency alone never sets a date. `effort` is a duration (`2h`, `1d`); `complexity` is a size (`S`/`M`/`L`).
+- New tasks start in `inbox`. Leaf tasks with acceptance items and no unmet `depends_on` are ready automatically; set `ready` or `queued` only intentionally (both require `project`). `claim_task` sets `in_progress`; `review` waits on the user with groundwork and a recommendation.
+- `release_task` sets `done`, `review`, `cancelled`, `partial` or `failed` with a `summary` (`reason` required except for `done`). Update the body first so `done` finds ticked acceptance items. With verification on, `done` defaults to async `settling` (`wait: false`, HTTP `202`); exit after `202` while the verifier settles `task.done` or `task.remanded` out-of-band.
+- Track events with `feed` (see `instructions.md`). Never cancel or delete a task for age alone; returning untouched tasks to `inbox` is not cancelling.
+- By convention, open questions needing investigation carry `classification: probe` (waiting work lists them in `depends_on`), and unagreed offers carry `classification: opportunity` in `review`, assigned to the user, with options in the body.
