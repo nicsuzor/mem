@@ -24,7 +24,7 @@ Other specs hold the mechanisms these rules sit on, and this one does not restat
 | Node types, `classification`, size limits, the `work` consolidation rule | `specs/pkb-type-taxonomy.md` |
 | Status values, transitions, edge semantics | `references/TAXONOMY.md` |
 | MCP tools and write-path mechanics | `specs/pkb-server-spec.md`, `.agent/CORE.md` |
-| Step-by-step curation and capture procedures | `instructions/` |
+| CRUD, capture, search, and task-graph guides | `instructions/` (workflows live in PKB `genre: template` notes) |
 
 Where a PKB note and this repository disagree, the repository wins.
 
@@ -172,7 +172,7 @@ When a task settles, its durable knowledge moves to a canonical note and the tas
 
 Only a proposition passing all four is extracted. A task that yields nothing is deleted without a knowledge write. Deletion ends the extraction; it never substitutes for it.
 
-**Retention is a curation policy, not server behaviour.** Nothing in the server deletes anything on a timer. How long a settled task is kept is set in the curation workflow (`instructions/workflows/curation.md`), which is also where the period lives.
+**Retention is a curation policy, not server behaviour.** Nothing in the server deletes anything on a timer. How long a settled task is kept is set in the consolidation workflow (`wf-consolidate` in PKB), which is also where the period lives.
 
 ### 3.2. Destination and pre-deletion gate
 
@@ -200,7 +200,7 @@ Daily notes and settled tasks may be deleted once their durable content is captu
 
 ### 3.5. Clean first; git is the recovery
 
-Curation deletes, merges and consolidates on these rules without per-batch sign-off; git is the recovery. The user's standing approval is scoped once, in the curation workflow (`instructions/workflows/curation.md`); a bulk change outside a workflow that carries such a scope needs the caller's approval naming the records. Anything visible outside the owner's own systems still waits for explicit user sign-off.
+Curation deletes, merges and consolidates on these rules without per-batch sign-off; git is the recovery. The user's standing approval is scoped once, in the consolidation workflow (`wf-consolidate` in PKB); a bulk change outside a workflow that carries such a scope needs the caller's approval naming the records. Anything visible outside the owner's own systems still waits for explicit user sign-off.
 
 ### 3.6. Grouping related work
 
