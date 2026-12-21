@@ -583,7 +583,14 @@ impl PkbSearchServer {
         let reranker_loaded = self.reranker.is_model_loaded();
 
         let doc_type = args.get("type").and_then(|v| v.as_str());
-        let allowed_tiers = parse_search_tier_mask(args, doc_type)?;
+        let (effective_doc_type, implied_genre) =
+            super::handlers_document::resolve_type_and_genre_filter(doc_type);
+        let explicit_genre = args
+            .get("genre")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let allowed_tiers = parse_search_tier_mask(args, effective_doc_type)?;
         let include_superseded = args
             .get("include_superseded")
             .and_then(|v| v.as_bool())
@@ -702,7 +709,11 @@ impl PkbSearchServer {
         };
 
         let fetch_limit = (crate::ranking::POOL_SIZE_DENSE + crate::ranking::POOL_SIZE_LEX).max(
-            if doc_type.is_some() || actionable_only {
+            if effective_doc_type.is_some()
+                || implied_genre.is_some()
+                || explicit_genre.is_some()
+                || actionable_only
+            {
                 limit.saturating_add(offset) * 10
             } else {
                 limit.saturating_add(offset) * 5
@@ -725,6 +736,19 @@ impl PkbSearchServer {
             {
                 return false;
             }
+            if implied_genre.is_some() || explicit_genre.is_some() {
+                let node_genre = graph
+                    .get_node(cand.id)
+                    .or_else(|| graph.resolve(cand.id))
+                    .and_then(|n| n.genre.as_deref());
+                if !super::handlers_document::matches_genre_filter(
+                    node_genre,
+                    implied_genre,
+                    explicit_genre,
+                ) {
+                    return false;
+                }
+            }
             true
         };
 
@@ -737,7 +761,7 @@ impl PkbSearchServer {
                 &self.pkb_root,
                 since,
                 before,
-                doc_type,
+                effective_doc_type,
                 Some(&self.reranker),
                 Some(&pre_pool_gate),
                 &*graph,
@@ -827,7 +851,7 @@ impl PkbSearchServer {
 
         scored = crate::ranking::collapse_repetitive_series_by(
             scored,
-            doc_type,
+            effective_doc_type,
             |(r, _, _, _, _)| {
                 r.doc_type.as_deref().or_else(|| {
                     graph

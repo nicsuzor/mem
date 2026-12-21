@@ -96,9 +96,9 @@ Excalidraw canvases (`*.excalidraw`) may sit beside the markdown. They are files
 
 ### Reads and lists
 
-- `search` returns one `results` array; `detail` runs from `ids` to `full`, and `full` is uncapped unless `max_bytes` is given. Ranking and recency: [`specs/search.md`](search.md).
+- `search` returns one `results` array; `detail` runs from `ids` to `full`, and `full` is uncapped unless `max_bytes` is given. Ranking and recency: [`specs/search.md`](search.md). It accepts an optional `genre` filter, and a single-token `type` of `template` or `workflow` (case-insensitive, with optional `=` prefix) resolves to `type: work` with `genre: template` (including legacy `type: template` nodes, whose `genre` is inferred on load).
 - `get_document` and `get_task` return the node under its canonical ID even when asked by alias, carry the body once under `body`, and mark truncation by `max_bytes` with an in-text notice at the cut. `get_document` lists inbound links and edges in `links_in`.
-- `list_tasks` and `list_documents` return `has_more` and `next_offset`.
+- `list_tasks` and `list_documents` return `has_more` and `next_offset`. `list_documents` also accepts optional `genre` and `project` filters (`project` resolves registry aliases and falls back to case-insensitive literal matching), maps single-token `type` of `template` or `workflow` (case-insensitive, optional `=` prefix) to `type: work` with `genre: template`, and supports `"genre"` in `fields`.
 - Read tools that accept `fields` (`get_task`, `get_document`, `list_tasks`, `list_documents`) reject unknown field names with `INVALID_PARAMS`, naming the unknown fields and listing the valid ones.
 - Statuses and transitions: [`references/TAXONOMY.md`](../references/TAXONOMY.md) ("Status Values and Transitions"). `blocked` is a computed condition, not a stored status. `settling` is server-managed (see Release).
 - Archived material stays in place and is hidden from hydration and default search; see [[pkb-rules]].
@@ -142,7 +142,7 @@ When the MCP server runs over Streamable HTTP (`pkb mcp --http`):
 | `/events` | Server-sent events stream of the event log, filtered by optional `project` and replayed after `since_seq` or `Last-Event-ID`. |
 | `/health` | `200` with `status: "ok"` when the index and embedder are ready, `503` otherwise. |
 
-`/mcp` negotiates the MCP revisions `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` through the `MCP-Protocol-Version` header, and echoes the chosen version on its responses. `ServerHandler::get_info()` instructions are byte-static. Trace context is parented under any supplied W3C `traceparent`, and `allowed_hosts` with `Host` normalisation guards against DNS rebinding. Caller attribution is in [[caller-session]]; calls without a session ID still succeed.
+`/mcp` negotiates the MCP revisions `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` through the `MCP-Protocol-Version` header, and echoes the chosen version on its responses. `ServerHandler::get_info()` instructions are byte-static. Trace context is parented under any supplied W3C `traceparent`, and `allowed_hosts` with `Host` normalisation guards against DNS rebinding. Caller attribution is in [[caller-session]]; calls without a session ID still succeed. `ServerHandler::read_resource` (`resources/read`) emits a `SpanKind::Server` OpenTelemetry span named `mcp.read_resource` with `mcp.method.name` set to `resources/read`, `mcp.resource.uri`, `mcp.response_bytes` on success, and the same client and session attributes extracted for `tools/call`.
 
 ## Data Format
 
