@@ -2358,6 +2358,11 @@ async fn main() -> Result<()> {
                         if dir.is_dir() {
                             if let Ok(entries) = std::fs::read_dir(&dir) {
                                 for entry in entries.flatten() {
+                                    if *subdir == "."
+                                        && pkb::is_excluded_root_filename(&entry.file_name())
+                                    {
+                                        continue;
+                                    }
                                     let name = entry.file_name().to_string_lossy().to_string();
                                     if name.starts_with(&id) && name.ends_with(".md") {
                                         found = Some(entry.path());
