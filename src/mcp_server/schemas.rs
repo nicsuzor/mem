@@ -750,7 +750,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false).idempotent(true)),
             Tool::new(
                 "delete",
-                "Permanently delete docs by `id` or `ids`: removes the file. Optional `type` rejects any id of a different type. Tasks that are settling can't be deleted.",
+                "Permanently delete docs by `id` or `ids`: removes the file. Optional `type` rejects any id of a different type. Tasks that are settling can't be deleted. Result lists records still linking to it (`still_linked_from`).",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -1663,6 +1663,17 @@ impl PkbSearchServer {
                     "message": { "type": "string" },
                     "deleted_count": { "type": "integer" },
                     "failed_count": { "type": "integer" },
+                    "still_linked_from": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" }
+                            },
+                            "required": ["id", "title"]
+                        }
+                    },
                     "results": {
                         "type": "array",
                         "items": {

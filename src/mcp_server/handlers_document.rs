@@ -1951,6 +1951,7 @@ impl PkbSearchServer {
             let mut deleted_events: Vec<(String, Option<String>, String)> = Vec::new();
             let mut deleted_set: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
+            let mut batch_linkers: Vec<String> = Vec::new();
 
             for id in ids {
                 let graph = self.graph.read();
@@ -2010,6 +2011,7 @@ impl PkbSearchServer {
                 let node_id = node.id.clone();
                 let node_project = self.resolve_node_project_in_graph(&graph, &node_id);
                 let node_label = node.label.clone();
+                let linkers = inbound_linker_ids(&graph, &node_id);
                 drop(graph);
 
                 if let Err(e) = crate::document_crud::delete_document(&abs_path) {
@@ -2023,6 +2025,11 @@ impl PkbSearchServer {
                 }
 
                 deleted_set.insert(node_id.clone());
+                for linker in linkers {
+                    if !batch_linkers.contains(&linker) {
+                        batch_linkers.push(linker);
+                    }
+                }
                 deleted_node_ids.push(node_id.clone());
                 deleted_events.push((node_id.clone(), node_project, node_label));
                 self.try_remove_document(&node_id, Some(&abs_path));
@@ -2044,12 +2051,21 @@ impl PkbSearchServer {
                 );
             }
 
-            let payload = serde_json::json!({
+            batch_linkers.retain(|l| !deleted_set.contains(l));
+            let still_linked_from = {
+                let graph = self.graph.read();
+                linkers_with_titles(&graph, &batch_linkers)
+            };
+            let mut payload = serde_json::json!({
                 "deleted_count": deleted_count,
                 "failed_count": failed_count,
                 "results": results,
             });
-            let text = format!("Deleted {deleted_count} document(s), {failed_count} failed.");
+            let mut text = format!("Deleted {deleted_count} document(s), {failed_count} failed.");
+            if !batch_linkers.is_empty() {
+                text.push_str(&still_linked_sentence(&batch_linkers, "them"));
+                payload["still_linked_from"] = serde_json::json!(still_linked_from);
+            }
             return Ok(Self::structured_result(text, payload));
         }
 
@@ -2100,6 +2116,8 @@ impl PkbSearchServer {
         let node_id = node.id.clone();
         let node_type = node.node_type.as_deref().unwrap_or("document").to_string();
         let node_project = self.resolve_node_project_in_graph(&graph, &node_id);
+        let linkers = inbound_linker_ids(&graph, &node_id);
+        let still_linked_from = linkers_with_titles(&graph, &linkers);
         drop(graph); // release read lock before write operations
 
         let t_total = std::time::Instant::now();
@@ -2130,13 +2148,19 @@ impl PkbSearchServer {
             format!("Deleted {node_type} {node_id}: {label}"),
         );
 
-        let msg = format!("Deleted {node_type}: {} (`{}`)", label, node_id);
-        let payload = serde_json::json!({
+        let mut msg = format!("Deleted {node_type}: {} (`{}`)", label, node_id);
+        if !linkers.is_empty() {
+            msg.push_str(&still_linked_sentence(&linkers, "it"));
+        }
+        let mut payload = serde_json::json!({
             "id": node_id,
             "type": node_type,
             "deleted": true,
             "message": msg,
         });
+        if !linkers.is_empty() {
+            payload["still_linked_from"] = serde_json::json!(still_linked_from);
+        }
         Ok(Self::structured_result(msg, payload))
     }
 
@@ -3175,4 +3199,41 @@ impl PkbSearchServer {
 
         Ok(Self::structured_result(msg, payload))
     }
+}
+
+/// IDs of the records that link to `node_id` (wikilinks, `depends_on`, `parent`,
+/// typed links), de-duplicated in `links_in` order, excluding the node itself.
+fn inbound_linker_ids(graph: &crate::graph_store::GraphStore, node_id: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for link in graph.links_in(node_id) {
+        if let Some(from) = link.from {
+            if from != node_id && !ids.contains(&from) {
+                ids.push(from);
+            }
+        }
+    }
+    ids
+}
+
+fn linkers_with_titles(
+    graph: &crate::graph_store::GraphStore,
+    ids: &[String],
+) -> Vec<serde_json::Value> {
+    ids.iter()
+        .map(|id| {
+            let title = graph
+                .resolve(id)
+                .map(|n| n.label.clone())
+                .unwrap_or_default();
+            serde_json::json!({ "id": id, "title": title })
+        })
+        .collect()
+}
+
+fn still_linked_sentence(ids: &[String], pronoun: &str) -> String {
+    format!(
+        " {} records still link to {pronoun}: {}. Repoint each link to the survivor or remove it now.",
+        ids.len(),
+        ids.join(", ")
+    )
 }
