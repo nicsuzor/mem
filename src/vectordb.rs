@@ -2575,6 +2575,7 @@ impl VectorStore {
     /// to a directory (a name collision, not merely "gone") is also flagged
     /// — either way there is nothing for a by-id read to open.
     pub fn find_orphaned_entries(&self, pkb_root: &Path) -> Vec<OrphanedIndexEntry> {
+        let canon_root = std::fs::canonicalize(pkb_root).ok();
         self.documents
             .values()
             .filter(|entry| {
@@ -2583,7 +2584,19 @@ impl VectorStore {
                 } else {
                     pkb_root.join(&entry.path)
                 };
-                !abs.is_file()
+                if !abs.is_file() {
+                    return true;
+                }
+                let rel = if entry.path.is_absolute() {
+                    entry.path.strip_prefix(pkb_root).ok().or_else(|| {
+                        canon_root
+                            .as_ref()
+                            .and_then(|cr| entry.path.strip_prefix(cr).ok())
+                    })
+                } else {
+                    Some(entry.path.as_path())
+                };
+                rel.is_some_and(crate::pkb::is_excluded_root_file)
             })
             .map(|entry| OrphanedIndexEntry {
                 id: entry.id.clone(),
@@ -5020,6 +5033,66 @@ mod tests {
         assert!(
             hits.iter().any(|h| h.id == "canonical_target"),
             "Inbound wikilink anchor text must match canonical_target via BM25; got {hits:?}"
+        );
+    }
+
+    #[test]
+    fn test_find_orphaned_entries_flags_root_repo_docs_even_when_present_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("subdir")).unwrap();
+        std::fs::write(root.join("AGENTS.md"), "# Agents\n").unwrap();
+        std::fs::write(root.join("GEMINI.md"), "# Gemini\n").unwrap();
+        std::fs::write(root.join("README.md"), "# Readme\n").unwrap();
+        std::fs::write(root.join("note.md"), "---\nid: live-note\n---\nLive\n").unwrap();
+        std::fs::write(
+            root.join("subdir/README.md"),
+            "---\nid: sub-readme\n---\nNested\n",
+        )
+        .unwrap();
+
+        let mut store = VectorStore::new(3);
+        let mk_doc = |rel: &str, id: &str| PkbDocument {
+            path: PathBuf::from(rel),
+            title: id.to_string(),
+            doc_type: Some("note".to_string()),
+            status: None,
+            tags: vec![],
+            body: "body".to_string(),
+            consolidated: None,
+            consolidated_at: None,
+            modified: None,
+            content_hash: "ch".to_string(),
+            file_hash: "fh".to_string(),
+            frontmatter: Some(serde_json::json!({ "id": id, "title": id, "type": "note" })),
+        };
+        for (rel, id) in [
+            ("AGENTS.md", "AGENTS"),
+            ("GEMINI.md", "GEMINI"),
+            ("README.md", "README"),
+            ("note.md", "live-note"),
+            ("subdir/README.md", "sub-readme"),
+        ] {
+            let doc = mk_doc(rel, id);
+            store.insert_precomputed(&doc, vec!["body".to_string()], vec![vec![0.1, 0.2, 0.3]]);
+        }
+
+        let orphans = store.find_orphaned_entries(root);
+        let orphan_ids: std::collections::HashSet<&str> =
+            orphans.iter().map(|o| o.id.as_str()).collect();
+        for excluded_id in ["AGENTS", "GEMINI", "README"] {
+            assert!(
+                orphan_ids.contains(excluded_id),
+                "pre-existing root repo doc '{excluded_id}' must be flagged orphaned even if file exists on disk: {orphan_ids:?}"
+            );
+        }
+        assert!(
+            !orphan_ids.contains("live-note"),
+            "normal note must not be flagged orphaned: {orphan_ids:?}"
+        );
+        assert!(
+            !orphan_ids.contains("sub-readme"),
+            "nested subdir/README.md must not be flagged orphaned: {orphan_ids:?}"
         );
     }
 }

@@ -6434,4 +6434,83 @@ Real broken link that must be reported:
             "8,001 B knowledge must trigger doc-knowledge-too-large: {know_over_diags:?}"
         );
     }
+
+    #[test]
+    fn lint_directory_and_known_ids_exclude_root_repo_docs_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let agents_body = "# Agents\nInstructions without frontmatter.\n";
+        let gemini_body = "# Gemini\nInstructions without frontmatter.\n";
+        let readme_body = "# Repo Readme\nOverview without frontmatter.\n";
+        std::fs::write(root.join("AGENTS.md"), agents_body).unwrap();
+        std::fs::write(root.join("GEMINI.md"), gemini_body).unwrap();
+        std::fs::write(root.join("README.md"), readme_body).unwrap();
+
+        std::fs::write(
+            root.join("note.md"),
+            "---\nid: note-aaaaaaaa\ntitle: Valid Note\ntype: note\n---\n\nSee [[sub-readme-bbbbbbbb]].\n",
+        )
+        .unwrap();
+
+        let sub = root.join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            sub.join("README.md"),
+            "---\nid: sub-readme-bbbbbbbb\ntitle: Subdir Readme\ntype: note\n---\n\nNested readme.\n",
+        )
+        .unwrap();
+
+        let (known_ids, files_scanned, _) = build_known_ids_with_stats(root);
+        assert_eq!(
+            files_scanned, 2,
+            "build_known_ids_with_stats must scan only note.md and subdir/README.md"
+        );
+        assert!(known_ids.contains("note-aaaaaaaa"));
+        assert!(known_ids.contains("sub-readme-bbbbbbbb"));
+        assert!(
+            !known_ids.contains("agents") && !known_ids.contains("agents.md"),
+            "known_ids must not include root AGENTS.md"
+        );
+        assert!(
+            !known_ids.contains("gemini") && !known_ids.contains("gemini.md"),
+            "known_ids must not include root GEMINI.md"
+        );
+        assert!(
+            !known_ids.contains("repo readme"),
+            "known_ids must not include root README.md"
+        );
+
+        let (results, summary) = lint_directory(root, false, true);
+        assert_eq!(
+            summary.files_checked, 2,
+            "lint_directory must check only note.md and subdir/README.md, got: {:?}",
+            results.iter().map(|r| &r.path).collect::<Vec<_>>()
+        );
+        for excluded in ["AGENTS.md", "GEMINI.md", "README.md"] {
+            let abs = root.join(excluded);
+            assert!(
+                !results.iter().any(|r| r.path == abs),
+                "lint_directory must exclude root {excluded}"
+            );
+        }
+        assert!(results.iter().any(|r| r.path == root.join("note.md")));
+        assert!(results.iter().any(|r| r.path == sub.join("README.md")));
+        assert_eq!(summary.errors, 0);
+        assert_eq!(summary.warnings, 0);
+
+        // Files on disk must remain untouched
+        assert_eq!(
+            std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            agents_body
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("GEMINI.md")).unwrap(),
+            gemini_body
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("README.md")).unwrap(),
+            readme_body
+        );
+    }
 }

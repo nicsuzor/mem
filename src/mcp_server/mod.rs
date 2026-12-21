@@ -235,6 +235,7 @@ impl GraphFreshnessTracker {
 
     fn is_markdown_rel(rel: &Path) -> bool {
         rel.extension().and_then(|e| e.to_str()) == Some("md")
+            && !crate::pkb::is_excluded_root_file(rel)
     }
 
     fn abs_for_rel(&self, rel: &Path) -> PathBuf {
@@ -4852,6 +4853,60 @@ mod part_b_concurrency_and_freshness_tests {
             g.get_node("grandchild-task")
                 .and_then(|n| n.status.as_deref()),
             Some("done")
+        );
+    }
+
+    #[test]
+    fn freshness_tracker_ignores_root_repo_docs_and_tracks_nested_readme() {
+        assert!(!GraphFreshnessTracker::is_markdown_rel(Path::new(
+            "AGENTS.md"
+        )));
+        assert!(!GraphFreshnessTracker::is_markdown_rel(Path::new(
+            "GEMINI.md"
+        )));
+        assert!(!GraphFreshnessTracker::is_markdown_rel(Path::new(
+            "README.md"
+        )));
+        assert!(GraphFreshnessTracker::is_markdown_rel(Path::new("note.md")));
+        assert!(GraphFreshnessTracker::is_markdown_rel(Path::new(
+            "subdir/README.md"
+        )));
+        assert!(GraphFreshnessTracker::is_markdown_rel(Path::new(
+            "subdir/AGENTS.md"
+        )));
+        assert!(GraphFreshnessTracker::is_markdown_rel(Path::new(
+            "subdir/GEMINI.md"
+        )));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("subdir")).unwrap();
+        let tracker = GraphFreshnessTracker::new(root.to_path_buf());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        tracker.drain_watcher_events();
+        let gen_before = tracker.disk_generation();
+
+        std::fs::write(root.join("AGENTS.md"), "# Agents\n").unwrap();
+        std::fs::write(root.join("GEMINI.md"), "# Gemini\n").unwrap();
+        std::fs::write(root.join("README.md"), "# Readme\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        tracker.drain_watcher_events();
+        assert_eq!(
+            tracker.disk_generation(),
+            gen_before,
+            "watcher must ignore external writes to root AGENTS.md/GEMINI.md/README.md"
+        );
+
+        std::fs::write(
+            root.join("subdir/README.md"),
+            "---\nid: sub-readme\n---\nBody\n",
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        tracker.drain_watcher_events();
+        assert!(
+            tracker.disk_generation() > gen_before,
+            "watcher must still detect external writes to subdir/README.md"
         );
     }
 }

@@ -5083,6 +5083,15 @@ fn resolve_path_or_glob(root: &Path, pattern: &str) -> Vec<PathBuf> {
     } else {
         root.join(pattern)
     };
+    let canon_root = std::fs::canonicalize(root).ok();
+    let is_excluded = |p: &Path| {
+        let rel = p.strip_prefix(root).ok().or_else(|| {
+            canon_root
+                .as_ref()
+                .and_then(|cr| p.strip_prefix(cr).ok())
+        });
+        rel.is_some_and(crate::pkb::is_excluded_root_file)
+    };
 
     // If it's a directory, list .md files in it (non-recursive)
     if path.is_dir() {
@@ -5092,6 +5101,7 @@ fn resolve_path_or_glob(root: &Path, pattern: &str) -> Vec<PathBuf> {
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|ext| ext == "md"))
+            .filter(|p| !is_excluded(p))
             .collect();
         files.sort();
         return files;
@@ -5108,6 +5118,7 @@ fn resolve_path_or_glob(root: &Path, pattern: &str) -> Vec<PathBuf> {
             let mut files: Vec<PathBuf> = paths
                 .filter_map(|p| p.ok())
                 .filter(|p| p.extension().is_some_and(|ext| ext == "md"))
+                .filter(|p| !is_excluded(p))
                 .collect();
             files.sort();
             return files;
