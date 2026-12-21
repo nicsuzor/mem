@@ -799,12 +799,6 @@ fn test_schemas_advertise_completion_feed_parameters_and_fields() {
         .iter()
         .any(|v| v.as_str() == Some("released_at_desc")));
 
-    let create_task = tools
-        .iter()
-        .find(|t| t.name.as_ref() == "create_task")
-        .expect("create_task published");
-    let ct_schema = serde_json::to_value(&create_task.input_schema).unwrap();
-
     let update_task = tools
         .iter()
         .find(|t| t.name.as_ref() == "update_task")
