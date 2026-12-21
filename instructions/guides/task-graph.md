@@ -6,6 +6,7 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 
 - Search open and settled tasks (`search` with `include_done: true`, or `list_tasks`). Extend an existing task or reopen a settled one rather than making a duplicate.
 - Call `create_task` only for a concrete deliverable or decision no existing task covers, with a short imperative title.
+- Every task and acceptance item must be something someone can do. Never create a task or item that only waits ("await handover", "wait for access"). Note the outside hold as a fact in the body of the task it holds up, and create the action once it can be done. Never invent a chasing step to fill the gap.
 - Parent it under the lasting component or multi-session initiative it helps finish. Put a child under a one-session task only when that task cannot finish without it.
 - For work across several repositories, create one task per repository (`project` set to each) under a shared parent, ordered with `depends_on` (mapped to `needs` links in the graph).
 
