@@ -39,7 +39,8 @@ The PKB holds what is true now: one canonical document per topic, densely linked
 - **logs**: dated entries, progress stacks, resume sections, execution traces;
 - **event records**: what happened, when, in what order;
 - **narration of work done**: "we tried X, then Y, then discovered Z". The finding is durable; the story of arriving at it is not;
-- **rules about how the PKB or its agents work**. Those live in specs, agent definitions and the always-on axioms. A rule copied into the PKB cannot be kept in step with its source, so it becomes drift with a delay on it. Never file behavioural rules or operational constraints as standing-decision or `memory` nodes.
+- **rules about how the PKB or its agents work**. Those live in specs, agent definitions and the always-on axioms. A rule copied into the PKB cannot be kept in step with its source, so it becomes drift with a delay on it. Never file behavioural rules or operational constraints as standing-decision or `memory` nodes;
+- **procedures**: how to do a job that applies to any project is a workflow (`type: work, genre: template`); knowledge or procedure for one codebase lives in that repository's docs.
 
 That material belongs in audit logs, session transcripts and git history. Episodic material in the PKB displaces what a reader came for.
 
@@ -49,9 +50,9 @@ A date is durable when it is part of the fact: a deadline, a decision's provenan
 
 The log tier records what happened and is never revised. The knowledge tier records what is true and is revised the moment it stops being. Test: anything whose correctness depends on when it was written belongs in the log tier. Every knowledge node must be currently true; admitting historically-true nodes means a search hit can no longer be assumed current.
 
-The PKB may hold pointers into the log and claims derived from it, never copies. A claim crosses into knowledge, with a citation, on the second ask, not on a schedule: a scheduled promoter manufactures knowledge nobody needed.
+The PKB may hold pointers into the log and claims derived from it, never copies. A claim crosses into knowledge, with a citation, only when it passes the durability bar (Section 3.1).
 
-Session prompts are log tier permanently. They are indexed and cited where they live, never PKB nodes. Agents do not copy the user's words verbatim into the PKB; they make sense of asks in context and cite message ids as pointers.
+Session transcripts are never PKB nodes. A task quotes only the user's words that authorise it, under `## Ask`, with the message id.
 
 **Corpus tier** is derived from metadata and location; there is no `tier:` field.
 
@@ -79,12 +80,13 @@ If the artifact is the only copy of its content, it is appended, never regenerat
 
 ### 2.1. One correct current version, rewritten in place
 
-**A fact that is no longer true is deleted, not annotated.** This governs every note and task body an agent writes. (The evidence block `release_task` appends is a machine-written record, not an exception agents may copy.)
+**A fact that is no longer true is deleted, not annotated.** This governs every note and task body an agent writes.
 
 Barred:
 
 - "Superseded" / "historical" sections kept below the current version;
-- changelogs and dated append-only layers ("REVISED <date>", progress stacks, resume sections);
+- changelogs and dated append-only layers ("REVISED <date>", "Update:" or clarification notes, progress stacks, resume, log, report, verdict or handback sections);
+- frontmatter keys no write tool takes (provenance, run or session bookkeeping);
 - corrections that quote what the node used to say. Delete the old claim;
 - retained losing options with their refutations, where the option is not a live temptation.
 
@@ -100,7 +102,7 @@ When two sources disagree, the note states the resolved fact, not the disagreeme
 
 ### 2.3. A task is a unit of work, not a store of knowledge
 
-A task body holds the work record: goal, deliverable, scope, acceptance criteria, pointers. It is live instructions, trimmed when they change and never corrected by appending below stale text. Acceptance criteria, once set, are kept as written so delivery can be checked against the ask.
+A task body holds what is to be done: ask, goal, acceptance criteria, pointers. How to do it comes from the workflow, never the task body. The body is rewritten when the work changes, never corrected by appending below stale text. Acceptance criteria, once set, are kept as written so delivery can be checked against the ask.
 
 Durable facts found while doing the work are extracted into knowledge notes. A task body that accumulates unconsolidated observations is the defect. Every writer who sees one repairs it in that pass: closure, a second need for the fact, and a consolidation sweep all trigger extraction, and a later sweep is no excuse to leave a body unconsolidated now.
 
@@ -132,9 +134,9 @@ Resolution looks up claimed identity (frontmatter `id:`, explicit `permalink:`) 
 
 Every frontmatter edge field is parsed on every node type. Which field means what is in `references/TAXONOMY.md` ("Edge Semantics and Cycle Policy"). Authoring rules:
 
-- **`parent` says where a node lives; `contributes_to` says what it is for.** A task serving a target carries both. A task nested under another task carries `parent`; a dangling `parent` makes the node an orphan.
-- **Targets are never parents.** Work attaches to them with `contributes_to`, and it points at a `target`. The engine does not check the destination type, but scoring assumes `target`.
-- **Load-bearing relations go in frontmatter**: `depends_on`, `soft_depends_on`, `contributes_to`, `supersedes`. Never write `superseded_by`; it is the computed reverse. Record replacement on the superseding node.
+- **`parent` says where a node lives; a `serves` link says what it is for** (`links`, labels and values in `specs/flow-rule.md` §4). A dangling `parent` makes the node an orphan.
+- **Targets are never parents.** Work reaches a `target` through a `serves` link.
+- **Load-bearing relations go in frontmatter**: `parent`, `depends_on`, `links`, `supersedes`. `contributes_to` and `soft_depends_on` are legacy keys the migration converts to links; don't write them. Never write `superseded_by`; it is the computed reverse.
 - **Context goes in body wikilinks.** A wikilink is a real edge on every node type and the only "see also" mechanism; one keeps a reference-tier node off the orphan list. Cite prior nodes with wikilinks instead of re-explaining them.
 - **Never author inert relations**: a `related:` or `goals:` field, or a `## Related` / `## See also` / `## References` heading. None builds an edge.
 - **Refer to documents by id or wikilink, never by filesystem path.** Where a path is unavoidable, make it relative to the PKB root.
@@ -165,7 +167,7 @@ When a task settles, its durable knowledge moves to a canonical note and the tas
 
 1. **Does it persist beyond the task?** Checklist state, branch names, PR links and debug flags stop mattering once the criteria are met.
 2. **Is it narration?** Retry logs, test output, diffs and commit SHAs are history. Only the surviving lesson passes forward.
-3. **Is it one of the durable kinds?** Architectural invariant or system constraint; empirical finding with a verified root cause; standing decision (a substantive domain or project choice, never an agent behavioural rule); domain concept or taxonomy; living procedure. Anything else is commentary.
+3. **Is it one of the durable kinds?** Architectural invariant or system constraint; empirical finding with a verified root cause; standing decision (a substantive domain or project choice, never an agent behavioural rule); domain concept or taxonomy. Anything else is commentary; a procedure goes where Section 1.1 says.
 4. **Is it already canonical?** If an existing note holds it as accurately, add no copy.
 
 Only a proposition passing all four is extracted. A task that yields nothing is deleted without a knowledge write. Deletion ends the extraction; it never substitutes for it.
@@ -213,18 +215,14 @@ Whenever a task is added or touched, check its neighbours for overlap. Repeatedl
 
 ### 3.8. Locating and minting work
 
-- **Search before creating.** Use hybrid search (`search`, `task_search`) across all types to find parents and duplicates; filtering to a legacy container subtype misses overlapping `task` nodes. Do not walk the graph node by node to explore hierarchy; it burns tool calls and context.
+- **Search before creating.** Use `search` across all types to find parents and duplicates; filtering to a legacy container subtype misses overlapping `task` nodes. Do not walk the graph node by node to explore hierarchy; it burns tool calls and context.
 - **Work that exists only elsewhere** (a GitHub issue, PR, email, ad-hoc note) is invisible to the queue: give it a PKB task linked to the external artifact.
 - **A named, fixable defect becomes a node as it is named**, and the sentence cites the node. A bullet in a brief cannot be claimed or carry status, and a defect narrated only in chat is gone at session end.
 - **Relationships and blockers discovered in a session are written to the graph** as edges or wikilinks; conversation is ephemeral.
 - **Ask, or probe.** A question a person can answer in a sentence is asked in conversation, not filed. An unknown that needs investigation becomes a probe task with observable acceptance criteria, and the work waiting on it `depends_on` it. Where paths diverge on an unknown, a cheap discriminating probe comes before heavy work on any branch.
-- **Place work where its scope is shared**: under the highest container whose whole scope it serves. Work affecting several projects is not buried in one project's leaf; it reaches the target it serves through `contributes_to`.
+- **Place work where its scope is shared**: under the highest container whose whole scope it serves. Work affecting several projects is not buried in one project's leaf; it reaches the target it serves through a `serves` link.
 - **No task flooding.** Never batch-generate unverified nodes; check each for duplicates first.
 - **A review is its own node only when a separate evaluator must discharge it in a different session.** Otherwise it is a line on the task it reviews. An empty placeholder review node is deleted.
-
-### 3.9. Workflow placement
-
-A workflow (`type: work, genre: template`) is filed as `<snake_case id>.md`: the id only, never the title. It lives in `workflows/` when it has no `project`, and in `<project>/workflows/` when project-scoped, so the directory shows its tier. `create` and `convert_document` apply this by default.
 
 ---
 
