@@ -13,7 +13,7 @@ Merge the notes, memories, reviews and settled tasks on one topic into current c
 2. **Sort.** Decide which note or notes will hold the topic, which notes merge into them, which tasks to slim or close, and which claims need checking outside the PKB. Keep near-duplicate subjects that really differ apart, and sharpen their titles and opening sentences so a search can tell them apart.
 3. **Establish what is true now** from sources of record (tool schemas, code, merged changes, the user's own words), not by averaging the notes. If a claim can't be checked, leave its part unmerged, file a task with the exact question, and finish the rest.
 4. **Write the canonical notes first.** Every fact that only one source holds either goes in or is dropped for a stated reason; pasting bodies together is not a merge. Keep the reasons behind design choices; drop dated progress, review tables and changelog narration.
-5. **Retire the merged notes.** First move every durable fact each holds, including facts about other topics, to the note that owns it. Add each one's id to the survivor's `alias`, point incoming links at the survivor, then `delete` it. Finish any earlier deletion that left no alias.
+5. **Retire the merged notes** as the capture guide's duplicate rule says, after moving every durable fact each holds, including facts about other topics, to the note that owns it. Finish any earlier deletion that left no alias.
 6. **Tidy the topic's tasks.** Slim them to the body shape in the task-graph guide. Release delivered work as `done`. Delete a task that merely duplicates another, or exists only for a note's old content, after moving anything still live, the same way as a note.
 7. **Check** with `resolve` that every link you changed resolves.
 

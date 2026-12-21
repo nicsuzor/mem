@@ -10,8 +10,7 @@ One unattended pass over what changed since the last run. Move what is worth kee
 
 ## Promote before you delete
 
-- Work cluster by cluster with `pkb://workflows/topic-consolidation`. Sources are settled or changed tasks and short-term notes (daily notes, memories, observations, insights).
-- Slim the tasks you touch to the body shape in the task-graph guide, keeping `## Ask` and `## Acceptance`. Correct a status only when a linked record clearly shows it is wrong.
+- Work cluster by cluster with `pkb://workflows/topic-consolidation`. Sources are settled or changed tasks and short-term notes (daily notes, memories, observations, insights). Correct a status only when a linked record clearly shows it is wrong.
 - Add canonical notes that no index lists to the right `type: index` note.
 
 ## Delete what is no longer needed
@@ -21,7 +20,6 @@ One unattended pass over what changed since the last run. Move what is worth kee
 - **Empty stubs**: delete when the note has no content and every link to it can be pointed elsewhere.
 - Never delete the records listed under "Records you keep" in the capture guide. Check archive membership with `search` and `tiers: "archive"`; if you can't tell, don't delete.
 - Check each source against where its content went before deleting it. Don't write logs or lists of deleted records into the PKB.
-- Check with `resolve` that every link you changed resolves.
 
 ## What the run decides alone
 
