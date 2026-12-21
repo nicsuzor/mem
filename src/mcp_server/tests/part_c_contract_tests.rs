@@ -154,8 +154,8 @@ async fn test_item6_centralized_stripping_and_legacy_session_deprecation() {
                 .as_ref()
                 .and_then(|fm| fm.get("session_id"))
                 .and_then(|v| v.as_str()),
-            Some("sess-obj-claim"),
-            "claim_task must still receive extracted session_id from _session"
+            None,
+            "claim_task must not stamp session_id into frontmatter"
         );
     }
 
@@ -209,8 +209,8 @@ async fn test_item6_centralized_stripping_and_legacy_session_deprecation() {
                 .as_ref()
                 .and_then(|fm| fm.get("session_id"))
                 .and_then(|v| v.as_str()),
-            Some("legacy-sess-99"),
-            "claim_task must still receive legacy session_id during deprecation period"
+            None,
+            "claim_task must not stamp session_id into frontmatter"
         );
     }
     {
@@ -264,8 +264,8 @@ async fn test_item6_centralized_stripping_and_legacy_session_deprecation() {
                 .as_ref()
                 .and_then(|fm| fm.get("session_id"))
                 .and_then(|v| v.as_str()),
-            Some("sess-release-03"),
-            "release_task must receive extracted session_id from _session"
+            None,
+            "release_task must not stamp session_id"
         );
     }
 }
@@ -647,50 +647,124 @@ fn test_item8_annotations_titles_and_completion_evidence_deduplication() {
         "update_body destructiveHint must be true"
     );
 
-    // Deduplicate identical appended ## Completion Evidence blocks
+    // update_task(done) leaves the body alone; evidence goes to the feed only.
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
-    let evidence = "Verified 42 tests pass cleanly.";
-    let pr_url = "https://github.com/org/repo/pull/123";
-
+    let path = |server: &PkbSearchServer| {
+        let graph = server.graph.read();
+        graph
+            .get_node("task-beta")
+            .unwrap()
+            .canonical_abs_path
+            .clone()
+            .unwrap()
+    };
+    let before = std::fs::read_to_string(path(&server)).unwrap();
+    let before_body = crate::document_crud::extract_body_content(&before).to_string();
     server
         .dispatch_tool_sync(
             "update_task",
-            &json!({
-                "id": "task-beta",
-                "status": "done",
-                "completion_evidence": evidence,
-                "pr_url": pr_url
-            }),
+            &json!({"id": "task-beta", "status": "done", "completion_evidence": "Verified 42 tests pass cleanly."}),
         )
         .unwrap();
-    server
-        .dispatch_tool_sync(
-            "update_task",
-            &json!({
-                "id": "task-beta",
-                "status": "done",
-                "completion_evidence": evidence,
-                "pr_url": pr_url
-            }),
-        )
-        .unwrap();
+    let after = std::fs::read_to_string(path(&server)).unwrap();
+    assert_eq!(
+        crate::document_crud::extract_body_content(&after),
+        before_body,
+        "done must not append to the task body:\n{after}"
+    );
+}
 
-    let body = {
+#[test]
+fn test_release_and_retired_fields_leave_task_clean() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+    let file = |server: &PkbSearchServer| {
         let graph = server.graph.read();
         let p = graph
             .get_node("task-beta")
             .unwrap()
             .canonical_abs_path
-            .as_deref()
+            .clone()
             .unwrap();
         std::fs::read_to_string(p).unwrap()
     };
-    let count = body.matches("## Completion Evidence").count();
+    let before = file(&server);
+    let before_body = crate::document_crud::extract_body_content(&before).to_string();
+
+    // A retired field is rejected, naming the field and the guide.
+    for field in [
+        "pr_url",
+        "branch",
+        "origin_agent",
+        "blocker",
+        "soft_depends_on",
+        "anything",
+    ] {
+        let err = server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": "task-beta", "updates": {field: "x"}}),
+            )
+            .expect_err("retired field must be rejected");
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains(field) && msg.contains("pkb://guides/task-graph"),
+            "{field}: {msg}"
+        );
+    }
+
+    // release_task changes status only: no body append, no run metadata.
+    server
+        .dispatch_tool_sync(
+            "release_task",
+            &json!({
+                "id": "task-beta",
+                "status": "review",
+                "summary": "Groundwork done.",
+                "reason": "needs a decision",
+                "pr_url": "https://example.com/pr/1",
+                "branch": "feature/x"
+            }),
+        )
+        .unwrap();
+    let after = file(&server);
     assert_eq!(
-        count, 1,
-        "identical completion_evidence block must be deduplicated, found {count} occurrences in:\n{body}"
+        crate::document_crud::extract_body_content(&after),
+        before_body,
+        "release must not append to the body:\n{after}"
     );
+    for junk in [
+        "pr_url",
+        "branch:",
+        "reason:",
+        "session_id",
+        "release_summary",
+        "handled_at",
+        "blocker",
+    ] {
+        assert!(!after.contains(junk), "release stamped {junk}:\n{after}");
+    }
+    assert!(after.contains("status: review"), "{after}");
+}
+
+#[test]
+fn test_served_guides_and_workflows_readable_by_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+    for id in ["pkb://guides/task-graph", "guides/task-graph"] {
+        let res = server
+            .dispatch_tool_sync("get_document", &json!({"id": id}))
+            .unwrap();
+        let v = res.structured_content.unwrap();
+        assert_eq!(v["id"], "pkb://guides/task-graph");
+        assert!(v["body"].as_str().unwrap().contains("task graph"));
+    }
+    let res = server
+        .dispatch_tool_sync("resolve", &json!({"ids": ["workflows/curation"]}))
+        .unwrap();
+    let v = res.structured_content.unwrap();
+    assert_eq!(v["resolved_ids"][0], "pkb://workflows/curation");
 }
 
 #[test]
@@ -1098,7 +1172,7 @@ fn test_get_info_enables_resources_and_serves_byte_static_instructions() {
 }
 
 #[test]
-fn test_list_resources_returns_all_eight_instruction_uris() {
+fn test_list_resources_returns_all_instruction_uris() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
 
@@ -1116,10 +1190,11 @@ fn test_list_resources_returns_all_eight_instruction_uris() {
         "pkb://workflows/task-consolidation",
         "pkb://workflows/topic-consolidation",
         "pkb://workflows/unlearn-idea",
+        "pkb://workflows/valuation",
     ];
     assert_eq!(
         uris, expected,
-        "resources/list must return sorted 8 pkb:// URIs"
+        "resources/list must return sorted pkb:// URIs"
     );
 
     for r in &res.resources {
