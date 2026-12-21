@@ -3,12 +3,12 @@ id: weekly-search-eval
 title: PKB search weekly evaluation
 type: template
 alias: [wf-pkb-search-eval]
-description: 'Crew (weekly): sample, rubric and cost lines for rating in-situ knowledge-base retrieval and search cost -- run with the wf-empirical-review method.'
+description: 'Weekly: sample, rubric and cost lines for rating in-situ knowledge-base retrieval and search cost -- run with the wf-empirical-review method.'
 ---
 
 ## What this step does
 
-Evaluate a week's in-situ knowledge base search episodes (`pkb_search`, `pkb_context`) for qualitative retrieval delight (`delightful / passable / crap`) and operational cost/efficiency using two independent polecat readers, disagreement adjudication, stratified spot-checks, and OpenTelemetry telemetry.
+Evaluate a week's in-situ knowledge base search episodes (`pkb_search`, `pkb_context`) for qualitative retrieval delight (`delightful / passable / crap`) and operational cost/efficiency using two independent readers, disagreement adjudication, stratified spot-checks, and OpenTelemetry telemetry.
 
 **When not to select:** evaluating automatic `UserPromptSubmit` hook hydration in isolation, or running synthetic mechanical unit tests.
 
