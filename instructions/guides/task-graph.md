@@ -7,13 +7,13 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 - Search open and settled tasks (`search` with `include_done: true`, or `list_tasks`). Extend an existing task or reopen a settled one rather than making a duplicate.
 - Call `create_task` only for a concrete deliverable or decision no existing task covers, with a short imperative title.
 - Parent it under the lasting component or multi-session initiative it helps finish. Put a child under a one-session task only when that task cannot finish without it.
-- For work across several repositories, create one task per repository (`project` set to each) under a shared parent, ordered with `needs` (`depends_on` normalizes to `needs`).
+- For work across several repositories, create one task per repository (`project` set to each) under a shared parent, ordered with `depends_on` (mapped to `needs` links in the graph).
 
 ## Links
 
 - **`parent`**: the larger task this helps finish. Group loosely by area with `project`, not `parent`.
-- **`needs`**: tasks that must be `done` before this one can start (`depends_on` normalizes to `needs`).
-- **`serves`**: worth to a `type: target`, placed on the lasting component, initiative or standalone deliverable (`links` entry with `label: serves`, `quantum`, `probability`, `set_by: agent-proposed`) with the reason in its body. Child tasks carry none, inheriting worth through `parent` and `needs`.
+- **`depends_on`**: tasks that must be `done` before this one can start (mapped to `needs` links in the graph; `links` entries use `label: needs`).
+- **`serves`**: worth to a `type: target`, placed on the lasting component, initiative or standalone deliverable (`links` entry with `label: serves`, `quantum`, `probability`, `set_by: agent-proposed`) with the reason in its body. Child tasks carry none, inheriting worth through `parent` and `depends_on`.
 - Put other references in the body as `[[wikilinks]]` under `## Pointers`.
 - Omit retired `supports`, `soft_depends_on`, `settles`, `alternative` links and unused `intent`, `severity`, `stakeholder` fields. There is no epic type; a task with children is the container.
 
@@ -25,8 +25,8 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 
 ## Dates, size and statuses
 
-- Set `due` only for real deadlines, with `deadline_class`: `hard` (real loss or user-stated), `soft` (agreed), else `fake`. `effort` is a duration (`2h`, `1d`); `complexity` is a size (`S`/`M`/`L`).
-- New tasks start in `inbox`. Leaf tasks with acceptance items and no unmet `needs` are ready automatically; set `ready` or `queued` only intentionally (both require `project`). `claim_task` sets `in_progress`; `review` waits on the user with groundwork and a recommendation.
+- Set `due` only for real deadlines, with `deadline_class`: `hard` (real loss or user-stated), `soft` (agreed), else `fake`. Urgency alone never sets a date. `effort` is a duration (`2h`, `1d`); `complexity` is a size (`S`/`M`/`L`).
+- New tasks start in `inbox`. Leaf tasks with acceptance items and no unmet `depends_on` are ready automatically; set `ready` or `queued` only intentionally (both require `project`). `claim_task` sets `in_progress`; `review` waits on the user with groundwork and a recommendation.
 - `release_task` sets `done`, `review`, `cancelled`, `partial` or `failed` with a `summary` (`reason` required except for `done`). Update the body first so `done` finds ticked acceptance items. With verification on, `done` defaults to async `settling` (`wait: false`, HTTP `202`); exit after `202` while the verifier settles `task.done` or `task.remanded` out-of-band.
 - Track events with `feed(since_seq, project, task_id)` (or `post_comment`); omit `since_seq` for the newest `limit` events or pass it for `seq > since_seq` using `latest_seq`. Never cancel or delete a task for age alone; returning untouched tasks to `inbox` is not cancelling.
-- By convention, open questions needing investigation carry `classification: probe` (waiting work lists them in `needs`), and unagreed offers carry `classification: opportunity` in `review`, assigned to the user, with options in the body.
+- By convention, open questions needing investigation carry `classification: probe` (waiting work lists them in `depends_on`), and unagreed offers carry `classification: opportunity` in `review`, assigned to the user, with options in the body.
