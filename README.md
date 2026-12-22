@@ -45,7 +45,7 @@ Body text, with [[wikilinks]] to other notes.
 
 Every setting is optional; a file without any is indexed by its name and content.
 
-mem reads these links to build a graph of how notes relate, and uses it to rank search results and to work out which tasks are ready or blocked. The full rules are in [`specs/pkb-rules.md`](specs/pkb-rules.md), [`specs/work-management.md`](specs/work-management.md), and [`specs/ranking.md`](specs/ranking.md).
+mem reads these links to build a graph of how notes relate, and uses it to rank search results and to work out which tasks are ready or blocked. The full rules are in [`specs/pkb-rules.md`](specs/pkb-rules.md), [`specs/work-management.md`](specs/work-management.md), [`specs/flow-rule.md`](specs/flow-rule.md), and [`specs/ranking.md`](specs/ranking.md).
 
 ## How the interfaces work
 
