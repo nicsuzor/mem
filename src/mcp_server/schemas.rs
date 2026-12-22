@@ -593,7 +593,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false)),
             Tool::new(
                 "update_task",
-                "Patch task (status, type; flat/updates/mixed).",
+                "Patch task (status, type; flat/updates/mixed; conflicts reject).",
                 {
                     let mut schema: JsonObject = serde_json::from_str(r#"{
                         "type": "object",
