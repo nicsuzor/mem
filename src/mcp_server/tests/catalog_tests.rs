@@ -100,8 +100,8 @@ fn test_catalog_size_measured_near_5k_tokens() {
         );
     }
     assert!(
-        (3500.0..=10500.0).contains(&tokens),
-        "Catalog size ({:.0} tokens, {} bytes) must stay bounded under 10.5 K tokens",
+        (3500.0..=10800.0).contains(&tokens),
+        "Catalog size ({:.0} tokens, {} bytes) must stay bounded under 10.8 K tokens",
         tokens,
         json_bytes
     );

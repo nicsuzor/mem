@@ -275,19 +275,19 @@ async fn test_item6_unknown_parameter_rejection_across_all_20_published_tools() 
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
 
-    // list_tasks(parent=...) must reject with INVALID_PARAMS
+    // list_tasks must reject unknown parameters with INVALID_PARAMS
     let list_err = server
-        .dispatch_tool_sync("list_tasks", &json!({"parent": "proj-test"}))
-        .expect_err("list_tasks(parent=...) must reject unknown parameter");
+        .dispatch_tool_sync("list_tasks", &json!({"bogus_param": "proj-test"}))
+        .expect_err("list_tasks(bogus_param=...) must reject unknown parameter");
     assert_eq!(list_err.code, ErrorCode::INVALID_PARAMS);
     assert!(
-        list_err.message.contains("parent"),
-        "error message must name unknown param 'parent': {}",
+        list_err.message.contains("bogus_param"),
+        "error message must name unknown param 'bogus_param': {}",
         list_err.message
     );
 
     let list_exec = server
-        .execute_tool_call("list_tasks", &json!({"parent": "proj-test"}), None, None)
+        .execute_tool_call("list_tasks", &json!({"bogus_param": "proj-test"}), None, None)
         .await
         .expect("execute_tool_call converts INVALID_PARAMS to error CallToolResult");
     assert_eq!(list_exec.is_error, Some(true));
@@ -1710,4 +1710,83 @@ fn test_feed_omitted_since_seq_newest_window_explicit_catchup_and_latest_seq() {
         instr.contains("Omit `since_seq`"),
         "INSTRUCTIONS_MD must document omitted since_seq default: {instr}"
     );
+}
+
+#[test]
+fn test_get_task_and_get_document_draft_2020_12_output_schema_with_warnings_and_fan_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("tasks")).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    write_test_polecat_yaml(root);
+
+    // Ready task with NO project triggers a real `parse_warnings` object `{field, message}`!
+    std::fs::write(
+        root.join("tasks/warn-task.md"),
+        "---\nid: warn-task\ntitle: Warn Task\ntype: task\nstatus: ready\n---\n\nBody.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tasks/child-task.md"),
+        "---\nid: child-task\ntitle: Child Task\ntype: task\nstatus: ready\nparent: warn-task\n---\n\nSee [[warn-task]] and [[warn-doc]].\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/warn-doc.md"),
+        "---\nid: warn-doc\ntitle: Warn Doc\ntype: knowledge\nstatus: ready\n---\n\nDoc body.\n",
+    )
+    .unwrap();
+
+    let docs: Vec<PkbDocument> = crate::pkb::scan_directory(root)
+        .into_iter()
+        .filter_map(|p| crate::pkb::parse_file_relative(&p, root))
+        .collect();
+    let graph = GraphStore::build(&docs, root);
+    let store = VectorStore::new(3);
+    let server = PkbSearchServer::new(
+        Arc::new(RwLock::new(store)),
+        Arc::new(Embedder::new_dummy()),
+        root.to_path_buf(),
+        root.join("db"),
+        Arc::new(RwLock::new(graph)),
+    );
+
+    let tools = PkbSearchServer::get_published_tools();
+    let validate = |tool_name: &str, payload: &serde_json::Value| {
+        let tool = tools
+            .iter()
+            .find(|t| t.name == tool_name)
+            .unwrap_or_else(|| panic!("missing tool {tool_name}"));
+        let schema = serde_json::to_value(tool.output_schema.as_ref().unwrap().as_ref()).unwrap();
+        let validator = jsonschema::draft202012::new(&schema).unwrap();
+        let errs: Vec<String> = validator.iter_errors(payload).map(|e| e.to_string()).collect();
+        assert!(
+            errs.is_empty(),
+            "{tool_name} output failed Draft 2020-12 schema: {errs:?}\npayload: {payload}"
+        );
+    };
+
+    let task_default = server
+        .handle_get_task(&json!({ "id": "warn-task", "include_routes": true }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(!task_default["parse_warnings"].as_array().unwrap().is_empty());
+    validate("get_task", &task_default);
+
+    let task_fan_in = server
+        .handle_get_task(&json!({ "id": "warn-task", "include_routes": true, "include_fan_in": true }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(!task_fan_in["children"].as_array().unwrap().is_empty());
+    validate("get_task", &task_fan_in);
+
+    let doc_fan_in = server
+        .handle_get_document(&json!({ "id": "warn-doc", "format": "json", "include_fan_in": true }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(!doc_fan_in["links_in"].as_array().unwrap().is_empty());
+    validate("get_document", &doc_fan_in);
 }

@@ -181,9 +181,18 @@ type: note
 
     server.handle_refresh_graph(&json!({})).unwrap();
 
-    // Read target note via get_document
-    let res = server
+    // Default get_document omits links_in and emits links_in_count
+    let default_val = server
         .handle_get_document(&json!({"id": "note-target-wikilink"}))
+        .expect("get_document should succeed")
+        .structured_content
+        .expect("must return structured content");
+    assert!(default_val.get("links_in").is_none());
+    assert!(default_val["links_in_count"].as_u64().unwrap() >= 1);
+
+    // Read target note via get_document with include_fan_in: true
+    let res = server
+        .handle_get_document(&json!({"id": "note-target-wikilink", "include_fan_in": true}))
         .expect("get_document should succeed");
     let val = res
         .structured_content
@@ -192,7 +201,7 @@ type: note
     let links_in = val
         .get("links_in")
         .and_then(|v| v.as_array())
-        .expect("AC2: get_document on note with inbound wikilinks must return links_in array");
+        .expect("AC2: get_document with include_fan_in must return links_in array");
 
     assert!(
         !links_in.is_empty(),
@@ -207,9 +216,9 @@ type: note
         "AC2: links_in must list source doc 'doc-source-wikilink', got: {links_in:?}"
     );
 
-    // Also test batch get_document
+    // Also test batch get_document with include_fan_in: true
     let batch_res = server
-        .handle_get_document(&json!({"ids": ["note-target-wikilink"]}))
+        .handle_get_document(&json!({"ids": ["note-target-wikilink"], "include_fan_in": true}))
         .expect("batch get_document should succeed");
     let batch_val = batch_res.structured_content.unwrap();
     let batch_items = batch_val["items"].as_array().unwrap();
@@ -259,7 +268,7 @@ depends_on:
     server.handle_refresh_graph(&json!({})).unwrap();
 
     let res = server
-        .handle_get_document(&json!({"id": "note-dep-target"}))
+        .handle_get_document(&json!({"id": "note-dep-target", "include_fan_in": true}))
         .expect("get_document should succeed");
     let val = res
         .structured_content

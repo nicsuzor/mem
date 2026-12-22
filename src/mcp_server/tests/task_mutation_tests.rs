@@ -159,9 +159,7 @@ fn test_decompose_task_rejects_severity() {
 }
 
 #[test]
-fn test_decompose_task_accepts_agent_intent() {
-    // Agent-set subtask intent is accepted under Nic's standing delegation
-    // (specs/pkb-rules.md §6.3).
+fn test_decompose_task_rejects_retired_intent_and_stakeholder() {
     let server = build_test_server();
     std::fs::create_dir_all("/tmp/test-pkb-project/tasks").unwrap();
 
@@ -185,26 +183,23 @@ fn test_decompose_task_accepts_agent_intent() {
         }
     }
 
-    let subtasks = json!([
-        { "title": "Subtask With Intent", "type": "task", "intent": 1 }
-    ]);
-
-    server
+    let intent_err = server
         .handle_decompose_task(&json!({
             "parent_id": parent_id,
-            "subtasks": subtasks
+            "subtasks": [{ "title": "Subtask With Intent", "type": "task", "intent": 1 }]
         }))
-        .expect("agent-supplied subtask intent via decompose_task should be accepted");
+        .expect_err("retired intent on decompose_task subtask must be rejected");
+    assert_eq!(intent_err.code, ErrorCode::INVALID_PARAMS);
+    assert!(intent_err.message.contains("intent"));
 
-    let graph = server.graph.read();
-    let node = graph
-        .resolve("Subtask With Intent")
-        .expect("subtask must have been created");
-    assert_eq!(
-        node.intent,
-        Some(1),
-        "subtask intent must have been written"
-    );
+    let stakeholder_err = server
+        .handle_decompose_task(&json!({
+            "parent_id": parent_id,
+            "subtasks": [{ "title": "Subtask With Stakeholder", "type": "task", "stakeholder": "reviewer" }]
+        }))
+        .expect_err("retired stakeholder on decompose_task subtask must be rejected");
+    assert_eq!(stakeholder_err.code, ErrorCode::INVALID_PARAMS);
+    assert!(stakeholder_err.message.contains("stakeholder"));
 }
 
 // ── soft session-identity display on subtasks (D1, display-only) ──
@@ -253,7 +248,9 @@ fn test_subtask_identity_visible_on_get_task_and_children() {
     // AC1: identity visible on get_task's child-task listing (decompose_task's
     // default node_type "task" lands in `children`, not the separate
     // node_type=="subtask" `subtasks` array).
-    let get_res = server.handle_get_task(&json!({"id": parent_id})).unwrap();
+    let get_res = server
+        .handle_get_task(&json!({"id": parent_id, "include_fan_in": true}))
+        .unwrap();
     let get_text = get_res
         .content
         .iter()

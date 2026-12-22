@@ -69,7 +69,7 @@ fn test_intent_default_is_documented_as_p4() {
         "create must document intent default as P4"
     );
     assert!(
-        checked_tools.contains(&"decompose_task".to_string()),
-        "decompose_task must document intent default as P4"
+        !checked_tools.contains(&"decompose_task".to_string()),
+        "decompose_task retired subtask intent and must not advertise intent default"
     );
 }
