@@ -86,9 +86,12 @@ Barred:
 
 - "Superseded" / "historical" sections kept below the current version;
 - changelogs and dated append-only layers ("REVISED <date>", "Update:" or clarification notes, progress stacks, resume, log, report, verdict or handback sections);
+- raw merge dividers (`## Merged from:`), embedded YAML frontmatter blocks inside bodies, consecutive duplicate headings produced by repeated section writes, and coexisting pre- and post-event claims that contradict each other;
 - frontmatter keys no write tool takes (provenance, run or session bookkeeping);
 - corrections that quote what the node used to say. Delete the old claim;
 - retained losing options with their refutations, where the option is not a live temptation.
+
+**Extracting durable facts precedes stripping plumbing**: when a document mixes durable domain or user facts with leaked agent instructions, tool recipes, ephemeral local or container paths, or mechanical byte and count quotas, move the durable facts into their owning canonical notes first before removing the operational plumbing.
 
 **One narrow carve-out.** Where a retired premise would otherwise be re-derived by the next reader, keep one line of warning beside the claim it retires, and delete the derivation. Test: does a reader who never knew the old version still need this sentence to avoid walking back into it?
 
@@ -127,17 +130,19 @@ Resolution looks up claimed identity (frontmatter `id:`, explicit `permalink:`) 
 - Never mint a bare-word id that an existing file's name already produces. Auto-generated `<slug>-<hex>` ids are safe.
 - Write a whole id in `parent:`, never a shorthand the resolver must widen.
 - Never duplicate an explicit `permalink:` across nodes.
-- Omit `alias` and `permalink` on new nodes. Add `alias` only when a node is renamed and its old name or id may be referenced elsewhere.
+- Omit `alias` and `permalink` on new nodes. Add `alias` only when a node is renamed or absorbs a retired duplicate whose old name or id may be referenced elsewhere, checking across the entire graph first that the added value causes zero `id` or `alias` collisions (including against root domain task ids).
 - A filename stem is frozen at creation; frontmatter `id:` and `title:` are authoritative.
 
 ### 2.6. Linking
 
 Every frontmatter edge field is parsed on every node type. Which field means what is in `references/TAXONOMY.md` ("Edge Semantics and Cycle Policy"). Authoring rules:
 
-- **`parent` says where a node lives; a `serves` link says what it is for** (`links`, labels and values in `specs/flow-rule.md` §4). A dangling `parent` makes the node an orphan.
+- **`parent` says where a node lives; a `serves` link says what it is for** (`links`, labels and values in the link-schema section of `specs/flow-rule.md`). A dangling `parent` makes the node an orphan.
 - **Targets are never parents.** Work reaches a `target` through a `serves` link.
 - **Load-bearing relations go in frontmatter**: `parent`, `depends_on`, `links`, `supersedes`. `contributes_to` and `soft_depends_on` are legacy keys the migration converts to links; don't write them. Never write `superseded_by`; it is the computed reverse.
-- **Context goes in body wikilinks.** A wikilink is a real edge on every node type and the only "see also" mechanism; one keeps a reference-tier node off the orphan list. Cite prior nodes with wikilinks instead of re-explaining them.
+- **Readable inline body wikilinks** (`[[id|readable phrase]]`, with Markdown footnotes `[^1]` for low-level technical provenance) carry context and serve as the only "see also" edge mechanism on every node type, keeping reference-tier nodes off the orphan list.
+- **Inline code backticks around `[[wikilinks]]`** are barred because code spans bypass `pkb lint` link validation and render as code literals rather than navigable links.
+- **Broken references and dead edges** are never silenced by stripping brackets into bare or backticked opaque ids. Repoint a broken reference to its live survivor, restore a wrongly deleted enduring node from git history when inbound links show enduring value, or rewrite a retired ephemeral task reference into plain prose; remove dangling edges and edges to or from `cancelled` tasks.
 - **Never author inert relations**: a `related:` or `goals:` field, or a `## Related` / `## See also` / `## References` heading. None builds an edge.
 - **Refer to documents by id or wikilink, never by filesystem path.** Where a path is unavoidable, make it relative to the PKB root.
 - **Wire at the highest node where the answer is the same for everything beneath it.** Members that would all take the same `stated_weight` and justification are one obligation: wire their shared container once. Per-leaf edges on fungible members invent a discrimination that does not exist. Members with their own contribution and ship risk carry their own edges.
@@ -153,9 +158,11 @@ Imported material (documents, old notes, transcripts) is valued mostly for the c
 - When a source names several existing projects together, record the relation even if each project is documented alone.
 - A recurring strategic tension (prototyping against shipping) is knowledge in its own right: one note, wikilinked from every project it affects.
 
-### 2.8. One subject, one note
+### 2.8. One subject, one note, domain placement, and primitive roles
 
 Every subject has exactly one canonical note. A ruling and its current operational state (built, deployed, enforced) sit together in that note, never in twin notes, so checking whether a ruling is live means reading one document. When a second note on a subject appears, merge it into the canonical one immediately (Section 3.3); never leave it as a companion or shadow.
+
+In domain-organised vaults, pass `dir` on `create` or `convert_document` so records land in their owning semantic domain directory rather than generic format buckets or mechanical id-prefix folders (`create_task` routes to `<project>/` or `tasks/` by default; isolating tasks under `<domain>/tasks/` is maintained by repository moves when desired). Keep each primitive strictly in its role: `type: index` serves as a clean thematic routing list of annotated links without third-person dossier prose, raw tables, scope or maintenance boilerplate, telemetry counters, or missing-note tombstones, while `type: contact` holds people and organisations rather than topic notes.
 
 ---
 
@@ -188,7 +195,9 @@ The merging agent therefore lists each node's atomic claims (shared, contradicto
 
 `batch_merge` only unions tags and `depends_on`, reparents children, redirects inbound references, records `supersedes` on the canonical node and deletes the sources outright, leaving no cancelled stub. It rejects a merge that would create a dependency cycle. It does not carry bodies across: the agent writes the consolidated body on the canonical node.
 
-Duplicate detection returns candidates, not verdicts. A `find_duplicates` score never gates a merge, in either direction: title-pattern collisions (date or meeting prefixes, one project prefix on different artefacts, section numbering across sibling epics) score near 1.0 without content equivalence, and genuine pairs often score low. Decide by reading titles and, where titles are heterogeneous or pattern-shaped, bodies. When score and titles disagree, trust the titles.
+Duplicate detection returns candidates, not verdicts. A `find_duplicates` score never gates a merge, in either direction: title-pattern collisions (date or meeting prefixes, one project prefix on different artefacts, section numbering across sibling epics) score near 1.0 without content equivalence, and genuine pairs often score low. Decide by reading full records rather than filenames, id prefixes, or narrow regexes. When score and titles disagree, trust the titles and body content.
+
+When curation finds a structural, referential, primitive, or accretion defect, treat it as an exemplar of a general class and sample unrelated domains for sibling occurrences before closing. Passing mechanical schema or broken-link lint is a floor rather than certification: full-record inspection confirms primitive fidelity, semantic domain placement, unmasked inline links, current-state temporal synthesis, and untouched `work`, `archive`, and `log` verbatim bodies.
 
 Hygiene runs in every consolidation pass and whenever a task is released as done; it does not wait to be asked.
 
