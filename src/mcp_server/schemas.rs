@@ -49,6 +49,17 @@ fn insert_work_and_contact_props(props: &mut serde_json::Map<String, serde_json:
     }
 }
 
+fn parse_warning_item_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "field": { "type": "string" },
+            "message": { "type": "string" }
+        },
+        "required": ["field", "message"]
+    })
+}
+
 fn export_graph_node_item_schema() -> serde_json::Value {
     let mut props = serde_json::Map::new();
     let core = serde_json::json!({
@@ -59,6 +70,7 @@ fn export_graph_node_item_schema() -> serde_json::Value {
         "node_type": { "type": ["string", "null"] },
         "raw_node_type": { "type": ["string", "null"] },
         "status": { "type": ["string", "null"] },
+        "description": { "type": ["string", "null"] },
         "consolidated": { "type": ["boolean", "null"] },
         "consolidated_at": { "type": ["string", "null"] },
         "intent": { "type": ["integer", "null"] },
@@ -323,7 +335,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "get_document",
-                "Read doc (returns full body by default); supports ids, fields, detail: full|summary|metadata.",
+                "Read doc (returns full body by default; omits fan-in arrays and returns *_count unless include_fan_in=true or named in fields); supports ids, fields, max_bytes, detail: full|summary|metadata.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -333,6 +345,11 @@ impl PkbSearchServer {
                             "type": "string",
                             "enum": ["metadata", "summary", "full"],
                             "default": "full"
+                        },
+                        "include_fan_in": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Include fan-in arrays (links_in, children, subtasks, blocks, soft_blocks, contributed_by); default false."
                         },
                         "fields": {
                             "type": ["string", "array"],
@@ -350,7 +367,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "get_task",
-                "Read task/flow (gain, loss_averted, decision_value; returns full body by default). Detail: full|summary|metadata.",
+                "Read task/flow (gain, loss_averted, decision_value; returns full body by default; omits fan-in arrays and returns *_count unless include_fan_in=true or named in fields). Detail: full|summary|metadata.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -360,6 +377,11 @@ impl PkbSearchServer {
                             "type": "string",
                             "enum": ["metadata", "summary", "full"],
                             "default": "full"
+                        },
+                        "include_fan_in": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Include fan-in arrays (links_in, children, subtasks, blocks, soft_blocks, contributed_by); default false."
                         },
                         "budget_ms": { "type": "integer" },
                         "max_bytes": { "type": "integer" },
@@ -391,7 +413,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "list_documents",
-                "List docs with filters and pagination.",
+                "List docs with filters (including parent, project, genre) and pagination.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -403,6 +425,7 @@ impl PkbSearchServer {
                         "type": { "type": "string" },
                         "genre": { "type": "string", "description": "Optional work/log subtype filter (e.g. template, spec, review, daily)." },
                         "project": { "type": "string", "description": "Filter by project slug or registry alias (case-insensitive)." },
+                        "parent": { "type": "string", "description": "Filter by parent node ID or alias." },
                         "status": { "type": "string" },
                         "title_contains": { "type": "string" },
                         "since": { "type": "string" },
@@ -423,11 +446,12 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "list_tasks",
-                "List tasks in flow order (cliff first, then gain + loss_averted desc).",
+                "List tasks in flow order (cliff first, then gain + loss_averted desc); supports parent filter and pagination.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
                         "project": { "type": "string" },
+                        "parent": { "type": "string", "description": "Filter by parent node ID or alias." },
                         "status": {
                             "type": ["string", "array"],
                             "items": { "type": "string" }
@@ -1473,11 +1497,23 @@ impl PkbSearchServer {
                     "salience": { "type": ["number", "null"] },
                     "frontmatter": { "type": "object" },
                     "links_in": { "type": "array", "items": { "type": "object" } },
+                    "links_in_count": { "type": "integer" },
+                    "children": { "type": "array", "items": { "type": "object" } },
+                    "children_count": { "type": "integer" },
+                    "subtasks": { "type": "array", "items": { "type": "object" } },
+                    "subtasks_count": { "type": "integer" },
+                    "blocks": { "type": "array", "items": { "type": "object" } },
+                    "blocks_count": { "type": "integer" },
+                    "soft_blocks": { "type": "array", "items": { "type": "object" } },
+                    "soft_blocks_count": { "type": "integer" },
+                    "contributed_by": { "type": "array", "items": { "type": "string" } },
+                    "contributed_by_count": { "type": "integer" },
                     "links_out": { "type": "array", "items": { "type": "object" } },
                     "body": { "type": "string" },
                     "genre": { "type": ["string", "null"] },
                     "contact": { "type": ["object", "null"] },
                     "truncated": { "type": "boolean" },
+                    "truncation_hint": { "type": "string" },
                     "body_bytes": { "type": "integer" },
                     "items": { "type": "array", "items": { "type": "object" } },
                     "not_found": { "type": "array", "items": { "type": "string" } },
@@ -1503,6 +1539,10 @@ impl PkbSearchServer {
                                 "genre": { "type": ["string", "null"] },
                                 "status": { "type": ["string", "null"] },
                                 "project": { "type": ["string", "null"] },
+                                "parent": { "type": ["string", "null"] },
+                                "description": { "type": ["string", "null"] },
+                                "alias": { "type": "array", "items": { "type": "string" } },
+                                "aliases": { "type": "array", "items": { "type": "string" } },
                                 "tags": { "type": "array", "items": { "type": "string" } },
                                 "modified": { "type": ["string", "null"] },
                                 "path": { "type": "string" }
@@ -1537,12 +1577,22 @@ impl PkbSearchServer {
                     "body": { "type": "string" },
                     "body_bytes": { "type": "integer" },
                     "truncated": { "type": "boolean" },
+                    "truncation_hint": { "type": "string" },
                     "salience": { "type": ["number", "null"] },
                     "display": { "type": "object" },
                     "flow": { "type": "object" },
                     "frontmatter": { "type": "object" },
+                    "goals": { "type": "array", "items": { "type": "string" } },
+                    "parse_warnings": { "type": "array", "items": parse_warning_item_schema() },
                     "links_out": { "type": "array", "items": { "type": "object" } },
                     "links_in": { "type": "array", "items": { "type": "object" } },
+                    "links_in_count": { "type": "integer" },
+                    "children_count": { "type": "integer" },
+                    "subtasks_count": { "type": "integer" },
+                    "blocks_count": { "type": "integer" },
+                    "soft_blocks": { "type": "array", "items": { "type": "object" } },
+                    "soft_blocks_count": { "type": "integer" },
+                    "contributed_by_count": { "type": "integer" },
                     "message": { "type": "string" },
                     "modified": { "type": "string" }
                 }
@@ -1764,9 +1814,9 @@ impl PkbSearchServer {
                     "tree": { "type": "string" }
                 }
             }),
-            "get_task" => serde_json::json!({
-                "type": "object",
-                "properties": {
+            "get_task" => {
+                let mut props = serde_json::Map::new();
+                let core = serde_json::json!({
                     "id": { "type": "string" },
                     "title": { "type": "string" },
                     "status": { "type": "string" },
@@ -1775,30 +1825,51 @@ impl PkbSearchServer {
                     "frontmatter": { "type": "object" },
                     "depends_on": { "type": "array", "items": { "type": "object" } },
                     "blocks": { "type": "array", "items": { "type": "object" } },
+                    "blocks_count": { "type": "integer" },
+                    "soft_blocks": { "type": "array", "items": { "type": "object" } },
+                    "soft_blocks_count": { "type": "integer" },
                     "children": { "type": "array", "items": { "type": "object" } },
+                    "children_count": { "type": "integer" },
                     "subtasks": { "type": "array", "items": { "type": "object" } },
+                    "subtasks_count": { "type": "integer" },
                     "parent": { "type": "object" },
                     "closes": { "type": "array", "items": { "type": "object" } },
-                    "goals": { "type": "array", "items": { "type": "object" } },
+                    "goals": { "type": "array", "items": { "type": "string" } },
                     "contributes_to": { "type": "array", "items": { "type": "object" } },
                     "contributed_by": { "type": "array", "items": { "type": "string" } },
+                    "contributed_by_count": { "type": "integer" }
+                });
+                let extra = serde_json::json!({
                     "blocked": { "type": "boolean" },
-                    "parse_warnings": { "type": "array", "items": { "type": "string" } },
+                    "parse_warnings": { "type": "array", "items": parse_warning_item_schema() },
                     "days_until_due": { "type": "integer" },
                     "links_out": { "type": "array", "items": { "type": "object" } },
                     "links_in": { "type": "array", "items": { "type": "object" } },
+                    "links_in_count": { "type": "integer" },
                     "flow": { "type": "object" },
                     "display": { "type": "object" },
+                    "salience": { "type": ["number", "null"] },
                     "truncated": { "type": "boolean" },
+                    "truncation_hint": { "type": "string" },
                     "body_bytes": { "type": "integer" },
                     "routes": { "type": "object" },
+                    "routes_truncated": { "type": "boolean" },
                     "explanation": { "type": "string" },
                     "body": { "type": "string" },
                     "items": { "type": "array", "items": { "type": "object" } },
                     "not_found": { "type": "array", "items": { "type": "string" } },
                     "timed_out": { "type": "array", "items": { "type": "string" } }
+                });
+                for part in [core, extra] {
+                    if let serde_json::Value::Object(obj) = part {
+                        props.extend(obj);
+                    }
                 }
-            }),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": props
+                })
+            }
             "get_task_status" => serde_json::json!({
                 "type": "object",
                 "properties": {

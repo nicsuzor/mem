@@ -181,9 +181,28 @@ type: note
 
     server.handle_refresh_graph(&json!({})).unwrap();
 
-    // Read target note via get_document
-    let res = server
+    // Default get_document omits links_in and emits exact links_in_count
+    let default_res = server
         .handle_get_document(&json!({"id": "note-target-wikilink"}))
+        .expect("get_document should succeed");
+    let default_val = default_res
+        .structured_content
+        .expect("must return structured content");
+    assert!(
+        default_val.get("links_in").is_none(),
+        "default get_document must omit links_in"
+    );
+    assert!(
+        default_val
+            .get("links_in_count")
+            .and_then(|v| v.as_u64())
+            .is_some_and(|c| c >= 1),
+        "default get_document must emit links_in_count >= 1"
+    );
+
+    // Read target note via get_document with include_fan_in=true
+    let res = server
+        .handle_get_document(&json!({"id": "note-target-wikilink", "include_fan_in": true}))
         .expect("get_document should succeed");
     let val = res
         .structured_content
@@ -192,7 +211,7 @@ type: note
     let links_in = val
         .get("links_in")
         .and_then(|v| v.as_array())
-        .expect("AC2: get_document on note with inbound wikilinks must return links_in array");
+        .expect("AC2: get_document with include_fan_in=true must return links_in array");
 
     assert!(
         !links_in.is_empty(),
@@ -207,16 +226,27 @@ type: note
         "AC2: links_in must list source doc 'doc-source-wikilink', got: {links_in:?}"
     );
 
-    // Also test batch get_document
+    // Also test explicit fields=["id","links_in"]
+    let field_val = server
+        .handle_get_document(&json!({"id": "note-target-wikilink", "fields": ["id", "links_in"]}))
+        .expect("get_document fields=[id,links_in] should succeed")
+        .structured_content
+        .unwrap();
+    assert!(field_val["links_in"].as_array().unwrap().iter().any(|link| {
+        link.get("from").and_then(|f| f.as_str()) == Some("doc-source-wikilink")
+            || link.get("id").and_then(|id| id.as_str()) == Some("doc-source-wikilink")
+    }));
+
+    // Also test batch get_document with include_fan_in=true
     let batch_res = server
-        .handle_get_document(&json!({"ids": ["note-target-wikilink"]}))
+        .handle_get_document(&json!({"ids": ["note-target-wikilink"], "include_fan_in": true}))
         .expect("batch get_document should succeed");
     let batch_val = batch_res.structured_content.unwrap();
     let batch_items = batch_val["items"].as_array().unwrap();
     let batch_links_in = batch_items[0]
         .get("links_in")
         .and_then(|v| v.as_array())
-        .expect("AC2: batch get_document must return links_in");
+        .expect("AC2: batch get_document with include_fan_in=true must return links_in");
     assert!(batch_links_in.iter().any(|link| {
         link.get("from").and_then(|f| f.as_str()) == Some("doc-source-wikilink")
             || link.get("id").and_then(|id| id.as_str()) == Some("doc-source-wikilink")
@@ -258,8 +288,16 @@ depends_on:
 
     server.handle_refresh_graph(&json!({})).unwrap();
 
-    let res = server
+    let default_val = server
         .handle_get_document(&json!({"id": "note-dep-target"}))
+        .expect("get_document should succeed")
+        .structured_content
+        .expect("must return structured content");
+    assert!(default_val.get("links_in").is_none());
+    assert!(default_val["links_in_count"].as_u64().unwrap() >= 1);
+
+    let res = server
+        .handle_get_document(&json!({"id": "note-dep-target", "include_fan_in": true}))
         .expect("get_document should succeed");
     let val = res
         .structured_content
@@ -268,7 +306,7 @@ depends_on:
     let links_in = val
         .get("links_in")
         .and_then(|v| v.as_array())
-        .expect("AC2: get_document on note with inbound edges must return links_in array");
+        .expect("AC2: get_document with include_fan_in=true must return links_in array");
 
     assert!(
         links_in.iter().any(|link| {

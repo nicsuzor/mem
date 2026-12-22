@@ -137,6 +137,199 @@ impl PkbSearchServer {
         Ok(self.abs_path(rel))
     }
 
+    pub(crate) fn parse_optional_bool_param(
+        args: &JsonValue,
+        name: &str,
+    ) -> Result<bool, McpError> {
+        match args.get(name) {
+            None | Some(JsonValue::Null) => Ok(false),
+            Some(JsonValue::Bool(b)) => Ok(*b),
+            Some(other) => Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Invalid '{name}' parameter: expected boolean, found {other}"
+                )),
+                data: None,
+            }),
+        }
+    }
+
+    pub(crate) fn enforce_item_max_bytes(
+        item: &mut JsonValue,
+        max_bytes: usize,
+        node_id: &str,
+        exact_counts: &[(&str, usize)],
+        original_body: Option<&str>,
+    ) {
+        let serialized_len = |v: &JsonValue| serde_json::to_string(v).map(|s| s.len()).unwrap_or(0);
+        if serialized_len(item) <= max_bytes {
+            return;
+        }
+
+        const NON_BODY_ARRAYS: &[&str] = &[
+            "links_in",
+            "children",
+            "subtasks",
+            "blocks",
+            "soft_blocks",
+            "contributed_by",
+            "links_out",
+            "depends_on",
+            "closes",
+            "contributes_to",
+            "goals",
+            "parse_warnings",
+        ];
+
+        let mut affected_arrays: Vec<&'static str> = Vec::new();
+        let stamp_truncation = |item: &mut JsonValue, affected: &[&'static str]| {
+            if let Some(map) = item.as_object_mut() {
+                map.insert("truncated".to_string(), serde_json::json!(true));
+                for &k in affected {
+                    if let Some(&(_, count)) = exact_counts.iter().find(|(ek, _)| *ek == k) {
+                        map.insert(format!("{k}_count"), serde_json::json!(count));
+                    }
+                }
+                if !affected.is_empty() {
+                    map.insert(
+                        "truncation_hint".to_string(),
+                        serde_json::json!(format!(
+                            "Response exceeded max_bytes ({max_bytes}); omitted/truncated [{}]. Use `fields` to select specific fields or paginate with `list_tasks(parent=\"{node_id}\", limit=...)` / `list_documents(parent=\"{node_id}\", limit=...)`.",
+                            affected.join(", ")
+                        )),
+                    );
+                }
+            }
+        };
+
+        for &key in NON_BODY_ARRAYS {
+            if serialized_len(item) <= max_bytes {
+                break;
+            }
+            let is_nonempty_arr = item
+                .get(key)
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty());
+            if !is_nonempty_arr {
+                continue;
+            }
+            let Some(full_arr) = item
+                .as_object_mut()
+                .and_then(|m| m.remove(key))
+                .and_then(|v| match v {
+                    JsonValue::Array(a) => Some(a),
+                    _ => None,
+                })
+            else {
+                continue;
+            };
+            affected_arrays.push(key);
+            stamp_truncation(item, &affected_arrays);
+
+            let len_without = serialized_len(item);
+            if len_without < max_bytes {
+                let mut lo = 1usize;
+                let mut hi = full_arr.len();
+                let mut best = 0usize;
+                while lo <= hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if let Some(map) = item.as_object_mut() {
+                        map.insert(key.to_string(), JsonValue::Array(full_arr[..mid].to_vec()));
+                    }
+                    if serialized_len(item) <= max_bytes {
+                        best = mid;
+                        if mid == full_arr.len() {
+                            break;
+                        }
+                        lo = mid + 1;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                if let Some(map) = item.as_object_mut() {
+                    if best > 0 {
+                        map.insert(key.to_string(), JsonValue::Array(full_arr[..best].to_vec()));
+                    } else {
+                        map.remove(key);
+                    }
+                }
+                break;
+            }
+        }
+
+        if serialized_len(item) > max_bytes {
+            if let Some(raw_body) = original_body {
+                if item.get("body").is_some() {
+                    let prev_body = item.as_object_mut().and_then(|m| m.remove("body"));
+                    let overhead = serialized_len(item) + 10;
+                    if overhead < max_bytes {
+                        let mut lo = 0usize;
+                        let mut hi = raw_body.len();
+                        let mut best_body: Option<String> = None;
+                        while lo <= hi {
+                            let mid = lo + (hi - lo) / 2;
+                            let cut = raw_body.floor_char_boundary(mid);
+                            let (candidate, _, _) =
+                                Self::truncate_body_with_info(raw_body.to_string(), Some(cut));
+                            if let Some(map) = item.as_object_mut() {
+                                map.insert("body".to_string(), serde_json::json!(&candidate));
+                                map.insert("truncated".to_string(), serde_json::json!(true));
+                            }
+                            if serialized_len(item) <= max_bytes {
+                                best_body = Some(candidate);
+                                if mid == raw_body.len() {
+                                    break;
+                                }
+                                lo = mid + 1;
+                            } else {
+                                if mid == 0 {
+                                    break;
+                                }
+                                hi = mid - 1;
+                            }
+                        }
+                        if let Some(body_str) = best_body {
+                            if let Some(map) = item.as_object_mut() {
+                                map.insert("body".to_string(), serde_json::json!(body_str));
+                                map.insert("truncated".to_string(), serde_json::json!(true));
+                            }
+                        } else {
+                            let (zero_body, _, _) =
+                                Self::truncate_body_with_info(raw_body.to_string(), Some(0));
+                            let zero_len = {
+                                if let Some(map) = item.as_object_mut() {
+                                    map.insert("body".to_string(), serde_json::json!(&zero_body));
+                                    map.insert("truncated".to_string(), serde_json::json!(true));
+                                }
+                                serialized_len(item)
+                            };
+                            if let Some(prev) = prev_body {
+                                let prev_len = {
+                                    if let Some(map) = item.as_object_mut() {
+                                        map.insert("body".to_string(), prev.clone());
+                                    }
+                                    serialized_len(item)
+                                };
+                                if zero_len <= prev_len {
+                                    if let Some(map) = item.as_object_mut() {
+                                        map.insert(
+                                            "body".to_string(),
+                                            serde_json::json!(zero_body),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(prev) = prev_body {
+                        if let Some(map) = item.as_object_mut() {
+                            map.insert("body".to_string(), prev);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn truncate_body_with_info(
         body: String,
         max_bytes: Option<usize>,

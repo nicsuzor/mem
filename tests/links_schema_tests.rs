@@ -43,6 +43,7 @@ fn make_doc(id: &str, fm: serde_json::Value) -> PkbDocument {
             .get("status")
             .and_then(|v| v.as_str())
             .map(String::from),
+        description: None,
         consolidated: None,
         consolidated_at: None,
         modified: Some("2026-10-10T00:00:00Z".to_string()),

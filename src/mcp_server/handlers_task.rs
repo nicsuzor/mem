@@ -136,12 +136,15 @@ pub(crate) fn parse_status_filter(
 pub(crate) const GET_TASK_FIELDS: &[&str] = &[
     "blocked",
     "blocks",
+    "blocks_count",
     "body",
     "body_bytes",
     "children",
+    "children_count",
     "classification",
     "closes",
     "contributed_by",
+    "contributed_by_count",
     "contributes_to",
     "days_until_due",
     "depends_on",
@@ -152,6 +155,7 @@ pub(crate) const GET_TASK_FIELDS: &[&str] = &[
     "goals",
     "id",
     "links_in",
+    "links_in_count",
     "links_out",
     "parent",
     "parse_warnings",
@@ -159,10 +163,14 @@ pub(crate) const GET_TASK_FIELDS: &[&str] = &[
     "routes",
     "routes_truncated",
     "salience",
+    "soft_blocks",
+    "soft_blocks_count",
     "status",
     "subtasks",
+    "subtasks_count",
     "title",
     "truncated",
+    "truncation_hint",
 ];
 
 pub(crate) const LIST_TASKS_FIELDS: &[&str] = &[
@@ -813,6 +821,7 @@ impl PkbSearchServer {
             }
         }
         super::parse_and_validate_fields_param(args, "get_task", GET_TASK_FIELDS)?;
+        Self::parse_optional_bool_param(args, "include_fan_in")?;
 
         if let Some(id_array) = args.get("ids").and_then(|v| v.as_array()) {
             let mut items = Vec::new();
@@ -932,6 +941,7 @@ impl PkbSearchServer {
         }
         let fields_filter =
             super::parse_and_validate_fields_param(args, "get_task", GET_TASK_FIELDS)?;
+        let include_fan_in = Self::parse_optional_bool_param(args, "include_fan_in")?;
         let id = args
             .get("id")
             .and_then(|v| v.as_str())
@@ -1049,54 +1059,88 @@ impl PkbSearchServer {
             }
         };
 
+        let wants_fan_in = |k: &str| -> bool {
+            include_fan_in || fields_filter.as_ref().is_some_and(|f| f.contains(k))
+        };
+
+        let links_in_vec = if wants_fan_in("links_in") {
+            Some(graph.links_in(&node.id))
+        } else {
+            None
+        };
+        let links_in_count = links_in_vec
+            .as_ref()
+            .map(|v| v.len())
+            .unwrap_or_else(|| graph.links_in(&node.id).len());
+        let children_count = node.children.len();
+        let subtasks_count = node.subtasks.len();
+        let blocks_count = node.blocks.len();
+        let soft_blocks_count = node.soft_blocks.len();
+        let contributed_by_count = node.contributed_by.len();
+
         let depends_on: Vec<serde_json::Value> =
             node.depends_on.iter().map(|d| resolve_ref(d)).collect();
-        let blocks: Vec<serde_json::Value> = node.blocks.iter().map(|b| resolve_ref(b)).collect();
+        let blocks: Vec<serde_json::Value> = if wants_fan_in("blocks") {
+            node.blocks.iter().map(|b| resolve_ref(b)).collect()
+        } else {
+            Vec::new()
+        };
+        let soft_blocks: Vec<serde_json::Value> = if wants_fan_in("soft_blocks") {
+            node.soft_blocks.iter().map(|b| resolve_ref(b)).collect()
+        } else {
+            Vec::new()
+        };
         // Children carry the claiming session/agent identity too (D1: display-only,
         // soft — reviewer-vs-executor separation visible on reads, never enforced).
         // This covers the common decompose_task case (child node_type "task"),
         // distinct from the `node.subtasks` list below (node_type "subtask").
-        let children: Vec<serde_json::Value> = node
-            .children
-            .iter()
-            .map(|c| {
-                if let Some(n) = graph.resolve(c) {
-                    serde_json::json!({
-                        "id": n.id,
-                        "title": n.label,
-                        "status": n.status,
-                        "assignee": n.assignee,
-                    })
-                } else {
-                    serde_json::json!({ "id": c })
-                }
-            })
-            .collect();
+        let children: Vec<serde_json::Value> = if wants_fan_in("children") {
+            node.children
+                .iter()
+                .map(|c| {
+                    if let Some(n) = graph.resolve(c) {
+                        serde_json::json!({
+                            "id": n.id,
+                            "title": n.label,
+                            "status": n.status,
+                            "assignee": n.assignee,
+                        })
+                    } else {
+                        serde_json::json!({ "id": c })
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let closes: Vec<serde_json::Value> = node.closes.iter().map(|c| resolve_ref(c)).collect();
         let parent = node.parent.as_ref().map(|p| resolve_ref(p));
 
-        // Build subtask list and inject a checklist section into the body
-        let subtask_nodes: Vec<serde_json::Value> = node
-            .subtasks
-            .iter()
-            .map(|sid| {
-                if let Some(n) = graph.resolve(sid) {
-                    serde_json::json!({
-                        "id": n.id,
-                        "title": n.label,
-                        "status": n.status,
-                        // Display-only session/agent identity (D1: soft, non-blocking —
-                        // reviewer-vs-executor separation visible on reads, never enforced).
-                        "assignee": n.assignee,
-                    })
-                } else {
-                    serde_json::json!({ "id": sid })
-                }
-            })
-            .collect();
+        // Build subtask list and inject a checklist section into the body only
+        // when subtask fan-in is requested.
+        let mut subtask_nodes_sorted: Vec<serde_json::Value> = if wants_fan_in("subtasks") {
+            node.subtasks
+                .iter()
+                .map(|sid| {
+                    if let Some(n) = graph.resolve(sid) {
+                        serde_json::json!({
+                            "id": n.id,
+                            "title": n.label,
+                            "status": n.status,
+                            // Display-only session/agent identity (D1: soft, non-blocking —
+                            // reviewer-vs-executor separation visible on reads, never enforced).
+                            "assignee": n.assignee,
+                        })
+                    } else {
+                        serde_json::json!({ "id": sid })
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         // Sort subtasks by numeric suffix so they appear in order
-        let mut subtask_nodes_sorted = subtask_nodes;
         subtask_nodes_sorted.sort_by(|a, b| {
             let parse_n = |v: &serde_json::Value| -> u32 {
                 v.get("id")
@@ -1108,7 +1152,7 @@ impl PkbSearchServer {
             parse_n(a).cmp(&parse_n(b))
         });
 
-        let body = if !subtask_nodes_sorted.is_empty() {
+        let body = if wants_fan_in("subtasks") && !subtask_nodes_sorted.is_empty() {
             let mut checklist = String::from("\n\n## Subtasks\n\n");
             for st in &subtask_nodes_sorted {
                 let done = crate::graph::is_completed(st.get("status").and_then(|s| s.as_str()));
@@ -1125,6 +1169,7 @@ impl PkbSearchServer {
             body
         };
 
+        let raw_body_for_budget = body.clone();
         let detail = args.get("detail").and_then(|v| v.as_str());
         let max_bytes = args
             .get("max_bytes")
@@ -1280,20 +1325,33 @@ impl PkbSearchServer {
             "project": node.project,
             "classification": node.classification,
             "depends_on": depends_on,
-            "blocks": blocks,
-            "children": children,
             "parent": parent,
             "blocked": graph.is_blocked(&node.id),
             "days_until_due": days_until_due,
             "display": display,
             "truncated": truncated,
             "body_bytes": total_bytes,
+            "links_in_count": links_in_count,
+            "children_count": children_count,
+            "subtasks_count": subtasks_count,
+            "blocks_count": blocks_count,
+            "soft_blocks_count": soft_blocks_count,
+            "contributed_by_count": contributed_by_count,
             "salience": self.salience_store.write().record_access(&node.id, crate::salience::AccessType::McpRetrieval),
         });
         if wants_field("frontmatter") {
             result["frontmatter"] = frontmatter;
         }
-        if wants_field("subtasks") {
+        if wants_fan_in("blocks") {
+            result["blocks"] = serde_json::json!(blocks);
+        }
+        if wants_fan_in("soft_blocks") {
+            result["soft_blocks"] = serde_json::json!(soft_blocks);
+        }
+        if wants_fan_in("children") {
+            result["children"] = serde_json::json!(children);
+        }
+        if wants_fan_in("subtasks") {
             result["subtasks"] = serde_json::json!(subtask_nodes_sorted);
         }
         if wants_field("closes") {
@@ -1305,7 +1363,7 @@ impl PkbSearchServer {
         if wants_field("contributes_to") {
             result["contributes_to"] = serde_json::json!(contributes_to);
         }
-        if wants_field("contributed_by") {
+        if wants_fan_in("contributed_by") {
             result["contributed_by"] = serde_json::json!(node.contributed_by);
         }
         if wants_field("parse_warnings") {
@@ -1314,8 +1372,8 @@ impl PkbSearchServer {
         if wants_field("links_out") {
             result["links_out"] = serde_json::json!(graph.links_out(&node.id));
         }
-        if wants_field("links_in") {
-            result["links_in"] = serde_json::json!(graph.links_in(&node.id));
+        if let Some(ref links_in) = links_in_vec {
+            result["links_in"] = serde_json::json!(links_in);
         }
         if wants_field("flow") {
             result["flow"] = serde_json::json!(node_flow);
@@ -1368,6 +1426,29 @@ impl PkbSearchServer {
         }
 
         Self::prune_null_and_empty(&mut result);
+
+        if let Some(limit) = max_bytes {
+            let exact_counts = [
+                ("links_in", links_in_count),
+                ("children", children_count),
+                ("subtasks", subtasks_count),
+                ("blocks", blocks_count),
+                ("soft_blocks", soft_blocks_count),
+                ("contributed_by", contributed_by_count),
+            ];
+            let display_id = node.task_id.as_deref().unwrap_or(&node.id);
+            Self::enforce_item_max_bytes(
+                &mut result,
+                limit,
+                display_id,
+                &exact_counts,
+                if metadata_only {
+                    None
+                } else {
+                    Some(&raw_body_for_budget)
+                },
+            );
+        }
 
         let json = serde_json::to_string(&result).unwrap_or_default();
         Ok(Self::structured_result(json, result))
@@ -1859,6 +1940,11 @@ impl PkbSearchServer {
             .and_then(crate::display_rank::TaskSort::from_str_loose)
             .unwrap_or(crate::display_rank::TaskSort::Default);
         let project = args.get("project").and_then(|v| v.as_str());
+        let parent_filter = args
+            .get("parent")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let tags: Vec<String> = args
             .get("tags")
             .and_then(|v| v.as_array())
@@ -2058,6 +2144,14 @@ impl PkbSearchServer {
                         }
                     })
                     .unwrap_or(false)
+            });
+        }
+        if let Some(p) = parent_filter {
+            let canonical_parent = graph.resolve(p).map(|n| n.id.as_str()).unwrap_or(p);
+            tasks.retain(|t| {
+                t.parent.as_deref().is_some_and(|tp| {
+                    tp.eq_ignore_ascii_case(canonical_parent) || tp.eq_ignore_ascii_case(p)
+                })
             });
         }
         if let Some(dt) = doc_type {

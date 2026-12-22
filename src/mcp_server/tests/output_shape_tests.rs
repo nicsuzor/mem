@@ -1248,14 +1248,28 @@ fn test_get_task_and_get_document_metadata_and_summary_omit_heavy_links() {
         assert_eq!(val.get("id").and_then(|v| v.as_str()), Some("hub-task"));
     }
 
-    // 2. get_task detail="full" and explicit fields=["id","links_in"] still include links_in
+    // 2. get_task detail="full" omits links_in by default (emits links_in_count),
+    // while include_fan_in=true and explicit fields=["id","links_in"] include all 15.
     let full_task = server
         .handle_get_task(&json!({"id": "hub-task", "detail": "full"}))
         .unwrap()
         .structured_content
         .unwrap();
+    assert!(
+        full_task.get("links_in").is_none(),
+        "default detail=full get_task must omit links_in"
+    );
     assert_eq!(
-        full_task
+        full_task.get("links_in_count").and_then(|v| v.as_u64()),
+        Some(15)
+    );
+    let fan_in_task = server
+        .handle_get_task(&json!({"id": "hub-task", "detail": "full", "include_fan_in": true}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        fan_in_task
             .get("links_in")
             .and_then(|v| v.as_array())
             .map(|a| a.len()),
@@ -1295,8 +1309,21 @@ fn test_get_task_and_get_document_metadata_and_summary_omit_heavy_links() {
         .unwrap()
         .structured_content
         .unwrap();
+    assert!(
+        full_doc.get("links_in").is_none(),
+        "default detail=full get_document must omit links_in"
+    );
     assert_eq!(
-        full_doc
+        full_doc.get("links_in_count").and_then(|v| v.as_u64()),
+        Some(15)
+    );
+    let fan_in_doc = server
+        .handle_get_document(&json!({"id": "hub-doc", "detail": "full", "include_fan_in": true}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        fan_in_doc
             .get("links_in")
             .and_then(|v| v.as_array())
             .map(|a| a.len()),
@@ -1449,4 +1476,209 @@ fn test_list_tasks_honours_type_field_and_offset_pagination() {
         .filter_map(|t| t["id"].as_str())
         .collect();
     assert!(ids1.is_disjoint(&ids2), "paginated slices must not overlap");
+}
+
+#[test]
+fn test_hub_bounded_default_counts_opt_in_max_bytes_and_parent_pagination() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("tasks")).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    write_test_polecat_yaml(root);
+
+    std::fs::write(
+        root.join("tasks/hub.md"),
+        "---\nid: hub\ntitle: Hub Parent\ntype: task\nstatus: ready\nproject: proj-test\n---\n\nHub body text.\n",
+    )
+    .unwrap();
+    for i in 0..105 {
+        let extra = match i {
+            0 => "depends_on: [hub]\n",
+            1 => "soft_depends_on: [hub]\n",
+            2 => "contributes_to:\n  - to: hub\n    weight: 0.5\n",
+            _ => "",
+        };
+        std::fs::write(
+            root.join(format!("tasks/child-{i:03}.md")),
+            format!(
+                "---\nid: child-{i:03}\ntitle: Child {i:03}\ntype: task\nstatus: ready\nproject: proj-test\nparent: hub\n{extra}---\n\nLinks to [[hub]].\n"
+            ),
+        )
+        .unwrap();
+    }
+    for i in 0..5 {
+        std::fs::write(
+            root.join(format!("tasks/hub-sub-{i}.md")),
+            format!(
+                "---\nid: hub.{i}\ntitle: Subtask {i}\ntype: subtask\nstatus: ready\nproject: proj-test\nparent: hub\n---\n\nSubtask body.\n"
+            ),
+        )
+        .unwrap();
+    }
+    for i in 0..6 {
+        std::fs::write(
+            root.join(format!("notes/doc-child-{i}.md")),
+            format!(
+                "---\nid: doc-child-{i}\ntitle: Doc Child {i}\ntype: knowledge\nparent: hub\n---\n\nDoc child referencing [[hub]].\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let docs: Vec<PkbDocument> = crate::pkb::scan_directory(root)
+        .into_iter()
+        .filter_map(|p| crate::pkb::parse_file_relative(&p, root))
+        .collect();
+    let graph = GraphStore::build(&docs, root);
+    let mut store = VectorStore::new(3);
+    for doc in &docs {
+        store.insert_precomputed(doc, vec![doc.body.clone()], vec![vec![0.1, 0.2, 0.3]]);
+    }
+    let server = PkbSearchServer::new(
+        Arc::new(RwLock::new(store)),
+        Arc::new(Embedder::new_dummy()),
+        root.to_path_buf(),
+        root.join("db"),
+        Arc::new(RwLock::new(graph)),
+    );
+
+    // 1. Default get_task omits all 6 fan-in arrays and ## Subtasks injection, emits exact *_count
+    let default_task = server
+        .handle_get_task(&json!({"id": "hub"}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    for fan_in_key in [
+        "links_in",
+        "children",
+        "subtasks",
+        "blocks",
+        "soft_blocks",
+        "contributed_by",
+    ] {
+        assert!(
+            default_task.get(fan_in_key).is_none(),
+            "default get_task must omit '{fan_in_key}'"
+        );
+    }
+    assert_eq!(default_task["body"], "Hub body text.");
+    assert!(
+        !default_task["body"].as_str().unwrap().contains("## Subtasks"),
+        "default get_task must not inject ## Subtasks when fan-in is omitted"
+    );
+    assert!(default_task["children_count"].as_u64().unwrap() >= 105);
+    assert!(default_task["links_in_count"].as_u64().unwrap() >= 105);
+    assert_eq!(default_task["subtasks_count"].as_u64(), Some(5));
+    assert_eq!(default_task["blocks_count"].as_u64(), Some(1));
+    assert_eq!(default_task["soft_blocks_count"].as_u64(), Some(1));
+    assert_eq!(default_task["contributed_by_count"].as_u64(), Some(1));
+
+    let default_task_bytes = serde_json::to_string(&default_task).unwrap().len();
+    assert!(
+        default_task_bytes < 2000,
+        "default hub get_task response must stay bounded, got {default_task_bytes} bytes"
+    );
+
+    // 2. Default get_document also omits all 6 fan-in arrays and emits exact *_count
+    let default_doc = server
+        .handle_get_document(&json!({"id": "hub"}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    for fan_in_key in [
+        "links_in",
+        "children",
+        "subtasks",
+        "blocks",
+        "soft_blocks",
+        "contributed_by",
+    ] {
+        assert!(
+            default_doc.get(fan_in_key).is_none(),
+            "default get_document must omit '{fan_in_key}'"
+        );
+    }
+    assert_eq!(default_doc["children_count"], default_task["children_count"]);
+    assert_eq!(default_doc["links_in_count"], default_task["links_in_count"]);
+    assert_eq!(default_doc["subtasks_count"].as_u64(), Some(5));
+
+    // 3. include_fan_in=true returns arrays and injects ## Subtasks on get_task
+    let full_hub = server
+        .handle_get_task(&json!({"id": "hub", "include_fan_in": true}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(full_hub["children"].as_array().unwrap().len() >= 105);
+    assert!(full_hub["links_in"].as_array().unwrap().len() >= 105);
+    assert_eq!(full_hub["subtasks"].as_array().unwrap().len(), 5);
+    assert!(full_hub["body"].as_str().unwrap().contains("## Subtasks"));
+
+    // 4. Explicit fields=["id","links_in"] opts back into links_in only
+    let links_only = server
+        .handle_get_task(&json!({"id": "hub", "fields": ["id", "links_in"]}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(links_only["links_in"].as_array().unwrap().len() >= 105);
+    assert!(links_only.get("children").is_none());
+
+    // 5. Whole-item max_bytes enforces cap across serialized JSON with truncated=true, exact *_count, and hint
+    let budget = 900usize;
+    let capped = server
+        .handle_get_task(&json!({"id": "hub", "include_fan_in": true, "max_bytes": budget}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let capped_bytes = serde_json::to_string(&capped).unwrap().len();
+    assert!(
+        capped_bytes <= budget,
+        "capped response ({capped_bytes} bytes) must fit within max_bytes ({budget})"
+    );
+    assert_eq!(capped["truncated"], json!(true));
+    assert_eq!(capped["children_count"], default_task["children_count"]);
+    assert_eq!(capped["links_in_count"], default_task["links_in_count"]);
+    let hint = capped["truncation_hint"].as_str().expect("truncation_hint");
+    assert!(hint.contains("fields") && hint.contains("list_tasks(parent="));
+
+    // 6. Paginated list_tasks(parent="hub", limit=25, offset=...)
+    let page1 = server
+        .handle_list_tasks(&json!({"parent": "hub", "limit": 25, "offset": 0, "format": "json"}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let page2 = server
+        .handle_list_tasks(&json!({"parent": "hub", "limit": 25, "offset": 25, "format": "json"}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(page1["total"].as_u64(), Some(105));
+    assert_eq!(page1["showing"].as_u64(), Some(25));
+    assert_eq!(page1["has_more"], json!(true));
+    assert_eq!(page1["next_offset"].as_u64(), Some(25));
+    assert_eq!(page2["showing"].as_u64(), Some(25));
+    assert_eq!(page2["offset"].as_u64(), Some(25));
+    let p1_ids: std::collections::HashSet<&str> = page1["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    let p2_ids: std::collections::HashSet<&str> = page2["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    assert!(p1_ids.is_disjoint(&p2_ids));
+
+    // 7. Paginated list_documents(parent="hub", ...)
+    let doc_page1 = server
+        .handle_list_documents(&json!({"parent": "hub", "type": "knowledge", "limit": 4, "offset": 0, "format": "json"}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(doc_page1["total"].as_u64(), Some(6));
+    assert_eq!(doc_page1["showing"].as_u64(), Some(4));
+    assert_eq!(doc_page1["has_more"], json!(true));
+    assert_eq!(doc_page1["next_offset"].as_u64(), Some(4));
 }

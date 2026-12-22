@@ -396,6 +396,7 @@ mod tests {
             body: String::new(),
             doc_type: Some(doc_type.to_string()),
             status: Some("active".to_string()),
+            description: None,
             consolidated: None,
             consolidated_at: None,
             modified: None,

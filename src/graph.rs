@@ -1078,6 +1078,8 @@ pub struct GraphNode {
     pub raw_node_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consolidated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3371,6 +3373,15 @@ impl GraphNode {
             }
         };
 
+        let description = doc.description.clone().or_else(|| {
+            fm.as_ref()
+                .and_then(|f| f.get("description"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        });
+
         GraphNode {
             id,
             path: doc.path.clone(),
@@ -3380,6 +3391,7 @@ impl GraphNode {
             node_type,
             raw_node_type,
             status,
+            description,
             tier,
             date,
             consolidated: doc.consolidated,
@@ -3496,6 +3508,7 @@ mod target_prototype_tests {
             tags: vec![],
             doc_type: fm.get("type").and_then(|v| v.as_str()).map(String::from),
             status: None,
+            description: None,
             consolidated: None,
             consolidated_at: None,
             modified: None,

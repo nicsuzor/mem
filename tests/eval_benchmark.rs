@@ -19,6 +19,7 @@ fn make_doc(id: &str, title: &str, body: &str) -> PkbDocument {
         tags: vec![],
         doc_type: Some("task".to_string()),
         status: Some("active".to_string()),
+        description: None,
         consolidated: Some(false),
         consolidated_at: None,
         modified: Some("2026-08-31".to_string()),

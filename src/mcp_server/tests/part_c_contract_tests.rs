@@ -275,19 +275,25 @@ async fn test_item6_unknown_parameter_rejection_across_all_20_published_tools() 
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
 
-    // list_tasks(parent=...) must reject with INVALID_PARAMS
-    let list_err = server
+    // list_tasks(parent=...) is now supported and must succeed
+    let list_parent_ok = server
         .dispatch_tool_sync("list_tasks", &json!({"parent": "proj-test"}))
-        .expect_err("list_tasks(parent=...) must reject unknown parameter");
+        .expect("list_tasks(parent=...) must succeed");
+    assert_ne!(list_parent_ok.is_error, Some(true));
+
+    // Unknown parameter on list_tasks must reject with INVALID_PARAMS
+    let list_err = server
+        .dispatch_tool_sync("list_tasks", &json!({"bogus_filter": "proj-test"}))
+        .expect_err("list_tasks(bogus_filter=...) must reject unknown parameter");
     assert_eq!(list_err.code, ErrorCode::INVALID_PARAMS);
     assert!(
-        list_err.message.contains("parent"),
-        "error message must name unknown param 'parent': {}",
+        list_err.message.contains("bogus_filter"),
+        "error message must name unknown param 'bogus_filter': {}",
         list_err.message
     );
 
     let list_exec = server
-        .execute_tool_call("list_tasks", &json!({"parent": "proj-test"}), None, None)
+        .execute_tool_call("list_tasks", &json!({"bogus_filter": "proj-test"}), None, None)
         .await
         .expect("execute_tool_call converts INVALID_PARAMS to error CallToolResult");
     assert_eq!(list_exec.is_error, Some(true));
@@ -1710,4 +1716,207 @@ fn test_feed_omitted_since_seq_newest_window_explicit_catchup_and_latest_seq() {
         instr.contains("Omit `since_seq`"),
         "INSTRUCTIONS_MD must document omitted since_seq default: {instr}"
     );
+    assert!(
+        instr.contains("include_fan_in"),
+        "INSTRUCTIONS_MD must document include_fan_in: {instr}"
+    );
+    assert!(
+        instr.contains("*_count"),
+        "INSTRUCTIONS_MD must document *_count fields: {instr}"
+    );
+}
+
+#[test]
+fn test_fully_populated_get_task_get_document_list_docs_match_draft_2020_12_output_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("tasks")).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::create_dir_all(root.join("targets")).unwrap();
+    std::fs::create_dir_all(root.join("contacts")).unwrap();
+    write_test_polecat_yaml(root);
+
+    std::fs::write(
+        root.join("targets/tgt-main.md"),
+        "---\nid: tgt-main\ntitle: Main Target\ntype: target\nstatus: active\nworth: 10\n---\nTarget body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tasks/proj-main.md"),
+        "---\nid: proj-main\ntitle: Main Project\ntype: project\nstatus: active\nproject: proj-test\n---\nProject body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tasks/dep-hard.md"),
+        "---\nid: dep-hard\ntitle: Hard Dep\ntype: task\nstatus: ready\nproject: proj-test\nparent: proj-main\n---\nDep body.\n",
+    )
+    .unwrap();
+    // Rich task with malformed goal_type so parse_warnings is populated with {field, message}
+    std::fs::write(
+        root.join("tasks/rich-task.md"),
+        "---\nid: rich-task\ntitle: Rich Task\ntype: task\nstatus: ready\nproject: proj-test\nparent: proj-main\nclassification: feature\ndepends_on: [dep-hard]\ncloses: [tgt-main]\ngoals: [tgt-main]\ngoal_type: bogus_goal_type\ndue: \"2026-12-30\"\ncontributes_to:\n  - to: tgt-main\n    weight: 0.5\nlinks:\n  - to: tgt-main\n    label: serves\n    quantum: 2.0\n    probability: 0.8\n---\nRich task body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tasks/child-hard.md"),
+        "---\nid: child-hard\ntitle: Hard Blocked Child\ntype: task\nstatus: ready\nproject: proj-test\nparent: rich-task\ndepends_on: [rich-task]\n---\nChild body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tasks/child-soft.md"),
+        "---\nid: child-soft\ntitle: Soft Blocked Child\ntype: task\nstatus: ready\nproject: proj-test\nparent: rich-task\nsoft_depends_on: [rich-task]\n---\nSoft child body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tasks/sub-one.md"),
+        "---\nid: rich-task.1\ntitle: Subtask One\ntype: subtask\nstatus: ready\nproject: proj-test\nparent: rich-task\n---\nSubtask body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tasks/contrib-task.md"),
+        "---\nid: contrib-task\ntitle: Contributor Task\ntype: task\nstatus: ready\nproject: proj-test\nparent: proj-main\ncontributes_to:\n  - to: rich-task\n    weight: 0.5\n---\nContrib body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/rich-note.md"),
+        "---\nid: rich-note\ntitle: Rich Note\ntype: knowledge\ndescription: Concise summary of rich note\nalias:\n  - rich-note-alias-1\naliases:\n  - rich-note-alias-2\nparent: proj-main\nproject: proj-test\ngenre: spec\n---\nRich note body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/note-ref.md"),
+        "---\nid: note-ref\ntitle: Note Ref\ntype: knowledge\nparent: rich-note\n---\nSee [[rich-task]] and [[rich-note]].\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("contacts/rich-contact.md"),
+        "---\nid: rich-contact\ntitle: Ada Example\ntype: contact\ngenre: person\nname: Ada Example\nemail: ada@example.com\nparent: proj-main\n---\nContact body.\n",
+    )
+    .unwrap();
+
+    let docs: Vec<PkbDocument> = crate::pkb::scan_directory(root)
+        .into_iter()
+        .filter_map(|p| crate::pkb::parse_file_relative(&p, root))
+        .collect();
+    let graph = GraphStore::build(&docs, root);
+    let mut store = VectorStore::new(3);
+    for doc in &docs {
+        store.insert_precomputed(doc, vec![doc.body.clone()], vec![vec![0.1, 0.2, 0.3]]);
+    }
+    let server = PkbSearchServer::new(
+        Arc::new(RwLock::new(store)),
+        Arc::new(Embedder::new_dummy()),
+        root.to_path_buf(),
+        root.join("db"),
+        Arc::new(RwLock::new(graph)),
+    );
+
+    let tools: std::collections::HashMap<String, Tool> = PkbSearchServer::get_published_tools()
+        .into_iter()
+        .map(|t| (t.name.to_string(), t))
+        .collect();
+
+    let validate_against_schema = |tool_name: &str, sc: &serde_json::Value, check_all_keys: bool| {
+        let out_schema =
+            serde_json::to_value(tools[tool_name].output_schema.as_ref().unwrap().as_ref())
+                .unwrap();
+        let validator = jsonschema::draft202012::new(&out_schema)
+            .unwrap_or_else(|e| panic!("{tool_name} outputSchema invalid: {e}"));
+        if let Err(err) = validator.validate(sc) {
+            panic!("{tool_name} failed Draft 2020-12 validation:\n{err}\nsc={sc}\nschema={out_schema}");
+        }
+        if check_all_keys {
+            let props = out_schema["properties"].as_object().unwrap();
+            for key in sc.as_object().unwrap().keys() {
+                assert!(
+                    props.contains_key(key),
+                    "{tool_name} outputSchema.properties missing emitted key '{key}'"
+                );
+            }
+        }
+    };
+
+    // 1. Fully populated get_task with include_fan_in + include_routes
+    let rich_task = server
+        .dispatch_tool_sync(
+            "get_task",
+            &json!({"id": "rich-task", "include_fan_in": true, "include_routes": true}),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let pw = rich_task["parse_warnings"]
+        .as_array()
+        .expect("parse_warnings must be populated");
+    assert!(!pw.is_empty());
+    assert!(pw[0]["field"].is_string() && pw[0]["message"].is_string());
+    assert!(rich_task.get("salience").is_some());
+    assert!(rich_task.get("routes_truncated").is_some());
+    assert!(rich_task["soft_blocks"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(rich_task["contributed_by"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(rich_task["children"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(rich_task["subtasks"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(rich_task["blocks"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(rich_task["links_in"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(rich_task["goals"].as_array().is_some_and(|a| !a.is_empty()));
+    validate_against_schema("get_task", &rich_task, true);
+
+    // 2. Truncated get_task with max_bytes
+    let trunc_task = server
+        .dispatch_tool_sync(
+            "get_task",
+            &json!({"id": "rich-task", "include_fan_in": true, "max_bytes": 600}),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(trunc_task["truncated"], json!(true));
+    assert!(trunc_task.get("truncation_hint").is_some());
+    validate_against_schema("get_task", &trunc_task, true);
+
+    // 3. Fully populated get_document (note with fan-in + contact node)
+    let rich_doc = server
+        .dispatch_tool_sync(
+            "get_document",
+            &json!({"id": "rich-note", "include_fan_in": true}),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    validate_against_schema("get_document", &rich_doc, true);
+
+    let rich_contact = server
+        .dispatch_tool_sync(
+            "get_document",
+            &json!({"id": "rich-contact", "include_fan_in": true}),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(rich_contact.get("contact").is_some());
+    assert!(rich_contact.get("genre").is_some());
+    validate_against_schema("get_document", &rich_contact, true);
+
+    // 4. list_documents with description, alias, aliases, parent
+    let ld = server
+        .dispatch_tool_sync(
+            "list_documents",
+            &json!({
+                "parent": "proj-main",
+                "fields": ["id", "title", "parent", "description", "alias", "aliases"]
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    validate_against_schema("list_documents", &ld, true);
+    let note_row = ld["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == "rich-note")
+        .expect("rich-note must be returned under proj-main");
+    assert_eq!(note_row["description"], "Concise summary of rich note");
+    assert_eq!(note_row["alias"], json!(["rich-note-alias-1", "rich-note-alias-2"]));
+    assert_eq!(note_row["aliases"], json!(["rich-note-alias-1", "rich-note-alias-2"]));
+    assert_eq!(note_row["parent"], "proj-main");
 }

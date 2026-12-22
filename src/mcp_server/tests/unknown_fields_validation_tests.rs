@@ -52,7 +52,7 @@ fn make_server_with_fixtures(root: &Path) -> PkbSearchServer {
     seed_file(
         root,
         "contacts/alice.md",
-        "---\nid: alice\ntitle: Alice Example\ntype: contact\nstatus: active\nproject: mem\nparent: parent1\ntags: [people]\ngenre: person\nname: Alice Example\nemail: alice@example.com\norg: Example Org\n---\n\nContact body.\n",
+        "---\nid: alice\ntitle: Alice Example\ntype: contact\nstatus: active\nproject: mem\nparent: parent1\ntags: [people]\ngenre: person\ndescription: Primary contact fixture\nalias: alice-short\naliases:\n  - alice-long\nname: Alice Example\nemail: alice@example.com\norg: Example Org\n---\n\nContact body.\n",
     );
 
     let docs: Vec<PkbDocument> = crate::pkb::scan_directory(root)
@@ -368,6 +368,46 @@ fn test_list_documents_unknown_and_known_fields() {
         .expect_err("list_tasks must reject retired origin_agent field");
     assert_eq!(err_orig.code, ErrorCode::INVALID_PARAMS);
     assert!(err_orig.message.contains("origin_agent"));
+
+    // list_documents accepts description, alias, and aliases in both JSON and markdown paths
+    for format in ["json", "markdown"] {
+        let sc = server
+            .handle_list_documents(&json!({
+                "type": "contact",
+                "format": format,
+                "fields": ["id", "description", "alias", "aliases"]
+            }))
+            .expect("list_documents must accept description, alias, aliases")
+            .structured_content
+            .unwrap();
+        let rows = sc["documents"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["id"], "alice");
+        assert_eq!(row["description"], "Primary contact fixture");
+        assert_eq!(row["alias"], json!(["alice-short", "alice-long"]));
+        assert_eq!(row["aliases"], json!(["alice-short", "alice-long"]));
+        assert!(row.get("title").is_none());
+    }
+
+    // Doc without description omits description cleanly while returning empty alias arrays
+    let task_sc = server
+        .handle_list_documents(&json!({
+            "type": "task",
+            "format": "json",
+            "fields": ["id", "description", "alias"]
+        }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let dep1 = task_sc["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == "dep1")
+        .unwrap();
+    assert!(dep1.get("description").is_none());
+    assert_eq!(dep1["alias"], json!([]));
 }
 
 #[test]
@@ -375,9 +415,9 @@ fn test_field_allowlists_cover_all_emitted_keys() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_server_with_fixtures(tmp.path());
 
-    // get_task with include_routes=true
+    // get_task with include_routes=true and include_fan_in=true
     let task_val = server
-        .handle_get_task(&json!({ "id": "t1", "include_routes": true }))
+        .handle_get_task(&json!({ "id": "t1", "include_routes": true, "include_fan_in": true }))
         .unwrap()
         .structured_content
         .unwrap();
@@ -388,9 +428,9 @@ fn test_field_allowlists_cover_all_emitted_keys() {
         );
     }
 
-    // get_document on richly populated contact node
+    // get_document on richly populated contact node with include_fan_in=true
     let doc_val = server
-        .handle_get_document(&json!({ "id": "alice", "format": "json" }))
+        .handle_get_document(&json!({ "id": "alice", "format": "json", "include_fan_in": true }))
         .unwrap()
         .structured_content
         .unwrap();

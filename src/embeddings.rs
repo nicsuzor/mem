@@ -4619,6 +4619,7 @@ vectors in `VectorStore` and fuses dense similarity with lexical BM25 scores.";
                 tags: vec![],
                 doc_type: Some("spec".to_string()),
                 status: None,
+                description: None,
                 consolidated: None,
                 consolidated_at: None,
                 modified: None,

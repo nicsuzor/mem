@@ -104,9 +104,10 @@ where
     assert_eq!(rec_b["blocked"], true, "task B must be blocked initially");
     let rec_a = parse_result(
         &server
-            .handle_get_task(&json!({"id": id_a.clone()}))
+            .handle_get_task(&json!({"id": id_a.clone(), "include_fan_in": true}))
             .unwrap(),
     );
+    assert_eq!(rec_a["blocks_count"].as_u64(), Some(1));
     let a_blocks: Vec<String> = rec_a
         .get("blocks")
         .and_then(|v| v.as_array())
@@ -176,9 +177,10 @@ where
 
     let rec_a_after = parse_result(
         &server
-            .handle_get_task(&json!({"id": id_a.clone()}))
+            .handle_get_task(&json!({"id": id_a.clone(), "include_fan_in": true}))
             .unwrap(),
     );
+    assert_eq!(rec_a_after["blocks_count"].as_u64(), Some(0));
     let a_blocks_after: Vec<String> = rec_a_after
         .get("blocks")
         .and_then(|v| v.as_array())
@@ -248,9 +250,10 @@ where
 
     let rec_a_tier2 = parse_result(
         &server
-            .handle_get_task(&json!({"id": id_a.clone()}))
+            .handle_get_task(&json!({"id": id_a.clone(), "include_fan_in": true}))
             .unwrap(),
     );
+    assert_eq!(rec_a_tier2["blocks_count"].as_u64(), Some(0));
     let a_blocks_tier2: Vec<String> = rec_a_tier2
         .get("blocks")
         .and_then(|v| v.as_array())

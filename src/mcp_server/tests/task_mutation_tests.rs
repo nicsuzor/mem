@@ -253,7 +253,14 @@ fn test_subtask_identity_visible_on_get_task_and_children() {
     // AC1: identity visible on get_task's child-task listing (decompose_task's
     // default node_type "task" lands in `children`, not the separate
     // node_type=="subtask" `subtasks` array).
-    let get_res = server.handle_get_task(&json!({"id": parent_id})).unwrap();
+    let default_res = server.handle_get_task(&json!({"id": parent_id})).unwrap();
+    let default_val = default_res.structured_content.unwrap();
+    assert!(default_val.get("children").is_none());
+    assert_eq!(default_val["children_count"].as_u64(), Some(2));
+
+    let get_res = server
+        .handle_get_task(&json!({"id": parent_id, "include_fan_in": true}))
+        .unwrap();
     let get_text = get_res
         .content
         .iter()

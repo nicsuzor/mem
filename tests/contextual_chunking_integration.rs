@@ -32,6 +32,7 @@ fn make_doc(
         tags: tags.into_iter().map(String::from).collect(),
         doc_type: Some(doc_type.to_string()),
         status: Some("active".to_string()),
+        description: None,
         consolidated: Some(false),
         consolidated_at: None,
         modified: Some("2026-10-24".to_string()),

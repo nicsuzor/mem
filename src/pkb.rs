@@ -22,6 +22,9 @@ pub struct PkbDocument {
     pub doc_type: Option<String>,
     /// Document status
     pub status: Option<String>,
+    /// Optional short description from frontmatter
+    #[serde(default)]
+    pub description: Option<String>,
     /// Whether this document has been consolidated by the LLM sleep cycle
     pub consolidated: Option<bool>,
     /// When this document was last consolidated (RFC3339)
@@ -257,6 +260,14 @@ pub fn parse_file(path: &Path) -> Option<PkbDocument> {
         .as_ref()
         .and_then(|fm| fm.get("status").and_then(|v| v.as_str()).map(String::from));
 
+    let description = fm_data.as_ref().and_then(|fm| {
+        fm.get("description")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    });
+
     let consolidated = fm_data
         .as_ref()
         .and_then(|fm| fm.get("consolidated").and_then(|v| v.as_bool()));
@@ -282,6 +293,7 @@ pub fn parse_file(path: &Path) -> Option<PkbDocument> {
         tags,
         doc_type,
         status,
+        description,
         consolidated,
         consolidated_at,
         modified,

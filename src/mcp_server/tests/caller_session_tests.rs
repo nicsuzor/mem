@@ -14,6 +14,7 @@ fn build_session_test_server() -> PkbSearchServer {
         tags: vec![],
         doc_type: Some("task".to_string()),
         status: Some("ready".to_string()),
+        description: None,
         consolidated: None,
         consolidated_at: None,
         modified: None,
