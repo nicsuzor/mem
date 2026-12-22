@@ -24,7 +24,7 @@ Other specs hold the mechanisms these rules sit on, and this one does not restat
 | Node types, `classification`, size limits, the `work` consolidation rule | `specs/pkb-type-taxonomy.md` |
 | Status values, transitions, edge semantics | `references/TAXONOMY.md` |
 | MCP tools and write-path mechanics | `specs/pkb-server-spec.md`, `.agent/CORE.md` |
-| Step-by-step curation and capture procedures | `instructions/` |
+| CRUD, capture, search, and task-graph guides | `instructions/` (workflows live in PKB `genre: template` notes) |
 
 Where a PKB note and this repository disagree, the repository wins.
 
@@ -141,7 +141,7 @@ Every frontmatter edge field is parsed on every node type. Which field means wha
 - **Never author inert relations**: a `related:` or `goals:` field, or a `## Related` / `## See also` / `## References` heading. None builds an edge.
 - **Refer to documents by id or wikilink, never by filesystem path.** Where a path is unavoidable, make it relative to the PKB root.
 - **Wire at the highest node where the answer is the same for everything beneath it.** Members that would all take the same `stated_weight` and justification are one obligation: wire their shared container once. Per-leaf edges on fungible members invent a discrimination that does not exist. Members with their own contribution and ship risk carry their own edges.
-- **A deliverable that is one instance of a recurring class** (a release, a report, a dashboard) wires to a class-level production target, not to a goal (over-aggregates), a project epic (couples the output to one application) or a vague container (no severity to propagate).
+- **A deliverable that is one instance of a recurring class** (a release, a report, a dashboard) wires to a class-level production target, not to a goal (over-aggregates), a project epic (couples the output to one application) or a vague container (no priced target worth to propagate).
 
 Why edges matter: a node with no link to a priced target is worth zero and is invisible to prioritisation, and orphaned work cannot be sequenced. The agent that creates a node places it.
 
@@ -172,7 +172,7 @@ When a task settles, its durable knowledge moves to a canonical note and the tas
 
 Only a proposition passing all four is extracted. A task that yields nothing is deleted without a knowledge write. Deletion ends the extraction; it never substitutes for it.
 
-**Retention is a curation policy, not server behaviour.** Nothing in the server deletes anything on a timer. How long a settled task is kept is set in the curation workflow (`instructions/workflows/curation.md`), which is also where the period lives.
+**Retention is a curation policy, not server behaviour.** Nothing in the server deletes anything on a timer. How long a settled task is kept is set in the consolidation workflow (`wf-consolidate` in PKB), which is also where the period lives.
 
 ### 3.2. Destination and pre-deletion gate
 
@@ -200,7 +200,7 @@ Daily notes and settled tasks may be deleted once their durable content is captu
 
 ### 3.5. Clean first; git is the recovery
 
-Curation deletes, merges and consolidates on these rules without per-batch sign-off; git is the recovery. The user's standing approval is scoped once, in the curation workflow (`instructions/workflows/curation.md`); a bulk change outside a workflow that carries such a scope needs the caller's approval naming the records. Anything visible outside the owner's own systems still waits for explicit user sign-off.
+Curation deletes, merges and consolidates on these rules without per-batch sign-off; git is the recovery. The user's standing approval is scoped once, in the consolidation workflow (`wf-consolidate` in PKB); a bulk change outside a workflow that carries such a scope needs the caller's approval naming the records. Anything visible outside the owner's own systems still waits for explicit user sign-off.
 
 ### 3.6. Grouping related work
 
@@ -284,11 +284,12 @@ Status values, definitions and who may set them are in `references/TAXONOMY.md` 
 
 ## 6. Prioritisation
 
-The engine, its edge fields and scales, target `worth` and the one queue ordering are specified in `specs/flow-rule.md`, `specs/pkb-flow-engine.md` and `specs/ranking.md`. These are the authoring rules around them.
+The engine, its edge fields and scales, target `worth` and the one queue ordering are specified in `specs/flow-rule.md`, `specs/pkb-flow-engine.md` and `specs/ranking.md`. As stated in `specs/flow-rule.md` ("Purpose and non-goals"), prioritisation serves human attention and strategic triage under finite time rather than automated worker dispatch ordering, so unlinked routine chores can remain at zero worth without artificial tie-breakers. These are the authoring rules around them.
 
-- **Value enters only through links and target `worth`.** `intent`, `stakeholder`, `waiting_since` and `consequence` are stored fields the maths never reads (`specs/pkb-flow-engine.md` R1); setting them does not move a task.
-- **Link at creation.** A node with no `serves` path to a priced target is worth zero. Price the lasting component or initiative as a whole; children take their worth through `parent` and `depends_on`, and members that would all take the same value are wired once at their shared container.
-- **Agents propose, the user prices.** An agent writes `set_by: agent-proposed` and a one-line justification naming what the work delivers and its ship risk; the user adjusts. The working agent never inflates its own work, and never self-assigns intent or values to fix a ranking it dislikes: it surfaces the discrepancy.
+- **Value enters only through links and target `worth`.** `intent`, `severity` (`0`–`4`, `SEV0`–`SEV4`, `type: target` only), `stakeholder`, `waiting_since` and `consequence` are stored fields the maths never reads (`specs/pkb-flow-engine.md` R1); setting them does not move a task.
+- **Link at creation.** A node with no flow path (`serves` or `needs`) to a priced target is worth zero; `parent` (`part_of`, `PART_OF_QUANTUM = 0.0`) is structural grouping only and carries no worth. Price the lasting component or initiative as a whole, and wire members that would all take the same value once at their shared container.
+- **Agents propose, the user prices.** Writing a one-line `justification` on `links` entries naming what the work delivers and its ship risk is an optional authoring convention, not enforced by `pkb lint` (the retired `set_by` provenance key and `flow-edge-proposal-unjustified` lint rule have been removed); the user adjusts. The working agent never inflates its own work, and never self-assigns intent or values to fix a ranking it dislikes: it surfaces the discrepancy.
+- **Severity prompts the price of a target.** `severity` (`0`–`4`, `SEV0`–`SEV4`) belongs only to `type: target`, never `type: task`, and sits outside flow maths. Setting severity on tasks would double-count failure impact; a task's contribution to a target's severity is carried instead by the weight on the edge to that target. Ladder: `4` (`SEV4`) existential (loss of employment, academic misconduct, bankruptcy, severe health failure); `3` (`SEV3`) severe institutional, legal or compliance failure; `2` (`SEV2`) substantial professional deliverables and core commitments; `1` (`SEV1`) routine responsibilities and courtesies; `0` (`SEV0`) negligible. User-confirmed anchors: major contractual or regulatory deliverables `4` (`SEV4`); institutional compliance `3` (`SEV3`); peer review, active collaborations with owed work, and arranged travel `2` (`SEV2`); stakeholder responses and courtesy to loose contacts `1` (`SEV1`). Keep a small reusable set of failure-type targets; an empty `SEV4` band is the desired state.
 - **`due` only for a real external or contractual deadline**, with `deadline_class` (`specs/flow-rule.md` §6). Urgency, importance and age never set a date.
 - **Model fidelity before formula tuning.** When an ordering looks wrong, the pricing (links, worth) is wrong, not the engine: fix missing worth, misplaced links and readiness (status, acceptance criteria, unmet dependencies) first, and park re-weighting of terms until the value layer is complete.
 - **Three channels stay apart.** Standing values live on targets and links; time-boxed steering ("this week, push X") is a boost with an explicit expiry, never a change to a stable field; in-the-moment triage (energy, mood) stays out of the graph.

@@ -1,3 +1,8 @@
+---
+name: Capturing and keeping knowledge
+description: Standards for writing, updating, consolidating, and placing PKB notes so each subject has one current record.
+---
+
 # Capturing and keeping knowledge
 
 Write knowledge so the next agent finds the current answer on its first search. The rule is synthesize-not-accrete: one note per subject, saying what is true now, rewritten in place.

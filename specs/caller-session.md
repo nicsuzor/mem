@@ -40,9 +40,9 @@ As a PKB operator querying or updating notes over stateless MCP without an activ
 
 - **AC-2.1** Calls without a `session_id` succeed on reads and writes, while emitting `aops.session.source = "none"` and `aops.session.missing = true` on the server span.
 
-### US-3 Attributed human dashboard edits over stateless transport
+### US-3 Client identity extraction over stateless transport
 
-As a PKB owner making changes from the dashboard UI, I want stateless `/mcp` calls to carry my verified client identity so dashboard edits are attributed to me while tool argument envelopes remain tamper-resistant:
+As a PKB operator, I want stateless `/mcp` calls to carry verified client identity for telemetry while tool argument envelopes remain tamper-resistant:
 
-- **AC-3.1** Client identity (`client_name`) is extracted per request from `_meta["io.modelcontextprotocol/clientInfo"]["name"]` (with `x-client-name` header fallback) so `overwhelm-dashboard` (`DASHBOARD_CLIENT` in `src/mcp_server/mod.rs`) calls can perform attributed owner edits (`set_by: "nic"`, matching the `LinkSetBy::Nic` variant defined in `src/graph.rs`) statelessly without persistent transport sessions, while non-dashboard callers setting `set_by: "nic"` are rejected (`process_tool_links`).
-- **AC-3.2** Caller-supplied `_client` in tool arguments is always stripped by `execute_tool_call` so callers cannot spoof dashboard identity.
+- **AC-3.1** Client identity (`client_name`) is extracted per request from `_meta["io.modelcontextprotocol/clientInfo"]["name"]` (with `x-client-name` header fallback) and recorded on server telemetry spans statelessly without persistent transport sessions.
+- **AC-3.2** Caller-supplied `_client` in tool arguments is always stripped by `execute_tool_call` so callers cannot spoof client identity.

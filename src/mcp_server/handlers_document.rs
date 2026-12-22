@@ -173,15 +173,12 @@ impl PkbSearchServer {
             })?;
 
         if let Some(res) = super::served_resource(query) {
-            let mut doc = serde_json::json!({
+            let doc = serde_json::json!({
                 "id": res.uri,
                 "title": res.name,
                 "type": "work",
                 "body": res.content,
             });
-            if res.uri.starts_with("pkb://workflows/") {
-                doc["genre"] = serde_json::json!("template");
-            }
             let text = serde_json::to_string(&doc).unwrap_or_default();
             return Ok(Self::structured_result(text, doc));
         }
@@ -905,8 +902,7 @@ impl PkbSearchServer {
             self.reject_machine_paths(body, None)?;
         }
 
-        let is_dashboard = super::is_dashboard_client(args);
-        let links_opt = super::prepare_tool_links_create(args, is_dashboard)?;
+        let links_opt = super::prepare_tool_links_create(args)?;
         if let Some(worth_val) = args.get("worth") {
             crate::graph::validate_worth_value(worth_val).map_err(|e| McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -973,12 +969,6 @@ impl PkbSearchServer {
                 .get("assignee")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            origin_agent: args
-                .get("origin_agent")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from),
             complexity: args
                 .get("complexity")
                 .and_then(|v| v.as_str())
@@ -1001,10 +991,10 @@ impl PkbSearchServer {
                 .get("supersedes")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            severity: args
-                .get("severity")
-                .and_then(|v| v.as_i64())
-                .map(|v| v as i32),
+            severity: super::parse_target_severity_arg(
+                args,
+                crate::graph::normalize_node_type(doc_type) == "target",
+            )?,
             goal_type: args
                 .get("goal_type")
                 .and_then(|v| v.as_str())

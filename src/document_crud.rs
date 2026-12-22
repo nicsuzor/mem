@@ -87,7 +87,6 @@ pub struct DocumentFields {
     pub depends_on: Vec<String>,
     pub soft_depends_on: Vec<String>,
     pub assignee: Option<String>,
-    pub origin_agent: Option<String>,
     pub complexity: Option<String>,
     pub effort: Option<String>,
     pub consequence: Option<String>,
@@ -138,7 +137,6 @@ pub struct TaskFields {
     pub depends_on: Vec<String>,
     pub soft_depends_on: Vec<String>,
     pub assignee: Option<String>,
-    pub origin_agent: Option<String>,
     pub complexity: Option<String>,
     pub effort: Option<String>,
     pub consequence: Option<String>,
@@ -357,9 +355,6 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
     if let Some(ref s) = fields.assignee {
         validate_str_scalar("assignee", s, max_len)?;
     }
-    if let Some(ref s) = fields.origin_agent {
-        validate_str_scalar("origin_agent", s, max_len)?;
-    }
     if let Some(ref s) = fields.complexity {
         validate_str_scalar("complexity", s, max_len)?;
     }
@@ -429,6 +424,19 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
         let is_task = crate::graph::TASK_TYPES.contains(&fields.doc_type.as_str());
         if is_task && !crate::graph::is_valid_status(status) {
             anyhow::bail!("Invalid status for task type: {}", status);
+        }
+    }
+    if let Some(sev) = fields.severity {
+        if crate::graph::normalize_node_type(&fields.doc_type) != "target" {
+            return Err(anyhow::Error::new(ValidationError(
+                "Field 'severity' is only valid on type: target documents (tasks contribute via edge weight to targets)."
+                    .to_string(),
+            )));
+        }
+        if !(0..=4).contains(&sev) {
+            return Err(anyhow::Error::new(ValidationError(format!(
+                "Invalid severity: {sev}. Must be an integer between 0 and 4 (SEV0–SEV4)."
+            ))));
         }
     }
     if let Some(intent) = fields.intent {
@@ -580,13 +588,6 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
         fm.push_str(&format!("assignee: {}\n", assignee));
     }
 
-    if let Some(ref origin_agent) = fields.origin_agent {
-        fm.push_str(&format!(
-            "origin_agent: \"{}\"\n",
-            yaml_escape_double_quoted(origin_agent)
-        ));
-    }
-
     if let Some(ref complexity) = fields.complexity {
         fm.push_str(&format!("complexity: {}\n", complexity));
     }
@@ -656,7 +657,9 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
     }
 
     if !fields.links.is_empty() {
-        if let Ok(yaml) = serde_yaml::to_string(&fields.links) {
+        let mut cleaned_links = fields.links;
+        strip_dead_set_by_from_links(&mut cleaned_links);
+        if let Ok(yaml) = serde_yaml::to_string(&cleaned_links) {
             fm.push_str("links:\n");
             for line in yaml.trim_start_matches("---\n").lines() {
                 if !line.is_empty() {
@@ -878,9 +881,6 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
     if let Some(ref s) = fields.assignee {
         validate_str_scalar("assignee", s, max_len)?;
     }
-    if let Some(ref s) = fields.origin_agent {
-        validate_str_scalar("origin_agent", s, max_len)?;
-    }
     if let Some(ref s) = fields.complexity {
         validate_str_scalar("complexity", s, max_len)?;
     }
@@ -924,6 +924,24 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
         validate_str_scalar("soft_depends_on", dep, max_len)?;
     }
 
+    if let Some(sev) = fields.severity {
+        let effective_type = fields
+            .task_type
+            .as_deref()
+            .map(crate::graph::normalize_node_type)
+            .unwrap_or("task");
+        if effective_type != "target" {
+            return Err(anyhow::Error::new(ValidationError(
+                "Field 'severity' is only valid on type: target documents (tasks contribute via edge weight to targets)."
+                    .to_string(),
+            )));
+        }
+        if !(0..=4).contains(&sev) {
+            return Err(anyhow::Error::new(ValidationError(format!(
+                "Invalid severity: {sev}. Must be an integer between 0 and 4 (SEV0–SEV4)."
+            ))));
+        }
+    }
     if let Some(ref status) = fields.status {
         if !crate::graph::is_valid_status(status) {
             return Err(anyhow::Error::new(ValidationError(format!(
@@ -1098,13 +1116,6 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
         fm.push_str(&format!("assignee: {}\n", assignee));
     }
 
-    if let Some(ref origin_agent) = fields.origin_agent {
-        fm.push_str(&format!(
-            "origin_agent: \"{}\"\n",
-            yaml_escape_double_quoted(origin_agent)
-        ));
-    }
-
     if let Some(ref complexity) = fields.complexity {
         fm.push_str(&format!("complexity: {}\n", complexity));
     }
@@ -1178,7 +1189,9 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
     }
 
     if !fields.links.is_empty() {
-        if let Ok(yaml) = serde_yaml::to_string(&fields.links) {
+        let mut cleaned_links = fields.links;
+        strip_dead_set_by_from_links(&mut cleaned_links);
+        if let Ok(yaml) = serde_yaml::to_string(&cleaned_links) {
             fm.push_str("links:\n");
             for line in yaml.trim_start_matches("---\n").lines() {
                 if !line.is_empty() {
@@ -2261,6 +2274,12 @@ fn update_document_inner(
                 .map(String::from)
         });
 
+    let effective_type = updates
+        .get("type")
+        .and_then(|v| v.as_str())
+        .or_else(|| fm.get("type").and_then(|v| v.as_str()))
+        .map(crate::graph::normalize_node_type);
+
     // Apply updates, routing body/content keys to the markdown body instead of frontmatter
     let mut new_body_text: Option<String> = None;
     for (key, value) in &updates {
@@ -2280,6 +2299,13 @@ fn update_document_inner(
         // Validation for updated fields
         validate_update_field_with_options(key, value, allow_new_settling)
             .map_err(|e| anyhow::Error::new(ValidationError(e)))?;
+
+        if key == "severity" && !value.is_null() && effective_type != Some("target") {
+            return Err(anyhow::Error::new(ValidationError(
+                "Field 'severity' is only valid on type: target documents (tasks contribute via edge weight to targets)."
+                    .to_string(),
+            )));
+        }
 
         if key == "status" {
             if let Some(s) = value.as_str() {
@@ -2324,6 +2350,11 @@ fn update_document_inner(
             match value {
                 serde_json::Value::Array(arr) if arr.is_empty() => {
                     fm.remove(key);
+                }
+                serde_json::Value::Array(arr) => {
+                    let mut cleaned = arr.clone();
+                    strip_dead_set_by_from_links(&mut cleaned);
+                    fm.insert(key.clone(), serde_json::Value::Array(cleaned));
                 }
                 _ => {
                     fm.insert(key.clone(), value.clone());
@@ -4860,6 +4891,14 @@ fn convert_document_inner(
 
 fn append_severity_field(fm: &mut String, sev: i32) {
     fm.push_str(&format!("severity: {}\n", sev));
+}
+
+pub(crate) fn strip_dead_set_by_from_links(links: &mut [serde_json::Value]) {
+    for entry in links.iter_mut() {
+        if let Some(obj) = entry.as_object_mut() {
+            obj.remove("set_by");
+        }
+    }
 }
 
 /// Escape a string for YAML double-quoted scalar form.
@@ -9691,10 +9730,18 @@ fn validate_update_field_with_options(
             }
         }
         "severity" => {
-            if value.is_i64() {
-                Ok(())
+            if let Some(n) = value.as_i64() {
+                if (0..=4).contains(&n) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Invalid severity: {n}. Must be an integer between 0 and 4 (SEV0–SEV4)."
+                    ))
+                }
             } else {
-                Err(format!("severity must be an integer; got {value}"))
+                Err(format!(
+                    "severity must be an integer between 0 and 4 (SEV0–SEV4); got {value}"
+                ))
             }
         }
         "effort" => {
@@ -9784,7 +9831,6 @@ fn validate_update_field_with_options(
             }
         }
         "assignee"
-        | "origin_agent"
         | "handled_at"
         | "handled_by"
         | "complexity"
@@ -10199,6 +10245,7 @@ pub fn expand_special_update_keys(
         }
 
         if links_changed {
+            strip_dead_set_by_from_links(&mut updated_links);
             effective.insert("links".to_string(), serde_json::Value::Array(updated_links));
         }
     }

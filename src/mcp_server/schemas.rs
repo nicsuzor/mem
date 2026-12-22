@@ -24,7 +24,6 @@ fn link_item_schema() -> serde_json::Value {
             "quantum": { "type": "number" },
             "probability": { "type": "number" },
             "edge_type": { "type": "string" },
-            "set_by": { "type": "string" },
             "set_at": { "type": "string" }
         }
     })
@@ -81,7 +80,6 @@ fn export_graph_node_item_schema() -> serde_json::Value {
         "released_at": { "type": ["string", "null"] }
     });
     let meta = serde_json::json!({
-        "origin_agent": { "type": ["string", "null"] },
         "handled_at": { "type": ["string", "null"] },
         "handled_by": { "type": ["string", "null"] },
         "pr_url": { "type": ["string", "null"] },
@@ -99,7 +97,7 @@ fn export_graph_node_item_schema() -> serde_json::Value {
         "complexity": { "type": ["string", "null"] },
         "effort": { "type": ["string", "null"] },
         "consequence": { "type": ["string", "null"] },
-        "severity": { "type": ["integer", "null"] },
+        "severity": { "type": ["integer", "null"], "minimum": 0, "maximum": 4, "description": "Target-only (0=SEV0..4=SEV4, outside flow maths)" },
         "goal_type": { "type": ["string", "null"] },
         "source": { "type": ["string", "null"] },
         "as_at": { "type": ["string", "null"] },
@@ -171,8 +169,7 @@ fn export_graph_edge_item_schema() -> serde_json::Value {
             "effect": { "type": ["string", "null"] },
             "quantum": { "type": ["number", "null"] },
             "probability": { "type": ["number", "null"] },
-            "weight": { "type": ["number", "null"] },
-            "set_by": { "type": ["string", "null"] }
+            "weight": { "type": ["number", "null"] }
         }
     })
 }
@@ -436,7 +433,7 @@ impl PkbSearchServer {
                             "items": { "type": "string" }
                         },
                         "intent": { "type": "integer", "description": "Only tasks with intent <= N (0-4; a task with no intent counts as 4)." },
-                        "severity": { "type": "integer" },
+                        "severity": { "type": "integer", "minimum": 0, "maximum": 4, "description": "Filter by target-only severity (0=SEV0..4=SEV4)" },
                         "goal_type": { "type": "string" },
                         "assignee": { "type": "string" },
                         "type": { "type": "string" },
@@ -496,7 +493,6 @@ impl PkbSearchServer {
                             "depends_on": { "type": "array", "items": { "type": "string" } },
                             "soft_depends_on": { "type": "array", "items": { "type": "string" } },
                             "assignee": { "type": "string" },
-                            "origin_agent": { "type": "string" },
                             "complexity": { "type": "string", "description": "Size S/M/L (use effort for durations)" },
                             "effort": { "type": "string", "description": "Duration 1d/2h (use complexity for sizes)" },
                             "consequence": { "type": "string" },
@@ -505,7 +501,7 @@ impl PkbSearchServer {
                             "due": { "type": "string" },
                             "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
                             "supersedes": { "type": "string" },
-                            "severity": { "type": "integer" },
+                            "severity": { "type": "integer", "minimum": 0, "maximum": 4, "description": "Target-only (0=SEV0 negligible..4=SEV4 existential; rejected on non-targets, outside flow maths)" },
                             "goal_type": { "type": "string", "enum": GOAL_TYPE_ENUM },
                             "dir": { "type": "string" },
                             "filename": { "type": "string" },
@@ -545,6 +541,7 @@ impl PkbSearchServer {
                             "assignee": { "type": "string" },
                             "complexity": { "type": "string", "description": "Size S/M/L (use effort for durations)" },
                             "effort": { "type": "string", "description": "Duration 1d/2h (use complexity for sizes)" },
+                            "severity": { "type": "integer", "minimum": 0, "maximum": 4, "description": "Target-only (0=SEV0..4=SEV4; rejected on tasks, outside flow maths)" },
                             "goal_type": { "type": "string", "enum": GOAL_TYPE_ENUM },
                             "classification": { "type": "string" },
                             "body": { "type": "string" },
@@ -605,6 +602,7 @@ impl PkbSearchServer {
                             "waiting_since": { "type": "string" },
                             "complexity": { "type": "string", "description": "Size S/M/L (use effort for durations)" },
                             "effort": { "type": "string", "description": "Duration 1d/2h (use complexity for sizes)" },
+                            "severity": { "type": "integer", "minimum": 0, "maximum": 4, "description": "Target-only (0=SEV0..4=SEV4; rejected on non-targets, outside flow maths)" },
                             "goal_type": { "type": "string", "enum": ["committed", "aspirational", "learning"] },
                             "body": { "type": "string" },
                             "content": { "type": "string" },
@@ -851,7 +849,6 @@ impl PkbSearchServer {
                                     "stakeholder": { "type": "string" },
                                     "waiting_since": { "type": "string" },
                                     "consequence": { "type": "string" },
-                                    "severity": { "type": "integer" },
                                     "goal_type": { "type": "string" },
                                     "project": { "type": "string" },
                                     "role": { "type": "string" }
@@ -1039,7 +1036,7 @@ impl PkbSearchServer {
                             "description": "Filter by task status (e.g. 'ready', 'blocked', 'in_progress')."
                         },
                         "intent": { "type": "integer", "description": "Filter to tasks whose intent ≤ N." },
-                        "severity": { "type": "integer", "description": "Filter by exact severity" },
+                        "severity": { "type": "integer", "minimum": 0, "maximum": 4, "description": "Filter by target-only severity (0=SEV0..4=SEV4)" },
                         "goal_type": { "type": "string", "description": "Filter by goal type" },
                         "assignee": { "type": "string", "description": "Filter by assignee" },
                         "type": { "type": "string", "description": "Filter by document type (e.g. 'task', 'epic')" },

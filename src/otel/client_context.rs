@@ -780,7 +780,7 @@ mod tests {
         assert_eq!(cx.caller.as_deref(), Some("subagent-helper"));
 
         // 2. args["_meta"] extracts traceparent, tracestate, baggage, protocolVersion,
-        //    but must NEVER populate trusted client_name (R27 anti-impersonation).
+        //    but must NEVER populate trusted client_name (anti-impersonation).
         let args_meta = json!({
             "_meta": {
                 "traceparent": "00-33333333333333333333333333333333-4444444444444444-01",

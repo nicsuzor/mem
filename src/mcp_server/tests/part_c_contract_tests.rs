@@ -714,6 +714,139 @@ fn test_release_and_retired_fields_leave_task_clean() {
         );
     }
 
+    // severity is target-only (0..=4) and rejected on tasks and other non-targets.
+    for bad_sev in [json!(0), json!(2), json!(4)] {
+        let err = server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": "task-beta", "updates": {"severity": bad_sev}}),
+            )
+            .expect_err("update_task on type: task must reject severity");
+        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+    }
+
+    // Non-target create_task rejects origin_agent and severity loudly.
+    assert!(server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Bad origin task",
+                "slug": "bad-origin-task",
+                "origin_agent": "planner"
+            }),
+        )
+        .is_err());
+    assert!(server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Bad sev task",
+                "slug": "bad-sev-task",
+                "severity": 2
+            }),
+        )
+        .is_err());
+
+    // Non-target create (knowledge) rejects severity loudly.
+    let err_non_target = server
+        .dispatch_tool_sync(
+            "create",
+            &json!({
+                "title": "Bad sev note",
+                "slug": "bad-sev-note",
+                "type": "knowledge",
+                "severity": 1
+            }),
+        )
+        .expect_err("create on non-target must reject severity");
+    assert_eq!(err_non_target.code, ErrorCode::INVALID_PARAMS);
+
+    // type: target accepts severity 0..=4 on create_task and update_task, and rejects out-of-range.
+    let created_target = server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Contract target",
+                "slug": "contract-target",
+                "type": "target",
+                "severity": 4
+            }),
+        )
+        .expect("severity 0..=4 must be accepted on target create_task");
+    let created_sc = created_target
+        .structured_content
+        .expect("create_task structured_content");
+    let target_id = created_sc["id"].as_str().unwrap().to_string();
+    assert_eq!(created_sc["frontmatter"]["severity"].as_i64(), Some(4));
+
+    for sev in [0, 1, 2, 3, 4] {
+        server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": &target_id, "updates": {"severity": sev}}),
+            )
+            .unwrap_or_else(|e| panic!("target update_task must accept severity {sev}: {e:?}"));
+    }
+    for bad in [json!(-1), json!(5), json!("high")] {
+        let err = server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": &target_id, "updates": {"severity": bad}}),
+            )
+            .expect_err("target update_task must reject invalid severity");
+        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+        let err_create = server
+            .dispatch_tool_sync(
+                "create_task",
+                &json!({
+                    "title": "Invalid target sev",
+                    "slug": "invalid-target-sev",
+                    "type": "target",
+                    "severity": bad
+                }),
+            )
+            .expect_err("target create_task must reject invalid severity");
+        assert_eq!(err_create.code, ErrorCode::INVALID_PARAMS);
+    }
+    for bad in [json!(-1), json!(5), json!("high")] {
+        let err_create_doc = server
+            .dispatch_tool_sync(
+                "create",
+                &json!({
+                    "title": "Invalid target doc sev",
+                    "slug": "invalid-target-doc-sev",
+                    "type": "target",
+                    "severity": bad
+                }),
+            )
+            .expect_err("target create must reject invalid severity");
+        assert_eq!(err_create_doc.code, ErrorCode::INVALID_PARAMS);
+    }
+    let created_target_doc = server
+        .dispatch_tool_sync(
+            "create",
+            &json!({
+                "title": "Valid target doc",
+                "slug": "valid-target-doc",
+                "type": "target",
+                "severity": 0
+            }),
+        )
+        .expect("target create must accept severity 0");
+    let target_doc_id = created_target_doc
+        .structured_content
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let fetched_target_doc = server
+        .dispatch_tool_sync("get_task", &json!({ "id": &target_doc_id }))
+        .expect("get_task must return created target doc");
+    assert_eq!(
+        fetched_target_doc.structured_content.unwrap()["frontmatter"]["severity"].as_i64(),
+        Some(0)
+    );
+
     // release_task changes status only: no body append, no run metadata.
     server
         .dispatch_tool_sync(
@@ -801,7 +934,7 @@ fn test_stored_display_fields_are_writable() {
 }
 
 #[test]
-fn test_served_guides_and_workflows_readable_by_id() {
+fn test_served_guides_readable_by_id_and_workflows_not_intercepted() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
     for id in ["pkb://guides/task-graph", "guides/task-graph"] {
@@ -811,12 +944,29 @@ fn test_served_guides_and_workflows_readable_by_id() {
         let v = res.structured_content.unwrap();
         assert_eq!(v["id"], "pkb://guides/task-graph");
         assert!(v["body"].as_str().unwrap().contains("task graph"));
+        assert!(v.get("genre").is_none());
     }
-    let res = server
-        .dispatch_tool_sync("resolve", &json!({"ids": ["workflows/curation"]}))
+    let search_guide = server
+        .dispatch_tool_sync("get_document", &json!({"id": "pkb://guides/search"}))
+        .unwrap()
+        .structured_content
         .unwrap();
-    let v = res.structured_content.unwrap();
-    assert_eq!(v["resolved_ids"][0], "pkb://workflows/curation");
+    assert_eq!(search_guide["id"], "pkb://guides/search");
+    assert!(search_guide["body"]
+        .as_str()
+        .unwrap()
+        .contains("Searching and hydrating PKB records"));
+    for wf_id in ["workflows/curation", "pkb://workflows/curation"] {
+        let res = server
+            .dispatch_tool_sync("resolve", &json!({"ids": [wf_id]}))
+            .unwrap();
+        let v = res.structured_content.unwrap();
+        assert_eq!(v["resolved_ids"], json!([]));
+        assert_eq!(v["entries"][0]["state"], "unknown");
+        assert!(server
+            .dispatch_tool_sync("get_document", &json!({"id": wf_id}))
+            .is_err());
+    }
 }
 
 #[test]
@@ -1138,7 +1288,6 @@ fn test_item7_export_graph_strict_input_and_typed_output_schema() {
         "quantum",
         "probability",
         "weight",
-        "set_by",
     ] {
         assert!(
             edge_props.contains_key(key),
@@ -1209,18 +1358,19 @@ fn test_get_info_enables_resources_and_serves_byte_static_instructions() {
 
     for expected_uri in [
         "pkb://guides/capture",
+        "pkb://guides/search",
         "pkb://guides/task-graph",
         "pkb://guides/templates",
-        "pkb://workflows/curation",
-        "pkb://workflows/topic-consolidation",
-        "pkb://workflows/task-consolidation",
-        "pkb://workflows/unlearn-idea",
     ] {
         assert!(
             instr.contains(expected_uri),
             "instructions must reference {expected_uri}"
         );
     }
+    assert!(
+        !instr.contains("pkb://workflows/"),
+        "instructions must not reference removed pkb://workflows/ URIs"
+    );
 }
 
 #[test]
@@ -1231,18 +1381,15 @@ fn test_list_resources_returns_all_instruction_uris() {
     let res = server
         .handle_list_resources()
         .expect("handle_list_resources must succeed");
+    assert_eq!(res.ttl_ms, Some(300_000));
     let uris: Vec<&str> = res.resources.iter().map(|r| r.uri.as_str()).collect();
 
     let expected = vec![
         "pkb://guides/capture",
+        "pkb://guides/search",
         "pkb://guides/task-graph",
         "pkb://guides/templates",
         "pkb://instructions",
-        "pkb://workflows/curation",
-        "pkb://workflows/task-consolidation",
-        "pkb://workflows/topic-consolidation",
-        "pkb://workflows/unlearn-idea",
-        "pkb://workflows/valuation",
     ];
     assert_eq!(
         uris, expected,
@@ -1280,10 +1427,16 @@ fn test_read_resource_valid_and_unknown_uris() {
     let server = make_part_c_server(tmp.path());
 
     let list_res = server.handle_list_resources().unwrap();
+    assert_eq!(server.list_tools_result().ttl_ms, Some(300_000));
+    assert_eq!(
+        server.handle_list_prompts().unwrap().ttl_ms,
+        Some(300_000)
+    );
     for resource in &list_res.resources {
         let read_res = server
             .handle_read_resource(&resource.uri)
             .unwrap_or_else(|e| panic!("read_resource({}) failed: {e:?}", resource.uri));
+        assert_eq!(read_res.ttl_ms, Some(300_000));
         assert_eq!(read_res.contents.len(), 1);
         match &read_res.contents[0] {
             rmcp::model::ResourceContents::TextResourceContents {
