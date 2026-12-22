@@ -359,6 +359,14 @@ fn test_list_documents_unknown_and_known_fields() {
     assert_eq!(docs[0]["project"], "mem");
     assert_eq!(docs[0]["parent"], "parent1");
     assert!(docs[0].get("tags").is_none());
+
+    // Legacy origin_agent in tasks/t1.md parses cleanly without error, while
+    // list_tasks rejects origin_agent as an unknown field.
+    let err_orig = server
+        .handle_list_tasks(&json!({ "fields": ["id", "origin_agent"] }))
+        .expect_err("list_tasks must reject retired origin_agent field");
+    assert_eq!(err_orig.code, ErrorCode::INVALID_PARAMS);
+    assert!(err_orig.message.contains("origin_agent"));
 }
 
 #[test]

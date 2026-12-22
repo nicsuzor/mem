@@ -30,7 +30,7 @@ Every task has an `assignee`: `user` for human work needing judgment or outside 
 
 ### Claiming
 
-`claim_task(id)` moves a `type: task` node to `in_progress` for the claimant. To start work from a `type: work, genre: template` note, read it with `get_document` and create a task with `create_task`.
+`claim_task(id)` moves a `type: task` node to `in_progress` for the claimant. To start work from a `type: work, genre: template` note, read it with `get_document` and create a task with `create_task`. `severity` (`0`–`4`, `SEV0`–`SEV4`) belongs only to `type: target` and sits outside flow maths, so it is never copied onto `type: task` instances (a task's contribution to a target's severity is carried by the edge weight to the target).
 
 ### Releasing
 

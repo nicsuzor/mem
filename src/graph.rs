@@ -285,39 +285,6 @@ impl LinkEffect {
     }
 }
 
-/// Provenance of a link: nic | agent-proposed | migrated | unattributed (R26, R27, E17).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum LinkSetBy {
-    Nic,
-    AgentProposed,
-    Migrated,
-    #[default]
-    Unattributed,
-}
-
-impl LinkSetBy {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            LinkSetBy::Nic => "nic",
-            LinkSetBy::AgentProposed => "agent-proposed",
-            LinkSetBy::Migrated => "migrated",
-            LinkSetBy::Unattributed => "unattributed",
-        }
-    }
-
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_str(s: &str) -> Option<LinkSetBy> {
-        match s.trim().to_lowercase().as_str() {
-            "nic" => Some(LinkSetBy::Nic),
-            "agent-proposed" | "agent_proposed" => Some(LinkSetBy::AgentProposed),
-            "migrated" => Some(LinkSetBy::Migrated),
-            "unattributed" => Some(LinkSetBy::Unattributed),
-            _ => None,
-        }
-    }
-}
-
 /// Deadline classification for dated nodes: fake | soft | hard (R10, U15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -530,7 +497,6 @@ pub struct Link {
     pub effect: LinkEffect,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
-    pub set_by: LinkSetBy,
 }
 
 impl Link {
@@ -565,8 +531,6 @@ pub struct FlowEdge {
     /// Free-text justification
     #[serde(skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
-    /// Provenance
-    pub set_by: LinkSetBy,
 }
 
 impl FlowEdge {
@@ -590,7 +554,6 @@ pub struct ResolvedLink {
     pub effect: LinkEffect,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
-    pub set_by: LinkSetBy,
     pub strength: f64,
 }
 
@@ -795,16 +758,6 @@ pub fn validate_links_value_for(field_name: &str, val: &serde_json::Value) -> Re
                 ));
             }
         }
-        if let Some(sb_val) = obj.get("set_by") {
-            let s = sb_val
-                .as_str()
-                .ok_or_else(|| format!("{field_name}[{i}].set_by must be a string"))?;
-            if LinkSetBy::from_str(s).is_none() {
-                return Err(format!(
-                    "{field_name}[{i}].set_by \"{s}\" not in {{nic, agent-proposed, migrated, unattributed}}"
-                ));
-            }
-        }
     }
     Ok(())
 }
@@ -968,16 +921,6 @@ pub fn validate_contributes_to_value(val: &serde_json::Value) -> Result<(), Stri
                 ));
             }
         }
-        if let Some(sb_val) = obj.get("set_by") {
-            let s = sb_val
-                .as_str()
-                .ok_or_else(|| format!("contributes_to[{i}].set_by must be a string"))?;
-            if !matches!(s, "nic" | "agent-proposed" | "migrated" | "unattributed") {
-                return Err(format!(
-                    "contributes_to[{i}].set_by \"{s}\" not in {{nic, agent-proposed, migrated, unattributed}}"
-                ));
-            }
-        }
     }
     Ok(())
 }
@@ -1034,9 +977,6 @@ pub struct ContributesTo {
     /// Optional quantum for flow rule migration (§3.1, §3.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quantum: Option<f64>,
-    /// Flow provenance: nic | agent-proposed | migrated (§3.1, §3.2).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub set_by: Option<String>,
 }
 
 impl ContributesTo {
@@ -1205,8 +1145,6 @@ pub struct GraphNode {
     pub modified: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub released_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub origin_agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handled_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2681,7 +2619,6 @@ impl GraphNode {
             })
         };
         let released_at = fm_nonempty_str("released_at");
-        let origin_agent = fm_nonempty_str("origin_agent");
         let handled_at = fm_nonempty_str("handled_at");
         let handled_by = fm_nonempty_str("handled_by");
         let verdict_id = fm_nonempty_str("verdict_id");
@@ -2834,20 +2771,6 @@ impl GraphNode {
                         None => LinkLabel::Serves,
                     };
 
-                    let set_by = match obj.get("set_by") {
-                        Some(v) => match v.as_str().and_then(LinkSetBy::from_str) {
-                            Some(s) => s,
-                            None => {
-                                parse_warnings.push(ParseWarning {
-                                    field: format!("links[{i}].set_by"),
-                                    message: format!("unrecognized set_by \"{v}\""),
-                                });
-                                LinkSetBy::Unattributed
-                            }
-                        },
-                        None => LinkSetBy::Unattributed,
-                    };
-
                     let quantum = match obj.get("quantum") {
                         Some(v) => match parse_quantum_word_or_float(v) {
                             Ok(Some(q)) => q,
@@ -2906,7 +2829,6 @@ impl GraphNode {
                         probability,
                         effect,
                         justification,
-                        set_by,
                     });
                 }
             } else if !links_val.is_null() {
@@ -2926,7 +2848,6 @@ impl GraphNode {
              probability: f64,
              effect: LinkEffect,
              justification: Option<String>,
-             set_by: LinkSetBy,
              old_key: &str,
              warnings: &mut Vec<ParseWarning>| {
                 let conflict = links.iter().any(|l| {
@@ -2955,7 +2876,6 @@ impl GraphNode {
                         probability,
                         effect,
                         justification,
-                        set_by,
                     });
                 }
             };
@@ -2975,7 +2895,6 @@ impl GraphNode {
                                 1.0,
                                 LinkEffect::Helps,
                                 None,
-                                LinkSetBy::Migrated,
                                 "depends_on",
                                 &mut parse_warnings,
                             );
@@ -2993,11 +2912,6 @@ impl GraphNode {
                                 .get("quantum")
                                 .and_then(|v| parse_quantum_word_or_float(v).ok().flatten())
                                 .unwrap_or(NEEDS_QUANTUM);
-                            let sb = obj
-                                .get("set_by")
-                                .and_then(|v| v.as_str())
-                                .and_then(LinkSetBy::from_str)
-                                .unwrap_or(LinkSetBy::Migrated);
                             let p = obj
                                 .get("probability")
                                 .or_else(|| obj.get("certainty"))
@@ -3020,7 +2934,6 @@ impl GraphNode {
                                 p,
                                 eff,
                                 just,
-                                sb,
                                 "depends_on",
                                 &mut parse_warnings,
                             );
@@ -3039,7 +2952,6 @@ impl GraphNode {
                             1.0,
                             LinkEffect::Helps,
                             None,
-                            LinkSetBy::Migrated,
                             "depends_on",
                             &mut parse_warnings,
                         );
@@ -3063,7 +2975,6 @@ impl GraphNode {
                                 1.0,
                                 LinkEffect::Helps,
                                 None,
-                                LinkSetBy::Migrated,
                                 "soft_depends_on",
                                 &mut parse_warnings,
                             );
@@ -3081,11 +2992,6 @@ impl GraphNode {
                                 .get("quantum")
                                 .and_then(|v| parse_quantum_word_or_float(v).ok().flatten())
                                 .unwrap_or(MIGRATED_SUPPORTS_QUANTUM);
-                            let sb = obj
-                                .get("set_by")
-                                .and_then(|v| v.as_str())
-                                .and_then(LinkSetBy::from_str)
-                                .unwrap_or(LinkSetBy::Migrated);
                             let p = obj
                                 .get("probability")
                                 .or_else(|| obj.get("certainty"))
@@ -3108,7 +3014,6 @@ impl GraphNode {
                                 p,
                                 eff,
                                 just,
-                                sb,
                                 "soft_depends_on",
                                 &mut parse_warnings,
                             );
@@ -3127,7 +3032,6 @@ impl GraphNode {
                             1.0,
                             LinkEffect::Helps,
                             None,
-                            LinkSetBy::Migrated,
                             "soft_depends_on",
                             &mut parse_warnings,
                         );
@@ -3154,7 +3058,6 @@ impl GraphNode {
                             1.0,
                             LinkEffect::Helps,
                             None,
-                            LinkSetBy::Migrated,
                             "contributes_to",
                             &mut parse_warnings,
                         );
@@ -3196,7 +3099,6 @@ impl GraphNode {
                         last_interacted: None,
                         anomaly_flag: false,
                         quantum: None,
-                        set_by: None,
                     };
                     let fallback_q = fallback_ct.numeric_weight().min(1.0);
 
@@ -3230,20 +3132,6 @@ impl GraphNode {
                         None => 1.00,
                     };
 
-                    let sb = match obj.get("set_by") {
-                        Some(v) => match v.as_str().and_then(LinkSetBy::from_str) {
-                            Some(s) => s,
-                            None => {
-                                parse_warnings.push(ParseWarning {
-                                    field: format!("contributes_to[{i}].set_by"),
-                                    message: format!("unrecognized set_by \"{v}\""),
-                                });
-                                LinkSetBy::Migrated
-                            }
-                        },
-                        None => LinkSetBy::Migrated,
-                    };
-
                     let eff = match obj.get("effect") {
                         Some(v) => match v.as_str().and_then(LinkEffect::from_str) {
                             Some(e) => e,
@@ -3273,7 +3161,6 @@ impl GraphNode {
                         p,
                         eff,
                         just,
-                        sb,
                         "contributes_to",
                         &mut parse_warnings,
                     );
@@ -3291,11 +3178,6 @@ impl GraphNode {
                 .and_then(|o| o.get("quantum"))
                 .and_then(|v| parse_quantum_word_or_float(v).ok().flatten())
                 .unwrap_or(PART_OF_QUANTUM);
-            let sb = p_obj
-                .and_then(|o| o.get("set_by"))
-                .and_then(|v| v.as_str())
-                .and_then(LinkSetBy::from_str)
-                .unwrap_or(LinkSetBy::Migrated);
             let prob = p_obj
                 .and_then(|o| o.get("probability").or_else(|| o.get("certainty")))
                 .and_then(|v| parse_probability_word_or_float(v).ok().flatten())
@@ -3317,7 +3199,6 @@ impl GraphNode {
                 prob,
                 eff,
                 just,
-                sb,
                 "parent",
                 &mut parse_warnings,
             );
@@ -3527,7 +3408,6 @@ impl GraphNode {
             created,
             modified: doc.modified.clone(),
             released_at,
-            origin_agent,
             handled_at,
             handled_by,
             verdict_id,

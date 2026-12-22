@@ -1943,61 +1943,6 @@ fn check_frontmatter(
                             }
                         }
                     }
-
-                    // Provenance: set_by
-                    if let Some(set_by_val) = obj.get("set_by") {
-                        if let Some(s) = set_by_val.as_str() {
-                            let valid_set_by =
-                                ["nic", "agent-proposed", "migrated", "unattributed"];
-                            if !valid_set_by.contains(&s) {
-                                diags.push(Diagnostic::edge(
-                                    Severity::Error,
-                                    "flow-edge-set-by-invalid",
-                                    format!("Invalid set_by '{}': must be nic, agent-proposed, migrated, or unattributed", s),
-                                    &edge_from,
-                                    &edge_to,
-                                    raw_label_str,
-                                    AgentFix::No,
-                                ));
-                            } else if s == "agent-proposed" {
-                                let just = obj
-                                    .get("justification")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                if just.trim().is_empty() {
-                                    diags.push(Diagnostic::edge(
-                                        Severity::Warning,
-                                        "flow-edge-proposal-unjustified",
-                                        "agent-proposed edge has no justification".to_string(),
-                                        &edge_from,
-                                        &edge_to,
-                                        raw_label_str,
-                                        AgentFix::No,
-                                    ));
-                                }
-                            }
-                        } else {
-                            diags.push(Diagnostic::edge(
-                                Severity::Error,
-                                "flow-edge-set-by-invalid",
-                                format!("set_by must be a string; got {set_by_val}"),
-                                &edge_from,
-                                &edge_to,
-                                raw_label_str,
-                                AgentFix::No,
-                            ));
-                        }
-                    } else {
-                        diags.push(Diagnostic::edge(
-                            Severity::Style,
-                            "flow-edge-unattributed",
-                            "Link has no set_by key (reads as unattributed). Attribute via dashboard or route evidence.".to_string(),
-                            &edge_from,
-                            &edge_to,
-                            raw_label_str,
-                            AgentFix::Propose,
-                        ));
-                    }
                 }
             }
         }
@@ -4164,67 +4109,6 @@ pub fn write_fixes(results: &[FileResult]) -> usize {
     count
 }
 
-/// Context for verifying git commit attribution under Rule R27 (Route 3 & 4).
-#[derive(Debug, Clone)]
-pub struct GitCommitAttributionContext<'a> {
-    pub author_name: &'a str,
-    pub author_email: &'a str,
-    pub commit_message: &'a str,
-    pub env_vars: &'a [(&'a str, &'a str)],
-}
-
-impl<'a> GitCommitAttributionContext<'a> {
-    pub fn is_agent_context(&self) -> bool {
-        let author_lower = self.author_name.to_lowercase();
-        let email_lower = self.author_email.to_lowercase();
-        if author_lower.contains("bot")
-            || author_lower.contains("[bot]")
-            || email_lower.contains("bot")
-            || email_lower.ends_with("@users.noreply.github.com")
-        {
-            return true;
-        }
-
-        for line in self.commit_message.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("Task:")
-                || trimmed.starts_with("Session:")
-                || trimmed.starts_with("Workflow:")
-                || trimmed.starts_with("Agent:")
-            {
-                return true;
-            }
-        }
-
-        for (key, val) in self.env_vars {
-            if !val.is_empty()
-                && (*key == "ANTIGRAVITY_AGENT"
-                    || *key == "POLECAT_TARGET_TASK"
-                    || *key == "AOPS_TASK_ID")
-            {
-                return true;
-            }
-        }
-
-        false
-    }
-}
-
-/// Validates git commit link attribution under Rule R27.
-pub fn validate_git_commit_attribution(
-    context: &GitCommitAttributionContext,
-    changed_links_set_by: &[&str],
-) -> Result<(), String> {
-    let has_nic = changed_links_set_by.contains(&"nic");
-    if has_nic && context.is_agent_context() {
-        return Err(
-            "Agent git commit cannot write set_by: nic; must be agent-proposed or migrated"
-                .to_string(),
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5286,34 +5170,6 @@ Body.\n",
         assert_eq!(d.unwrap().severity, Severity::Style);
         assert_eq!(d.unwrap().agent_fix, AgentFix::Propose);
         assert!(!d.unwrap().fixable);
-    }
-
-    #[test]
-    fn lint_flow_edge_provenance() {
-        // G8: set_by: ida yields an error; agent-proposed with no justification yields a warning
-        let bad_set_by = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: 0.5\n    set_by: ida\n---\n\nBody\n";
-        let diags1 = lint_str(bad_set_by);
-        let d1 = diags1.iter().find(|d| d.rule == "flow-edge-set-by-invalid");
-        assert!(
-            d1.is_some(),
-            "Expected flow-edge-set-by-invalid, got: {:?}",
-            diags1
-        );
-        assert_eq!(d1.unwrap().severity, Severity::Error);
-        assert_eq!(d1.unwrap().agent_fix, AgentFix::No);
-
-        let no_just = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: 0.5\n    set_by: agent-proposed\n---\n\nBody\n";
-        let diags2 = lint_str(no_just);
-        let d2 = diags2
-            .iter()
-            .find(|d| d.rule == "flow-edge-proposal-unjustified");
-        assert!(
-            d2.is_some(),
-            "Expected flow-edge-proposal-unjustified, got: {:?}",
-            diags2
-        );
-        assert_eq!(d2.unwrap().severity, Severity::Warning);
-        assert_eq!(d2.unwrap().agent_fix, AgentFix::No);
     }
 
     #[test]

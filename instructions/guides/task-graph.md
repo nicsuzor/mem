@@ -11,11 +11,11 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 
 ## Links
 
-- **`parent`**: the larger task this one helps finish. Group loosely by area with `project`, not `parent`.
-- **`depends_on`**: tasks that must be `done` before this one can start.
-- **`serves`**: what the work is worth to a `type: target`. Put it on the lasting component, the initiative, or a standalone major deliverable, priced as a whole (a `links` entry with `label: serves`, `quantum`, `probability` and `set_by: agent-proposed`) with the reason in its body. Child tasks carry none: they take their worth through `parent` and `depends_on`, and a `serves` link on each child counts the same worth twice.
-- Anything else a task relates to goes in its body as a `[[wikilink]]` under `## Pointers`, not as a link in frontmatter.
-- Leave out the retired `supports`, `soft_depends_on`, `settles` and `alternative` links (use a `[[wikilink]]` or `depends_on`), and the `intent`, `severity` and `stakeholder` fields: the ranking doesn't read them. There is no epic type; a task with children is the larger task.
+- **`parent`**: the larger task this helps finish. Group loosely by area with `project`, not `parent`.
+- **`depends_on`**: tasks that must be `done` before this one can start (mapped to `needs` links in the graph; `links` entries use `label: needs`).
+- **`serves`**: worth to a `type: target`, placed on the lasting component, initiative or standalone deliverable (`links` entry with `label: serves`, `quantum`, `probability`) with the reason in its body. Worth flows only through `serves` and `depends_on` (`needs`), not `parent` (`part_of`, `PART_OF_QUANTUM = 0.0`), which is structural grouping only.
+- Put other references in the body as `[[wikilinks]]` under `## Pointers`.
+- Omit retired `supports`, `soft_depends_on`, `settles`, `alternative` links and unused `intent`, `stakeholder` fields. `severity` (`0`–`4`, `SEV0`–`SEV4`) belongs only to `type: target`, never `type: task`, and sits outside flow maths (a task's contribution to a target's severity is carried by the edge weight to the target). There is no epic type; a task with children is the container.
 
 ## The task body
 

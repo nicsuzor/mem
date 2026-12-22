@@ -40,10 +40,10 @@ Older frontmatter `type` values are mapped to a canonical type when the file is 
 
 ## Targets and tasks
 
-- **`target`** is an out-of-tree strategic destination. It may carry `severity` (SEV0–SEV4), `consequence` and `due`. Its standing value is its `worth` (`specs/flow-rule.md` §4.6; `specs/pkb-flow-engine.md` R9). Work reaches a target through `contributes_to` / `links` edges, never through `parent`.
-- **`task`** is an actionable item. A task with no `parent` is a root; a task with children is a container; a task without children is a leaf and can be claimed (`CLAIMABLE_TYPES`).
+- **`target`** is an out-of-tree strategic destination. It may carry `severity` (`0`–`4`, `SEV0`–`SEV4`, target-only and outside flow maths), `consequence` and `due`. Its standing value is its `worth` (`specs/flow-rule.md` §4.6; `specs/pkb-flow-engine.md` R9). Work reaches a target through a `serves` link (`links`), never through `parent`.
+- **`task`** is an actionable item. A task with no `parent` is a root; a task with children is a container; a task without children is a leaf and can be claimed (`CLAIMABLE_TYPES`). Tasks never carry `severity` because a task's contribution to a target's severity is carried by the edge weight to that target.
 
-The edge model (labels, the quantum and probability scales, what `set_by` means) is specified in `specs/flow-rule.md` §4. Storage is in `specs/pkb-flow-engine.md`.
+The edge model (labels, the quantum and probability scales) is specified in `specs/flow-rule.md` §4. Storage is in `specs/pkb-flow-engine.md`.
 
 ## `classification`
 
