@@ -53,8 +53,6 @@ pub struct ExportEdge {
     pub probability: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub set_by: Option<crate::graph::LinkSetBy>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -717,7 +715,6 @@ impl GraphStore {
                     probability: edge.probability,
                     effect: edge.effect,
                     justification: edge.justification,
-                    set_by: edge.set_by,
                     strength,
                 });
             }
@@ -748,7 +745,6 @@ impl GraphStore {
                     probability: edge.probability,
                     effect: edge.effect,
                     justification: edge.justification,
-                    set_by: edge.set_by,
                     strength,
                 });
             }
@@ -783,7 +779,6 @@ impl GraphStore {
                         probability: 1.0,
                         effect: crate::graph::LinkEffect::Helps,
                         justification: None,
-                        set_by: crate::graph::LinkSetBy::Migrated,
                         strength: label.default_quantum(),
                     });
                 }
@@ -2448,7 +2443,6 @@ impl GraphStore {
                 quantum: Some(fe.quantum),
                 probability: Some(fe.probability),
                 weight: Some(fe.strength()),
-                set_by: Some(fe.set_by),
             });
         }
 
@@ -2473,7 +2467,6 @@ impl GraphStore {
                 quantum: None,
                 probability: None,
                 weight,
-                set_by: None,
             });
         }
 
@@ -3162,7 +3155,6 @@ where
                 probability: d.link.probability,
                 effect: d.link.effect,
                 justification: d.link.justification.clone(),
-                set_by: d.link.set_by,
             });
         } else {
             let src_decl = decls.iter().find(|d| d.is_source);
@@ -3173,8 +3165,7 @@ where
                     let agree = (s.link.quantum - d.link.quantum).abs() < 1e-9
                         && (s.link.probability - d.link.probability).abs() < 1e-9
                         && s.link.effect == d.link.effect
-                        && s.link.justification == d.link.justification
-                        && s.link.set_by == d.link.set_by;
+                        && s.link.justification == d.link.justification;
 
                     if agree {
                         edges.push(FlowEdge {
@@ -3185,7 +3176,6 @@ where
                             probability: s.link.probability,
                             effect: s.link.effect,
                             justification: s.link.justification.clone(),
-                            set_by: s.link.set_by,
                         });
                     } else {
                         // Disagreement: from-node (src) wins; warning emitted for dst-node (dst)
@@ -3197,7 +3187,6 @@ where
                             probability: s.link.probability,
                             effect: s.link.effect,
                             justification: s.link.justification.clone(),
-                            set_by: s.link.set_by,
                         });
                         warnings.push((
                             dst.clone(),
@@ -3220,7 +3209,6 @@ where
                         probability: s.link.probability,
                         effect: s.link.effect,
                         justification: s.link.justification.clone(),
-                        set_by: s.link.set_by,
                     });
                 }
                 (None, Some(d)) => {
@@ -3232,7 +3220,6 @@ where
                         probability: d.link.probability,
                         effect: d.link.effect,
                         justification: d.link.justification.clone(),
-                        set_by: d.link.set_by,
                     });
                 }
                 (None, None) => unreachable!(),

@@ -3914,7 +3914,47 @@ pub(crate) fn parse_and_validate_fields_param(
     Ok(Some(parsed))
 }
 
-/// Validate `links` or `_add_links` on document/task creation.
+/// Parse an optional `severity` argument for target documents (`0..=4`).
+/// Rejects non-target documents, non-integers, and out-of-range integers loudly.
+pub(crate) fn parse_target_severity_arg(
+    args: &JsonValue,
+    is_target: bool,
+) -> Result<Option<i32>, McpError> {
+    let Some(val) = args.get("severity") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if !is_target {
+        return Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(
+                "'severity' is only valid on type: target documents (tasks contribute via edge weight to targets).",
+            ),
+            data: None,
+        });
+    }
+    match val.as_i64() {
+        Some(n) if (0..=4).contains(&n) => Ok(Some(n as i32)),
+        Some(n) => Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(format!(
+                "Invalid severity: {n}. Must be an integer between 0 and 4 (SEV0–SEV4)."
+            )),
+            data: None,
+        }),
+        None => Err(McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(format!(
+                "severity must be an integer between 0 and 4 (SEV0–SEV4); got {val}"
+            )),
+            data: None,
+        }),
+    }
+}
+
+/// Validate `links` or `_add_links` on document/task creation and strip dead `set_by`.
 pub(crate) fn prepare_tool_links_create(args: &JsonValue) -> Result<Option<JsonValue>, McpError> {
     let has_links = args.get("links").is_some_and(|v| !v.is_null());
     let has_add_links = args.get("_add_links").is_some_and(|v| !v.is_null());
@@ -3932,7 +3972,7 @@ pub(crate) fn prepare_tool_links_create(args: &JsonValue) -> Result<Option<JsonV
     } else {
         return Ok(None);
     };
-    if let Some(links_val) = raw_val {
+    if let Some(mut links_val) = raw_val {
         if !links_val.is_array() {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -3947,13 +3987,16 @@ pub(crate) fn prepare_tool_links_create(args: &JsonValue) -> Result<Option<JsonV
             message: Cow::from(e),
             data: None,
         })?;
+        if let Some(arr) = links_val.as_array_mut() {
+            crate::document_crud::strip_dead_set_by_from_links(arr);
+        }
         Ok(Some(links_val))
     } else {
         Ok(None)
     }
 }
 
-/// Validate `links`, `_add_links`, and `_remove_links` inside an update map.
+/// Validate `links`, `_add_links`, and `_remove_links` inside an update map and strip dead `set_by`.
 pub(crate) fn prepare_tool_links_updates(
     updates: &mut serde_json::Map<String, JsonValue>,
 ) -> Result<(), McpError> {
@@ -3966,14 +4009,17 @@ pub(crate) fn prepare_tool_links_updates(
             data: None,
         });
     }
-    if let Some(links_val) = updates.get("links") {
+    if let Some(links_val) = updates.get_mut("links") {
         crate::graph::validate_links_value_for("links", links_val).map_err(|e| McpError {
             code: ErrorCode::INVALID_PARAMS,
             message: Cow::from(e),
             data: None,
         })?;
+        if let Some(arr) = links_val.as_array_mut() {
+            crate::document_crud::strip_dead_set_by_from_links(arr);
+        }
     }
-    if let Some(add_links_val) = updates.get("_add_links") {
+    if let Some(add_links_val) = updates.get_mut("_add_links") {
         if !add_links_val.is_array() {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -3990,6 +4036,9 @@ pub(crate) fn prepare_tool_links_updates(
                 data: None,
             }
         })?;
+        if let Some(arr) = add_links_val.as_array_mut() {
+            crate::document_crud::strip_dead_set_by_from_links(arr);
+        }
     }
     if let Some(remove_links_val) = updates.get("_remove_links") {
         crate::document_crud::validate_remove_links_value(remove_links_val).map_err(|e| {

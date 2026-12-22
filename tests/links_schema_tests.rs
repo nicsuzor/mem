@@ -5,7 +5,7 @@
 
 use mem::document_crud::{create_task, update_document, TaskFields};
 use mem::graph::{
-    DeadlineClass, FlowState, GraphNode, LinkLabel, LinkSetBy, NEEDS_QUANTUM, PART_OF_QUANTUM,
+    DeadlineClass, FlowState, GraphNode, Link, LinkLabel, NEEDS_QUANTUM, PART_OF_QUANTUM,
 };
 use mem::graph_store::GraphStore;
 use mem::pkb::PkbDocument;
@@ -134,14 +134,14 @@ fn test_links_entry_errors_are_isolated() {
 /// Tests:
 /// - Duplicate declared at both ends: agreeing (1 edge, no warning) vs disagreeing (`from` entry wins, warning emitted on other node).
 /// - `parent: P` at quantum 0; explicit `part_of` link without quantum at 0.
-/// - Map entries `{to, quantum, set_by}` inside `depends_on`, `soft_depends_on`, `contributes_to`, and `parent`.
+/// - Map entries `{to, quantum}` inside `depends_on`, `soft_depends_on`, `contributes_to`, and `parent`.
 /// - Explicit `links` entry wins over mapped old key with ParseWarning.
 /// - Status to FlowState mapping table (cancelled -> gone, retired/done/missing -> done, active -> open).
 /// - `worth` anchor words (10 words), float in [-1.0, 1.0], invalid -> unpriced with warning.
 /// - `standing_weight` fallback and precedence warning when both `worth` and `standing_weight` present.
 /// - Unclassed `due` is fake; node without `due` has `deadline_class: None`.
 /// - `needs` link with no quantum carries 1.0.
-/// - `agent-proposed` reads at 0.0 whatever label; `nic` reads at stated quantum; omitted `set_by` reads as `unattributed` (R27).
+/// - Legacy `set_by` values on disk are ignored cleanly on read.
 #[test]
 fn test_links_schema_mapping() {
     let tmp = tempdir().unwrap();
@@ -438,7 +438,6 @@ fn test_links_schema_mapping() {
         .unwrap();
     assert_eq!(part_of_link.to.as_deref(), Some("epic_p"));
     assert_eq!(part_of_link.quantum, PART_OF_QUANTUM);
-    assert_eq!(part_of_link.set_by, LinkSetBy::Migrated);
 
     let node_cm = store.get_node("child_map").unwrap();
     let part_of_map = node_cm
@@ -451,7 +450,7 @@ fn test_links_schema_mapping() {
 
     // Verify 4: Map entries inside old keys
     let node_deps = store.get_node("task_deps").unwrap();
-    // depends_on: bare string -> quantum 1.0, migrated
+    // depends_on: bare string -> quantum 1.0
     let dep_bare_link = node_deps
         .links
         .iter()
@@ -459,15 +458,13 @@ fn test_links_schema_mapping() {
         .unwrap();
     assert_eq!(dep_bare_link.label, LinkLabel::Needs);
     assert_eq!(dep_bare_link.quantum, NEEDS_QUANTUM);
-    assert_eq!(dep_bare_link.set_by, LinkSetBy::Migrated);
-    // depends_on: map entry -> quantum 0.7, agent-proposed
+    // depends_on: map entry -> quantum 0.7
     let dep_map_link = node_deps
         .links
         .iter()
         .find(|l| l.from.as_deref() == Some("dep_map"))
         .unwrap();
     assert_eq!(dep_map_link.label, LinkLabel::Needs);
-    assert_eq!(dep_map_link.set_by, LinkSetBy::AgentProposed);
     assert_eq!(dep_map_link.quantum, 0.7); // Stored quantum preserved!
 
     // soft_depends_on: bare string -> supports, quantum 0.3
@@ -636,20 +633,14 @@ fn test_links_schema_mapping() {
         .unwrap();
     assert_eq!(
         l_nic.quantum, 0.7,
-        "nic serves must read at stated quantum 0.7"
+        "legacy set_by: nic link must read at stated quantum 0.7"
     );
-    assert_eq!(l_nic.set_by, LinkSetBy::Nic);
 
     let l_omitted = n_props
         .links
         .iter()
         .find(|l| l.to.as_deref() == Some("targ_omitted_set_by"))
         .unwrap();
-    assert_eq!(
-        l_omitted.set_by,
-        LinkSetBy::Unattributed,
-        "omitted set_by reads as unattributed, never nic (R27)"
-    );
     assert_eq!(l_omitted.quantum, 0.65);
 
     let l_needs_no_q = n_props
@@ -1108,5 +1099,72 @@ fn test_agent_proposed_link_moves_stake_by_product_of_target_worth() {
     assert!(
         (gain - expected_gain).abs() < 1e-9,
         "Agent-proposed link must move gain by 0.255 * target_worth ({expected_gain}), got {gain}"
+    );
+}
+
+#[test]
+fn test_legacy_set_by_yaml_parses_cleanly_without_error() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let task_path = root.join("legacy_task.md");
+    fs::write(
+        &task_path,
+        concat!(
+            "---\n",
+            "id: legacy_task\n",
+            "title: Legacy Task With set_by\n",
+            "type: task\n",
+            "status: ready\n",
+            "project: test\n",
+            "links:\n",
+            "  - to: targ_a\n",
+            "    label: serves\n",
+            "    quantum: 0.6\n",
+            "    probability: 0.85\n",
+            "    set_by: nic\n",
+            "  - to: targ_b\n",
+            "    label: serves\n",
+            "    quantum: 0.3\n",
+            "    set_by: agent-proposed\n",
+            "  - to: targ_c\n",
+            "    label: supports\n",
+            "    quantum: 0.2\n",
+            "    set_by: migrated\n",
+            "contributes_to:\n",
+            "  - to: targ_d\n",
+            "    quantum: 0.5\n",
+            "    set_by: nic\n",
+            "---\n\nBody.\n",
+        ),
+    )
+    .unwrap();
+
+    let doc = mem::pkb::parse_file_relative(&task_path, root)
+        .expect("legacy task with set_by must parse cleanly");
+    let node = GraphNode::from_pkb_document(&doc);
+    assert!(
+        node.parse_warnings.is_empty(),
+        "legacy set_by must not emit parse warnings, got: {:?}",
+        node.parse_warnings
+    );
+    assert_eq!(node.links.len(), 4);
+
+    // Direct Link struct deserialization also ignores unknown set_by field
+    let direct_link: Link = serde_yaml::from_str(
+        "to: targ_a\nlabel: serves\nquantum: 0.6\nprobability: 0.85\neffect: helps\nset_by: nic\n",
+    )
+    .expect("Link serde deserialization must ignore legacy set_by");
+    assert_eq!(direct_link.to.as_deref(), Some("targ_a"));
+    assert!((direct_link.quantum - 0.6).abs() < 1e-9);
+
+    // Linting a file with legacy set_by produces no set_by errors or warnings
+    let lint_res = mem::lint::lint_file(&task_path, false, None, None, None);
+    assert!(
+        !lint_res
+            .diagnostics
+            .iter()
+            .any(|d| d.rule.contains("set-by") || d.rule.contains("unattributed")),
+        "lint must not flag legacy set_by, got: {:?}",
+        lint_res.diagnostics
     );
 }
