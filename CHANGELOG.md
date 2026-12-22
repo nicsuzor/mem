@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.11](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.10...mem-v2.0.0-pre.11) (2026-12-22)
+
+
+### Features
+
+* **lsp:** add Claude Code LSP plugin and document Antigravity IDE support ([#929](https://github.com/nicsuzor/mem/issues/929)) ([81ee7c7](https://github.com/nicsuzor/mem/commit/81ee7c7b516c8721c41f36a839ddf99e4cbc9bc6))
+* **mcp:** bound default fan-in reads, fix get_task output_schema, and add list_documents fields ([#947](https://github.com/nicsuzor/mem/issues/947)) ([63a0103](https://github.com/nicsuzor/mem/commit/63a01032c1c1ca57d5a29e3acbc496902d8944c7))
+* **mcp:** fail-fast YAML instructions, CRUD/search guides only, 5m TTL ([#941](https://github.com/nicsuzor/mem/issues/941)) ([d39c61b](https://github.com/nicsuzor/mem/commit/d39c61bbe1a742b80dd9355b6b36a5d015cfae0d))
+
+
+### Bug Fixes
+
+* **pkb:** target-only severity, drop set_by/origin_agent, and merge main ([#940](https://github.com/nicsuzor/mem/issues/940)) ([d4f65fb](https://github.com/nicsuzor/mem/commit/d4f65fb38a0a059fc417867f96155f95572342e9))
+
+
+### Documentation
+
+* add technical reference notes for embeddings, search rulings, internals, and work management ([#932](https://github.com/nicsuzor/mem/issues/932)) ([a42c3ba](https://github.com/nicsuzor/mem/commit/a42c3babb1516f9a282cf8f302c8835e2dbd3861))
+* **specs:** integrate prioritisation purpose and non-goals into flow-rule spec ([#942](https://github.com/nicsuzor/mem/issues/942)) ([3a7d75a](https://github.com/nicsuzor/mem/commit/3a7d75aeee5b468dc843a724de4e7a7f6a2dd586))
+
 ## [2.0.0-pre.10](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.9...mem-v2.0.0-pre.10) (2026-12-21)
 
 
