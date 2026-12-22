@@ -1,3 +1,8 @@
+---
+name: Workflow templates
+description: Schema and lifecycle for finding, using, creating, editing, and retiring PKB workflow templates.
+---
+
 # Workflow templates
 
 A workflow template holds the steps of a recurring job. Project workflows live as workflow files in their project repositories; shared PKB templates are `type: work` with `genre: template` (`type: template` normalizes the same) and file under `workflows/` or `<project>/workflows/`.

@@ -144,6 +144,9 @@ pkg-url = "https://github.com/nicsuzor/mem/releases/download/v{ version }/mem-v{
 
 # OpenTelemetry
 
+[build-dependencies]
+serde_yaml = "0.9"
+
 [dev-dependencies]
 tempfile = "3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }

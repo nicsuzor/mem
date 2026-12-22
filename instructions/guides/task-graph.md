@@ -1,3 +1,8 @@
+---
+name: Tasks and the task graph
+description: Rules for creating, linking, structuring, sizing, and releasing PKB tasks on the task graph.
+---
+
 # Tasks and the task graph
 
 Put each ask on the graph once, under the work it belongs to and with its dependencies, so it can be found, ranked and dispatched.

@@ -2411,7 +2411,7 @@ impl PkbSearchServer {
 
     pub fn list_tools_result(&self) -> rmcp::model::ListToolsResult {
         rmcp::model::ListToolsResult::with_all_items(Self::get_published_tools())
-            .with_ttl_ms(86_400_000)
+            .with_ttl_ms(300_000)
             .with_cache_scope(rmcp::model::CacheScope::Public)
     }
 
@@ -3462,14 +3462,13 @@ pub fn build_http_router(
         }))
 }
 
-/// The served guide or workflow named by `pkb://guides/x`, `guides/x` or `workflows/x`.
+/// The served instruction resource or guide named by `pkb://...` or `guides/x`.
 pub(crate) fn served_resource(
     id: &str,
 ) -> Option<&'static instructions_generated::InstructionResource> {
     let id = id.trim();
     let bare = id.strip_prefix("pkb://").unwrap_or(id);
-    if !(bare.starts_with("guides/") || bare.starts_with("workflows/") || id.starts_with("pkb://"))
-    {
+    if !(bare.starts_with("guides/") || id.starts_with("pkb://")) {
         return None;
     }
     instructions_generated::INSTRUCTION_RESOURCES
@@ -3493,7 +3492,7 @@ impl PkbSearchServer {
             .collect();
 
         Ok(ListResourcesResult::with_all_items(resources)
-            .with_ttl_ms(86_400_000)
+            .with_ttl_ms(300_000)
             .with_cache_scope(CacheScope::Public))
     }
 
@@ -3511,7 +3510,7 @@ impl PkbSearchServer {
         Ok(ReadResourceResult::new(vec![
             ResourceContents::text(res.content, res.uri).with_mime_type("text/markdown")
         ])
-        .with_ttl_ms(86_400_000)
+        .with_ttl_ms(300_000)
         .with_cache_scope(CacheScope::Public))
     }
 
