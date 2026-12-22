@@ -130,7 +130,7 @@ Hub body.
     // Verify task has migrated links
     let new_task = fs::read_to_string(root.join("task.md")).unwrap();
     assert!(new_task.contains(&format!("quantum: {SUPPORTS_QUANTUM}")));
-    assert!(new_task.contains("set_by: migrated"));
+    assert!(!new_task.contains("set_by:"));
     assert!(new_task.contains("quantum: 0.85"));
 
     // Revert migration using ledger
@@ -397,7 +397,7 @@ Task body.
         new_task.contains("quantum: 0.75"),
         "Expected quantum: 0.75 in task.md, got:\n{new_task}"
     );
-    assert!(new_task.contains("set_by: migrated"));
+    assert!(!new_task.contains("set_by:"));
     assert!(new_task.contains("target: targ-1"));
 
     let ledger_path = root
@@ -639,7 +639,7 @@ Improbable. No success rate is published and applicant is first-time.
         new_task.contains("probability: 0.15"),
         "Expected probability: 0.15 from prose odds, got:\n{new_task}"
     );
-    assert!(new_task.contains("set_by: migrated"));
+    assert!(!new_task.contains("set_by:"));
     // Markdown body preserved untouched
     assert!(new_task.contains(
         "## Odds\n\nImprobable. No success rate is published and applicant is first-time."
