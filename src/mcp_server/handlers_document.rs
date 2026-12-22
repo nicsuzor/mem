@@ -19,14 +19,26 @@ fn type_guard_matches(node_type: &str, guard: &str) -> bool {
 }
 
 pub(crate) const GET_DOCUMENT_FIELDS: &[&str] = &[
+    "blocks",
+    "blocks_count",
     "body",
     "body_bytes",
+    "children",
+    "children_count",
     "contact",
+    "contributed_by",
+    "contributed_by_count",
     "frontmatter",
     "genre",
     "id",
     "links_in",
+    "links_in_count",
+    "parse_warnings",
     "salience",
+    "soft_blocks",
+    "soft_blocks_count",
+    "subtasks",
+    "subtasks_count",
     "title",
     "truncated",
     "type",
@@ -69,7 +81,18 @@ pub(super) fn matches_genre_filter(
 }
 
 pub(crate) const LIST_DOCUMENTS_FIELDS: &[&str] = &[
-    "genre", "id", "modified", "parent", "project", "status", "tags", "title", "type",
+    "alias",
+    "aliases",
+    "description",
+    "genre",
+    "id",
+    "modified",
+    "parent",
+    "project",
+    "status",
+    "tags",
+    "title",
+    "type",
 ];
 
 impl PkbSearchServer {
@@ -266,11 +289,18 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
             || detail == Some("metadata");
+        let include_fan_in = args
+            .get("include_fan_in")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let is_lean_detail = metadata_only || detail == Some("summary");
-        let wants_links_in = !is_lean_detail
-            || fields_filter
-                .as_ref()
-                .is_some_and(|f| f.contains("links_in"));
+        let wants_count = |k: &str| -> bool {
+            !is_lean_detail || fields_filter.as_ref().is_some_and(|f| f.contains(k))
+        };
+        let wants_fan_in = |k: &str| -> bool {
+            (include_fan_in && !is_lean_detail)
+                || fields_filter.as_ref().is_some_and(|f| f.contains(k))
+        };
         let default_fmt = if args.get("fields").is_some() || args.get("budget_ms").is_some() {
             "json"
         } else {
@@ -332,12 +362,95 @@ impl PkbSearchServer {
             structured["contact"] = serde_json::json!(cf);
         }
 
-        if wants_links_in {
-            let links_in = {
-                let graph = self.graph.read();
-                graph.links_in(&node_id)
+        {
+            let graph = self.graph.read();
+            let links_in_vec = graph.links_in(&node_id);
+            let node_opt = graph.resolve(&node_id);
+            let resolve_ref = |rid: &str| -> serde_json::Value {
+                if let Some(n) = graph.resolve(rid) {
+                    serde_json::json!({
+                        "id": n.id,
+                        "title": n.label,
+                        "status": n.status,
+                    })
+                } else {
+                    serde_json::json!({ "id": rid })
+                }
             };
-            structured["links_in"] = serde_json::json!(links_in);
+            let children_ids: &[String] = node_opt.map(|n| n.children.as_slice()).unwrap_or(&[]);
+            let subtasks_ids: &[String] = node_opt.map(|n| n.subtasks.as_slice()).unwrap_or(&[]);
+            let blocks_ids: &[String] = node_opt.map(|n| n.blocks.as_slice()).unwrap_or(&[]);
+            let soft_blocks_ids: &[String] =
+                node_opt.map(|n| n.soft_blocks.as_slice()).unwrap_or(&[]);
+            let contributed_by_ids: &[String] =
+                node_opt.map(|n| n.contributed_by.as_slice()).unwrap_or(&[]);
+
+            if wants_count("links_in_count") {
+                structured["links_in_count"] = serde_json::json!(links_in_vec.len());
+            }
+            if wants_count("children_count") {
+                structured["children_count"] = serde_json::json!(children_ids.len());
+            }
+            if wants_count("subtasks_count") {
+                structured["subtasks_count"] = serde_json::json!(subtasks_ids.len());
+            }
+            if wants_count("blocks_count") {
+                structured["blocks_count"] = serde_json::json!(blocks_ids.len());
+            }
+            if wants_count("soft_blocks_count") {
+                structured["soft_blocks_count"] = serde_json::json!(soft_blocks_ids.len());
+            }
+            if wants_count("contributed_by_count") {
+                structured["contributed_by_count"] = serde_json::json!(contributed_by_ids.len());
+            }
+            if wants_fan_in("links_in") {
+                structured["links_in"] = serde_json::json!(links_in_vec);
+            }
+            if wants_fan_in("children") {
+                structured["children"] = serde_json::json!(children_ids
+                    .iter()
+                    .map(|c| {
+                        if let Some(n) = graph.resolve(c) {
+                            serde_json::json!({
+                                "id": n.id,
+                                "title": n.label,
+                                "status": n.status,
+                                "assignee": n.assignee,
+                            })
+                        } else {
+                            serde_json::json!({ "id": c })
+                        }
+                    })
+                    .collect::<Vec<_>>());
+            }
+            if wants_fan_in("subtasks") {
+                structured["subtasks"] = serde_json::json!(subtasks_ids
+                    .iter()
+                    .map(|sid| resolve_ref(sid))
+                    .collect::<Vec<_>>());
+            }
+            if wants_fan_in("blocks") {
+                structured["blocks"] = serde_json::json!(blocks_ids
+                    .iter()
+                    .map(|b| resolve_ref(b))
+                    .collect::<Vec<_>>());
+            }
+            if wants_fan_in("soft_blocks") {
+                structured["soft_blocks"] = serde_json::json!(soft_blocks_ids
+                    .iter()
+                    .map(|b| resolve_ref(b))
+                    .collect::<Vec<_>>());
+            }
+            if wants_fan_in("contributed_by") {
+                structured["contributed_by"] = serde_json::json!(contributed_by_ids);
+            }
+            if wants_count("parse_warnings") {
+                if let Some(node) = node_opt {
+                    if !node.parse_warnings.is_empty() {
+                        structured["parse_warnings"] = serde_json::json!(node.parse_warnings);
+                    }
+                }
+            }
         }
 
         if !metadata_only {
@@ -359,6 +472,13 @@ impl PkbSearchServer {
         {
             structured["frontmatter"] = frontmatter.clone();
         }
+        Self::enforce_item_max_bytes(
+            &mut structured,
+            max_bytes,
+            fields_filter
+                .as_ref()
+                .is_none_or(|f| f.contains("truncated")),
+        );
 
         if format.eq_ignore_ascii_case("json") {
             let json_str = serde_json::to_string(&structured).unwrap_or_default();
@@ -429,6 +549,11 @@ impl PkbSearchServer {
             .filter(|s| !s.is_empty());
         let resolved_project =
             self.canonicalize_project_opt(args.get("project").and_then(|v| v.as_str()));
+        let parent_filter = args
+            .get("parent")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let status = args.get("status").and_then(|v| v.as_str());
         let title_contains = args.get("title_contains").and_then(|v| v.as_str());
         let date_filter =
@@ -456,6 +581,8 @@ impl PkbSearchServer {
         drop(store);
 
         let graph = self.graph.read();
+        let resolved_parent_id =
+            parent_filter.map(|p| graph.resolve(p).map(|n| n.id.clone()).unwrap_or_else(|| p.to_string()));
         results.retain(|r| {
             if !r.path.is_file() {
                 return false;
@@ -472,6 +599,20 @@ impl PkbSearchServer {
                     .as_deref()
                     .is_some_and(|p| p.eq_ignore_ascii_case(want_proj))
                 {
+                    return false;
+                }
+            }
+            if let Some(ref want_par) = resolved_parent_id {
+                let raw_par = parent_filter.unwrap_or(want_par.as_str());
+                let matched = node
+                    .parent
+                    .as_deref()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(want_par) || p.eq_ignore_ascii_case(raw_par))
+                    || node
+                        .parent_raw
+                        .as_deref()
+                        .is_some_and(|p| p.eq_ignore_ascii_case(want_par) || p.eq_ignore_ascii_case(raw_par));
+                if !matched {
                     return false;
                 }
             }
@@ -592,6 +733,33 @@ impl PkbSearchServer {
                                 obj["parent"] = serde_json::json!(par);
                             }
                         }
+                        if filter.contains("description") {
+                            if let Some(ref desc) = node.description {
+                                obj["description"] = serde_json::json!(desc);
+                            }
+                        }
+                        if filter.contains("alias") || filter.contains("aliases") {
+                            let mut exact: std::collections::HashSet<String> =
+                                std::collections::HashSet::new();
+                            exact.insert(node.id.to_lowercase());
+                            if let Some(ref tid) = node.task_id {
+                                exact.insert(tid.to_lowercase());
+                            }
+                            if let Some(ref pl) = node.permalink {
+                                exact.insert(pl.to_lowercase());
+                            }
+                            let aliases: Vec<&String> = node
+                                .permalinks
+                                .iter()
+                                .filter(|p| !exact.contains(*p))
+                                .collect();
+                            if filter.contains("alias") {
+                                obj["alias"] = serde_json::json!(aliases);
+                            }
+                            if filter.contains("aliases") {
+                                obj["aliases"] = serde_json::json!(aliases);
+                            }
+                        }
                     }
                     if let Some(map) = obj.as_object_mut() {
                         map.retain(|k, _| filter.contains(k));
@@ -641,6 +809,15 @@ impl PkbSearchServer {
             if let Some(ref st) = r.status {
                 output.push_str(&format!(" [{st}]"));
             }
+            if let Some(ref filter) = fields_filter {
+                if let Some(node) = graph.resolve(&r.id) {
+                    if filter.contains("description") {
+                        if let Some(ref desc) = node.description {
+                            output.push_str(&format!(": {desc}"));
+                        }
+                    }
+                }
+            }
             output.push('\n');
 
             let effective_mod = get_effective_mod(&r.id, &r.path);
@@ -669,6 +846,33 @@ impl PkbSearchServer {
                     if filter.contains("parent") {
                         if let Some(ref par) = node.parent {
                             obj["parent"] = serde_json::json!(par);
+                        }
+                    }
+                    if filter.contains("description") {
+                        if let Some(ref desc) = node.description {
+                            obj["description"] = serde_json::json!(desc);
+                        }
+                    }
+                    if filter.contains("alias") || filter.contains("aliases") {
+                        let mut exact: std::collections::HashSet<String> =
+                            std::collections::HashSet::new();
+                        exact.insert(node.id.to_lowercase());
+                        if let Some(ref tid) = node.task_id {
+                            exact.insert(tid.to_lowercase());
+                        }
+                        if let Some(ref pl) = node.permalink {
+                            exact.insert(pl.to_lowercase());
+                        }
+                        let aliases: Vec<&String> = node
+                            .permalinks
+                            .iter()
+                            .filter(|p| !exact.contains(*p))
+                            .collect();
+                        if filter.contains("alias") {
+                            obj["alias"] = serde_json::json!(aliases);
+                        }
+                        if filter.contains("aliases") {
+                            obj["aliases"] = serde_json::json!(aliases);
                         }
                     }
                 }

@@ -2586,6 +2586,28 @@ impl PkbSearchServer {
                     });
                 }
             }
+            if let Some(intent_val) = subtask.get("intent") {
+                if !intent_val.is_null() {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(
+                            "Field 'intent' has been removed and is not accepted on decompose_task subtasks.",
+                        ),
+                        data: None,
+                    });
+                }
+            }
+            if let Some(stakeholder_val) = subtask.get("stakeholder") {
+                if !stakeholder_val.is_null() {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(
+                            "Field 'stakeholder' has been removed and is not accepted on decompose_task subtasks.",
+                        ),
+                        data: None,
+                    });
+                }
+            }
             if let Some(body) = subtask.get("body").and_then(|v| v.as_str()) {
                 self.reject_machine_paths(body, None)?;
             }
@@ -2795,11 +2817,7 @@ impl PkbSearchServer {
                 id: Some(subtask_ids[i].clone()),
                 slug: None,
                 parent: Some(parent_id.to_string()),
-                intent: subtask
-                    .get("intent")
-                    .or_else(|| subtask.get("priority"))
-                    .and_then(|v| v.as_i64())
-                    .map(|v| v as i32),
+                intent: None,
                 tags: subtask
                     .get("tags")
                     .and_then(|v| v.as_array())
@@ -2823,10 +2841,7 @@ impl PkbSearchServer {
                     .get("body")
                     .and_then(|v| v.as_str())
                     .map(String::from),
-                stakeholder: subtask
-                    .get("stakeholder")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
+                stakeholder: None,
                 waiting_since: subtask
                     .get("waiting_since")
                     .and_then(|v| v.as_str())

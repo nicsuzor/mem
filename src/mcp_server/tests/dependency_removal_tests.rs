@@ -104,7 +104,7 @@ where
     assert_eq!(rec_b["blocked"], true, "task B must be blocked initially");
     let rec_a = parse_result(
         &server
-            .handle_get_task(&json!({"id": id_a.clone()}))
+            .handle_get_task(&json!({"id": id_a.clone(), "include_fan_in": true}))
             .unwrap(),
     );
     let a_blocks: Vec<String> = rec_a

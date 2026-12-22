@@ -1172,6 +1172,8 @@ pub struct GraphNode {
     /// Node's own permalink/slug from frontmatter (`permalink` or `slug` key); falls back to `id` where absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permalink: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub goals: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -3301,6 +3303,7 @@ impl GraphNode {
                 .and_then(|v| v.as_str())
                 .map(String::from)
         });
+        let description = doc.extract_description();
 
         if let Some(nt) = node_type.as_deref() {
             if TASK_TYPES.contains(&nt) {
@@ -3446,6 +3449,7 @@ impl GraphNode {
             reachable: false,
             assumptions,
             classification,
+            description,
             has_acceptance_criteria,
             has_open_question,
             scope: 0,

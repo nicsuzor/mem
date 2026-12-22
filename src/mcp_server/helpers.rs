@@ -155,6 +155,62 @@ impl PkbSearchServer {
         }
     }
 
+    /// Enforce `max_bytes` across the entire serialized JSON item (not just `body`).
+    /// When oversized non-body arrays push the serialized response past `max_bytes`,
+    /// deterministically drops them while preserving exact `*_count` integers, sets
+    /// `truncated: true`, and appends a compact navigation hint to `body` if present.
+    pub(crate) fn enforce_item_max_bytes(
+        obj: &mut JsonValue,
+        max_bytes: Option<usize>,
+        wants_truncated_flag: bool,
+    ) {
+        const HINT: &str =
+            "\n\n…[truncated to max_bytes; use fields or list_tasks(parent=...) for fan-in]";
+        let Some(max) = max_bytes else {
+            return;
+        };
+        let serialized_len = |v: &JsonValue| serde_json::to_string(v).map(|s| s.len()).unwrap_or(0);
+        if serialized_len(obj) <= max {
+            return;
+        }
+        let Some(map) = obj.as_object_mut() else {
+            return;
+        };
+        let mut shed_any = false;
+        for key in [
+            "links_in",
+            "children",
+            "subtasks",
+            "blocks",
+            "soft_blocks",
+            "contributed_by",
+            "links_out",
+            "routes",
+            "depends_on",
+            "closes",
+            "goals",
+            "contributes_to",
+            "frontmatter",
+        ] {
+            if serialized_len(&JsonValue::Object(map.clone())) <= max {
+                break;
+            }
+            if map.remove(key).is_some() {
+                shed_any = true;
+            }
+        }
+        if shed_any {
+            if wants_truncated_flag || map.contains_key("truncated") {
+                map.insert("truncated".to_string(), JsonValue::Bool(true));
+            }
+            if let Some(JsonValue::String(ref mut body)) = map.get_mut("body") {
+                if !body.contains("list_tasks(parent=") {
+                    body.push_str(HINT);
+                }
+            }
+        }
+    }
+
     pub(crate) fn excerpt_body(body: &str, max_chars: usize) -> (String, bool) {
         let trimmed = body.trim();
         let mut chars = trimmed.chars();

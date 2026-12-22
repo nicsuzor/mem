@@ -60,6 +60,17 @@ impl PkbDocument {
         extract_aliases_from_frontmatter(self.frontmatter.as_ref())
     }
 
+    /// Extract optional frontmatter `description` (trimmed, non-empty).
+    pub fn extract_description(&self) -> Option<String> {
+        self.frontmatter
+            .as_ref()
+            .and_then(|fm| fm.get("description"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    }
+
     /// Build a text representation suitable for embedding.
     /// Combines title, tags, and body for semantic richness.
     pub fn embedding_text(&self) -> String {

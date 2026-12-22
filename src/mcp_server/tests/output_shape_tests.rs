@@ -1248,14 +1248,25 @@ fn test_get_task_and_get_document_metadata_and_summary_omit_heavy_links() {
         assert_eq!(val.get("id").and_then(|v| v.as_str()), Some("hub-task"));
     }
 
-    // 2. get_task detail="full" and explicit fields=["id","links_in"] still include links_in
+    // 2. get_task detail="full" omits fan-in arrays by default and emits exact *_count;
+    //    include_fan_in=true and explicit fields=["id","links_in"] still include links_in.
     let full_task = server
         .handle_get_task(&json!({"id": "hub-task", "detail": "full"}))
         .unwrap()
         .structured_content
         .unwrap();
+    assert!(
+        full_task.get("links_in").is_none(),
+        "default detail=full must omit links_in"
+    );
+    assert_eq!(full_task.get("links_in_count").and_then(|v| v.as_u64()), Some(15));
+    let fan_in_task = server
+        .handle_get_task(&json!({"id": "hub-task", "detail": "full", "include_fan_in": true}))
+        .unwrap()
+        .structured_content
+        .unwrap();
     assert_eq!(
-        full_task
+        fan_in_task
             .get("links_in")
             .and_then(|v| v.as_array())
             .map(|a| a.len()),
@@ -1295,13 +1306,162 @@ fn test_get_task_and_get_document_metadata_and_summary_omit_heavy_links() {
         .unwrap()
         .structured_content
         .unwrap();
+    assert!(
+        full_doc.get("links_in").is_none(),
+        "default detail=full get_document must omit links_in"
+    );
+    assert_eq!(full_doc.get("links_in_count").and_then(|v| v.as_u64()), Some(15));
+    let fan_in_doc = server
+        .handle_get_document(&json!({"id": "hub-doc", "detail": "full", "include_fan_in": true}))
+        .unwrap()
+        .structured_content
+        .unwrap();
     assert_eq!(
-        full_doc
+        fan_in_doc
             .get("links_in")
             .and_then(|v| v.as_array())
             .map(|a| a.len()),
         Some(15)
     );
+}
+
+#[test]
+fn test_hub_bounded_reads_item_max_bytes_parent_filter_and_list_doc_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("tasks")).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    write_test_polecat_yaml(root);
+
+    std::fs::write(
+        root.join("tasks/hub-parent.md"),
+        "---\nid: hub-parent\ntitle: Hub Parent\ntype: task\nstatus: ready\nproject: proj-alpha\n---\n\nHub body.\n",
+    )
+    .unwrap();
+    for i in 0..105 {
+        std::fs::write(
+            root.join(format!("tasks/child-{i:03}.md")),
+            format!(
+                "---\nid: child-{i:03}\ntitle: Child {i:03}\ntype: task\nstatus: ready\nproject: proj-alpha\nparent: hub-parent\n---\n\nSee [[hub-parent]].\n"
+            ),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        root.join("notes/doc-meta.md"),
+        "---\nid: doc-meta\ntitle: Meta Doc\ntype: knowledge\nparent: hub-parent\ndescription: \"Concise doc summary\"\nalias:\n  - meta-old\naliases:\n  - meta-legacy\n---\n\nKnowledge body.\n",
+    )
+    .unwrap();
+    server_refresh_helper(root, |server| {
+        // 1. Default get_task omits fan-in arrays and returns exact *_count
+        let default_hub = server
+            .handle_get_task(&json!({"id": "hub-parent"}))
+            .unwrap()
+            .structured_content
+            .unwrap();
+        for key in [
+            "links_in",
+            "children",
+            "subtasks",
+            "blocks",
+            "soft_blocks",
+            "contributed_by",
+        ] {
+            assert!(
+                default_hub.get(key).is_none(),
+                "default get_task must omit {key}"
+            );
+        }
+        assert_eq!(default_hub["children_count"], json!(106)); // 105 child tasks + 1 child knowledge doc
+        assert!(default_hub["links_in_count"].as_u64().unwrap() >= 105);
+
+        // 2. include_fan_in=true returns full arrays, and max_bytes trims full serialized item
+        let expanded = server
+            .handle_get_task(&json!({"id": "hub-parent", "include_fan_in": true}))
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(expanded["children"].as_array().unwrap().len(), 106);
+
+        let capped = server
+            .handle_get_task(&json!({"id": "hub-parent", "include_fan_in": true, "max_bytes": 1200}))
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(capped["truncated"], json!(true));
+        assert!(
+            capped.get("children").is_none() || capped.get("links_in").is_none(),
+            "max_bytes item budget must shed oversized fan-in arrays: {capped}"
+        );
+        assert_eq!(capped["children_count"], json!(106));
+
+        // 3. list_tasks(parent=...) paginates cleanly
+        let page1 = server
+            .handle_list_tasks(&json!({"parent": "hub-parent", "limit": 20, "offset": 0, "format": "json"}))
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(page1["total"], json!(105));
+        assert_eq!(page1["showing"], json!(20));
+        assert_eq!(page1["has_more"], json!(true));
+        assert_eq!(page1["next_offset"], json!(20));
+
+        // 4. list_documents supports parent filter plus description/alias/aliases and rejects unknown fields
+        let docs_json = server
+            .handle_list_documents(&json!({
+                "parent": "hub-parent",
+                "fields": ["id", "description", "alias", "aliases"]
+            }))
+            .unwrap()
+            .structured_content
+            .unwrap();
+        let rows = docs_json["documents"].as_array().unwrap();
+        let meta_row = rows
+            .iter()
+            .find(|r| r["id"] == "doc-meta")
+            .expect("doc-meta must match parent filter");
+        assert_eq!(meta_row["description"], json!("Concise doc summary"));
+        let aliases = meta_row["alias"].as_array().unwrap();
+        assert!(aliases.iter().any(|a| a == "meta-old"));
+        assert!(aliases.iter().any(|a| a == "meta-legacy"));
+        assert_eq!(meta_row["aliases"], meta_row["alias"]);
+
+        let docs_md = server
+            .handle_list_documents(&json!({
+                "parent": "hub-parent",
+                "format": "markdown",
+                "fields": ["id", "title", "description", "alias"]
+            }))
+            .unwrap();
+        let md_text = docs_md.content[0].as_text().unwrap().text.clone();
+        assert!(md_text.contains("Concise doc summary"), "md: {md_text}");
+
+        let err = server
+            .handle_list_documents(&json!({"fields": ["description", "nonexistent_col"]}))
+            .expect_err("unknown field must still be rejected");
+        assert!(err.message.contains("nonexistent_col"));
+    });
+}
+
+fn server_refresh_helper<F: FnOnce(&PkbSearchServer)>(root: &Path, f: F) {
+    let docs: Vec<PkbDocument> = crate::pkb::scan_directory(root)
+        .into_iter()
+        .filter_map(|p| crate::pkb::parse_file_relative(&p, root))
+        .collect();
+    let graph = GraphStore::build(&docs, root);
+    let mut store = VectorStore::new(3);
+    for doc in &docs {
+        store.insert_precomputed(doc, vec![doc.body.clone()], vec![vec![0.1, 0.2, 0.3]]);
+    }
+    let embedder = Embedder::new_dummy();
+    let server = PkbSearchServer::new(
+        Arc::new(RwLock::new(store)),
+        Arc::new(embedder),
+        root.to_path_buf(),
+        root.join("db"),
+        Arc::new(RwLock::new(graph)),
+    );
+    f(&server);
 }
 
 #[test]
