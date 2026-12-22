@@ -284,7 +284,7 @@ Status values, definitions and who may set them are in `references/TAXONOMY.md` 
 
 ## 6. Prioritisation
 
-The engine, its edge fields and scales, target `worth` and the one queue ordering are specified in `specs/flow-rule.md`, `specs/pkb-flow-engine.md` and `specs/ranking.md`. These are the authoring rules around them.
+The engine, its edge fields and scales, target `worth` and the one queue ordering are specified in `specs/flow-rule.md`, `specs/pkb-flow-engine.md` and `specs/ranking.md`. As stated in `specs/flow-rule.md` ("Purpose and non-goals"), prioritisation serves human attention and strategic triage under finite time rather than automated worker dispatch ordering, so unlinked routine chores can remain at zero worth without artificial tie-breakers. These are the authoring rules around them.
 
 - **Value enters only through links and target `worth`.** `intent`, `stakeholder`, `waiting_since` and `consequence` are stored fields the maths never reads (`specs/pkb-flow-engine.md` R1); setting them does not move a task.
 - **Link at creation.** A node with no `serves` path to a priced target is worth zero. Price the lasting component or initiative as a whole; children take their worth through `parent` and `depends_on`, and members that would all take the same value are wired once at their shared container.

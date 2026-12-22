@@ -17,6 +17,19 @@ tags:
 
 This spec defines the flow rule (how worth moves from priced targets to the work that serves them) and the edge model it reads. Flow is the only ranking engine. Ordering, the ready/blocked predicate, the build pipeline and determinism are in [`ranking.md`](ranking.md). Storage, failure behaviour, tool outputs and the explanation contract are in [`pkb-flow-engine.md`](pkb-flow-engine.md). The Rust code is `src/flow.rs`; `tests/flow_maths.rs` checks it against the synthetic fixture `specs/flow-rule/fixtures/synthetic.json`.
 
+## Purpose and non-goals
+
+This specification is written for contributors changing ranking and flow (`src/flow.rs`, `src/display_rank.rs`) and for client, CLI, UI, and agent authors consuming `display_cmp`, `list_tasks`, `pkb focus`, and graph exports. The prioritisation engine exists as decision support for human attention and working memory when candidate work is infinite and time is finite, helping manage cognitive load and executive-function or ADHD overwhelm.
+
+It is not an automated agent dispatch scheduler, and the relative order of routine unpriced tasks matters little to the user. Treating `display_cmp` as a background worker queue invites scheduler heuristics (age or staleness boosts, FIFO fairness across routine chores, and calendar-date urgency multipliers) that distort human attention triage; those heuristics are excluded by design (see "What reads what" and "Old ranking measures: the ones that explain a design choice").
+
+Four design goals drive the rules in this specification:
+
+- Externalising complexity beyond working memory is handled by propagating worth across multi-hop prerequisite and contribution chains (see "The flow rule"), so hundreds of open tasks can stay on the graph without manual pruning (`pkb-rules.md`, "Task lifecycle").
+- Surfacing strategic synergies and work that opens future options is handled by combining parallel routes without double-counting (see "Combining routes") and modelling lasting capabilities as unpriced capital-stock hubs that routine work feeds and ambitious projects draw upon (see "Design decisions and their reasons").
+- Pricing the value of information lets cheap discriminating probes that resolve open choices earn `decision_value` through Expected Value of Perfect Information (`EVPI`) on `alternative` and `settles` edges (see "Decision rule (value of information)").
+- Preserving effectual optionality (staying positioned for emerging futures and failing fast and cheap to rule options out) keeps affordable-loss screening at agent intake outside the continuous maths, never infers ripeness or decay from task age, and surfaces benefit per effort (`gain / effort_days` and `loss_averted / effort_days` in "Rules outside the maths").
+
 ## 1. What reads what
 
 ```text
