@@ -1,5 +1,5 @@
 //! Integration tests for the completion feed in `list_tasks` and release/handling
-//! metadata lifecycle (`released_at`, `origin_agent`, `handled_at`, `handled_by`,
+//! metadata lifecycle (`released_at`, `handled_at`, `handled_by`,
 //! `pr_url`, `branch`, `release_summary`, `reason`, `created`).
 
 use mem::embeddings::Embedder;
@@ -84,7 +84,7 @@ fn task_ids(res: &rmcp::model::CallToolResult) -> Vec<String> {
 fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
     let (server, _tmp) = setup_server();
 
-    // Create task 1 with origin_agent, release as done with full release metadata, then mark handled.
+    // Create task 1, release as done with full release metadata, then mark handled.
     let created_done = server
         .dispatch_tool_sync(
             "create_task",
@@ -121,7 +121,7 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
         )
         .expect("update_task handled_at/handled_by must succeed");
 
-    // Create task 2 with origin_agent, release as failed with reason.
+    // Create task 2, release as failed with reason.
     server
         .dispatch_tool_sync(
             "create_task",
@@ -193,7 +193,7 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
             "list_tasks",
             &json!({
                 "status": "done",
-                "fields": ["id", "created", "released_at", "origin_agent", "handled_at", "handled_by", "pr_url", "branch", "release_summary", "reason"]
+                "fields": ["id", "created", "released_at", "handled_at", "handled_by", "pr_url", "branch", "release_summary", "reason"]
             }),
         )
         .expect("list_tasks with fields projection must succeed");
@@ -203,7 +203,7 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
         .clone();
     assert_eq!(proj_tasks.len(), 1);
     let obj = proj_tasks[0].as_object().unwrap();
-    assert_eq!(obj.len(), 10);
+    assert_eq!(obj.len(), 9);
     assert!(obj["pr_url"].is_null());
 
     // Verify markdown release-feed mode also surfaces release metadata in both text and structured_content
@@ -217,7 +217,7 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
         )
         .expect("list_tasks markdown release feed must succeed");
     let md_text = response_text(&md_res);
-    assert!(md_text.contains("| # | ID | Status | Released At | Origin | Handled | PR / Branch | Summary / Reason | Title |"));
+    assert!(md_text.contains("| # | ID | Status | Released At | Handled | PR / Branch | Summary / Reason | Title |"));
 
     let structured = md_res
         .structured_content
@@ -417,6 +417,7 @@ fn test_list_tasks_unhandled_filter_and_composed_feed_query() {
     let (server, tmp) = setup_server();
     let root = tmp.path();
 
+    // Legacy origin_agent frontmatter is retained to verify clean parsing on read.
     write_task_md(
         root,
         "t-done-unhandled.md",
@@ -588,7 +589,7 @@ fn test_list_tasks_unhandled_filter_and_composed_feed_query() {
         .unwrap();
     assert_eq!(task_ids(&after_clear), vec!["t-done-unhandled"]);
 
-    // Non-string values for origin_agent, handled_at, handled_by are rejected
+    // Non-string values for handled_at, handled_by are rejected; origin_agent is retired/rejected
     for field in ["origin_agent", "handled_at", "handled_by"] {
         let err = server
             .dispatch_tool_sync(
@@ -598,14 +599,14 @@ fn test_list_tasks_unhandled_filter_and_composed_feed_query() {
                     "updates": { field: 123 }
                 }),
             )
-            .expect_err("non-string value must be rejected");
+            .expect_err("invalid or retired field value must be rejected");
         assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
         assert!(err.message.contains(field));
     }
 }
 
 #[test]
-fn test_release_task_clears_handled_markers_and_preserves_origin_agent() {
+fn test_release_task_clears_handled_markers() {
     let (server, _tmp) = setup_server();
 
     // ── Case 1: partial task -> handled -> directly re-released as done ──

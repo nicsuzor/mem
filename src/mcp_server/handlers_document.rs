@@ -969,12 +969,6 @@ impl PkbSearchServer {
                 .get("assignee")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            origin_agent: args
-                .get("origin_agent")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from),
             complexity: args
                 .get("complexity")
                 .and_then(|v| v.as_str())
@@ -997,10 +991,10 @@ impl PkbSearchServer {
                 .get("supersedes")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            severity: args
-                .get("severity")
-                .and_then(|v| v.as_i64())
-                .map(|v| v as i32),
+            severity: super::parse_target_severity_arg(
+                args,
+                crate::graph::normalize_node_type(doc_type) == "target",
+            )?,
             goal_type: args
                 .get("goal_type")
                 .and_then(|v| v.as_str())

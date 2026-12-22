@@ -196,7 +196,6 @@ pub(crate) const LIST_TASKS_FIELDS: &[&str] = &[
     "modified",
     "node_type",
     "on_cliff",
-    "origin_agent",
     "parent",
     "pr_url",
     "project",
@@ -247,9 +246,14 @@ impl PkbSearchServer {
             });
         }
 
+        let is_target = args
+            .get("type")
+            .and_then(|v| v.as_str())
+            .map(crate::graph::normalize_node_type)
+            == Some("target");
+
         if let Some(obj) = args.as_object() {
-            crate::document_crud::check_task_keys(
-                obj.iter(),
+            let extra: &[&str] = if is_target {
                 &[
                     "slug",
                     "task_title",
@@ -259,9 +263,21 @@ impl PkbSearchServer {
                     "session_id",
                     "allow_missing_parent",
                     "force",
-                ],
-            )
-            .map_err(|e| McpError {
+                    "severity",
+                ]
+            } else {
+                &[
+                    "slug",
+                    "task_title",
+                    "id",
+                    "filename",
+                    "dir",
+                    "session_id",
+                    "allow_missing_parent",
+                    "force",
+                ]
+            };
+            crate::document_crud::check_task_keys(obj.iter(), extra).map_err(|e| McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(e),
                 data: None,
@@ -323,16 +339,7 @@ impl PkbSearchServer {
             );
         }
 
-        let mut severity_warning = false;
-        let mut severity = args
-            .get("severity")
-            .and_then(|v| v.as_i64())
-            .map(|v| v as i32);
-        let is_target = args.get("type").and_then(|v| v.as_str()) == Some("target");
-        if !is_target && severity.unwrap_or(0) != 0 {
-            severity = Some(0);
-            severity_warning = true;
-        }
+        let severity = super::parse_target_severity_arg(args, is_target)?;
 
         if let Some(body) = args.get("body").and_then(|v| v.as_str()) {
             self.reject_machine_paths(body, None)?;
@@ -405,12 +412,6 @@ impl PkbSearchServer {
             assignee: args
                 .get("assignee")
                 .and_then(|v| v.as_str())
-                .map(String::from),
-            origin_agent: args
-                .get("origin_agent")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
                 .map(String::from),
             complexity: args
                 .get("complexity")
@@ -761,7 +762,7 @@ impl PkbSearchServer {
         // location), fail loudly with the file path — silently returning null
         // frontmatter (the original 2026-04-30 regression mode) hides the bug.
         let get_args = serde_json::json!({ "id": task_id });
-        let mut res = self.handle_get_task(&get_args).map_err(|e| McpError {
+        let res = self.handle_get_task(&get_args).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!(
                 "Failed: create_task node not yet visible in graph for '{task_id}': {}. The file is on disk — retry get_task in a moment.",
@@ -769,10 +770,6 @@ impl PkbSearchServer {
             )),
             data: None,
         })?;
-        if severity_warning {
-            res.content
-                .push(ContentBlock::text("severity ignored: not a target node\n"));
-        }
         Ok(res)
     }
 
@@ -1704,7 +1701,6 @@ impl PkbSearchServer {
             "intent": t.intent.unwrap_or(4),
             "project": t.project,
             "assignee": t.assignee,
-            "origin_agent": t.origin_agent,
             "created": t.created,
             "modified": t.modified,
             "released_at": t.released_at,
@@ -2486,18 +2482,13 @@ impl PkbSearchServer {
             };
             if is_release_feed {
                 let mut out = format!(
-                    "**{total} tasks** (showing {})\n\n| # | ID | Status | Released At | Origin | Handled | PR / Branch | Summary / Reason | Title |\n|---|---|---|---|---|---|---|---|---|\n",
+                    "**{total} tasks** (showing {})\n\n| # | ID | Status | Released At | Handled | PR / Branch | Summary / Reason | Title |\n|---|---|---|---|---|---|---|---|\n",
                     tasks.len()
                 );
                 for (i, t) in tasks.iter().enumerate() {
                     let id = t.task_id.as_deref().unwrap_or(&t.id);
                     let status_str = t.status.as_deref().unwrap_or("-");
                     let released_str = t.released_at.as_deref().unwrap_or("-");
-                    let origin_str = t
-                        .origin_agent
-                        .as_deref()
-                        .map(&esc_cell)
-                        .unwrap_or_else(|| "-".to_string());
                     let handled_str = match (t.handled_at.as_deref(), t.handled_by.as_deref()) {
                         (Some(at), Some(by)) => format!("{} ({})", esc_cell(at), esc_cell(by)),
                         (Some(at), None) => esc_cell(at),
@@ -2520,12 +2511,11 @@ impl PkbSearchServer {
                             (None, None) => "-".to_string(),
                         };
                     out.push_str(&format!(
-                        "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                        "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
                         i + 1,
                         id,
                         status_str,
                         esc_cell(released_str),
-                        origin_str,
                         handled_str,
                         pr_branch_str,
                         summary_reason_str,
@@ -2609,9 +2599,6 @@ impl PkbSearchServer {
                     }
                     if let Some(ref v) = t.released_at {
                         map.insert("released_at".to_string(), serde_json::json!(v));
-                    }
-                    if let Some(ref v) = t.origin_agent {
-                        map.insert("origin_agent".to_string(), serde_json::json!(v));
                     }
                     if let Some(ref v) = t.handled_at {
                         map.insert("handled_at".to_string(), serde_json::json!(v));
@@ -2797,12 +2784,21 @@ impl PkbSearchServer {
             })?;
         }
 
-        crate::document_crud::check_task_keys(updates.iter(), &["completion_evidence", "evidence"])
-            .map_err(|e| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(e),
-                data: None,
-            })?;
+        let effective_type = updates
+            .get("type")
+            .and_then(|v| v.as_str())
+            .or(node_type.as_deref())
+            .map(crate::graph::normalize_node_type);
+        let extra_keys: &[&str] = if effective_type == Some("target") {
+            &["completion_evidence", "evidence", "severity"]
+        } else {
+            &["completion_evidence", "evidence"]
+        };
+        crate::document_crud::check_task_keys(updates.iter(), extra_keys).map_err(|e| McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(e),
+            data: None,
+        })?;
 
         if updates.is_empty() {
             return Err(McpError {

@@ -42,7 +42,7 @@ node state (open/done/gone)┘  decision rule (§5)
 ```
 
 - **The maths reads** node state, target worths and edge fields.
-- **The maths never reads** dates, deadline classes, effort, node type, tags, stakeholder, severity or intent. Reason: a date or a label that leaks into the maths makes every figure depend on today's date or on how work happens to be filed.
+- **The maths never reads** dates, deadline classes, effort, node type, tags, stakeholder, `severity` (`0`–`4`, `SEV0`–`SEV4`, `type: target` only) or intent. Reason: a date or a label that leaks into the maths makes every figure depend on today's date or on how work happens to be filed. A task's contribution to a target's severity is carried by edge weight (`quantum × probability`) to the target rather than duplicating severity on tasks.
 - **Display reads what the maths wrote**, and anything else it likes. It never writes back into the maths.
 
 ## 2. The flow rule
@@ -140,9 +140,11 @@ Each decision is kept with one reason.
 | `quantum` | float `0.0..=1.0`, or a §4.4 word; the linter rejects values above 1 | the default quantum (§4.3) | maths |
 | `probability` | float `0.0..=1.0`, or a §4.5 word | `1.00` | maths |
 | `effect` | `helps` \| `harms` | `helps` | maths |
-| `justification` | text | none | agents, Nic |
+| `justification` | text | none | agents, Nic (optional; not linted) |
 
 **Strength** is `quantum × probability`. The two are separate fields because Nic answers them as different questions ("how much" and "how likely"); the maths reads only the product.
+
+**`justification` is optional authoring metadata.** It is not enforced by `pkb lint` (`flow-edge-proposal-unjustified` was retired alongside `set_by` provenance).
 
 ### 4.2. Label set
 
@@ -261,7 +263,7 @@ The old kinds map to labels at these default quanta. The tool is `pkb migrate fl
 | `contributes_to` | `serves` | the old word's number, capped at 1.0; no word gets the default |
 | wikilink, `supersedes` | not edges | — |
 
-Wikilinks stay out of the flow: they are navigation, and reading them as edges would put most of the graph into loops and give untriaged notes phantom worth. Agents propose values for the unvalued edges and Nic adjusts any that look off; an agent writes a `justification`.
+Wikilinks stay out of the flow: they are navigation, and reading them as edges would put most of the graph into loops and give untriaged notes phantom worth. Agents propose values for the unvalued edges and Nic adjusts any that look off; writing a `justification` is an optional authoring convention (not enforced by `pkb lint` since `set_by` provenance and `flow-edge-proposal-unjustified` are retired).
 
 ## 8. Old ranking measures: the ones that explain a design choice
 
@@ -270,7 +272,7 @@ The old ranking pipeline is gone (`CHANGELOG.md` lists the removals). These are 
 | Old measure | Outcome | Reason |
 |---|---|---|
 | `focus_score`, sort tuple | dropped | one rule replaces them; ordering is display |
-| `severity_gate`, severity ladder | moved | catastrophic obligations are hard-deadline cliffs or strongly negative targets; severity prompts pricing and is not read by the maths |
+| `severity_gate`, severity ladder | moved | catastrophic obligations are hard-deadline cliffs or strongly negative targets; `severity` (`0`–`4`, `SEV0`–`SEV4`) belongs only to `type: target`, never `type: task`, prompts pricing, and is not read by the maths (task contribution is carried by edge weight to the target, avoiding double-counting) |
 | deadline multiplier, courtesy decay, `age_staleness_bonus` | dropped | dates and age are not worth; an unclassed date is `fake` |
 | `stakeholder_waiting` | moved | agent triage or a priced target |
 | `downstream_weight`, `unlock_breadth`, blast radius | dropped | a blocker carries the full worth of what it unblocks |

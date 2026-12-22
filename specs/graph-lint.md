@@ -74,6 +74,8 @@ Each table row: what fires it, severity, and whether an agent may fix it unasked
 | `flow-edge-probability-invalid` | `probability` is not a number in 0..=1 or an accepted probability word | error | yes if only padding differs; else propose |
 | `flow-edge-unvalued` | An edge states no quantum, so it is read at the default | style | propose |
 
+`justification` is optional authoring metadata and is not linted (`flow-edge-proposal-unjustified` was retired alongside `set_by` provenance; see `specs/pkb-rules.md` and `specs/flow-rule.md`).
+
 ### 3.4. Edge endpoints and duplicates
 
 | Rule | Fires when | Severity | Fix |

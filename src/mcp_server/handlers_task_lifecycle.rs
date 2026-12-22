@@ -310,11 +310,6 @@ impl PkbSearchServer {
             .and_then(|v| v.as_str())
             .map(String::from);
 
-        let severity = fm
-            .get("severity")
-            .and_then(|v| v.as_i64())
-            .map(|v| v as i32);
-
         let stakeholder = fm
             .get("stakeholder")
             .and_then(|v| v.as_str())
@@ -340,7 +335,7 @@ impl PkbSearchServer {
                 depends_on,
                 soft_depends_on,
                 goal_type,
-                severity,
+                severity: None,
                 stakeholder,
                 template_id: template_id.clone(),
                 assignee: template_assignee.clone(),
@@ -2569,6 +2564,28 @@ impl PkbSearchServer {
         }
 
         for subtask in subtasks {
+            if let Some(sev) = subtask.get("severity") {
+                if !sev.is_null() {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(
+                            "Field 'severity' is not supported on decompose_task subtasks (only valid on type: target documents).",
+                        ),
+                        data: None,
+                    });
+                }
+            }
+            if let Some(orig) = subtask.get("origin_agent") {
+                if !orig.is_null() {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(
+                            "Field 'origin_agent' has been removed and is not accepted on decompose_task subtasks.",
+                        ),
+                        data: None,
+                    });
+                }
+            }
             if let Some(body) = subtask.get("body").and_then(|v| v.as_str()) {
                 self.reject_machine_paths(body, None)?;
             }
@@ -2715,7 +2732,6 @@ impl PkbSearchServer {
         }
 
         let mut created: Vec<(String, String, PathBuf)> = Vec::new();
-        let mut severity_warning = false;
 
         // Pre-resolve dependencies and check for hard dependency cycles across all subtasks
         let mut resolved_deps_per_subtask: Vec<Vec<String>> = Vec::with_capacity(subtasks.len());
@@ -2799,12 +2815,6 @@ impl PkbSearchServer {
                     .get("assignee")
                     .and_then(|v| v.as_str())
                     .map(String::from),
-                origin_agent: subtask
-                    .get("origin_agent")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from),
                 complexity: subtask
                     .get("complexity")
                     .and_then(|v| v.as_str())
@@ -2853,18 +2863,7 @@ impl PkbSearchServer {
                     .get("status")
                     .and_then(|v| v.as_str())
                     .map(String::from),
-                severity: {
-                    let is_target = subtask.get("type").and_then(|v| v.as_str()) == Some("target");
-                    let mut sev = subtask
-                        .get("severity")
-                        .and_then(|v| v.as_i64())
-                        .map(|v| v as i32);
-                    if !is_target && sev.unwrap_or(0) != 0 {
-                        sev = Some(0);
-                        severity_warning = true;
-                    }
-                    sev
-                },
+                severity: None,
                 goal_type: subtask
                     .get("goal_type")
                     .and_then(|v| v.as_str())
@@ -2979,10 +2978,6 @@ impl PkbSearchServer {
         );
         for (id_str, filename, _path) in &created {
             output.push_str(&format!("- `{id_str}` — `{filename}`\n"));
-        }
-
-        if severity_warning {
-            output.push_str("\nWarning: severity ignored for one or more non-target nodes.\n");
         }
 
         let created_ids: Vec<String> = created.iter().map(|(id, _, _)| id.clone()).collect();

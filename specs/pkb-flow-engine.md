@@ -33,7 +33,7 @@ deadline_class, due                            decision rule (EVPI)            l
                                                routes (on demand)
 ```
 
-**R1. The maths module.** `src/flow.rs` is the only code that computes worth. Its input type `FlowInput` holds node ids, node state (`open | done | gone`), target worth, and the edge fields of `flow-rule.md` §4.1. It has no field for a date, type, tag, stakeholder, severity, intent, effort or deadline class, so the maths cannot read them. Reason: dates and labels in the maths would make every figure depend on today's date or on how work is filed.
+**R1. The maths module.** `src/flow.rs` is the only code that computes worth. Its input type `FlowInput` holds node ids, node state (`open | done | gone`), target worth, and the edge fields of `flow-rule.md` §4.1. It has no field for a date, type, tag, stakeholder, `severity` (`0`–`4`, `SEV0`–`SEV4`, `type: target` only), intent, effort or deadline class, so the maths cannot read them. Reason: dates and labels in the maths would make every figure depend on today's date or on how work is filed.
 
 **Status to state** (`status_to_flow_state` in `src/flow.rs`; the status values themselves are in `references/TAXONOMY.md`):
 
@@ -109,7 +109,7 @@ When a node has both a mapped old key and a `links` entry for the same pair and 
 
 ### 2.4. Fields stored but not read by the maths
 
-`intent`/`priority`, `severity`, `goal_type`, `stakeholder`, `waiting_since`, `consequence`, `effort`, `confidence`, `affordable_loss`, and `edge_template` on `type: prototype` nodes (its old `weight` is replaced by template `quantum` and `probability`). They are returned as plain fields. The display layer reads `effort` for the cliff lane and benefit per effort.
+`intent`/`priority`, `severity` (`0`–`4`, `SEV0`–`SEV4`, `type: target` only — never `type: task`; task contribution is carried by edge weight to the target), `goal_type`, `stakeholder`, `waiting_since`, `consequence`, `effort`, `confidence`, `affordable_loss`, and `edge_template` on `type: prototype` nodes (its old `weight` is replaced by template `quantum` and `probability`). They are returned as plain fields. The display layer reads `effort` for the cliff lane and benefit per effort.
 
 ---
 

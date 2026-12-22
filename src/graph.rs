@@ -1146,8 +1146,6 @@ pub struct GraphNode {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub released_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub origin_agent: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub handled_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handled_by: Option<String>,
@@ -2621,7 +2619,6 @@ impl GraphNode {
             })
         };
         let released_at = fm_nonempty_str("released_at");
-        let origin_agent = fm_nonempty_str("origin_agent");
         let handled_at = fm_nonempty_str("handled_at");
         let handled_by = fm_nonempty_str("handled_by");
         let pr_url = fm_nonempty_str("pr_url");
@@ -3410,7 +3407,6 @@ impl GraphNode {
             created,
             modified: doc.modified.clone(),
             released_at,
-            origin_agent,
             handled_at,
             handled_by,
             pr_url,

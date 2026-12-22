@@ -98,7 +98,7 @@ fn test_partial_status_release_and_list_roundtrip() {
 // ── create_task: project required ──
 
 #[test]
-fn test_decompose_task_severity_coercion() {
+fn test_decompose_task_rejects_severity() {
     let server = build_test_server();
     std::fs::create_dir_all("/tmp/test-pkb-project/tasks").unwrap();
 
@@ -136,30 +136,26 @@ fn test_decompose_task_severity_coercion() {
         }
     ]);
 
-    let res = server
+    let err = server
         .handle_decompose_task(&json!({
             "parent_id": parent_id,
             "subtasks": subtasks
         }))
-        .unwrap();
-
-    let res_text = res
-        .content
-        .iter()
-        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-        .collect::<String>();
+        .expect_err("decompose_task must reject severity on subtasks");
+    assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
     assert!(
-        res_text.contains("severity ignored for one or more non-target nodes"),
-        "Should have warning"
+        err.message.contains("severity"),
+        "error must mention severity: {}",
+        err.message
     );
 
-    let graph = server.graph.read();
-
-    let target_node = graph.resolve("Subtask Target Sev").unwrap();
-    assert_eq!(target_node.severity, Some(3));
-
-    let subtask_node = graph.resolve("Subtask Sev").unwrap();
-    assert_eq!(subtask_node.severity, Some(0)); // Coerced to 0
+    let err_task_only = server
+        .handle_decompose_task(&json!({
+            "parent_id": parent_id,
+            "subtasks": [{ "title": "Subtask Sev Only", "type": "task", "severity": 2 }]
+        }))
+        .expect_err("decompose_task must reject severity on task subtask");
+    assert_eq!(err_task_only.code, ErrorCode::INVALID_PARAMS);
 }
 
 #[test]
@@ -3729,7 +3725,7 @@ fn test_update_task_schema_advertises_no_field_the_validator_rejects_by_name() {
 }
 
 #[test]
-fn test_update_task_add_links_preserves_surviving_attribution_and_enforces_agent_rules() {
+fn test_update_task_add_links_preserves_surviving_entries_and_strips_legacy_set_by() {
     let (tmp, server) = build_disk_backed_server(&[
         (
             "tasks/parent-epic.md",
@@ -3815,15 +3811,17 @@ fn test_update_task_add_links_preserves_surviving_attribution_and_enforces_agent
         "only explicit links should be in frontmatter links (never mapped parent/depends_on): {links_arr:?}"
     );
     let link_a = links_arr.iter().find(|l| l["to"] == "target-a").unwrap();
-    assert_eq!(
-        link_a["set_by"], "nic",
-        "surviving nic attribution must be preserved"
+    assert!(
+        link_a.get("set_by").is_none(),
+        "dead set_by must be stripped on link rewrite: {link_a:?}"
     );
+    assert_eq!(link_a["quantum"], 0.8);
     let link_b = links_arr.iter().find(|l| l["to"] == "target-b").unwrap();
-    assert_eq!(
-        link_b["set_by"], "migrated",
-        "surviving migrated attribution must be preserved"
+    assert!(
+        link_b.get("set_by").is_none(),
+        "dead set_by must be stripped on link rewrite: {link_b:?}"
     );
+    assert_eq!(link_b["label"], "supports");
     let link_c = links_arr.iter().find(|l| l["to"] == "target-c").unwrap();
     assert!(
         link_c.get("set_by").is_none(),
@@ -3871,10 +3869,14 @@ fn test_update_task_add_links_preserves_surviving_attribution_and_enforces_agent
         .as_array()
         .unwrap();
     assert_eq!(links_dup.len(), 4, "duplicate edge must not be added");
+    assert!(
+        links_dup.iter().find(|l| l["to"] == "target-a").unwrap().get("set_by").is_none(),
+        "surviving entry must have no dead set_by"
+    );
     assert_eq!(
-        links_dup.iter().find(|l| l["to"] == "target-a").unwrap()["set_by"],
-        "nic",
-        "existing link entry must be preserved verbatim"
+        links_dup.iter().find(|l| l["to"] == "target-a").unwrap()["quantum"],
+        0.8,
+        "existing link quantum must be preserved verbatim"
     );
 
     // 3. Adding another link succeeds without needing special client identity
@@ -3897,7 +3899,7 @@ fn test_update_task_add_links_preserves_surviving_attribution_and_enforces_agent
 }
 
 #[test]
-fn test_update_task_remove_links_matches_target_and_label_while_preserving_attribution() {
+fn test_update_task_remove_links_matches_target_and_label_and_strips_legacy_set_by() {
     let (tmp, server) = build_disk_backed_server(&[
         (
             "tasks/parent-epic.md",
@@ -3965,13 +3967,13 @@ fn test_update_task_remove_links_matches_target_and_label_while_preserving_attri
         2,
         "only target-b/serves should be removed: {links1:?}"
     );
-    assert_eq!(
-        links1.iter().find(|l| l["to"] == "target-a").unwrap()["set_by"],
-        "nic"
+    assert!(
+        links1.iter().find(|l| l["to"] == "target-a").unwrap().get("set_by").is_none(),
+        "dead set_by must be stripped on rewrite"
     );
-    assert_eq!(
-        links1.iter().find(|l| l["to"] == "target-b").unwrap()["set_by"],
-        "migrated"
+    assert!(
+        links1.iter().find(|l| l["to"] == "target-b").unwrap().get("set_by").is_none(),
+        "dead set_by must be stripped on rewrite"
     );
     assert_eq!(
         links1.iter().find(|l| l["to"] == "target-b").unwrap()["label"],
@@ -3994,7 +3996,7 @@ fn test_update_task_remove_links_matches_target_and_label_while_preserving_attri
         .unwrap();
     assert_eq!(links2.len(), 1);
     assert_eq!(links2[0]["to"], "target-b");
-    assert_eq!(links2[0]["set_by"], "migrated");
+    assert!(links2[0].get("set_by").is_none());
 
     // 3. Remove last remaining link by target only (omitted label acts as wildcard); "links" key must be removed entirely
     server
@@ -4124,9 +4126,13 @@ fn test_update_task_atomic_remove_and_add_links_and_conflict_rejection() {
         .as_array()
         .unwrap();
     assert_eq!(links.len(), 2);
+    assert!(
+        links.iter().find(|l| l["to"] == "target-c").unwrap().get("set_by").is_none(),
+        "dead set_by must be stripped on atomic rewrite"
+    );
     assert_eq!(
-        links.iter().find(|l| l["to"] == "target-c").unwrap()["set_by"],
-        "nic"
+        links.iter().find(|l| l["to"] == "target-c").unwrap()["quantum"],
+        0.5
     );
     assert!(
         links.iter().find(|l| l["to"] == "target-b").unwrap().get("set_by").is_none()
@@ -4254,7 +4260,7 @@ fn test_update_task_rejects_invalid_link_delta_selectors() {
 }
 
 #[test]
-fn test_batch_update_add_and_remove_links_preserves_set_by_and_clears_empty() {
+fn test_batch_update_add_and_remove_links_strips_legacy_set_by_and_clears_empty() {
     let (tmp, server) = build_disk_backed_server(&[
         (
             "tasks/target-a.md",
@@ -4312,9 +4318,13 @@ fn test_batch_update_add_and_remove_links_preserves_set_by_and_clears_empty() {
         .as_array()
         .unwrap();
     assert_eq!(links.len(), 2);
+    assert!(
+        links.iter().find(|l| l["to"] == "target-a").unwrap().get("set_by").is_none(),
+        "dead set_by must be stripped on batch rewrite"
+    );
     assert_eq!(
-        links.iter().find(|l| l["to"] == "target-a").unwrap()["set_by"],
-        "nic"
+        links.iter().find(|l| l["to"] == "target-a").unwrap()["quantum"],
+        0.8
     );
     assert!(
         links.iter().find(|l| l["to"] == "target-b").unwrap().get("set_by").is_none()

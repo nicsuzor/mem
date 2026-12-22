@@ -696,6 +696,7 @@ fn test_release_and_retired_fields_leave_task_clean() {
     for field in [
         "pr_url",
         "branch",
+        "origin_agent",
         "blocker",
         "soft_depends_on",
         "anything",
@@ -713,14 +714,54 @@ fn test_release_and_retired_fields_leave_task_clean() {
         );
     }
 
-    // origin_agent and severity are accepted by update_task and create_task.
-    server
-        .dispatch_tool_sync(
-            "update_task",
-            &json!({"id": "task-beta", "updates": {"origin_agent": "planner", "severity": 2}}),
-        )
-        .expect("origin_agent and severity must be accepted on update_task");
+    // severity is target-only (0..=4) and rejected on tasks and other non-targets.
+    for bad_sev in [json!(0), json!(2), json!(4)] {
+        let err = server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": "task-beta", "updates": {"severity": bad_sev}}),
+            )
+            .expect_err("update_task on type: task must reject severity");
+        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+    }
 
+    // Non-target create_task rejects origin_agent and severity loudly.
+    assert!(server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Bad origin task",
+                "slug": "bad-origin-task",
+                "origin_agent": "planner"
+            }),
+        )
+        .is_err());
+    assert!(server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Bad sev task",
+                "slug": "bad-sev-task",
+                "severity": 2
+            }),
+        )
+        .is_err());
+
+    // Non-target create (knowledge) rejects severity loudly.
+    let err_non_target = server
+        .dispatch_tool_sync(
+            "create",
+            &json!({
+                "title": "Bad sev note",
+                "slug": "bad-sev-note",
+                "type": "knowledge",
+                "severity": 1
+            }),
+        )
+        .expect_err("create on non-target must reject severity");
+    assert_eq!(err_non_target.code, ErrorCode::INVALID_PARAMS);
+
+    // type: target accepts severity 0..=4 on create_task and update_task, and rejects out-of-range.
     let created_target = server
         .dispatch_tool_sync(
             "create_task",
@@ -728,18 +769,82 @@ fn test_release_and_retired_fields_leave_task_clean() {
                 "title": "Contract target",
                 "slug": "contract-target",
                 "type": "target",
-                "severity": 4,
-                "origin_agent": "planner"
+                "severity": 4
             }),
         )
-        .expect("origin_agent and severity must be accepted on create_task");
+        .expect("severity 0..=4 must be accepted on target create_task");
     let created_sc = created_target
         .structured_content
         .expect("create_task structured_content");
+    let target_id = created_sc["id"].as_str().unwrap().to_string();
     assert_eq!(created_sc["frontmatter"]["severity"].as_i64(), Some(4));
+
+    for sev in [0, 1, 2, 3, 4] {
+        server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": &target_id, "updates": {"severity": sev}}),
+            )
+            .unwrap_or_else(|e| panic!("target update_task must accept severity {sev}: {e:?}"));
+    }
+    for bad in [json!(-1), json!(5), json!("high")] {
+        let err = server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": &target_id, "updates": {"severity": bad}}),
+            )
+            .expect_err("target update_task must reject invalid severity");
+        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+        let err_create = server
+            .dispatch_tool_sync(
+                "create_task",
+                &json!({
+                    "title": "Invalid target sev",
+                    "slug": "invalid-target-sev",
+                    "type": "target",
+                    "severity": bad
+                }),
+            )
+            .expect_err("target create_task must reject invalid severity");
+        assert_eq!(err_create.code, ErrorCode::INVALID_PARAMS);
+    }
+    for bad in [json!(-1), json!(5), json!("high")] {
+        let err_create_doc = server
+            .dispatch_tool_sync(
+                "create",
+                &json!({
+                    "title": "Invalid target doc sev",
+                    "slug": "invalid-target-doc-sev",
+                    "type": "target",
+                    "severity": bad
+                }),
+            )
+            .expect_err("target create must reject invalid severity");
+        assert_eq!(err_create_doc.code, ErrorCode::INVALID_PARAMS);
+    }
+    let created_target_doc = server
+        .dispatch_tool_sync(
+            "create",
+            &json!({
+                "title": "Valid target doc",
+                "slug": "valid-target-doc",
+                "type": "target",
+                "severity": 0
+            }),
+        )
+        .expect("target create must accept severity 0");
+    let target_doc_id = created_target_doc
+        .structured_content
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let fetched_target_doc = server
+        .dispatch_tool_sync("get_task", &json!({ "id": &target_doc_id }))
+        .expect("get_task must return created target doc");
     assert_eq!(
-        created_sc["frontmatter"]["origin_agent"].as_str(),
-        Some("planner")
+        fetched_target_doc.structured_content.unwrap()["frontmatter"]["severity"].as_i64(),
+        Some(0)
     );
 
     // release_task changes status only: no body append, no run metadata.

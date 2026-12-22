@@ -550,7 +550,7 @@ fn test_export_graph_retains_bridge_notes_and_excludes_virtual_ghosts() {
 }
 
 #[test]
-fn test_export_graph_serializes_set_by_provenance() {
+fn test_export_graph_omits_legacy_set_by() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
 
