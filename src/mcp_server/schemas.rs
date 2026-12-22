@@ -490,7 +490,7 @@ impl PkbSearchServer {
                                 "type": "string",
                                 "enum": ["index", "knowledge", "work", "contact", "task", "target", "log"]
                             },
-                            "slug": { "type": "string", "maxLength": 30 },
+                            "slug": { "type": "string", "maxLength": 30, "description": "<= 30 chars" },
                             "id": { "type": "string" },
                             "tags": { "type": "array", "items": { "type": "string" } },
                             "body": { "type": "string" },
@@ -539,7 +539,7 @@ impl PkbSearchServer {
                         "type": "object",
                         "properties": {
                             "title": { "type": "string" },
-                            "slug": { "type": "string", "maxLength": 30 },
+                            "slug": { "type": "string", "maxLength": 30, "description": "<= 30 chars" },
                             "task_title": { "type": "string" },
                             "id": { "type": "string" },
                             "parent": { "type": "string" },
