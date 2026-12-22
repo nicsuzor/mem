@@ -107,4 +107,90 @@ fn test_batch_delete_excludes_linkers_deleted_in_same_batch() {
     let linked = val["still_linked_from"].as_array().expect("field present");
     let ids: Vec<&str> = linked.iter().map(|l| l["id"].as_str().unwrap()).collect();
     assert_eq!(ids, vec!["note-c"], "deduplicated, batch members excluded");
+    let warnings = val["lint_warnings"]
+        .as_array()
+        .expect("lint_warnings must surface broken links on surviving linker");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w["id"] == json!("note-c") && w["rule"].as_str().unwrap_or("").contains("link")),
+        "expected broken link warning on note-c, got: {warnings:?}"
+    );
+}
+
+#[test]
+fn test_delete_reports_other_lint_violations_on_surviving_linker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let server = make_test_server(root);
+
+    write_note(root, "note-target", "Target Note", "# Target");
+    let linker_content = "---\nid: note-bad-linker\ntitle: Bad Linker\ntype: knowledge\ndepends_on:\n  - missing-dep-9999\n---\n# Linker\nSee [[note-target]].\n";
+    std::fs::write(root.join("notes").join("note-bad-linker.md"), linker_content).unwrap();
+    server.handle_refresh_graph(&json!({})).unwrap();
+
+    let res = server
+        .handle_delete_document(&json!({"id": "note-target"}))
+        .expect("delete should succeed non-blockingly");
+    let val = res.structured_content.expect("structured content");
+
+    assert_eq!(val["deleted"], json!(true));
+    assert_eq!(val["still_linked_from"][0]["id"], json!("note-bad-linker"));
+    let warnings = val["lint_warnings"]
+        .as_array()
+        .expect("lint_warnings must be present");
+    assert!(
+        warnings.iter().any(|w| w["id"] == json!("note-bad-linker")
+            && w["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("missing-dep-9999")),
+        "expected non-wikilink dangling dependency warning, got: {warnings:?}"
+    );
+    assert!(
+        warnings.iter().any(|w| w["id"] == json!("note-bad-linker")
+            && w["message"].as_str().unwrap_or("").contains("note-target")),
+        "expected broken link warning to deleted note-target, got: {warnings:?}"
+    );
+}
+
+#[test]
+fn test_write_reports_lint_warnings_and_clean_write_omits_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let server = make_test_server(root);
+
+    let clean = server
+        .handle_create_document(&json!({
+            "title": "Clean Knowledge Note",
+            "slug": "clean-knowledge-note",
+            "type": "knowledge",
+            "body": "# Clean\n\nNo broken links here.\n"
+        }))
+        .expect("create clean doc");
+    let clean_val = clean.structured_content.expect("structured content");
+    assert!(
+        clean_val.get("lint_warnings").is_none(),
+        "clean create must omit lint_warnings: {clean_val}"
+    );
+
+    let dirty = server
+        .handle_create_document(&json!({
+            "title": "Dirty Knowledge Note",
+            "slug": "dirty-knowledge-note",
+            "type": "knowledge",
+            "body": "# Dirty\n\nSee [[nonexistent-target-1234]].\n"
+        }))
+        .expect("create with broken wikilink must remain non-blocking");
+    let dirty_val = dirty.structured_content.expect("structured content");
+    let warnings = dirty_val["lint_warnings"]
+        .as_array()
+        .expect("dirty create must report lint_warnings");
+    assert!(
+        warnings.iter().any(|w| w["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("nonexistent-target-1234")),
+        "expected broken wikilink warning, got: {warnings:?}"
+    );
 }

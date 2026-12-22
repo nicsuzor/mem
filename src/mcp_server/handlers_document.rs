@@ -1190,6 +1190,8 @@ impl PkbSearchServer {
         }
 
         let type_title = Self::capitalize_first(doc_type);
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(doc_id.clone(), path.clone())]);
         let mut msg = format!("{type_title} created: `{filename}` (`{doc_id}`)");
         if !warnings.is_empty() {
             msg.push_str("\n\nHierarchy warnings:\n");
@@ -1197,6 +1199,7 @@ impl PkbSearchServer {
                 msg.push_str(&format!("- {}\n", w));
             }
         }
+        msg.push_str(&Self::format_lint_warnings_sentence(&lint_warnings));
 
         let mut payload = serde_json::json!({
             "id": doc_id,
@@ -1207,6 +1210,7 @@ impl PkbSearchServer {
         if !warnings.is_empty() {
             payload["warnings"] = serde_json::json!(warnings);
         }
+        Self::attach_lint_warnings_to_payload(&mut payload, &lint_warnings);
 
         Ok(Self::structured_result(msg, payload))
     }
@@ -1397,17 +1401,21 @@ impl PkbSearchServer {
         let section_msg = section
             .map(|s| format!(" under ## {s}"))
             .unwrap_or_default();
-        let msg = format!(
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(canonical_id.clone(), abs_path.clone())]);
+        let mut msg = format!(
             "Appended to {node_type}: {} (`{}`){section_msg}\nmodified: {}",
             label, id, new_modified
         );
-        let summary = serde_json::json!({
+        msg.push_str(&Self::format_lint_warnings_sentence(&lint_warnings));
+        let mut summary = serde_json::json!({
             "id": id,
             "title": label,
             "type": node_type,
             "modified": new_modified,
             "message": msg,
         });
+        Self::attach_lint_warnings_to_payload(&mut summary, &lint_warnings);
         Ok(Self::structured_result(msg, summary))
     }
 
@@ -1517,8 +1525,11 @@ impl PkbSearchServer {
         );
 
         let type_title = Self::capitalize_first(&node_type);
-        let msg = format!("{type_title} body updated: `{id}`");
-        let response_payload = serde_json::json!({
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(canonical_id.clone(), abs_path.clone())]);
+        let mut msg = format!("{type_title} body updated: `{id}`");
+        msg.push_str(&Self::format_lint_warnings_sentence(&lint_warnings));
+        let mut response_payload = serde_json::json!({
             "ok": true,
             "id": id,
             "title": label,
@@ -1530,6 +1541,7 @@ impl PkbSearchServer {
             "modified": result.modified,
             "diff": result.diff
         });
+        Self::attach_lint_warnings_to_payload(&mut response_payload, &lint_warnings);
         let response_text = serde_json::to_string(&response_payload).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Failed to serialize response: {e}")),
@@ -1678,8 +1690,14 @@ impl PkbSearchServer {
         }
 
         let type_title = Self::capitalize_first(&node_type);
-        let msg = format!("{type_title} edited: `{id}`");
-        let response_payload = serde_json::json!({
+        let lint_warnings = if dry_run {
+            Vec::new()
+        } else {
+            self.collect_post_mutation_lint_warnings(&[(canonical_id.clone(), abs_path.clone())])
+        };
+        let mut msg = format!("{type_title} edited: `{id}`");
+        msg.push_str(&Self::format_lint_warnings_sentence(&lint_warnings));
+        let mut response_payload = serde_json::json!({
             "ok": true,
             "id": id,
             "title": label,
@@ -1693,6 +1711,7 @@ impl PkbSearchServer {
             "modified": result.modified,
             "diff": result.diff
         });
+        Self::attach_lint_warnings_to_payload(&mut response_payload, &lint_warnings);
         let response_text = serde_json::to_string(&response_payload).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Failed to serialize response: {e}")),
@@ -2046,6 +2065,8 @@ impl PkbSearchServer {
                 let graph = self.graph.read();
                 linkers_with_titles(&graph, &batch_linkers)
             };
+            let lint_targets = self.resolve_lint_targets(&batch_linkers);
+            let lint_warnings = self.collect_post_mutation_lint_warnings(&lint_targets);
             let mut payload = serde_json::json!({
                 "deleted_count": deleted_count,
                 "failed_count": failed_count,
@@ -2056,6 +2077,10 @@ impl PkbSearchServer {
                 text.push_str(&still_linked_sentence(&batch_linkers, "them"));
                 payload["still_linked_from"] = serde_json::json!(still_linked_from);
             }
+            text.push_str(&Self::attach_lint_warnings_to_payload(
+                &mut payload,
+                &lint_warnings,
+            ));
             return Ok(Self::structured_result(text, payload));
         }
 
@@ -2138,6 +2163,8 @@ impl PkbSearchServer {
             format!("Deleted {node_type} {node_id}: {label}"),
         );
 
+        let lint_targets = self.resolve_lint_targets(&linkers);
+        let lint_warnings = self.collect_post_mutation_lint_warnings(&lint_targets);
         let mut msg = format!("Deleted {node_type}: {} (`{}`)", label, node_id);
         if !linkers.is_empty() {
             msg.push_str(&still_linked_sentence(&linkers, "it"));
@@ -2150,6 +2177,11 @@ impl PkbSearchServer {
         });
         if !linkers.is_empty() {
             payload["still_linked_from"] = serde_json::json!(still_linked_from);
+        }
+        let warn_suffix = Self::attach_lint_warnings_to_payload(&mut payload, &lint_warnings);
+        if !warn_suffix.is_empty() {
+            msg.push_str(&warn_suffix);
+            payload["message"] = serde_json::json!(msg);
         }
         Ok(Self::structured_result(msg, payload))
     }
@@ -2273,7 +2305,9 @@ impl PkbSearchServer {
                 .to_string_lossy()
                 .into_owned()
         };
-        let payload = serde_json::json!({
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(result.id.clone(), result.new_path.clone())]);
+        let mut payload = serde_json::json!({
             "ok": true,
             "id": result.id,
             "title": result.title,
@@ -2285,6 +2319,7 @@ impl PkbSearchServer {
             "retyped": result.retyped,
             "moved": result.moved,
         });
+        Self::attach_lint_warnings_to_payload(&mut payload, &lint_warnings);
         Ok(Self::structured_result(payload.to_string(), payload))
     }
 
@@ -2609,11 +2644,14 @@ impl PkbSearchServer {
                 res.heading
             ),
         );
-        let msg = format!(
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(canonical_id.clone(), abs_path.clone())]);
+        let mut msg = format!(
             "{verb} section `## {}` in {node_type}: {} (`{canonical_id}`)\nmodified: {} ({} B)",
             res.heading, label, res.modified, res.body_bytes
         );
-        let payload = serde_json::json!({
+        msg.push_str(&Self::format_lint_warnings_sentence(&lint_warnings));
+        let mut payload = serde_json::json!({
             "ok": true,
             "id": canonical_id,
             "type": node_type,
@@ -2623,6 +2661,7 @@ impl PkbSearchServer {
             "modified": res.modified,
             "message": msg,
         });
+        Self::attach_lint_warnings_to_payload(&mut payload, &lint_warnings);
         Ok(Self::structured_result(msg, payload))
     }
 
