@@ -157,6 +157,7 @@ pub(crate) const GET_TASK_FIELDS: &[&str] = &[
     "links_in",
     "links_in_count",
     "links_out",
+    "lint_warnings",
     "parent",
     "parse_warnings",
     "project",
@@ -769,7 +770,7 @@ impl PkbSearchServer {
         // location), fail loudly with the file path — silently returning null
         // frontmatter (the original 2026-04-30 regression mode) hides the bug.
         let get_args = serde_json::json!({ "id": task_id });
-        let res = self.handle_get_task(&get_args).map_err(|e| McpError {
+        let mut res = self.handle_get_task(&get_args).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!(
                 "Failed: create_task node not yet visible in graph for '{task_id}': {}. The file is on disk — retry get_task in a moment.",
@@ -777,6 +778,19 @@ impl PkbSearchServer {
             )),
             data: None,
         })?;
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(task_id.clone(), path.clone())]);
+        if !lint_warnings.is_empty() {
+            let warn_suffix = Self::format_lint_warnings_sentence(&lint_warnings);
+            if let Some(ref mut sc) = res.structured_content {
+                Self::attach_lint_warnings_to_payload(sc, &lint_warnings);
+                let json = serde_json::to_string(sc).unwrap_or_default();
+                res.content = vec![ContentBlock::text(json)];
+            } else if let Some(first) = res.content.first().and_then(|c| c.as_text()) {
+                let updated = format!("{}{}", first.text, warn_suffix);
+                res.content = vec![ContentBlock::text(updated)];
+            }
+        }
         Ok(res)
     }
 
@@ -3414,7 +3428,10 @@ impl PkbSearchServer {
         };
 
         let new_modified = node_modified.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-        let msg = format!("{type_title} updated: `{id}`{hint}");
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(canonical_id.clone(), path.clone())]);
+        let mut msg = format!("{type_title} updated: `{id}`{hint}");
+        msg.push_str(&Self::format_lint_warnings_sentence(&lint_warnings));
         let mut summary_obj = serde_json::json!({
             "id": id,
             "type": doc_type,
@@ -3430,6 +3447,7 @@ impl PkbSearchServer {
         if let Some(ref vid) = verified_verdict_id {
             summary_obj["verdict_id"] = serde_json::json!(vid);
         }
+        Self::attach_lint_warnings_to_payload(&mut summary_obj, &lint_warnings);
         Ok(Self::structured_result(msg, summary_obj))
     }
 

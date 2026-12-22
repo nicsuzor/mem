@@ -203,6 +203,13 @@ fn remove_link_item_schema() -> serde_json::Value {
     })
 }
 
+fn lint_warnings_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "array",
+        "items": { "type": "object" }
+    })
+}
+
 pub(crate) fn published_tool_property_set(name: &str) -> Option<&'static HashSet<String>> {
     let map = PUBLISHED_TOOL_PROPS.get_or_init(|| {
         PkbSearchServer::get_all_tools()
@@ -304,7 +311,7 @@ impl PkbSearchServer {
                         "limit": { "type": "integer" },
                         "offset": { "type": "integer" },
                         "type": { "type": "string" },
-                        "genre": { "type": "string", "description": "Optional work/log subtype filter (e.g. template, spec, review, daily)." },
+                        "genre": { "type": "string", "description": "Subtype filter." },
                         "tiers": {
                             "description": "knowledge|log|archive|all",
                             "type": ["string", "array"],
@@ -766,7 +773,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false).idempotent(true)),
             Tool::new(
                 "delete",
-                "Delete docs by `id`/`ids` (optional `type`; refuses settling).",
+                "Delete docs by `id`/`ids` (optional `type`; refuses settling). Reports `still_linked_from` and `lint_warnings`.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -1581,6 +1588,7 @@ impl PkbSearchServer {
                     "blocks_count": { "type": "integer" },
                     "soft_blocks_count": { "type": "integer" },
                     "contributed_by_count": { "type": "integer" },
+                    "lint_warnings": lint_warnings_schema(),
                     "message": { "type": "string" },
                     "modified": { "type": "string" }
                 }
@@ -1608,7 +1616,8 @@ impl PkbSearchServer {
                     "type": { "type": "string" },
                     "status": { "type": "string" },
                     "message": { "type": "string" },
-                    "modified": { "type": "string" }
+                    "modified": { "type": "string" },
+                    "lint_warnings": lint_warnings_schema()
                 }
             }),
             "append" => serde_json::json!({
@@ -1619,7 +1628,8 @@ impl PkbSearchServer {
                     "title": { "type": "string" },
                     "modified": { "type": "string" },
                     "message": { "type": "string" },
-                    "appended_bytes": { "type": "integer" }
+                    "appended_bytes": { "type": "integer" },
+                    "lint_warnings": lint_warnings_schema()
                 }
             }),
             "locate" => serde_json::json!({
@@ -1665,7 +1675,8 @@ impl PkbSearchServer {
                     "created": { "type": "boolean" },
                     "body_bytes": { "type": "integer" },
                     "modified": { "type": "string" },
-                    "message": { "type": "string" }
+                    "message": { "type": "string" },
+                    "lint_warnings": lint_warnings_schema()
                 }
             }),
             "update_body" => serde_json::json!({
@@ -1675,7 +1686,8 @@ impl PkbSearchServer {
                     "modified": { "type": "string" },
                     "message": { "type": "string" },
                     "bytes_written": { "type": "integer" },
-                    "diff": { "type": "string" }
+                    "diff": { "type": "string" },
+                    "lint_warnings": lint_warnings_schema()
                 }
             }),
             "edit_body" | "edit" => serde_json::json!({
@@ -1687,7 +1699,8 @@ impl PkbSearchServer {
                     "applied_hunks": { "type": "integer" },
                     "total_hunks": { "type": "integer" },
                     "dry_run": { "type": "boolean" },
-                    "diff": { "type": "string" }
+                    "diff": { "type": "string" },
+                    "lint_warnings": lint_warnings_schema()
                 }
             }),
             "delete" => serde_json::json!({
@@ -1698,6 +1711,18 @@ impl PkbSearchServer {
                     "message": { "type": "string" },
                     "deleted_count": { "type": "integer" },
                     "failed_count": { "type": "integer" },
+                    "still_linked_from": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" }
+                            },
+                            "required": ["id", "title"]
+                        }
+                    },
+                    "lint_warnings": lint_warnings_schema(),
                     "results": {
                         "type": "array",
                         "items": {
@@ -1724,7 +1749,8 @@ impl PkbSearchServer {
                     "old_path": { "type": "string" },
                     "path": { "type": "string" },
                     "retyped": { "type": "boolean" },
-                    "moved": { "type": "boolean" }
+                    "moved": { "type": "boolean" },
+                    "lint_warnings": lint_warnings_schema()
                 }
             }),
             "release_task" => serde_json::json!({
@@ -1871,7 +1897,8 @@ impl PkbSearchServer {
                     "title": { "type": "string" },
                     "status": { "type": "string" },
                     "modified": { "type": "string" },
-                    "message": { "type": "string" }
+                    "message": { "type": "string" },
+                    "lint_warnings": lint_warnings_schema()
                 }
             }),
             "decompose_task" => serde_json::json!({

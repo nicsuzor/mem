@@ -417,4 +417,158 @@ impl PkbSearchServer {
             map.insert("conflict_warnings".to_string(), serde_json::json!(warnings));
         }
     }
+
+    /// Snapshot known identifiers from the in-memory graph for non-blocking post-mutation linting.
+    /// Includes IDs, task IDs, labels, permalinks/aliases, weak keys, and path forms.
+    pub(crate) fn snapshot_known_ids(&self) -> std::collections::HashSet<String> {
+        let mut known = std::collections::HashSet::new();
+        let graph = self.graph.read();
+        for node in graph.nodes() {
+            // Skip synthetic ghost nodes (referenced IDs with no backing file on disk),
+            // otherwise dangling frontmatter references would look "known" to lint_file.
+            if node.path.as_os_str().is_empty() {
+                continue;
+            }
+            known.insert(node.id.clone());
+            known.insert(node.id.to_ascii_lowercase());
+            if let Some(ref tid) = node.task_id {
+                known.insert(tid.clone());
+                known.insert(tid.to_ascii_lowercase());
+            }
+            if !node.label.trim().is_empty() {
+                known.insert(node.label.clone());
+                known.insert(node.label.to_ascii_lowercase());
+            }
+            if let Some(ref pl) = node.permalink {
+                known.insert(pl.clone());
+                known.insert(pl.to_ascii_lowercase());
+            }
+            for p in &node.permalinks {
+                known.insert(p.clone());
+                known.insert(p.to_ascii_lowercase());
+            }
+            for wk in &node.weak_keys {
+                known.insert(wk.clone());
+                known.insert(wk.to_ascii_lowercase());
+            }
+            if let Some(stem) = node.path.file_stem().and_then(|s| s.to_str()) {
+                known.insert(stem.to_string());
+                known.insert(stem.to_ascii_lowercase());
+            }
+            if let Some(fname) = node.path.file_name().and_then(|s| s.to_str()) {
+                known.insert(fname.to_string());
+                known.insert(fname.to_ascii_lowercase());
+            }
+            let rel = node
+                .path
+                .strip_prefix(&self.pkb_root)
+                .unwrap_or(&node.path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !rel.is_empty() {
+                known.insert(rel.clone());
+                known.insert(rel.to_ascii_lowercase());
+                if let Some(no_ext) = rel.strip_suffix(".md") {
+                    known.insert(no_ext.to_string());
+                    known.insert(no_ext.to_ascii_lowercase());
+                }
+            }
+        }
+        known
+    }
+
+    /// Run `lint_file` non-blockingly over the given `(doc_id, abs_path)` targets after a mutation
+    /// (against the post-mutation graph's `known_ids`), returning Warning/Error diagnostics.
+    pub(crate) fn collect_post_mutation_lint_warnings(
+        &self,
+        targets: &[(String, PathBuf)],
+    ) -> Vec<JsonValue> {
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let known_ids = self.snapshot_known_ids();
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (doc_id, path) in targets {
+            if !path.is_file() || !seen.insert(path.clone()) {
+                continue;
+            }
+            let result = crate::lint::lint_file(path, false, Some(&known_ids), None, None);
+            for diag in result.diagnostics {
+                if diag.severity < crate::lint::Severity::Warning {
+                    continue;
+                }
+                let mut item = serde_json::json!({
+                    "id": doc_id,
+                    "rule": diag.rule,
+                    "severity": diag.severity.to_string(),
+                    "message": diag.message,
+                });
+                if let Some(line) = diag.line {
+                    item["line"] = serde_json::json!(line);
+                }
+                out.push(item);
+            }
+        }
+        out
+    }
+
+    /// Format a compact 1-line human summary for non-empty `lint_warnings`.
+    pub(crate) fn format_lint_warnings_sentence(warnings: &[JsonValue]) -> String {
+        if warnings.is_empty() {
+            return String::new();
+        }
+        let mut rules: Vec<&str> = Vec::new();
+        for w in warnings {
+            if let Some(r) = w.get("rule").and_then(|v| v.as_str()) {
+                if !rules.contains(&r) {
+                    rules.push(r);
+                }
+            }
+        }
+        let shown: Vec<&str> = rules.into_iter().take(5).collect();
+        let count = warnings.len();
+        let noun = if count == 1 {
+            "lint warning"
+        } else {
+            "lint warnings"
+        };
+        if shown.is_empty() {
+            format!(" {count} {noun} detected; inspect lint_warnings.")
+        } else {
+            format!(
+                " {count} {noun} detected ({}); inspect lint_warnings.",
+                shown.join(", ")
+            )
+        }
+    }
+
+    /// Attach `lint_warnings` to a structured JSON payload (omitting the key when empty)
+    /// and optionally return the formatted summary sentence.
+    pub(crate) fn attach_lint_warnings_to_payload(
+        payload: &mut JsonValue,
+        warnings: &[JsonValue],
+    ) -> String {
+        if warnings.is_empty() {
+            return String::new();
+        }
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("lint_warnings".to_string(), serde_json::json!(warnings));
+        }
+        Self::format_lint_warnings_sentence(warnings)
+    }
+
+    /// Resolve surviving node IDs to `(id, abs_path)` pairs using the current in-memory graph.
+    pub(crate) fn resolve_lint_targets(&self, ids: &[String]) -> Vec<(String, PathBuf)> {
+        let graph = self.graph.read();
+        let mut targets = Vec::new();
+        for id in ids {
+            if let Some(node) = graph.resolve(id) {
+                if !node.path.as_os_str().is_empty() {
+                    targets.push((node.id.clone(), self.abs_path(&node.path)));
+                }
+            }
+        }
+        targets
+    }
 }

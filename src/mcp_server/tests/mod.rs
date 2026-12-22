@@ -14,6 +14,7 @@ mod caller_session_tests;
 mod catalog_tests;
 mod convert_document_tests;
 mod daily_note_tests;
+mod delete_inbound_links_tests;
 mod dependency_removal_tests;
 mod document_tools_enhancements_tests;
 mod excalidraw_files_tests;
