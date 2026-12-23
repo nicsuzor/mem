@@ -1901,43 +1901,7 @@ impl PkbSearchServer {
         }
 
         // 2. Evict orphans under a brief write lock.
-        let mut evicted_count = 0usize;
-        if !orphans.is_empty() {
-            let wal_p = self.wal_path();
-            for o in &orphans {
-                if let Err(e) = crate::vectordb::VectorStore::append_wal_record(
-                    &wal_p,
-                    &crate::vectordb::WalRecord::Remove(o.id.clone()),
-                ) {
-                    tracing::error!(
-                        "reconcile_vector_store: failed to append remove to WAL for {}: {e}",
-                        o.id
-                    );
-                }
-            }
-            {
-                let mut recent = self.recently_evicted_orphans.lock();
-                for o in &orphans {
-                    if recent.len() >= 512 && !recent.contains_key(&o.id) {
-                        if let Some(evict_key) = recent.keys().next().cloned() {
-                            recent.remove(&evict_key);
-                        }
-                    }
-                    recent.insert(o.id.clone(), o.clone());
-                }
-            }
-            {
-                let mut store = self.store.write();
-                for o in &orphans {
-                    if store.remove(&o.id) {
-                        evicted_count += 1;
-                    }
-                }
-            }
-            if evicted_count > 0 {
-                self.save_store();
-            }
-        }
+        let evicted_count = self.evict_orphans_if_unchanged(orphans);
 
         // 3. Scan disk outside locks and enqueue new/changed/empty-embedding docs.
         let files = crate::pkb::scan_directory(&self.pkb_root);
@@ -2007,6 +1971,62 @@ impl PkbSearchServer {
         (queued_count, evicted_count)
     }
 
+    /// Evict vector-store entries found orphaned by a lock-free snapshot.
+    ///
+    /// The orphan check runs outside locks, so each entry is re-confirmed
+    /// under the store write lock to still point at the orphaned path: a
+    /// document moved or recreated under the same id in the meantime is
+    /// kept. Only confirmed removals are written to the WAL and remembered
+    /// for `resolve`'s `deleted` state. Returns the number evicted.
+    pub fn evict_orphans_if_unchanged(
+        &self,
+        orphans: Vec<crate::vectordb::OrphanedIndexEntry>,
+    ) -> usize {
+        if orphans.is_empty() {
+            return 0;
+        }
+        let removed: Vec<crate::vectordb::OrphanedIndexEntry> = {
+            let mut store = self.store.write();
+            orphans
+                .into_iter()
+                .filter(|o| {
+                    let still_orphaned = store
+                        .get_entry(&o.id)
+                        .is_some_and(|e| e.path == Path::new(&o.path));
+                    still_orphaned && store.remove(&o.id)
+                })
+                .collect()
+        };
+        if removed.is_empty() {
+            return 0;
+        }
+        let wal_p = self.wal_path();
+        for o in &removed {
+            if let Err(e) = crate::vectordb::VectorStore::append_wal_record(
+                &wal_p,
+                &crate::vectordb::WalRecord::Remove(o.id.clone()),
+            ) {
+                tracing::error!(
+                    "reconcile_vector_store: failed to append remove to WAL for {}: {e}",
+                    o.id
+                );
+            }
+        }
+        {
+            let mut recent = self.recently_evicted_orphans.lock();
+            for o in &removed {
+                if recent.len() >= 512 && !recent.contains_key(&o.id) {
+                    if let Some(evict_key) = recent.keys().next().cloned() {
+                        recent.remove(&evict_key);
+                    }
+                }
+                recent.insert(o.id.clone(), o.clone());
+            }
+        }
+        self.save_store();
+        removed.len()
+    }
+
     /// Reconcile vector store entries (including empty embeddings, additions, edits, and orphans).
     /// Returns the number of documents queued for embedding.
     pub fn reconcile_empty_embeddings(&self) -> usize {
@@ -2019,8 +2039,15 @@ impl PkbSearchServer {
     }
 
     /// Trigger a non-blocking background vector-store reconciliation.
+    ///
+    /// No-op on an empty vector store: an unindexed server stays fail-closed
+    /// (`index_empty`) until an explicit reindex, so automatic triggers such
+    /// as `ensure_graph_fresh` must never start a full background embed.
     pub fn schedule_vector_reconcile(&self) {
-        if self.reconcile_in_flight.load(Ordering::Relaxed) || self.external_lock_held() {
+        if self.reconcile_in_flight.load(Ordering::Relaxed)
+            || self.external_lock_held()
+            || !self.has_indexed_vectors()
+        {
             return;
         }
         let srv = self.clone();

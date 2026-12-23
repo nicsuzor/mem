@@ -766,3 +766,114 @@ async fn test_hydrate_execute_tool_call_outer_budget_timeout_returns_overloaded(
     assert_eq!(payload["ranking"], "none");
     assert_eq!(payload["prompt_kind"], "user");
 }
+
+#[test]
+fn test_automatic_reconcile_never_embeds_into_an_empty_vector_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::write(
+        root.join("notes/note-a.md"),
+        "---\nid: note-a\ntitle: Note Alpha\ntype: knowledge\n---\n\nAlpha body.\n",
+    )
+    .unwrap();
+    let server = make_server(root, false);
+    assert!(!server.has_indexed_vectors());
+
+    // An external disk change makes `ensure_graph_fresh` rebuild the graph,
+    // which schedules a vector reconcile. On an empty store that must be a
+    // no-op so the server stays fail-closed with `index_empty`.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(
+        root.join("notes/note-b.md"),
+        "---\nid: note-b\ntitle: Note Beta\ntype: knowledge\n---\n\nBeta body.\n",
+    )
+    .unwrap();
+    server
+        .dispatch_tool_sync("list_documents", &json!({}))
+        .expect("list_documents should succeed on an unindexed server");
+    server.schedule_vector_reconcile();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    assert!(
+        !server.has_indexed_vectors(),
+        "automatic reconcile must not embed into an empty vector store"
+    );
+    let err = server
+        .dispatch_tool_sync("search", &json!({"query": "beta"}))
+        .expect_err("unindexed server must still fail closed");
+    assert!(err.message.contains("index_empty"), "got: {}", err.message);
+}
+
+#[test]
+fn test_orphan_eviction_keeps_entries_moved_since_the_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::write(
+        root.join("notes/note-a.md"),
+        "---\nid: note-a\ntitle: Note Alpha\ntype: knowledge\n---\n\nAlpha body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/note-gone.md"),
+        "---\nid: note-gone\ntitle: Note Gone\ntype: knowledge\n---\n\nGone body.\n",
+    )
+    .unwrap();
+    let server = make_server(root, true);
+    let gone_path = "notes/note-gone.md".to_string();
+
+    // Stale snapshot: note-a was seen at an old path that is now orphaned,
+    // but the live entry has since moved to `notes/note-a.md`.
+    let stale = mem::vectordb::OrphanedIndexEntry {
+        id: "note-a".to_string(),
+        title: "Note Alpha".to_string(),
+        doc_type: Some("knowledge".to_string()),
+        path: "notes/old-location.md".to_string(),
+    };
+    let genuine = mem::vectordb::OrphanedIndexEntry {
+        id: "note-gone".to_string(),
+        title: "Note Gone".to_string(),
+        doc_type: Some("knowledge".to_string()),
+        path: gone_path,
+    };
+    let evicted = server.evict_orphans_if_unchanged(vec![stale, genuine]);
+    assert_eq!(evicted, 1, "only the entry still at its orphaned path is evicted");
+
+    let res = structured(
+        server
+            .dispatch_tool_sync("resolve", &json!({"ids": ["note-a"]}))
+            .unwrap(),
+    );
+    assert_ne!(
+        res["entries"][0]["state"], "deleted",
+        "a moved entry must not be reported deleted: {res}"
+    );
+    let status = structured(server.dispatch_tool_sync("status", &json!({})).unwrap());
+    assert_eq!(status["index"]["vector_count"], 1);
+}
+
+#[test]
+fn test_create_task_accepts_spec_named_creation_statuses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("tasks")).unwrap();
+    let server = make_server(root, true);
+
+    for status in ["queued", "review", "someday"] {
+        server
+            .dispatch_tool_sync(
+                "create_task",
+                &json!({"title": format!("Task created as {status}"), "slug": format!("created-{status}"), "status": status}),
+            )
+            .unwrap_or_else(|e| panic!("create_task(status={status}) must succeed: {e:?}"));
+    }
+    let err = server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({"title": "Bad status", "slug": "bad-status", "status": "bogus"}),
+        )
+        .expect_err("an unknown status must be rejected");
+    assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+    assert!(err.message.contains("status"));
+}
