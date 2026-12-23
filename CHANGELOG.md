@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.14](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.13...mem-v2.0.0-pre.14) (2026-12-23)
+
+
+### Bug Fixes
+
+* correct misleading agent instructions, specs and installer; bound hydrate when the embedder is down ([#962](https://github.com/nicsuzor/mem/issues/962)) ([bee76c3](https://github.com/nicsuzor/mem/commit/bee76c3ceda20909fd9fe327af7688d7a8f04062))
+
 ## [2.0.0-pre.13](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.12...mem-v2.0.0-pre.13) (2026-12-23)
 
 
