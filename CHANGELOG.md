@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.12](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.11...mem-v2.0.0-pre.12) (2026-12-23)
+
+
+### Features
+
+* **delete:** report records still linking to a deleted node ([#939](https://github.com/nicsuzor/mem/issues/939)) ([0bb6f6a](https://github.com/nicsuzor/mem/commit/0bb6f6a415f9728301daeeca1b375893f379bce5))
+
+
+### Bug Fixes
+
+* **verifier:** align release verification with claim-checker contract ([#955](https://github.com/nicsuzor/mem/issues/955)) ([eeb45a2](https://github.com/nicsuzor/mem/commit/eeb45a2c964eb06cf1393b7b40a5af8c3d05b18a))
+* **vscode:** eliminate extension host freezes from synchronous PKB index rebuilds ([0ffb87a](https://github.com/nicsuzor/mem/commit/0ffb87ae8644f7a3c3720a4857a410d30b791223))
+
+
+### Documentation
+
+* **pkb:** codify capture and curation hygiene invariants ([#948](https://github.com/nicsuzor/mem/issues/948)) ([a79bf37](https://github.com/nicsuzor/mem/commit/a79bf37aaffb5a27422a72b4e7c5697ab396c325))
+
 ## [2.0.0-pre.11](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.10...mem-v2.0.0-pre.11) (2026-12-22)
 
 
