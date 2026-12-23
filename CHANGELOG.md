@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.16](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.15...mem-v2.0.0-pre.16) (2026-12-23)
+
+
+### Bug Fixes
+
+* **instructions:** open a likely record before relying on or ruling out a snippet ([#967](https://github.com/nicsuzor/mem/issues/967)) ([6150757](https://github.com/nicsuzor/mem/commit/6150757760190e69ce6cfcb3a5bad2340f71dfa0))
+
 ## [2.0.0-pre.15](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.14...mem-v2.0.0-pre.15) (2026-12-23)
 
 
