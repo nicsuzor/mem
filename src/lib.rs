@@ -91,12 +91,16 @@ pub fn check_index_staleness_with_stats(
         let s = store.read();
         let mut docs_by_path: std::collections::HashMap<
             std::path::PathBuf,
-            (String, Option<String>),
+            (String, Option<String>, bool),
         > = std::collections::HashMap::with_capacity(s.len());
         for entry in s.documents().map(|(_, e)| e) {
             docs_by_path.insert(
                 entry.path.clone(),
-                (entry.id.clone(), entry.file_hash.clone()),
+                (
+                    entry.id.clone(),
+                    entry.file_hash.clone(),
+                    entry.chunk_embeddings.is_empty(),
+                ),
             );
         }
         let stamps = s.stamps_cloned();
@@ -121,9 +125,10 @@ pub fn check_index_staleness_with_stats(
             continue;
         };
 
-        // If the document is already in the store and its stamp matches disk, skip reading it.
-        if let Some((_id, _stored_hash)) = known_docs.get(&rel_path_buf) {
-            if cached_stamps.get(&rel_path_buf) == Some(&current_stamp) {
+        // If the document is already in the store with non-empty embeddings and
+        // its stamp matches disk, skip reading it.
+        if let Some((_id, _stored_hash, is_empty_embeddings)) = known_docs.get(&rel_path_buf) {
+            if !*is_empty_embeddings && cached_stamps.get(&rel_path_buf) == Some(&current_stamp) {
                 continue;
             }
         }
