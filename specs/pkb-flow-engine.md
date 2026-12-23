@@ -33,7 +33,7 @@ deadline_class, due                            decision rule (EVPI)            l
                                                routes (on demand)
 ```
 
-**R1. The maths module.** `src/flow.rs` is the only code that computes worth. Its input type `FlowInput` holds node ids, node state (`open | done | gone`), target worth, and the edge fields of `flow-rule.md` §4.1. It has no field for a date, type, tag, stakeholder, `severity` (`0`–`4`, `SEV0`–`SEV4`, `type: target` only), intent, effort or deadline class, so the maths cannot read them. Reason: dates and labels in the maths would make every figure depend on today's date or on how work is filed.
+**R1. The maths module.** `src/flow.rs` is the only code that computes worth. Its input type `FlowInput` holds node ids, node state (`open | done | gone`), target worth, and the edge fields of `flow-rule.md` §4.1. It has no field for a date, type, tag, stakeholder, target-only `severity` (`specs/pkb-type-taxonomy.md`, `specs/pkb-rules.md` §6), intent, effort or deadline class, so the maths cannot read them. Reason: dates and labels in the maths would make every figure depend on today's date or on how work is filed.
 
 **Status to state** (`status_to_flow_state` in `src/flow.rs`; the status values themselves are in `references/TAXONOMY.md`):
 
@@ -68,7 +68,7 @@ links:
 
 - **`to`** is the natural form for work ("this task serves that target").
 - **`from`** is the natural form for blocked work: `{from: X, label: needs}` on the blocked task. In the maths the edge always runs from the work to what it serves.
-- **Words are stored as written** and mapped to numbers on parse, so Nic's words stay visible in the file.
+- **Words are stored as written** and mapped to numbers on parse, so the owner's words stay visible in the file.
 - **Duplicates.** One logical edge declared at both ends is read once. If the declarations disagree, the parser emits a `ParseWarning` and reads the entry on the `from` node.
 
 **R5. Parsing.** Each entry is parsed on its own.
@@ -109,7 +109,7 @@ When a node has both a mapped old key and a `links` entry for the same pair and 
 
 ### 2.4. Fields stored but not read by the maths
 
-`intent`/`priority`, `severity` (`0`–`4`, `SEV0`–`SEV4`, `type: target` only — never `type: task`; task contribution is carried by edge weight to the target), `goal_type`, `stakeholder`, `waiting_since`, `consequence`, `effort`, `confidence`, `affordable_loss`, and `edge_template` on `type: prototype` nodes (its old `weight` is replaced by template `quantum` and `probability`). They are returned as plain fields. The display layer reads `effort` for the cliff lane and benefit per effort.
+`intent`/`priority`, target-only `severity` (`specs/pkb-type-taxonomy.md`, `specs/pkb-rules.md` §6), `goal_type`, `stakeholder`, `waiting_since`, `consequence`, `effort`, `confidence`, `affordable_loss`, and `edge_template` on `type: prototype` nodes (its old `weight` is replaced by template `quantum` and `probability`). They are returned as plain fields. The display layer reads `effort` for the cliff lane and benefit per effort.
 
 ---
 
@@ -184,11 +184,11 @@ When `flow_status ≠ ok` the three figures are `null` and a `loop: [ids]` key i
 
 ### 6.1. Tools
 
-Parameters are in `src/mcp_server/schemas.rs`; this says what each returns.
+Published tool parameters are in `src/mcp_server/schemas.rs`. This says what each returns.
 
 - **`get_task`** (and `claim_task`, which returns it): `flow`; `links_out` and `links_in` with every §2.1 field plus `strength`; `display: {ready, blocked, on_cliff, cliff_enters_on, deadline_class, days_until_due}`; and, when `include_routes` is true (default false), `routes: {target: [{strength, path, labels}]}`, `routes_truncated` and `explanation`.
 - **`list_tasks`:** per row `id`, `title`, `status`, `gain`, `loss_averted`, `decision_value`, `flow_status`, `ready`, `blocked`, `on_cliff`, `due`, `deadline_class`, `effort`, ordered by `display_cmp`. Filters `gain_gte`, `loss_averted_gte`; `sort` takes `default`, `gain`, `loss_averted`, `decision_value`, `gain_per_effort`, `loss_averted_per_effort`, `due`, `id`. With `nested: true`, parents show the share of children done (never a sum) and siblings stay in `display_cmp` order.
-- **`search`:** unchanged — its `confidence` nudge is a search score, not ranking.
+- **`search`:** unchanged; its `confidence` nudge is a search score, not ranking.
 - **`export_graph` (json):** per node `flow` (no routes), `display`, `display_rank` (1..N under `display_cmp` over the exported set), `uncertainty` and `target_ancestors`; top-level `cliff: [ids]`; edges carry the §2.1 fields.
 - **`create_task`, `update_task`, `create`:** accept `links`, `worth`, `deadline_class`, with the rejection rule in R5; the old `contributes_to` / `depends_on` / `soft_depends_on` inputs stay, mapped by R7.
 
@@ -207,7 +207,7 @@ The CLI and MCP tools print the same figures from the same `FlowOutput` and the 
 
 ## 7. Tests
 
-`tests/flow_maths.rs` checks the flow properties against the fixture (one test per property, plus parity with `specs/pkb-flow-engine/expected-synthetic.json`, failure handling and the cost budget), `tests/display_rank.rs` the display layer, and `tests/cli_default_ordering.rs` CLI/MCP parity. As `ranking.md` §6 says, they check that the code does what the spec says; they do not show the order is right for Nic.
+`tests/flow_maths.rs` checks the flow properties against the fixture (one test per property, plus parity with `specs/pkb-flow-engine/expected-synthetic.json`, failure handling and the cost budget), `tests/display_rank.rs` the display layer, and `tests/cli_default_ordering.rs` CLI/MCP parity. As `ranking.md` §6 says, they check that the code does what the spec says; they do not show the order is right for the owner.
 
 ## 8. Files
 

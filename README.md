@@ -15,15 +15,16 @@ cargo install --git https://github.com/nicsuzor/mem.git
 ```
 
 ```bash
-export ACA_DATA=~/notes        # the folder of Markdown files (required)
+export ACA_DATA=~/notes        # the folder of Markdown files (required for local commands)
 pkb reindex                    # build the search index; downloads the model on first run
+pkb --model fp16 reindex       # faster GPU (CUDA) indexing when a GPU is available
 pkb mcp                        # MCP server over standard input and output
 pkb mcp --http --port 8026     # MCP server over HTTP on 127.0.0.1
 ```
 
 To connect an assistant, register the command `pkb mcp` in its MCP settings, or point it at `http://127.0.0.1:8026/mcp`.
 
-The command line covers the same ground, for example `pkb tasks ready`, `pkb new "Write the report"`, and `pkb search "how does authentication work"`. `pkb search` asks a running HTTP server (set `PKB_MCP_URL=http://127.0.0.1:8026/mcp`) so the model is loaded only once; add `--local` to search without a server. Run `pkb --help` for every command.
+The command line covers the same ground, for example `pkb tasks ready`, `pkb new "Write the report"`, and `pkb search "how does authentication work"`. `pkb search` requires a running HTTP server via `PKB_MCP_URL` (e.g. `http://127.0.0.1:8026/mcp`) or `--server <URL>` with no fallback, so the model is loaded only once; pass `--local` to search the local index in-process. Run `pkb --help` for every command.
 
 ## Notes and tasks
 
@@ -124,13 +125,17 @@ Details of every tool and response are in [`specs/pkb-server-spec.md`](specs/pkb
 
 ## Configuration
 
+Key environment variables (full reference in [`specs/pkb-server-spec.md`](specs/pkb-server-spec.md#environment)):
+
 | Variable | Purpose |
 | --- | --- |
-| `ACA_DATA` | Folder of Markdown files. Required. |
-| `PKB_MCP_URL` | Address of a running HTTP server, used by `pkb search`. |
-| `AOPS_MODEL_VARIANT` | Model size: `auto` (default), `quantized`, `fp16`, or `fp32`. |
+| `ACA_DATA` | Folder of Markdown files. Required for local commands. |
+| `PKB_MCP_URL` | Address of a running HTTP server, used by `pkb search` (unless `--local`). |
+| `PKB_MCP_TOOL_PREFIX` | Tool-name prefix for remote CLI calls (default `pkb_`; `""` for unprefixed endpoints). Direct `pkb mcp --http` accepts both `pkb_`-prefixed and unprefixed tool names. |
+| `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` | Optional Cloudflare Access service-token headers shared by remote CLI and OTLP export. |
+| `AOPS_MODEL_VARIANT` | Model precision: `auto` (default), `quantized`, `fp16`, or `fp32` (see [`docs/bge-m3-embeddings.md`](docs/bge-m3-embeddings.md)). |
 | `AOPS_MODEL_PATH` | Use a model folder you downloaded yourself. |
-| `AOPS_OFFLINE` | `true` stops the automatic model download. |
+| `AOPS_OFFLINE` | `true` stops automatic model and runtime downloads. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Optional. Where to send OpenTelemetry traces. |
 | `RUST_LOG` | Log detail, for example `info` or `debug`. |
 

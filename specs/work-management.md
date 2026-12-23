@@ -26,11 +26,11 @@ Tasks are how the PKB tracks multi-session work, dependencies and strategic work
 
 Statuses, valid transitions, who may set them and the `inbox → ready → queued` graduation are in `references/TAXONOMY.md` ("Status Values and Transitions"). New tasks default to `inbox`. The gate exists so agents do not pick up half-planned work.
 
-Every task has an `assignee`: `user` only for the user's own work (something only they can do, recorded by them or for them, never by an agent that wants their input), `bot` for automatable work; unset means anyone (legacy). Every task can be traced to why it exists through its `parent` and `contributes_to` fields.
+Every task has an `assignee`: `user` only for the user's own work (something only they can do, recorded by them or for them, never by an agent that wants their input), `bot` for automatable work; unset means anyone (legacy). Every task can be traced to why it exists through its `parent` and `links` (`serves`) fields.
 
 ### Claiming
 
-`claim_task(id)` moves a `type: task` node to `in_progress` for the claimant. To start work from a `type: workflow` note (or legacy `type: template` / `type: work, genre: template`), read it with `get_document` and create a task with `create_task`. `severity` (`0`–`4`, `SEV0`–`SEV4`) belongs only to `type: target` and sits outside flow maths, so it is never copied onto `type: task` instances (a task's contribution to a target's severity is carried by the edge weight to the target).
+`claim_task(id)` moves a `type: task` node to `in_progress` for the claimant. To start work from a `type: workflow` note (or legacy `type: template` / `type: work, genre: template`), read it with `get_document` and create a task with `create_task`. Target-only `severity` is never copied onto `type: task` instances (see `specs/pkb-rules.md` §6).
 
 ### Releasing
 
@@ -42,11 +42,11 @@ Every task has an `assignee`: `user` only for the user's own work (something onl
 
 ### Intent
 
-`priority` / `intent` defaults to P4 when unset. Agents may set a band under standing user delegation, subject to the rules in `specs/pkb-rules.md` §6.3.
+`priority` / `intent` defaults to P4 when unset. Agents may set a band under standing user delegation, subject to the rules in `specs/pkb-rules.md` §6.
 
 ## Placing a new task
 
-The creating agent places the task on the graph: a `parent` task or `contributes_to` target, plus `depends_on` where sequencing matters (rules in `specs/pkb-rules.md` §2.6). A root-level container or target needs no parent; a subtask left floating is invisible to prioritisation.
+The creating agent places the task on the graph: a `parent` task or `links` (`serves`) target, plus `depends_on` where sequencing matters (rules in `specs/pkb-rules.md` §2.6). A root-level container or target needs no parent; a subtask left floating is invisible to prioritisation.
 
 ## Task bodies
 

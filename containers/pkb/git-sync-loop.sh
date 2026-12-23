@@ -2,8 +2,8 @@
 set -eo pipefail
 
 # Entrypoint for the pkb-sync sidecar — sole owner of git operations
-# against the shared brain volume. Clones on first boot, commits/pulls/
-# pushes on startup, then loops forever.
+# against the shared PKB data volume. Clones on first boot, pulls/pushes
+# on startup, then loops forever.
 #
 # Decoupled from the MCP server so sync failures don't kill the server
 # and a server restart doesn't restart the sync loop unnecessarily.
@@ -16,7 +16,7 @@ fi
 # Configure git auth via Docker secret (no PAT in remote URL or .git/config).
 # Rotation = overwrite /run/secrets/gh_pat on the host and restart the container.
 if [ -f /run/secrets/gh_pat ]; then
-    GIT_USER="${GIT_USER:-botnicbot}"
+    GIT_USER="${GIT_USER:-git}"
     git config --global credential.helper \
         "!f() { echo username=${GIT_USER}; echo password=$(cat /run/secrets/gh_pat); }; f"
     # Strip any embedded token from existing remotes (migration from earlier setup
@@ -33,25 +33,25 @@ else
     echo "WARNING: /run/secrets/gh_pat not present — git operations will use BRAIN_REPO_URL credentials" >&2
 fi
 
-# Clone brain repo if not already present
+# Clone PKB repository if not already present
 if [ ! -d "$ACA_DATA/.git" ]; then
-    echo "Cloning brain repo from $BRAIN_REPO_URL ..."
+    echo "Cloning PKB repository from $BRAIN_REPO_URL ..."
     if ! git clone "$BRAIN_REPO_URL" "$ACA_DATA"; then
         echo "FATAL: git clone failed for BRAIN_REPO_URL=$BRAIN_REPO_URL — refusing to start" >&2
         exit 1
     fi
 fi
 
-# Register the task-yaml merge driver. Lives in the brain repo
+# Register the task-yaml merge driver. Lives in the PKB repository
 # (.gitattributes + .git-merge-task-yaml.sh). The driver attribute is
 # set in .gitattributes; the executable mapping is per-clone and must
 # be configured here so git-sync.sh's pull can invoke it.
 git -C "$ACA_DATA" config merge.task-yaml.driver \
     './.git-merge-task-yaml.sh %O %A %B %P'
 
-# Sync on startup — commits any stranded changes from prior run, pulls, pushes.
-# If this fails, container does not start. (P#8: no fallbacks)
-echo "Syncing brain repo on startup..."
+# Sync on startup — pulls remote commits and pushes local commits.
+# If this fails, container does not start (fail fast; no fallbacks).
+echo "Syncing PKB repository on startup..."
 /usr/local/bin/git-sync.sh "$ACA_DATA"
 
 SYNC_PERIOD="${SYNC_PERIOD:-60}"

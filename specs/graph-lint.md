@@ -74,7 +74,7 @@ Each table row: what fires it, severity, and whether an agent may fix it unasked
 | `flow-edge-probability-invalid` | `probability` is not a number in 0..=1 or an accepted probability word | error | yes if only padding differs; else propose |
 | `flow-edge-unvalued` | An edge states no quantum, so it is read at the default | style | propose |
 
-`justification` is optional authoring metadata and is not linted (`flow-edge-proposal-unjustified` was retired alongside `set_by` provenance; see `specs/pkb-rules.md` and `specs/flow-rule.md`).
+`justification` is optional authoring metadata and is not linted.
 
 ### 3.4. Edge endpoints and duplicates
 
@@ -121,18 +121,16 @@ No check looks at how near a date is. A hard deadline with no `effort` is delibe
 | `flow-no-route` | Open work has no route to any priced target along edges of nonzero strength, so its worth is exactly 0. Text output prints one summary line (count and first ten ids); JSON lists every node | style | propose |
 | `flow-legacy-field` | `stated_weight`, `multiplier` or `standing_weight` is still present (on a node, in `links`, or `multiplier` in `contributes_to`) | warning | no |
 
-### 3.9. Double counting: specified, not built
+### 3.9. Double counting (unimplemented)
 
-`flow-double-counting` (warning, fix: no) is specified but has no implementation in `src/lint.rs`. It would fire when an ancestor (by `part_of` containment) and one of its descendants both hold a `serves` or `supports` edge of strength above 0 to the same target, because the same work then earns credit twice. It would be a lint report only, never a write-time refusal. See open question 1.
+`flow-double-counting` (warning, fix: no) is not yet implemented in `src/lint.rs`. It would report when an ancestor (by `part_of` containment) and one of its descendants both hold a `serves` or `supports` edge of strength above 0 to the same target.
 
 ## 4. Open questions
 
-1. **Build `flow-double-counting`?** It is specified here but absent from the code. Build it if wanted; otherwise delete §3.9.
-2. **Write-time cycle rejection.** An earlier decision says full-strength loops are reported by the linter and never refused at write time. The code still refuses writes that would create a hard or parent cycle (`would_create_hard_cycle`, `would_create_parent_cycle` in `src/batch_ops/reparent.rs` and `src/mcp_server/handlers_task*.rs`). Either the code or this decision needs changing.
-3. **`lint_display_independent`** in `src/lint.rs` has an empty body (a comment only), so nothing tests that lint output ignores display settings and the date. Write the test or drop the claim.
-4. **`flow-legacy-field`** is a warning with no fix. Whether it becomes an error after migration cleanup is undecided; the code has no promotion.
-5. **Harms on hard links.** Can a `needs` or `part_of` edge carry `effect: harms`? The linter does not check it.
-6. **Strong loops, and targets serving targets.** Whether a loop at or above some strength cap, or an edge between two priced targets, should be a warning. Neither is checked.
-7. **`fm-intent-*` checks** stay while the `intent` field exists.
-
-`specs/graph-lint/examples.py` is no longer referenced. It tests the Python reference calculator, not `src/lint.rs`, and uses its own definition of a target (`{"target","goal"}`, where the code has only `target`). It can be deleted.
+1. **Build `flow-double-counting`?** Either implement §3.9 or remove it.
+2. **Write-time cycle rejection.** Hard and parent cycles are still refused at write time (`would_create_hard_cycle`, `would_create_parent_cycle` in `src/batch_ops/reparent.rs` and `src/mcp_server/handlers_task*.rs`), whereas the linter is intended to report full-strength loops without refusing writes.
+3. **`lint_display_independent`** in `src/lint.rs` has an empty body, so nothing tests that lint output ignores display settings and the date.
+4. **`flow-legacy-field`** is a warning with no fix; promotion to error after cleanup is undecided.
+5. **Harms on hard links.** Whether a `needs` or `part_of` edge may carry `effect: harms` is unchecked.
+6. **Strong loops and targets serving targets.** Unchecked.
+7. **`fm-intent-*` checks** remain while the `intent` field exists.
