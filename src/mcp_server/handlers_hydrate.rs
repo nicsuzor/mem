@@ -386,10 +386,7 @@ impl PkbSearchServer {
         let query = &raw_prompt[..query_slice_end];
         let trimmed = query.trim();
 
-        if self.embedder.is_available()
-            && self.reranker.is_enabled()
-            && !self.reranker.is_model_loaded()
-        {
+        if self.hydrate_reranker_unavailable() {
             return Err(McpError {
                 code: ErrorCode::INTERNAL_ERROR,
                 message: Cow::from("reranker_unavailable"),

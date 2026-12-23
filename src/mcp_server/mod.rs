@@ -2898,7 +2898,7 @@ impl PkbSearchServer {
                 return None;
             }
         }
-        if self.reranker.is_enabled() && !self.reranker.is_model_loaded() {
+        if self.hydrate_reranker_unavailable() {
             return None;
         }
         match clean.get("budget_ms") {
@@ -2907,6 +2907,16 @@ impl PkbSearchServer {
                 .as_u64()
                 .map(|b| b.min(handlers_hydrate::HYDRATE_MAX_BUDGET_MS)),
         }
+    }
+
+    /// True when `handle_hydrate` fails fast with `reranker_unavailable`: the
+    /// embedder is available but an enabled reranker is not loaded. The outer
+    /// timeout and the handler share this one predicate so the timeout is
+    /// skipped only when the handler is certain to return at once.
+    pub(crate) fn hydrate_reranker_unavailable(&self) -> bool {
+        self.embedder.is_available()
+            && self.reranker.is_enabled()
+            && !self.reranker.is_model_loaded()
     }
 
     fn build_hydrate_overloaded_result(&self, args: &JsonValue) -> CallToolResult {
@@ -5386,6 +5396,60 @@ mod part_b_concurrency_and_freshness_tests {
             server.hydrate_outer_budget_ms(
                 &serde_json::json!({"prompt": "hi", "budget_ms": "bad"})
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn test_hydrate_outer_budget_applies_when_embedder_unavailable_and_reranker_unloaded() {
+        // The handler fails fast with `reranker_unavailable` only when the
+        // embedder is available. With no embedder it runs on, so the outer
+        // timeout must still apply.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let missing_embedder = Embedder::from_config(crate::embeddings::EmbeddingConfig::for_dir(
+            &root.join("missing-embedder"),
+            crate::embeddings::ModelVariant::Fp32,
+        ));
+        let missing_reranker = Arc::new(crate::rerank::CrossEncoderReranker::new(
+            crate::rerank::RerankerConfig {
+                model_path: Some(std::path::PathBuf::from("/nonexistent/model.onnx")),
+                tokenizer_path: Some(std::path::PathBuf::from("/nonexistent/tokenizer.json")),
+                top_n_candidates: 10,
+                query_token_cap: 160,
+                chunk_token_cap: 352,
+                enabled: true,
+                tau_h: crate::rerank::DEFAULT_TAU_H,
+                tau_cos: crate::rerank::DEFAULT_TAU_COS,
+                tau_s: crate::rerank::DEFAULT_TAU_S,
+            },
+        ));
+        let server = PkbSearchServer::new(
+            Arc::new(RwLock::new(VectorStore::new(3))),
+            Arc::new(missing_embedder),
+            root.to_path_buf(),
+            root.join("db.bin"),
+            Arc::new(RwLock::new(GraphStore::build(&[], root))),
+        )
+        .with_reranker(missing_reranker.clone());
+        assert!(!server.hydrate_reranker_unavailable());
+        assert_eq!(
+            server.hydrate_outer_budget_ms(&serde_json::json!({"prompt": "hi"})),
+            Some(2500)
+        );
+
+        // With an available embedder the handler fails fast, so no outer timeout.
+        let fast_fail = PkbSearchServer::new(
+            Arc::new(RwLock::new(VectorStore::new(3))),
+            Arc::new(Embedder::new_dummy()),
+            root.to_path_buf(),
+            root.join("db2.bin"),
+            Arc::new(RwLock::new(GraphStore::build(&[], root))),
+        )
+        .with_reranker(missing_reranker);
+        assert!(fast_fail.hydrate_reranker_unavailable());
+        assert_eq!(
+            fast_fail.hydrate_outer_budget_ms(&serde_json::json!({"prompt": "hi"})),
             None
         );
     }

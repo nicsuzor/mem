@@ -7,7 +7,7 @@ It installs one program, `pkb`, which is both a command-line tool and a server f
 ## Install and run
 
 ```bash
-# Pre-built binary (Linux x86_64, macOS Apple Silicon)
+# Pre-built binary (Linux x86_64 or aarch64, macOS Apple Silicon)
 curl -fsSL https://raw.githubusercontent.com/nicsuzor/mem/main/install.sh | sh
 
 # Or from source (Rust 1.91 or newer)
