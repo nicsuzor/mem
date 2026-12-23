@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.15](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.14...mem-v2.0.0-pre.15) (2026-12-23)
+
+
+### Bug Fixes
+
+* **ci:** open release PRs with a PAT so their CI runs instead of failing with zero jobs ([#964](https://github.com/nicsuzor/mem/issues/964)) ([f12797f](https://github.com/nicsuzor/mem/commit/f12797ff9aa468c6cb440ec3050f77fe118ff94f))
+* **guides:** say workflow templates live in the PKB, as pkb-rules.md does ([#965](https://github.com/nicsuzor/mem/issues/965)) ([064c062](https://github.com/nicsuzor/mem/commit/064c062a7fa737bff56ae3d802b4de21e669eca9))
+
 ## [2.0.0-pre.14](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.13...mem-v2.0.0-pre.14) (2026-12-23)
 
 
