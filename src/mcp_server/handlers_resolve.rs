@@ -252,14 +252,41 @@ pub(crate) fn resolve_single_candidate(
     }
 }
 
+fn extract_wikilink_targets(query: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut rest = query;
+    while let Some(start) = rest.find("[[") {
+        let after_open = &rest[start + 2..];
+        let Some(end) = after_open.find("]]") else {
+            break;
+        };
+        let inner = &after_open[..end];
+        let target = inner.split(['|', '#']).next().unwrap_or("").trim();
+        if !target.is_empty() {
+            targets.push(target.to_string());
+        }
+        rest = &after_open[end + 2..];
+    }
+    targets
+}
+
 /// Extract deduplicated identifier candidates from explicit `ids` and/or inline `prompt` IDs
 /// (via shared `crate::ranking::extract_exact_id_candidates`) and resolve each entry.
-pub(crate) fn resolve_candidates(
+///
+/// For multi-word `prompt` strings, the whole prompt is only emitted when it actually
+/// resolves (e.g. an exact multi-word title, alias, or deleted record); otherwise only
+/// inline `[[wikilink]]` targets and identifier-shaped sub-tokens are emitted so prose
+/// does not produce a spurious whole-sentence `"unknown"` entry.
+pub(crate) fn resolve_candidates_with_deleted_check<F>(
     graph: &GraphStore,
     pkb_root: &Path,
     explicit_ids: &[String],
     prompt: Option<&str>,
-) -> Vec<ResolveEntry> {
+    is_deleted_fallback: F,
+) -> Vec<ResolveEntry>
+where
+    F: Fn(&str) -> bool,
+{
     let mut seen: HashSet<String> = HashSet::new();
     let mut ordered_inputs: Vec<String> = Vec::new();
 
@@ -269,10 +296,50 @@ pub(crate) fn resolve_candidates(
             ordered_inputs.push(trimmed.to_string());
         }
     }
+
     if let Some(p) = prompt {
-        for cand in extract_exact_id_candidates(p) {
-            if seen.insert(cand.to_ascii_lowercase()) {
-                ordered_inputs.push(cand);
+        let trimmed_prompt = p.trim();
+        if !trimmed_prompt.is_empty() {
+            let whole = crate::bm25::strip_wikilink_brackets(trimmed_prompt);
+            let whole = whole.trim();
+            let wikilinks = extract_wikilink_targets(trimmed_prompt);
+            let all_extracted = extract_exact_id_candidates(trimmed_prompt);
+
+            let is_multi_word = whole.split_whitespace().count() > 1;
+            if is_multi_word {
+                let whole_entry = resolve_single_candidate(graph, pkb_root, whole);
+                let whole_matched =
+                    whole_entry.state != ResolveState::Unknown || is_deleted_fallback(whole);
+                if whole_matched {
+                    if seen.insert(whole.to_ascii_lowercase()) {
+                        ordered_inputs.push(whole.to_string());
+                    }
+                    for wl in wikilinks {
+                        if seen.insert(wl.to_ascii_lowercase()) {
+                            ordered_inputs.push(wl);
+                        }
+                    }
+                } else {
+                    for wl in &wikilinks {
+                        if seen.insert(wl.to_ascii_lowercase()) {
+                            ordered_inputs.push(wl.clone());
+                        }
+                    }
+                    for cand in all_extracted {
+                        if cand.eq_ignore_ascii_case(whole) {
+                            continue;
+                        }
+                        if seen.insert(cand.to_ascii_lowercase()) {
+                            ordered_inputs.push(cand);
+                        }
+                    }
+                }
+            } else {
+                for cand in all_extracted {
+                    if seen.insert(cand.to_ascii_lowercase()) {
+                        ordered_inputs.push(cand);
+                    }
+                }
             }
         }
     }
@@ -281,6 +348,15 @@ pub(crate) fn resolve_candidates(
         .into_iter()
         .map(|cand| resolve_single_candidate(graph, pkb_root, &cand))
         .collect()
+}
+
+pub(crate) fn resolve_candidates(
+    graph: &GraphStore,
+    pkb_root: &Path,
+    explicit_ids: &[String],
+    prompt: Option<&str>,
+) -> Vec<ResolveEntry> {
+    resolve_candidates_with_deleted_check(graph, pkb_root, explicit_ids, prompt, |_| false)
 }
 
 fn parse_ids_arg(raw: Option<&JsonValue>) -> Result<(bool, Vec<String>), McpError> {
@@ -335,71 +411,100 @@ impl PkbSearchServer {
         }
 
         let graph = self.graph.read();
-        let mut entries = resolve_candidates(&graph, &self.pkb_root, &explicit_ids, prompt);
+        let store_for_check = self.acquire_store_read();
+        let evicted_for_check = self.recently_evicted_orphans.lock();
+        let deleted_match_for = |q: &str| -> Vec<ResolveCandidateSummary> {
+            let q = q.trim();
+            let q_lower = q.to_ascii_lowercase();
+            let mut deleted_matches: Vec<ResolveCandidateSummary> = Vec::new();
+            let mut seen_ids: HashSet<String> = HashSet::new();
+            for (_, d) in store_for_check.documents() {
+                let abs = if d.path.is_absolute() {
+                    d.path.clone()
+                } else {
+                    self.pkb_root.join(&d.path)
+                };
+                if abs.is_file() {
+                    continue;
+                }
+                let matched = d.id.eq_ignore_ascii_case(q)
+                    || (q.len() >= 6 && d.id.to_ascii_lowercase().starts_with(&q_lower))
+                    || d.title.trim().eq_ignore_ascii_case(q);
+                if matched && seen_ids.insert(d.id.clone()) {
+                    deleted_matches.push(ResolveCandidateSummary {
+                        id: d.id.clone(),
+                        title: d.title.clone(),
+                        doc_type: d.doc_type.clone(),
+                        status: d.status.clone(),
+                        tier: crate::graph::derive_tier(
+                            d.doc_type.as_deref(),
+                            d.status.as_deref(),
+                        )
+                        .as_str()
+                        .to_string(),
+                    });
+                }
+            }
+            for o in evicted_for_check.values() {
+                let abs = if Path::new(&o.path).is_absolute() {
+                    Path::new(&o.path).to_path_buf()
+                } else {
+                    self.pkb_root.join(&o.path)
+                };
+                if abs.is_file() {
+                    continue;
+                }
+                let matched = o.id.eq_ignore_ascii_case(q)
+                    || (q.len() >= 6 && o.id.to_ascii_lowercase().starts_with(&q_lower))
+                    || o.title.trim().eq_ignore_ascii_case(q);
+                if matched && seen_ids.insert(o.id.clone()) {
+                    deleted_matches.push(ResolveCandidateSummary {
+                        id: o.id.clone(),
+                        title: o.title.clone(),
+                        doc_type: o.doc_type.clone(),
+                        status: None,
+                        tier: crate::graph::derive_tier(o.doc_type.as_deref(), None)
+                            .as_str()
+                            .to_string(),
+                    });
+                }
+            }
+            deleted_matches.sort_by(|a, b| a.id.cmp(&b.id));
+            deleted_matches
+        };
+
+        let mut entries = resolve_candidates_with_deleted_check(
+            &graph,
+            &self.pkb_root,
+            &explicit_ids,
+            prompt,
+            |q| !deleted_match_for(q).is_empty(),
+        );
         drop(graph);
 
         // If any candidate was `unknown` after graph resolution (for example, after `ensure_graph_fresh`
-        // evicted a deleted file from the graph while its stale index entry still remains in VectorStore),
-        // check `store.documents()` for an orphaned/deleted document entry.
-        if entries.iter().any(|e| e.state == ResolveState::Unknown) {
-            let store = self.acquire_store_read();
-            for entry in &mut entries {
-                if entry.state != ResolveState::Unknown {
-                    continue;
-                }
-                let q = entry.query.trim();
-                let q_lower = q.to_ascii_lowercase();
-                let mut deleted_matches: Vec<&crate::vectordb::DocumentEntry> = store
-                    .documents()
-                    .map(|(_, d)| d)
-                    .filter(|d| {
-                        let abs = if d.path.is_absolute() {
-                            d.path.clone()
-                        } else {
-                            self.pkb_root.join(&d.path)
-                        };
-                        if abs.is_file() {
-                            return false;
-                        }
-                        d.id.eq_ignore_ascii_case(q)
-                            || (q.len() >= 6 && d.id.to_ascii_lowercase().starts_with(&q_lower))
-                            || d.title.trim().eq_ignore_ascii_case(q)
-                    })
-                    .collect();
-                deleted_matches.sort_by(|a, b| a.id.cmp(&b.id));
-                deleted_matches.dedup_by(|a, b| a.id == b.id);
-                if deleted_matches.len() == 1 {
-                    let d = deleted_matches[0];
-                    entry.state = ResolveState::Deleted;
-                    entry.id = Some(d.id.clone());
-                    entry.title = Some(d.title.clone());
-                    entry.doc_type = d.doc_type.clone();
-                    entry.status = d.status.clone();
-                    entry.tier = Some(
-                        crate::graph::derive_tier(d.doc_type.as_deref(), d.status.as_deref())
-                            .as_str()
-                            .to_string(),
-                    );
-                } else if deleted_matches.len() > 1 {
-                    entry.state = ResolveState::Ambiguous;
-                    entry.candidates = deleted_matches
-                        .into_iter()
-                        .map(|d| ResolveCandidateSummary {
-                            id: d.id.clone(),
-                            title: d.title.clone(),
-                            doc_type: d.doc_type.clone(),
-                            status: d.status.clone(),
-                            tier: crate::graph::derive_tier(
-                                d.doc_type.as_deref(),
-                                d.status.as_deref(),
-                            )
-                            .as_str()
-                            .to_string(),
-                        })
-                        .collect();
-                }
+        // evicted a deleted file from the graph while its stale index entry still remains in VectorStore
+        // or in `recently_evicted_orphans`), report it as `deleted` (or `ambiguous`).
+        for entry in &mut entries {
+            if entry.state != ResolveState::Unknown {
+                continue;
+            }
+            let deleted_matches = deleted_match_for(&entry.query);
+            if deleted_matches.len() == 1 {
+                let d = &deleted_matches[0];
+                entry.state = ResolveState::Deleted;
+                entry.id = Some(d.id.clone());
+                entry.title = Some(d.title.clone());
+                entry.doc_type = d.doc_type.clone();
+                entry.status = d.status.clone();
+                entry.tier = Some(d.tier.clone());
+            } else if deleted_matches.len() > 1 {
+                entry.state = ResolveState::Ambiguous;
+                entry.candidates = deleted_matches;
             }
         }
+        drop(evicted_for_check);
+        drop(store_for_check);
 
         let mut resolved_ids: Vec<String> = Vec::new();
         for e in &entries {

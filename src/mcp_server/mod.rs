@@ -486,6 +486,12 @@ pub struct PkbSearchServer {
     pub(crate) embed_pending: Arc<Mutex<HashMap<String, crate::pkb::PkbDocument>>>,
     /// Single-worker gate for the embed queue (mirrors `graph_rebuild_pending`).
     pub(crate) embed_worker_running: Arc<std::sync::atomic::AtomicBool>,
+    /// Single-flight gate for background vector-store reconciliation.
+    pub(crate) reconcile_in_flight: Arc<std::sync::atomic::AtomicBool>,
+    /// Bounded cache of recently evicted vector orphans so `resolve` keeps
+    /// reporting `state: "deleted"` even after background orphan cleanup.
+    pub(crate) recently_evicted_orphans:
+        Arc<Mutex<HashMap<String, crate::vectordb::OrphanedIndexEntry>>>,
     /// Last reindex timestamp and outcome.
     pub(crate) last_reindex: Arc<RwLock<ReindexStatus>>,
     /// Stats from the last disk scan and graph rebuild.
@@ -608,6 +614,8 @@ impl PkbSearchServer {
             tier2_executions: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             embed_pending: Arc::new(Mutex::new(HashMap::new())),
             embed_worker_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            reconcile_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            recently_evicted_orphans: Arc::new(Mutex::new(HashMap::new())),
             last_reindex: Arc::new(RwLock::new(ReindexStatus {
                 timestamp: chrono::Utc::now().to_rfc3339(),
                 outcome: initial_outcome,
@@ -899,6 +907,7 @@ impl PkbSearchServer {
                 );
                 self.rebuild_graph();
                 crate::otel::call_metrics::CallMetrics::record_rebuild(true);
+                self.schedule_vector_reconcile();
             }
         }
     }
@@ -1818,34 +1827,217 @@ impl PkbSearchServer {
         Ok(())
     }
 
-    /// Reconcile empty embeddings: reads all document paths missing embeddings from the vector store,
-    /// parses each existing markdown file relative to `pkb_root`, and queues embedding, returning the count queued.
-    pub fn reconcile_empty_embeddings(&self) -> usize {
-        let missing_paths = self.store.read().paths_missing_embeddings();
-        let mut queued_count = 0;
-        for rel_path in missing_paths {
-            let abs_path = if rel_path.is_absolute() {
-                rel_path.clone()
-            } else {
-                self.pkb_root.join(&rel_path)
-            };
-            if !abs_path.exists() {
-                continue;
+    /// Reconcile the vector store against disk state without holding locks
+    /// across filesystem scans or embedding work.
+    ///
+    /// - Evicts orphaned `VectorStore` entries whose backing files were deleted
+    ///   (or excluded) from disk, caching them briefly in `recently_evicted_orphans`
+    ///   so `resolve` continues to report `state: "deleted"`.
+    /// - Enqueues newly added files, hash-mismatched files, and skeleton entries
+    ///   missing `chunk_embeddings` onto the coalesced background embed queue.
+    ///
+    /// Returns `(queued_for_embed, evicted_orphans)`.
+    pub fn reconcile_vector_store(&self) -> (usize, usize) {
+        if self.external_lock_held() {
+            return (0, 0);
+        }
+        if self.reconcile_in_flight.swap(true, Ordering::SeqCst) {
+            return (0, 0);
+        }
+        struct ReconcileGuard(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReconcileGuard {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
             }
-            if let Some(doc) = crate::pkb::parse_file_relative(&abs_path, &self.pkb_root) {
+        }
+        let _guard = ReconcileGuard(self.reconcile_in_flight.clone());
+
+        // 1. Brief read lock: snapshot lightweight store entries and stamps without disk I/O.
+        let (snapshot, cached_stamps) = {
+            let store = self.store.read();
+            let entries: Vec<(
+                String,
+                String,
+                Option<String>,
+                PathBuf,
+                Option<String>,
+                bool,
+            )> = store
+                .documents()
+                .map(|(_, entry)| {
+                    (
+                        entry.id.clone(),
+                        entry.title.clone(),
+                        entry.doc_type.clone(),
+                        entry.path.clone(),
+                        entry.file_hash.clone(),
+                        entry.chunk_embeddings.is_empty(),
+                    )
+                })
+                .collect();
+            let stamps = store.stamps_cloned();
+            (entries, stamps)
+        };
+
+        // Identify known docs and orphaned entries outside all locks.
+        let canon_root = std::fs::canonicalize(&self.pkb_root).ok();
+        let mut known_docs: HashMap<PathBuf, (String, Option<String>, bool)> =
+            HashMap::with_capacity(snapshot.len());
+        let mut orphans = Vec::new();
+        for (id, title, doc_type, path, file_hash, is_empty_embeddings) in snapshot {
+            if crate::vectordb::VectorStore::is_orphaned_path(
+                &path,
+                &self.pkb_root,
+                canon_root.as_deref(),
+            ) {
+                orphans.push(crate::vectordb::OrphanedIndexEntry {
+                    id: id.clone(),
+                    title,
+                    doc_type,
+                    path: path.to_string_lossy().into_owned(),
+                });
+            }
+            known_docs.insert(path, (id, file_hash, is_empty_embeddings));
+        }
+
+        // 2. Evict orphans under a brief write lock.
+        let mut evicted_count = 0usize;
+        if !orphans.is_empty() {
+            let wal_p = self.wal_path();
+            for o in &orphans {
+                if let Err(e) = crate::vectordb::VectorStore::append_wal_record(
+                    &wal_p,
+                    &crate::vectordb::WalRecord::Remove(o.id.clone()),
+                ) {
+                    tracing::error!(
+                        "reconcile_vector_store: failed to append remove to WAL for {}: {e}",
+                        o.id
+                    );
+                }
+            }
+            {
+                let mut recent = self.recently_evicted_orphans.lock();
+                for o in &orphans {
+                    if recent.len() >= 512 && !recent.contains_key(&o.id) {
+                        if let Some(evict_key) = recent.keys().next().cloned() {
+                            recent.remove(&evict_key);
+                        }
+                    }
+                    recent.insert(o.id.clone(), o.clone());
+                }
+            }
+            {
+                let mut store = self.store.write();
+                for o in &orphans {
+                    if store.remove(&o.id) {
+                        evicted_count += 1;
+                    }
+                }
+            }
+            if evicted_count > 0 {
+                self.save_store();
+            }
+        }
+
+        // 3. Scan disk outside locks and enqueue new/changed/empty-embedding docs.
+        let files = crate::pkb::scan_directory(&self.pkb_root);
+        let mut queued_count = 0usize;
+        let mut new_stamps: HashMap<PathBuf, crate::vectordb::FileStamp> = HashMap::new();
+
+        for file_path in &files {
+            if self.external_lock_held() {
+                break;
+            }
+            let Ok(rel_path) = file_path.strip_prefix(&self.pkb_root) else {
+                continue;
+            };
+            let rel_path_buf = rel_path.to_path_buf();
+            let Ok(meta) = file_path.metadata() else {
+                continue;
+            };
+            let Some(current_stamp) = crate::vectordb::FileStamp::from_metadata(&meta) else {
+                continue;
+            };
+
+            if let Some((_id, _stored_hash, is_empty_embeddings)) = known_docs.get(&rel_path_buf) {
+                if !*is_empty_embeddings && cached_stamps.get(&rel_path_buf) == Some(&current_stamp)
+                {
+                    continue;
+                }
+            }
+
+            let Some(doc) = crate::pkb::parse_file_relative(file_path, &self.pkb_root) else {
+                continue;
+            };
+            let needs_reindex = {
+                let store = self.store.read();
+                crate::document_needs_reindex(&store, &doc)
+            };
+            if needs_reindex {
+                self.recently_evicted_orphans.lock().remove(&doc.id());
                 let path_key = doc.path.to_string_lossy().to_string();
                 if self.embed_pending.lock().contains_key(&path_key) {
                     continue;
                 }
                 self.schedule_embed(doc);
                 queued_count += 1;
+            } else {
+                new_stamps.insert(rel_path_buf, current_stamp);
             }
         }
-        tracing::info!(
-            "reconcile_empty_embeddings: queued {} documents for re-embedding",
-            queued_count
-        );
-        queued_count
+
+        if !new_stamps.is_empty() {
+            let stamps_snapshot = {
+                let store = self.store.read();
+                store.set_stamps(new_stamps);
+                store.stamps_cloned()
+            };
+            crate::vectordb::VectorStore::save_stamps_to_path(&self.db_path, &stamps_snapshot);
+        }
+
+        if queued_count > 0 || evicted_count > 0 {
+            tracing::info!(
+                queued = queued_count,
+                evicted = evicted_count,
+                "reconcile_vector_store: queued {} document(s) for embedding, evicted {} orphan(s)",
+                queued_count,
+                evicted_count
+            );
+        }
+        (queued_count, evicted_count)
+    }
+
+    /// Reconcile vector store entries (including empty embeddings, additions, edits, and orphans).
+    /// Returns the number of documents queued for embedding.
+    pub fn reconcile_empty_embeddings(&self) -> usize {
+        self.reconcile_vector_store().0
+    }
+
+    /// Returns true if the vector store contains at least one document entry.
+    pub fn has_indexed_vectors(&self) -> bool {
+        !self.store.read().is_empty()
+    }
+
+    /// Trigger a non-blocking background vector-store reconciliation.
+    pub fn schedule_vector_reconcile(&self) {
+        if self.reconcile_in_flight.load(Ordering::Relaxed) || self.external_lock_held() {
+            return;
+        }
+        let srv = self.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(_) => {
+                Self::spawn_blocking_with_trace(move || {
+                    srv.reconcile_vector_store();
+                });
+            }
+            Err(_) => {
+                let _ = std::thread::Builder::new()
+                    .name("pkb-reconcile".into())
+                    .spawn(move || {
+                        srv.reconcile_vector_store();
+                    });
+            }
+        }
     }
 
     /// Index a document into the vector store if the index is not locked by a
@@ -2657,6 +2849,66 @@ impl PkbSearchServer {
         }
     }
 
+    /// Compute the outer `budget_ms` timeout for `hydrate`, clamped to
+    /// `HYDRATE_MAX_BUDGET_MS` (5000 ms, default 2500 ms per `specs/search.md`).
+    ///
+    /// Returns `None` when validation/precondition checks should run inside
+    /// `handle_hydrate` so callers receive the exact `INVALID_PARAMS` or
+    /// `reranker_unavailable` error instead of a synthetic timeout abstention.
+    pub(crate) fn hydrate_outer_budget_ms(&self, args: &JsonValue) -> Option<u64> {
+        let (clean, _) = strip_envelope_and_legacy_keys(args);
+        if validate_known_published_params("hydrate", &clean).is_err() {
+            return None;
+        }
+        clean.get("prompt").and_then(|v| v.as_str())?;
+        if let Some(v) = clean.get("max_items").filter(|v| !v.is_null()) {
+            if v.as_u64().is_none_or(|n| n < 1) {
+                return None;
+            }
+        }
+        if let Some(v) = clean.get("max_chars").filter(|v| !v.is_null()) {
+            if v.as_u64().is_none_or(|n| n < 1) {
+                return None;
+            }
+        }
+        if self.reranker.is_enabled() && !self.reranker.is_model_loaded() {
+            return None;
+        }
+        match clean.get("budget_ms") {
+            None | Some(JsonValue::Null) => Some(handlers_hydrate::HYDRATE_DEFAULT_BUDGET_MS),
+            Some(v) => v
+                .as_u64()
+                .map(|b| b.min(handlers_hydrate::HYDRATE_MAX_BUDGET_MS)),
+        }
+    }
+
+    fn build_hydrate_overloaded_result(&self, args: &JsonValue) -> CallToolResult {
+        let (clean, _) = strip_envelope_and_legacy_keys(args);
+        let raw_prompt = clean.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+        let query_truncated = raw_prompt.len() > handlers_hydrate::HYDRATE_QUERY_MAX_BYTES;
+        let prompt_kind = clean
+            .get("prompt_kind")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let reranker_loaded = self.reranker.is_model_loaded();
+        let mut payload = serde_json::json!({
+            "abstained": true,
+            "reason": "overloaded",
+            "brief": "",
+            "count": 0,
+            "items": [],
+            "ranking": "none",
+            "reranker_loaded": reranker_loaded,
+            "degraded": true,
+            "query_truncated": query_truncated,
+        });
+        if let Some(pk) = prompt_kind {
+            payload["prompt_kind"] = serde_json::json!(pk);
+        }
+        Self::structured_result(String::new(), payload)
+    }
+
     pub async fn execute_tool_call(
         &self,
         tool_name: &str,
@@ -2672,6 +2924,13 @@ impl PkbSearchServer {
             crate::otel::client_context::ClientContext::extract(parts, meta, &args);
 
         let canonical_name = Self::canonical_tool_name(&tool_name).to_string();
+
+        let hydrate_timeout_ms = if canonical_name == "hydrate" {
+            self.hydrate_outer_budget_ms(&args)
+        } else {
+            None
+        };
+        let hydrate_timeout_args = hydrate_timeout_ms.map(|_| args.clone());
 
         let log_session_id = client_context.session_id.clone();
 
@@ -2963,11 +3222,39 @@ impl PkbSearchServer {
             });
         });
 
-        let (result, response_bytes, is_error) = rx.await.map_err(|_| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from("Internal error in tool execution task"),
-            data: None,
-        })?;
+        let (result, response_bytes, is_error) = match hydrate_timeout_ms {
+            Some(budget_ms) => {
+                match tokio::time::timeout(std::time::Duration::from_millis(budget_ms), rx).await {
+                    Ok(recv_res) => recv_res.map_err(|_| McpError {
+                        code: ErrorCode::INTERNAL_ERROR,
+                        message: Cow::from("Internal error in tool execution task"),
+                        data: None,
+                    })?,
+                    Err(_elapsed) => {
+                        tracing::warn!(
+                            target: "pkb::tool_call",
+                            tool = %tool_name,
+                            budget_ms,
+                            "hydrate exceeded outer budget_ms timeout; returning overloaded abstention"
+                        );
+                        let overloaded = self.build_hydrate_overloaded_result(
+                            hydrate_timeout_args.as_ref().unwrap_or(&JsonValue::Null),
+                        );
+                        let bytes = overloaded
+                            .structured_content
+                            .as_ref()
+                            .map(|sc| serde_json::to_string(sc).unwrap_or_default().len())
+                            .unwrap_or(0);
+                        (Ok(overloaded), bytes, false)
+                    }
+                }
+            }
+            None => rx.await.map_err(|_| McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from("Internal error in tool execution task"),
+                data: None,
+            })?,
+        };
 
         let latency = start.elapsed().as_millis();
         crate::telemetry::record_call(&tool_name, response_bytes, latency, is_error);
@@ -3774,12 +4061,167 @@ pub(crate) fn effective_session_id(args: &JsonValue) -> Option<String> {
     }
 }
 
+fn json_type_name(val: &JsonValue) -> &'static str {
+    match val {
+        JsonValue::Null => "null",
+        JsonValue::Bool(_) => "boolean",
+        JsonValue::Number(n) => {
+            if n.is_i64() || n.is_u64() {
+                "integer"
+            } else {
+                "number"
+            }
+        }
+        JsonValue::String(_) => "string",
+        JsonValue::Array(_) => "array",
+        JsonValue::Object(_) => "object",
+    }
+}
+
+fn value_matches_json_type(val: &JsonValue, expected: &str) -> bool {
+    match expected {
+        "null" => val.is_null(),
+        "boolean" => val.is_boolean(),
+        "string" => val.is_string(),
+        "array" => val.is_array(),
+        "object" => val.is_object(),
+        "integer" => {
+            val.is_i64()
+                || val.is_u64()
+                || val
+                    .as_f64()
+                    .is_some_and(|f| f.is_finite() && f.fract() == 0.0)
+        }
+        "number" => val.as_f64().is_some_and(|f| f.is_finite()),
+        _ => true,
+    }
+}
+
+fn validate_value_against_schema(
+    tool_name: &str,
+    path: &str,
+    val: &JsonValue,
+    schema: &JsonValue,
+) -> Result<(), McpError> {
+    if let Some(type_spec) = schema.get("type") {
+        let matches = match type_spec {
+            JsonValue::String(s) => value_matches_json_type(val, s),
+            JsonValue::Array(arr) => arr
+                .iter()
+                .filter_map(|t| t.as_str())
+                .any(|t| value_matches_json_type(val, t)),
+            _ => true,
+        };
+        if !matches {
+            let expected = match type_spec {
+                JsonValue::String(s) => s.clone(),
+                JsonValue::Array(arr) => arr
+                    .iter()
+                    .filter_map(|t| t.as_str())
+                    .collect::<Vec<_>>()
+                    .join("|"),
+                other => other.to_string(),
+            };
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Invalid parameter '{path}' for tool '{tool_name}': expected {expected}, got {} ({val}).",
+                    json_type_name(val)
+                )),
+                data: None,
+            });
+        }
+    }
+
+    if let Some(allowed) = schema.get("enum").and_then(|v| v.as_array()) {
+        if !allowed.iter().any(|cand| cand == val) {
+            let options = allowed
+                .iter()
+                .map(|v| match v {
+                    JsonValue::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let msg = if tool_name == "create_task" && path == "type" {
+                format!(
+                    "Invalid task type: {val} for parameter '{path}' on tool '{tool_name}'. Allowed values: {options}."
+                )
+            } else {
+                format!(
+                    "Invalid value {val} for parameter '{path}' on tool '{tool_name}'. Allowed values: {options}."
+                )
+            };
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(msg),
+                data: None,
+            });
+        }
+    }
+
+    if let Some(num) = val.as_f64() {
+        if let Some(min) = schema.get("minimum").and_then(|v| v.as_f64()) {
+            if num < min {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Invalid value {val} for parameter '{path}' on tool '{tool_name}': must be >= {min}."
+                    )),
+                    data: None,
+                });
+            }
+        }
+        if let Some(max) = schema.get("maximum").and_then(|v| v.as_f64()) {
+            if num > max {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Invalid value {val} for parameter '{path}' on tool '{tool_name}': must be <= {max}."
+                    )),
+                    data: None,
+                });
+            }
+        }
+    }
+
+    if let Some(arr) = val.as_array() {
+        if let Some(item_schema) = schema.get("items").filter(|v| v.is_object()) {
+            for (idx, item) in arr.iter().enumerate() {
+                let item_path = format!("{path}[{idx}]");
+                validate_value_against_schema(tool_name, &item_path, item, item_schema)?;
+            }
+        }
+    }
+
+    if let Some(obj) = val.as_object() {
+        if let Some(props) = schema.get("properties").and_then(|v| v.as_object()) {
+            let required: std::collections::HashSet<&str> = schema
+                .get("required")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+                .unwrap_or_default();
+            for (sub_key, sub_val) in obj {
+                if sub_val.is_null() && !required.contains(sub_key.as_str()) {
+                    continue;
+                }
+                if let Some(sub_schema) = props.get(sub_key) {
+                    let sub_path = format!("{path}.{sub_key}");
+                    validate_value_against_schema(tool_name, &sub_path, sub_val, sub_schema)?;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub(crate) fn validate_known_published_params(
     tool_name: &str,
     args: &JsonValue,
 ) -> Result<(), McpError> {
     let canonical = PkbSearchServer::canonical_tool_name(tool_name);
-    let Some(allowed_props) = schemas::published_tool_property_set(canonical) else {
+    let Some(input_schema) = schemas::published_tool_input_schema(canonical) else {
         return Ok(());
     };
     if args.is_null() {
@@ -3792,10 +4234,13 @@ pub(crate) fn validate_known_published_params(
             data: None,
         });
     };
+    let Some(props) = input_schema.get("properties").and_then(|v| v.as_object()) else {
+        return Ok(());
+    };
     let mut unknown: Vec<&str> = obj
         .keys()
         .map(|k| k.as_str())
-        .filter(|k| !allowed_props.contains(*k))
+        .filter(|k| !props.contains_key(*k))
         .collect();
     if !unknown.is_empty() {
         unknown.sort_unstable();
@@ -3808,6 +4253,19 @@ pub(crate) fn validate_known_published_params(
             )),
             data: None,
         });
+    }
+    let required: std::collections::HashSet<&str> = input_schema
+        .get("required")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    for (key, val) in obj {
+        if val.is_null() && !required.contains(key.as_str()) {
+            continue;
+        }
+        if let Some(prop_schema) = props.get(key) {
+            validate_value_against_schema(canonical, key, val, prop_schema)?;
+        }
     }
     Ok(())
 }
@@ -4865,6 +5323,43 @@ mod part_b_concurrency_and_freshness_tests {
         assert!(
             tracker.disk_generation() > gen_before,
             "watcher must still detect external writes to subdir/README.md"
+        );
+    }
+
+    #[test]
+    fn test_hydrate_outer_budget_ms_clamping_and_validation_bypass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let server = PkbSearchServer::new(
+            Arc::new(RwLock::new(VectorStore::new(3))),
+            Arc::new(Embedder::new_dummy()),
+            root.to_path_buf(),
+            root.join("db.bin"),
+            Arc::new(RwLock::new(GraphStore::build(&[], root))),
+        );
+        assert_eq!(
+            server.hydrate_outer_budget_ms(&serde_json::json!({"prompt": "hi"})),
+            Some(2500)
+        );
+        assert_eq!(
+            server.hydrate_outer_budget_ms(
+                &serde_json::json!({"prompt": "hi", "budget_ms": 99_999})
+            ),
+            Some(5000)
+        );
+        assert_eq!(
+            server.hydrate_outer_budget_ms(&serde_json::json!({"prompt": "hi", "budget_ms": 75})),
+            Some(75)
+        );
+        assert_eq!(
+            server.hydrate_outer_budget_ms(&serde_json::json!({"budget_ms": 50})),
+            None
+        );
+        assert_eq!(
+            server.hydrate_outer_budget_ms(
+                &serde_json::json!({"prompt": "hi", "budget_ms": "bad"})
+            ),
+            None
         );
     }
 }

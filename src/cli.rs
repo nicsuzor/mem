@@ -3696,8 +3696,11 @@ async fn main() -> Result<()> {
             .with_stale_count(stale_count);
             server.set_owns_index_lock(true);
 
-            // Reconcile any skeleton entries missing embeddings at startup and periodically every 60s.
-            server.reconcile_empty_embeddings();
+            // Reconcile additions, edits, empty embeddings, and orphans when an index already exists
+            // (preserving the fail-closed `index_empty` contract when the vector store has 0 entries).
+            if total > 0 {
+                server.schedule_vector_reconcile();
+            }
             let server_reconcile = server.clone();
             let _reconcile_task = tokio::spawn(async move {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -3706,7 +3709,9 @@ async fn main() -> Result<()> {
                     interval.tick().await;
                     let srv = server_reconcile.clone();
                     let _ = tokio::task::spawn_blocking(move || {
-                        srv.reconcile_empty_embeddings();
+                        if srv.has_indexed_vectors() {
+                            srv.reconcile_vector_store();
+                        }
                     })
                     .await;
                 }

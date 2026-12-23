@@ -322,7 +322,7 @@ async fn test_item6_structured_mcp_error_data_preserved_in_call_tool_result() {
             &json!({
                 "title": "Machine Path Note",
                 "slug": "machine-path-note",
-                "type": "note",
+                "type": "knowledge",
                 "body": "See ~/brain/knowledge/secret.md for details."
             }),
             None,

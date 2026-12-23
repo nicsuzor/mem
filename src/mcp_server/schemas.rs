@@ -1,4 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use rmcp::model::*;
@@ -7,7 +9,9 @@ use super::{PkbSearchServer, GOAL_TYPE_ENUM};
 
 static PUBLISHED_TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
 static ALL_TOOLS_BY_NAME: OnceLock<HashMap<String, Tool>> = OnceLock::new();
+#[cfg(test)]
 static PUBLISHED_TOOL_PROPS: OnceLock<HashMap<String, HashSet<String>>> = OnceLock::new();
+static PUBLISHED_TOOL_SCHEMAS: OnceLock<HashMap<String, JsonObject>> = OnceLock::new();
 
 fn link_item_schema() -> serde_json::Value {
     let stored_labels: Vec<&str> = crate::graph::LinkLabel::STORED
@@ -210,6 +214,7 @@ fn lint_warnings_schema() -> serde_json::Value {
     })
 }
 
+#[cfg(test)]
 pub(crate) fn published_tool_property_set(name: &str) -> Option<&'static HashSet<String>> {
     let map = PUBLISHED_TOOL_PROPS.get_or_init(|| {
         PkbSearchServer::get_all_tools()
@@ -226,6 +231,19 @@ pub(crate) fn published_tool_property_set(name: &str) -> Option<&'static HashSet
                     .unwrap_or_default();
                 (t.name.into_owned(), props)
             })
+            .collect()
+    });
+    map.get(name)
+}
+
+pub(crate) fn published_tool_input_schema(name: &str) -> Option<&'static JsonObject> {
+    let map = PUBLISHED_TOOL_SCHEMAS.get_or_init(|| {
+        PkbSearchServer::get_all_tools()
+            .into_iter()
+            .filter(|t| {
+                t.input_schema.get("additionalProperties") == Some(&serde_json::json!(false))
+            })
+            .map(|t| (t.name.into_owned(), (*t.input_schema).clone()))
             .collect()
     });
     map.get(name)
@@ -463,6 +481,7 @@ impl PkbSearchServer {
                         "assignee": { "type": "string" },
                         "type": { "type": "string" },
                         "title_contains": { "type": "string" },
+                        "complexity": { "type": "string" },
                         "gain_gte": { "type": "number" },
                         "loss_averted_gte": { "type": "number" },
                         "sort": {
@@ -574,7 +593,7 @@ impl PkbSearchServer {
                             "project": { "type": "string" },
                             "filename": { "type": "string" },
                             "type": { "type": "string", "enum": ["task", "target"] },
-                            "status": { "type": "string", "enum": ["inbox", "ready", "failed"] },
+                            "status": { "type": "string", "enum": ["inbox", "ready", "in_progress", "failed"] },
                             "allow_missing_parent": { "type": "boolean" },
                             "force": { "type": "boolean" },
                             "contributes_to": { "type": "array", "items": { "type": "object" } },
@@ -609,7 +628,7 @@ impl PkbSearchServer {
                             "updates": { "type": "object" },
                             "status": {
                                 "type": "string",
-                                "enum": ["inbox", "ready", "queued", "in_progress", "review", "done", "paused", "someday", "cancelled", "partial", "failed"]
+                                "enum": ["inbox", "ready", "queued", "in_progress", "review", "done", "paused", "someday", "cancelled", "partial", "failed", "archived"]
                             },
                             "type": {
                                 "type": "string",
@@ -1453,7 +1472,12 @@ impl PkbSearchServer {
                         "conflict_warnings": { "type": "array", "items": { "type": "string" } },
                         "body": { "type": "string" },
                         "path": { "type": "string" },
-                        "salience": { "type": ["number", "null"] }
+                        "salience": { "type": ["number", "null"] },
+                        "matches": { "type": "integer" },
+                        "line": { "type": "integer" },
+                        "title_match": { "type": "boolean" },
+                        "modified": { "type": ["string", "null"] },
+                        "genre": { "type": ["string", "null"] }
                     }
                 });
                 serde_json::json!({
@@ -1467,6 +1491,7 @@ impl PkbSearchServer {
                         "count": { "type": "integer" },
                         "offset": { "type": "integer" },
                         "has_more": { "type": "boolean" },
+                        "next_offset": { "type": ["integer", "null"] },
                         "ranking": { "type": "string" },
                         "reranker_loaded": { "type": "boolean" },
                         "reranker_reason": { "type": "string" },
@@ -1644,6 +1669,7 @@ impl PkbSearchServer {
                     "modified": { "type": ["string", "null"] },
                     "headings": { "type": "array", "items": { "type": "string" } },
                     "routed_through": { "type": "array", "items": { "type": "string" } },
+                    "abstained": { "type": "boolean" },
                     "candidates": {
                         "type": "array",
                         "items": {
@@ -1806,6 +1832,7 @@ impl PkbSearchServer {
                                 "intent": { "type": ["integer", "null"] },
                                 "project": { "type": ["string", "null"] },
                                 "parent": { "type": ["string", "null"] },
+                                "complexity": { "type": ["string", "null"] },
                                 "blocked": { "type": "boolean" },
                                 "is_context": { "type": "boolean" },
                                 "tags": { "type": "array", "items": { "type": "string" } },
@@ -1844,7 +1871,7 @@ impl PkbSearchServer {
                     "subtasks": { "type": "array", "items": { "type": "object" } },
                     "parent": { "type": "object" },
                     "closes": { "type": "array", "items": { "type": "object" } },
-                    "goals": { "type": "array", "items": { "type": "object" } },
+                    "goals": { "type": "array", "items": { "type": "string" } },
                     "contributes_to": { "type": "array", "items": { "type": "object" } },
                     "contributed_by": { "type": "array", "items": { "type": "string" } }
                 }) {
@@ -2241,6 +2268,7 @@ impl PkbSearchServer {
                     },
                     "ranking": { "type": "string" },
                     "reranker_loaded": { "type": "boolean" },
+                    "reranker_reason": { "type": "string" },
                     "degraded": { "type": "boolean" },
                     "query_truncated": { "type": "boolean" },
                     "prompt_kind": { "type": "string" }
