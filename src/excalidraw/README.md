@@ -132,7 +132,7 @@ pkb graph --format excalidraw [-o <path>] [-F|--focus <node>] [-H|--hops <n>] # 
 
 ### MCP tools
 
-All six Excalidraw tools are retired: they are not in `tools/list` (`get_retired_tools()` in `schemas.rs`, and `specs/pkb-server-spec.md`), and still answer `tools/call` only so older callers keep working. New callers use the CLI above. They are served over stdio or Streamable HTTP at `/mcp` ([`cli.rs:3431`](../cli.rs#L3431)); there is no other HTTP surface. Schemas: [`schemas.rs:587-653`](../mcp_server/schemas.rs#L587-L653).
+All six Excalidraw tools are retired: they are not in `tools/list` (`get_retired_tools()` in `schemas.rs`, and `specs/pkb-server-spec.md`), and still answer `tools/call` only so older callers keep working. New callers use the CLI above. They are served over stdio or Streamable HTTP at `/mcp` ([`cli.rs:3431`](../cli.rs#L3431)); there is no other HTTP surface. Schemas: `get_retired_tools()` in [`schemas.rs`](../mcp_server/schemas.rs).
 
 | Tool | Parameters | Read-only | Returns |
 |------|------------|-----------|---------|
@@ -150,7 +150,7 @@ Canvas files stored in the PKB are reached by PKB-relative path, not by graph id
 
 Paths must be relative, end in `.excalidraw`, and contain no `..` or hidden components. A path that a symlink carries outside the PKB root is rejected. `write_excalidraw` runs `content` through the same two gates as `parse_canvas` (see Validation gate below) and writes atomically, so a rejected write leaves the file untouched.
 
-Typical agent loop: `graph_excalidraw` → save the JSON as both `canvas.excalidraw` and `base.json` → human edits `canvas.excalidraw` → `diff_excalidraw(canvas, base)` to review → `sync_excalidraw(canvas, base, dry_run: true)` → `sync_excalidraw(canvas, base)`.
+Typical loop for an older caller still on these tools: `graph_excalidraw` → save the JSON as both `canvas.excalidraw` and `base.json` → human edits `canvas.excalidraw` → `diff_excalidraw(canvas, base)` to review → `sync_excalidraw(canvas, base, dry_run: true)` → `sync_excalidraw(canvas, base)`.
 
 ### Export semantics
 

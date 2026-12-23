@@ -253,8 +253,8 @@ A success response from a write means the write landed; do not read the node bac
 
 - A write is not searchable when it lands: embedding is deferred (`AGENTS.md`, "Working Rules"), and a retitled node surfaces under its old title until re-embedded. So a search miss on a fresh write is not evidence of loss, and workers launch against a node by id, not after a search confirms it.
 - A search hit is not proof a node exists: search and hydrate check hits against the graph, which can lag a change made outside the server. Resolve an id through `get_document` or `get_task` before citing it.
-- The server evicts a deleted document's index entry in the background (`specs/pkb-server-spec.md`, "Freshness & background reconciliation"); no manual repair step is needed.
-- A `get_document` or `get_task` "not found" is identical for a deleted, never-existing or invented id (`resolve` reports `deleted` only for a while after the delete). Before reporting a record missing, probe a deliberately fabricated id as a control.
+- The server removes a deleted document's index entry itself: at once for a delete through the server, and by background reconciliation for a file removed outside it (`specs/pkb-server-spec.md`, "Freshness & background reconciliation"). No manual repair step is needed.
+- A `get_document` or `get_task` "not found" is identical for a deleted, never-existing or invented id (`resolve` reports `deleted` only for a while after a file is removed outside the server; after a delete through the server it reports `unknown` at once). Before reporting a record missing, probe a deliberately fabricated id as a control.
 - **Never run a forced full re-embed of the store without explicit user approval.** Incremental reindexing of named files is fine. A banner recommending a rebuild is not authority to run one.
 
 ### 4.4. Closing a parent
