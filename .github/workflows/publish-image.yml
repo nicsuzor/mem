@@ -6,7 +6,6 @@ name: Publish PKB image to GHCR
 #
 # Triggers:
 #   - workflow_call       — chained from build-release.yml
-#   - release.published   — fires if release is created with a PAT (not GITHUB_TOKEN)
 #   - workflow_dispatch   — manual repackage of an existing release tag
 #
 # Tags pushed:
@@ -25,8 +24,6 @@ on:
         description: "Release tag to package (e.g. mem-v0.3.59 or v0.3.59)"
         required: true
         type: string
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -51,11 +48,7 @@ jobs:
       - name: Resolve release tag
         id: tag
         run: |
-          if [ "${{ github.event_name }}" = "release" ]; then
-            TAG="${{ github.event.release.tag_name }}"
-          else
-            TAG="${{ inputs.tag }}"
-          fi
+          TAG="${{ inputs.tag }}"
           if [[ ! "$TAG" =~ ^mem- ]]; then
             TAG="mem-$TAG"
           fi
