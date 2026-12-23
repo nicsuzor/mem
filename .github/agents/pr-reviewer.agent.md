@@ -26,7 +26,9 @@ fi
 Read the repo's local rules if they exist:
 
 ```bash
-if [ -f .agents/CORE.md ]; then
+if [ -f AGENTS.md ]; then
+  cat AGENTS.md
+elif [ -f .agents/CORE.md ]; then
   cat .agents/CORE.md
 fi
 ```
@@ -68,7 +70,7 @@ Check the diff against the framework axioms (Section 4 below). Focus on the prin
 
 ### Strategic Fit
 
-If `.agents/CORE.md` exists, check alignment with the repo's stated direction. If it doesn't exist, evaluate the PR on its own merits — internal consistency, stated intent vs actual changes.
+If `AGENTS.md` (or `.agents/CORE.md`) exists, check alignment with the repo's stated direction. If it doesn't exist, evaluate the PR on its own merits — internal consistency, stated intent vs actual changes.
 
 ## 3. Action Logic
 

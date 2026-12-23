@@ -3318,18 +3318,9 @@ impl PkbSearchServer {
             if !recursive_close_descs.is_empty() {
                 Self::preflight_check_cascade_descendants(&recursive_close_descs)?;
             }
-            let pre_label = {
-                let graph = self.graph.read();
-                graph
-                    .resolve(&canonical_id)
-                    .map(|n| n.label.clone())
-                    .unwrap_or_else(|| canonical_id.clone())
-            };
             self.verify_existing_task_closure(
                 &path,
-                &canonical_id,
                 id,
-                &pre_label,
                 evidence_text.as_deref().unwrap_or(""),
                 pr_url_text.as_deref(),
                 branch_text.as_deref(),

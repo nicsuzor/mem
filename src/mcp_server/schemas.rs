@@ -838,7 +838,7 @@ impl PkbSearchServer {
                         "summary": { "type": "string" },
                         "completion_evidence": { "type": "string", "description": "Releasing as done requires all acceptance checklist items to be checked (- [x])." },
                         "handback": { "type": "string", "description": "Natural-language Argdown handback (or summary)." },
-                        "wait": { "type": "boolean", "default": false, "description": "True waits for verdict; default settling (202)." },
+                        "wait": { "type": "boolean", "default": false, "description": "True waits for verification; default settling (202)." },
                         "pr_url": { "type": "string" },
                         "branch": { "type": "string" },
                         "reason": { "type": "string" },

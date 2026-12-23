@@ -24,6 +24,7 @@ struct PendingSettlement {
     task_project: Option<String>,
     task_role: Option<String>,
     release_actor: Option<String>,
+    artifacts: Vec<String>,
     recursive_close_descs: Vec<(String, PathBuf)>,
     summary: String,
 }
@@ -46,7 +47,7 @@ impl From<&PendingSettlement> for SettlementFallback {
             task_project: pending.task_project.clone(),
             task_role: pending.task_role.clone(),
             release_actor: pending.release_actor.clone(),
-            artifacts: pending.verifier_request.artifacts.clone(),
+            artifacts: pending.artifacts.clone(),
         }
     }
 }
@@ -628,7 +629,7 @@ impl PkbSearchServer {
         }
 
         let (verified_outcome, artifacts) = self.verify_existing_task_closure(
-            &abs_path, &node_id, id, &label, evidence, pr_url, None, None, true,
+            &abs_path, id, evidence, pr_url, None, None, true,
         )?;
         let verified_verdict_id = verified_outcome.as_ref().map(|o| o.verdict_id.clone());
 
@@ -1061,35 +1062,35 @@ impl PkbSearchServer {
         req: &crate::verifier::VerifierRequest,
         display_id: &str,
     ) -> Result<Option<VerifiedOutcome>, McpError> {
-        match crate::verifier::verify_release_with_verdict(
+        match crate::verifier::verify_release_with_outcome(
             url,
             req,
             crate::verifier::fail_open_enabled(),
         ) {
+            Ok(Some(crate::verifier::VerifierOutcome::Clean { ref_id, .. })) => {
+                Ok(Some(VerifiedOutcome { verdict_id: ref_id }))
+            }
             Ok(Some(
-                crate::verifier::VerifierVerdict::Pass { verdict_id, .. }
-                | crate::verifier::VerifierVerdict::Amended { verdict_id, .. },
-            )) => Ok(Some(VerifiedOutcome { verdict_id })),
-            Ok(Some(
-                crate::verifier::VerifierVerdict::Revise { .. }
-                | crate::verifier::VerifierVerdict::Fail { .. }
-                | crate::verifier::VerifierVerdict::Unavailable { .. },
+                crate::verifier::VerifierOutcome::Objected { .. }
+                | crate::verifier::VerifierOutcome::Unavailable { .. },
             )) => {
-                unreachable!("verify_release_with_verdict maps Revise/Fail/Unavailable to Err")
+                unreachable!("verify_release_with_outcome maps Objected/Unavailable to Err")
             }
             Ok(None) => Ok(None),
-            Err(crate::verifier::VerifierError::Rejected {
-                verdict, findings, ..
-            }) => {
+            Err(crate::verifier::VerifierError::Rejected { ref_id, findings }) => {
                 let detail = if findings.is_empty() {
-                    "no findings provided".to_string()
+                    "no objections provided".to_string()
                 } else {
                     findings.join("; ")
                 };
+                let ref_suffix = ref_id
+                    .as_deref()
+                    .map(|id| format!(" [{id}]"))
+                    .unwrap_or_default();
                 Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
                     message: Cow::from(format!(
-                        "Release verification rejected task \"{display_id}\" ({verdict}): {detail}"
+                        "Release verification found objections on task \"{display_id}\"{ref_suffix}: {detail}"
                     )),
                     data: None,
                 })
@@ -1111,29 +1112,6 @@ impl PkbSearchServer {
                 data: None,
             }),
         }
-    }
-
-    pub(crate) fn run_verifier_for_doc(
-        url: &str,
-        doc: Option<&crate::pkb::PkbDocument>,
-        node_id: &str,
-        display_id: &str,
-        label: &str,
-        summary: &str,
-        artifacts: &[String],
-    ) -> Result<Option<VerifiedOutcome>, McpError> {
-        let doc_body = doc.map_or("", |d| d.body.as_str());
-        let (ask, acceptance) = crate::verifier::extract_task_fields(label, doc_body);
-        let req = crate::verifier::VerifierRequest {
-            task_id: node_id.to_string(),
-            ask,
-            acceptance,
-            summary: summary.to_string(),
-            artifacts: artifacts.to_vec(),
-            claims: summary.to_string(),
-            provider_override: Some("headless_cli".to_string()),
-        };
-        Self::run_release_verifier(url, &req, display_id)
     }
 
     pub(crate) fn preflight_check_cascade_descendants(
@@ -1165,9 +1143,7 @@ impl PkbSearchServer {
     pub(crate) fn verify_existing_task_closure(
         &self,
         abs_path: &std::path::Path,
-        node_id: &str,
         display_id: &str,
-        label: &str,
         summary: &str,
         arg_pr_url: Option<&str>,
         arg_branch: Option<&str>,
@@ -1204,15 +1180,10 @@ impl PkbSearchServer {
             crate::verifier::collect_artifacts(arg_pr_url, arg_branch, arg_issue_url, disk_fm);
 
         let verified_outcome = if let Some(url) = verifier_url {
-            Self::run_verifier_for_doc(
-                &url,
-                doc.as_ref(),
-                node_id,
-                display_id,
-                label,
-                summary,
-                &artifacts,
-            )?
+            let req = crate::verifier::VerifierRequest {
+                claims: summary.to_string(),
+            };
+            Self::run_release_verifier(&url, &req, display_id)?
         } else {
             None
         };
@@ -1493,7 +1464,7 @@ impl PkbSearchServer {
             task_id: Some(pending.node_id.clone()),
             doc_id: None,
             verdict_id: verdict_id.map(String::from),
-            artifacts: pending.verifier_request.artifacts.clone(),
+            artifacts: pending.artifacts.clone(),
             summary: format!(
                 "Settled {} -> done ({verdict_label}): {single_summary}",
                 pending.node_id
@@ -1566,7 +1537,7 @@ impl PkbSearchServer {
     }
 
     fn execute_background_settlement(&self, pending: PendingSettlement) {
-        let outcome = crate::verifier::verify_release_with_verdict(
+        let outcome = crate::verifier::verify_release_with_outcome(
             &pending.verifier_url,
             &pending.verifier_request,
             pending.fail_open,
@@ -1576,60 +1547,53 @@ impl PkbSearchServer {
 
         enum SettlementDecision {
             Done {
-                verdict_label: &'static str,
+                outcome_label: &'static str,
                 verdict_id: Option<String>,
             },
             Remand {
-                verdict_label: String,
+                outcome_label: &'static str,
                 critique_lines: Vec<String>,
             },
         }
 
         let decision = match outcome {
-            Ok(Some(crate::verifier::VerifierVerdict::Pass { verdict_id, .. })) => {
+            Ok(Some(crate::verifier::VerifierOutcome::Clean { ref_id, .. })) => {
                 SettlementDecision::Done {
-                    verdict_label: "PASS",
-                    verdict_id: Some(verdict_id),
-                }
-            }
-            Ok(Some(crate::verifier::VerifierVerdict::Amended { verdict_id, .. })) => {
-                SettlementDecision::Done {
-                    verdict_label: "AMENDED",
-                    verdict_id: Some(verdict_id),
+                    outcome_label: "CLEAN",
+                    verdict_id: Some(ref_id),
                 }
             }
             Ok(Some(
-                crate::verifier::VerifierVerdict::Revise { .. }
-                | crate::verifier::VerifierVerdict::Fail { .. }
-                | crate::verifier::VerifierVerdict::Unavailable { .. },
+                crate::verifier::VerifierOutcome::Objected { .. }
+                | crate::verifier::VerifierOutcome::Unavailable { .. },
             )) => {
-                unreachable!("verify_release_with_verdict maps Revise/Fail/Unavailable to Err")
+                unreachable!("verify_release_with_outcome maps Objected/Unavailable to Err")
             }
             Ok(None) => SettlementDecision::Done {
-                verdict_label: "FAIL_OPEN",
+                outcome_label: "FAIL_OPEN",
                 verdict_id: None,
             },
-            Err(crate::verifier::VerifierError::Rejected {
-                verdict, findings, ..
-            }) => SettlementDecision::Remand {
-                verdict_label: verdict,
-                critique_lines: if findings.is_empty() {
-                    vec!["Verifier rejected release without detailed findings.".to_string()]
-                } else {
-                    findings
-                },
-            },
+            Err(crate::verifier::VerifierError::Rejected { findings, .. }) => {
+                SettlementDecision::Remand {
+                    outcome_label: "OBJECTIONS",
+                    critique_lines: if findings.is_empty() {
+                        vec!["Verifier found objections without detailed findings.".to_string()]
+                    } else {
+                        findings
+                    },
+                }
+            }
             Err(crate::verifier::VerifierError::Unavailable { findings }) => {
                 let mut lines = vec![CHECK_COULD_NOT_RUN.to_string()];
                 lines.extend(findings);
                 SettlementDecision::Remand {
-                    verdict_label: "UNAVAILABLE".to_string(),
+                    outcome_label: "UNAVAILABLE",
                     critique_lines: lines,
                 }
             }
             Err(crate::verifier::VerifierError::TransportOrParse(msg)) => {
                 SettlementDecision::Remand {
-                    verdict_label: "UNAVAILABLE".to_string(),
+                    outcome_label: "UNAVAILABLE",
                     critique_lines: vec![CHECK_COULD_NOT_RUN.to_string(), msg],
                 }
             }
@@ -1638,11 +1602,11 @@ impl PkbSearchServer {
         let fallback = SettlementFallback::from(&pending);
         match decision {
             SettlementDecision::Done {
-                verdict_label,
+                outcome_label,
                 verdict_id,
             } => {
                 if let Err(err_msg) =
-                    self.try_settle_done(&pending, verdict_label, verdict_id.as_deref(), &now)
+                    self.try_settle_done(&pending, outcome_label, verdict_id.as_deref(), &now)
                 {
                     tracing::error!(
                         task_id = %pending.node_id,
@@ -1653,10 +1617,10 @@ impl PkbSearchServer {
                 }
             }
             SettlementDecision::Remand {
-                verdict_label,
+                outcome_label,
                 critique_lines,
             } => {
-                self.remand_from_settlement_fallback(&fallback, &verdict_label, &critique_lines);
+                self.remand_from_settlement_fallback(&fallback, outcome_label, &critique_lines);
             }
         }
     }
@@ -1805,8 +1769,6 @@ impl PkbSearchServer {
             Adhoc {
                 draft: AdhocTaskDraft,
                 artifacts: Vec<String>,
-                ask: String,
-                acceptance: String,
             },
             Existing {
                 id: String,
@@ -1818,8 +1780,6 @@ impl PkbSearchServer {
                 task_role: Option<String>,
                 recursive_close_descs: Vec<(String, PathBuf)>,
                 artifacts: Vec<String>,
-                ask: String,
-                acceptance: String,
             },
         }
 
@@ -1861,17 +1821,8 @@ impl PkbSearchServer {
                         }
                     }
                 }
-                let (ask, acceptance) = crate::verifier::extract_task_fields(
-                    &draft.title,
-                    draft.body.as_deref().unwrap_or(""),
-                );
                 let artifacts = crate::verifier::collect_artifacts(pr_url, branch, issue_url, None);
-                ReleaseTarget::Adhoc {
-                    draft,
-                    artifacts,
-                    ask,
-                    acceptance,
-                }
+                ReleaseTarget::Adhoc { draft, artifacts }
             }
             Some(ref id) => {
                 let graph = self.graph.read();
@@ -2022,9 +1973,6 @@ impl PkbSearchServer {
                     }
                 }
 
-                let doc_body = doc.as_ref().map_or("", |d| d.body.as_str());
-                let (ask, acceptance) = crate::verifier::extract_task_fields(&label, doc_body);
-
                 ReleaseTarget::Existing {
                     id: id.clone(),
                     abs_path,
@@ -2035,8 +1983,6 @@ impl PkbSearchServer {
                     task_role,
                     recursive_close_descs,
                     artifacts,
-                    ask,
-                    acceptance,
                 }
             }
         };
@@ -2059,43 +2005,15 @@ impl PkbSearchServer {
         let mut preverified_outcome: Option<VerifiedOutcome> = None;
 
         if let Some(verifier_url) = verifier_url_opt {
-            let (task_id_for_req, ask, acceptance, artifacts, display_id) = match &target {
-                ReleaseTarget::Adhoc {
-                    draft,
-                    artifacts,
-                    ask,
-                    acceptance,
-                } => (
-                    draft.task_id.clone(),
-                    ask.clone(),
-                    acceptance.clone(),
-                    artifacts.clone(),
-                    draft.task_id.clone(),
-                ),
-                ReleaseTarget::Existing {
-                    id,
-                    node_id,
-                    artifacts,
-                    ask,
-                    acceptance,
-                    ..
-                } => (
-                    node_id.clone(),
-                    ask.clone(),
-                    acceptance.clone(),
-                    artifacts.clone(),
-                    id.clone(),
-                ),
+            let (artifacts, display_id) = match &target {
+                ReleaseTarget::Adhoc { draft, artifacts } => {
+                    (artifacts.clone(), draft.task_id.clone())
+                }
+                ReleaseTarget::Existing { id, artifacts, .. } => (artifacts.clone(), id.clone()),
             };
 
             let verifier_req = crate::verifier::VerifierRequest {
-                task_id: task_id_for_req,
-                ask,
-                acceptance,
-                summary: summary.to_string(),
-                artifacts: artifacts.clone(),
                 claims: validated_claims.unwrap_or_else(|| summary.to_string()),
-                provider_override: Some("headless_cli".to_string()),
             };
 
             if wait {
@@ -2242,6 +2160,7 @@ impl PkbSearchServer {
                     task_project,
                     task_role,
                     release_actor: final_session_id.or_else(|| self.current_actor_opt()),
+                    artifacts,
                     recursive_close_descs,
                     summary: summary.to_string(),
                 };
