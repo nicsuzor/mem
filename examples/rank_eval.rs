@@ -1,10 +1,11 @@
 //! Offline search ranking evaluation harness for PKB hybrid search.
 //!
 //! Loads an existing `VectorStore` snapshot strictly read-only, initializes the
-//! production `Embedder` and `CrossEncoderReranker` (unless `--no-rerank` is passed),
-//! optionally loads `GraphStore` read-only from disk, executes the production
-//! `handle_pkb_search` scoring sequence, and emits aggregate retrieval metrics
-//! (`hit@5`, `MRR@10`, `nDCG@10`, `Judged@10`) plus per-query diagnostics.
+//! production `Embedder` (with cross-encoder reranker disabled, matching
+//! `reranker_loaded: false`), optionally loads `GraphStore` read-only from disk,
+//! executes the exact production `handle_pkb_search` scoring sequence, and
+//! emits aggregate retrieval metrics (`hit@5`, `MRR@10`, `nDCG@10`, `Judged@10`)
+//! plus per-query, per-stage retrieval diagnostics.
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, TimeZone, Utc};
@@ -56,10 +57,6 @@ struct Args {
     /// Tags whose documents are excluded from candidate scoring/ranking (repeatable).
     #[arg(long = "exclude-tag")]
     exclude_tags: Vec<String>,
-
-    /// Disable cross-encoder reranking and evaluate fused scores only.
-    #[arg(long, default_value_t = false)]
-    no_rerank: bool,
 
     /// Optional path to write full JSON diagnostic report.
     #[arg(long)]
@@ -744,22 +741,21 @@ fn main() -> Result<()> {
     let store = VectorStore::load_read_only(&args.db, EMBEDDING_DIM)?;
     let embedder = Embedder::new()?;
 
-    let reranker = if args.no_rerank {
-        CrossEncoderReranker::new(RerankerConfig {
-            model_path: None,
-            tokenizer_path: None,
-            enabled: false,
-            ..Default::default()
-        })
-    } else {
-        CrossEncoderReranker::new(RerankerConfig::default())
-    };
+    // Match production `reranker_loaded: false`.
+    let reranker = CrossEncoderReranker::new(RerankerConfig {
+        model_path: None,
+        tokenizer_path: None,
+        top_n_candidates: mem::rerank::DEFAULT_RERANK_TOP_N,
+        query_token_cap: mem::rerank::DEFAULT_QUERY_TOKEN_CAP,
+        chunk_token_cap: mem::rerank::DEFAULT_CHUNK_TOKEN_CAP,
+        enabled: false,
+        tau_h: mem::rerank::DEFAULT_TAU_H,
+        tau_cos: mem::rerank::DEFAULT_TAU_COS,
+        tau_s: mem::rerank::DEFAULT_TAU_S,
+    });
     let reranker_loaded = reranker.is_model_loaded();
-    if !args.no_rerank && !reranker_loaded {
-        eprintln!(
-            "Warning: cross-encoder reranker unavailable ({}); evaluating fused scores",
-            reranker.absent_reason().unwrap_or("model absent")
-        );
+    if reranker_loaded {
+        bail!("Expected reranker_loaded == false for baseline production configuration");
     }
 
     let resolved_pkb_root = args

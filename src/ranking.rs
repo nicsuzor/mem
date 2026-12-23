@@ -485,6 +485,20 @@ pub fn compute_m_status_for_query(status: Option<&str>, include_done: bool) -> f
     }
 }
 
+/// Relevance before the status prior: divides `compute_m_status_for_query`
+/// back out of a final score, so default absolute floors judge how well a
+/// record matches rather than its lifecycle state. Without this, records a
+/// caller opted into (archived via `tiers`, superseded, cancelled) would need
+/// a far stronger match than active ones to clear the same floor.
+pub fn relevance_before_status(score: f32, status: Option<&str>, include_done: bool) -> f32 {
+    let m = compute_m_status_for_query(status, include_done);
+    if m > 0.0 {
+        score / m
+    } else {
+        score
+    }
+}
+
 /// Compute m_status(d) in {1.05, 1.00, 0.85, 0.60, 0.30} (default `include_done = false`).
 pub fn compute_m_status(status: Option<&str>) -> f32 {
     compute_m_status_for_query(status, false)
@@ -1099,10 +1113,7 @@ pub fn score_post_hybrid_candidate(
         .as_deref()
         .or_else(|| node.as_ref().and_then(|n| n.node_type.as_deref()));
     let date = r.date.as_deref();
-    let modified = node
-        .as_ref()
-        .and_then(|n| n.modified.as_deref())
-        .or(r.modified.as_deref());
+    let modified = node.as_ref().and_then(|n| n.modified.as_deref());
 
     let recency_decay = crate::salience::document_recency_decay(doc_type, date, modified, now);
     let salience_score = salience_store

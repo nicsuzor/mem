@@ -398,27 +398,18 @@ impl CrossEncoderReranker {
             }
         };
 
-        let ort_threads = std::env::var("ORT_NUM_THREADS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|&n| n >= 1)
-            .unwrap_or(2);
-
-        let session = match ort::session::Session::builder()
-            .and_then(|b| b.with_inter_threads(1))
-            .and_then(|b| b.with_intra_threads(ort_threads))
-            .and_then(|b| b.commit_from_file(m_path))
-        {
-            Ok(sess) => sess,
-            Err(e) => {
-                let mut r = Self::empty_with_status(
-                    config,
-                    RerankerLoadStatus::Failed(format!("Failed to load session: {e}")),
-                );
-                r.tokenizer = Some(tokenizer);
-                return r;
-            }
-        };
+        let session =
+            match ort::session::Session::builder().and_then(|b| b.commit_from_file(m_path)) {
+                Ok(sess) => sess,
+                Err(e) => {
+                    let mut r = Self::empty_with_status(
+                        config,
+                        RerankerLoadStatus::Failed(format!("Failed to load session: {e}")),
+                    );
+                    r.tokenizer = Some(tokenizer);
+                    return r;
+                }
+            };
 
         let uses_token_type_ids = session
             .inputs()

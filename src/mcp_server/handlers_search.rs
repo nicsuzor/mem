@@ -747,8 +747,11 @@ impl PkbSearchServer {
             if !include_private && crate::graph::is_private_doc(&node.tags, &node.path, pkb_root) {
                 return false;
             }
+            // The graph folds `status: superseded` into `cancelled`, so the
+            // indexed raw status (`cand.superseded`) is checked as well.
             if !include_superseded
-                && (crate::graph::is_superseded_status(node.status.as_deref())
+                && (cand.superseded
+                    || crate::graph::is_superseded_status(node.status.as_deref())
                     || !node.superseded_by.is_empty())
             {
                 return false;
@@ -864,13 +867,26 @@ impl PkbSearchServer {
             } else {
                 crate::ranking::DEFAULT_FUSED_DROPOFF_RATIO
             };
+            // Both floors judge relevance before the status prior, so records
+            // the caller opted into (archived, superseded, cancelled) are not
+            // held to a higher bar than active ones; the prior only orders.
+            let relevance = |r: &crate::vectordb::SearchResult, score: f32| {
+                let status = graph
+                    .get_node(&r.id)
+                    .or_else(|| graph.resolve(&r.id))
+                    .and_then(|n| n.status.as_deref())
+                    .or(r.status.as_deref());
+                crate::ranking::relevance_before_status(score, status, include_done)
+            };
             let best_non_exact = scored
                 .iter()
-                .map(|(_, s, _, _, _)| *s)
-                .find(|s| !is_exact_score(*s))
-                .unwrap_or(0.0);
+                .filter(|(_, s, _, _, _)| !is_exact_score(*s))
+                .map(|(r, s, _, _, _)| relevance(r, *s))
+                .fold(0.0f32, f32::max);
             let min_keep = abs_floor.max(best_non_exact * dropoff_ratio);
-            scored.retain(|(_, score, _, _, _)| is_exact_score(*score) || *score >= min_keep);
+            scored.retain(|(r, score, _, _, _)| {
+                is_exact_score(*score) || relevance(r, *score) >= min_keep
+            });
         }
 
         scored = crate::ranking::collapse_repetitive_series_by(
@@ -3128,14 +3144,12 @@ mod search_status_projection_tests {
             .collect();
         assert_eq!(default_ids, vec!["valid-kn-001"]);
 
-        // Opt-in tiers: ["archive"] surfaces archived docs (pass floor: 0.0 because
-        // archived status carries a 0.30 prior multiplier).
+        // Opt-in tiers: ["archive"] surfaces archived docs under the default floors
         let arch_res = server
             .handle_pkb_search(&serde_json::json!({
                 "query": "quantum lattice beacon",
                 "limit": 5,
                 "tiers": ["archive"],
-                "floor": 0.0,
                 "format": "json",
             }))
             .expect("archive search");
@@ -3186,14 +3200,12 @@ mod search_status_projection_tests {
             .collect();
         assert!(priv_ids.iter().any(|id| id.starts_with("noise-priv-")));
 
-        // Opt-in include_superseded: true surfaces superseded docs (pass floor: 0.0 because
-        // superseded status carries a 0.30 prior multiplier).
+        // Opt-in include_superseded: true surfaces superseded docs under the default floors
         let sup_res = server
             .handle_pkb_search(&serde_json::json!({
                 "query": "quantum lattice beacon",
                 "limit": 20,
                 "include_superseded": true,
-                "floor": 0.0,
                 "format": "json",
             }))
             .expect("superseded search");

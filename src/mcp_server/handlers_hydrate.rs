@@ -302,24 +302,6 @@ fn render_pkb_context(items: &[HydrateItem], max_chars: usize) -> (String, usize
 impl PkbSearchServer {
     pub(crate) fn handle_hydrate(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         let hydrate_start = Instant::now();
-        // Non-blocking freshness check: never stall hydrate on a synchronous rebuild_graph().
-        self.freshness.drain_watcher_events();
-        if self.freshness.disk_generation() != self.freshness.synced_generation() {
-            if tokio::runtime::Handle::try_current().is_ok() {
-                self.schedule_graph_rebuild();
-            } else if !self
-                .graph_rebuild_pending
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                let server = self.clone();
-                let _ = std::thread::Builder::new()
-                    .name("hydrate-graph-rebuild".to_string())
-                    .spawn(move || server.schedule_graph_rebuild());
-            } else {
-                self.graph_rebuild_dirty
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
 
         let raw_prompt = args
             .get("prompt")
@@ -466,6 +448,27 @@ impl PkbSearchServer {
 
         if budget_ms == 0 || hydrate_start.elapsed() >= budget {
             return Ok(build_abstain("overloaded", true, "none", None, None));
+        }
+
+        // Bounded freshness: when files changed on disk, reload the graph
+        // (`ensure_graph_fresh`) so the tier, privacy and superseded gates
+        // read current frontmatter. Wait at most the remaining budget and
+        // abstain `overloaded` rather than serve records from a stale graph.
+        self.freshness.drain_watcher_events();
+        if self.freshness.disk_generation() != self.freshness.synced_generation() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let server = self.clone();
+            let spawned = std::thread::Builder::new()
+                .name("hydrate-graph-fresh".to_string())
+                .spawn(move || {
+                    server.ensure_graph_fresh();
+                    let _ = tx.send(());
+                });
+            let fresh = spawned.is_ok()
+                && remaining_budget().is_some_and(|rem| rx.recv_timeout(rem).is_ok());
+            if !fresh {
+                return Ok(build_abstain("overloaded", true, "none", None, None));
+            }
         }
 
         // 2. Embed query within deadline budget
@@ -650,6 +653,11 @@ impl PkbSearchServer {
         });
 
         let hydrate_gate = |cand: &GateCandidate| -> bool {
+            // The graph folds `status: superseded` into `cancelled`, so the
+            // indexed raw status is checked as well.
+            if cand.superseded {
+                return false;
+            }
             let Some(node) = graph.get_node(cand.id).or_else(|| graph.resolve(cand.id)) else {
                 return false;
             };
@@ -893,6 +901,16 @@ impl PkbSearchServer {
             crate::ranking::DEFAULT_FUSED_DROPOFF_RATIO
         };
         let is_exact_score = |s: f32| s >= crate::ranking::EXACT_ID_HYBRID_BOOST - 1e-6;
+        // Both floors judge relevance before the status prior, so closed
+        // tasks (which hydrate includes) are not held to a higher bar.
+        let relevance = |r: &SearchResult| {
+            let status = graph
+                .get_node(&r.id)
+                .or_else(|| graph.resolve(&r.id))
+                .and_then(|n| n.status.as_deref())
+                .or(r.status.as_deref());
+            crate::ranking::relevance_before_status(r.score, status, true)
+        };
         let best_unpinned = results
             .iter()
             .filter(|r| {
@@ -907,7 +925,7 @@ impl PkbSearchServer {
                         })
                     && !is_exact_score(r.score)
             })
-            .map(|r| r.score)
+            .map(&relevance)
             .fold(0.0f32, f32::max);
         let min_keep = silence_floor.max(best_unpinned * dropoff_ratio);
 
@@ -924,11 +942,13 @@ impl PkbSearchServer {
             let Some(node) = graph.get_node(&r.id).or_else(|| graph.resolve(&r.id)) else {
                 continue;
             };
-            if seen_ids.contains(&node.id) || !node_passes_hydrate_policy(node, &self.pkb_root, now)
+            if seen_ids.contains(&node.id)
+                || crate::graph::is_superseded_status(r.status.as_deref())
+                || !node_passes_hydrate_policy(node, &self.pkb_root, now)
             {
                 continue;
             }
-            if !is_exact_score(r.score) && r.score < min_keep {
+            if !is_exact_score(r.score) && relevance(r) < min_keep {
                 continue;
             }
             selected.push(build_item_from_hit(r, false));
@@ -1485,7 +1505,7 @@ mod tests {
     }
 
     #[test]
-    fn test_hydrate_does_not_block_on_sync_rebuild_graph() {
+    fn test_hydrate_abstains_overloaded_when_graph_reload_outlasts_budget() {
         let dir = tempfile::tempdir().expect("tempdir");
         let server = make_seeded_server(dir.path());
         seed_doc(
@@ -1494,13 +1514,11 @@ mod tests {
             "---\nid: nonblock-doc\ntitle: \"Nonblocking Note\"\ntype: knowledge\nstatus: active\n---\n\nnonblocking freshness canary",
             "nonblocking freshness canary",
         );
-
-        let initial_rebuilds = server
-            .rebuild_count
-            .load(std::sync::atomic::Ordering::Relaxed);
         server.freshness.bump_disk_generation();
 
-        // Hold rebuild_mutex as if a synchronous rebuild_graph() were in progress.
+        // Hold rebuild_mutex as if another rebuild_graph() were in progress:
+        // hydrate must not hang past its budget, and must not serve records
+        // from the stale graph either.
         let _guard = server.rebuild_mutex.lock();
         let t0 = Instant::now();
         let res = server
@@ -1508,22 +1526,57 @@ mod tests {
                 "prompt": "nonblocking freshness canary",
                 "budget_ms": 200,
             }))
-            .expect("hydrate must not block on rebuild_mutex");
+            .expect("hydrate must return within budget");
         let elapsed = t0.elapsed();
 
         assert!(
-            elapsed < Duration::from_millis(180),
-            "hydrate stalled waiting on rebuild_mutex: {elapsed:?}"
-        );
-        assert_eq!(
-            server
-                .rebuild_count
-                .load(std::sync::atomic::Ordering::Relaxed),
-            initial_rebuilds,
-            "hydrate must not execute synchronous rebuild_graph()"
+            elapsed < Duration::from_millis(400),
+            "hydrate stalled past its budget waiting on rebuild_mutex: {elapsed:?}"
         );
         let sc = res.structured_content.unwrap();
-        assert_eq!(sc["abstained"], false, "unexpected result: {sc}");
+        assert_eq!(sc["abstained"], true, "unexpected result: {sc}");
+        assert_eq!(sc["reason"], "overloaded");
+    }
+
+    #[test]
+    fn test_hydrate_reloads_disk_changes_before_gating() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = make_seeded_server(dir.path());
+        let raw = "---\nid: soon-private\ntitle: \"Soon Private Note\"\ntype: knowledge\nstatus: active\n---\n\nprivatisation freshness canary";
+        seed_doc(
+            &server,
+            "notes/soon-private.md",
+            raw,
+            "privatisation freshness canary",
+        );
+        let before = server
+            .handle_hydrate(&serde_json::json!({"prompt": "privatisation freshness canary"}))
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert!(
+            before.to_string().contains("soon-private"),
+            "seeded note should hydrate before the edit: {before}"
+        );
+
+        // Mark the note private on disk only; the vector index and in-memory
+        // graph still hold the old frontmatter until the graph is reloaded.
+        std::fs::write(
+            server.pkb_root.join("notes/soon-private.md"),
+            raw.replace("status: active\n", "status: active\ntags: [private]\n"),
+        )
+        .unwrap();
+        server.freshness.bump_disk_generation();
+
+        let after = server
+            .handle_hydrate(&serde_json::json!({"prompt": "privatisation freshness canary"}))
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert!(
+            !after.to_string().contains("soon-private"),
+            "a note made private on disk must not be hydrated: {after}"
+        );
     }
 
     #[test]
