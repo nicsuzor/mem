@@ -5,7 +5,7 @@ description: Schema and lifecycle for finding, using, creating, editing, and ret
 
 # Workflow templates
 
-A workflow template holds the steps of a recurring job. Project workflows live as workflow files in their project repositories; shared PKB templates are `type: work` with `genre: template` (`type: template` normalizes the same) and file under `workflows/` or `<project>/workflows/`.
+A workflow template holds the steps of a recurring job. Workflow templates, project-specific ones included, live in the PKB as `type: work` with `genre: template` (`type: template` normalizes the same) and file under `workflows/` or `<project>/workflows/`.
 
 - **Fields**: `id` (short and stable), `parent` (where tasks are filed), `project` (omit when cross-project), and `alias` (ids of retired templates folded into it).
 - **Use**: call `claim_task(id="<template-id>")` (or read with `get_document` first). The server creates a datestamped `type: task` instance (`status: in_progress`, `template_id` back-reference) and leaves the template untouched.
