@@ -10,17 +10,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn pkb_binary() -> PathBuf {
-    // Mirror tests/mcp_integration.rs binary lookup
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let release = manifest.join("target/release/pkb");
-    if release.exists() {
-        return release;
-    }
-    let debug = manifest.join("target/debug/pkb");
-    if debug.exists() {
-        return debug;
-    }
-    PathBuf::from("pkb")
+    PathBuf::from(env!("CARGO_BIN_EXE_pkb"))
 }
 
 /// Seed a PKB tempdir with a single project node so `--parent` can resolve

@@ -16,14 +16,7 @@ use std::process::Command;
 use mem::graph_store::GraphStore;
 
 fn pkb_binary() -> PathBuf {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for rel in ["target/release/pkb", "target/debug/pkb"] {
-        let p = manifest.join(rel);
-        if p.exists() {
-            return p;
-        }
-    }
-    PathBuf::from("pkb")
+    PathBuf::from(env!("CARGO_BIN_EXE_pkb"))
 }
 
 fn write(dir: &Path, rel: &str, content: &str) {

@@ -31,8 +31,8 @@ struct Cli {
     root: String,
 
     /// Path to the persistent vector database file (sidecar .stamps/.wal/.lock files live beside it)
-    #[arg(long, global = true, env = "PKB_DB_PATH", default_value_t = default_db_path())]
-    db_path: String,
+    #[arg(long, global = true, env = "PKB_DB_PATH")]
+    db_path: Option<PathBuf>,
 
     #[arg(
         long = "model",
@@ -988,15 +988,72 @@ fn default_pkb_root() -> String {
     std::env::var("ACA_DATA").unwrap_or_default()
 }
 
-fn default_db_path() -> String {
-    std::env::var("ACA_DATA")
-        .map(|root| {
-            PathBuf::from(root)
-                .join("pkb_vectors.bin")
-                .to_string_lossy()
-                .to_string()
-        })
-        .unwrap_or_default()
+fn resolve_db_path(explicit: Option<PathBuf>, pkb_root: &Path) -> PathBuf {
+    explicit
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| pkb_root.join("pkb_vectors.bin"))
+}
+
+fn is_blank_search_query(query_text: &str) -> bool {
+    query_text.trim().is_empty()
+}
+
+struct OtelGuard(Option<opentelemetry_sdk::trace::SdkTracerProvider>);
+
+impl Drop for OtelGuard {
+    fn drop(&mut self) {
+        if let Some(provider) = self.0.take() {
+            if let Err(e) = provider.shutdown() {
+                eprintln!("Warning: failed to shut down OpenTelemetry tracer provider: {e}");
+            }
+        }
+    }
+}
+
+fn command_name(command: &Commands) -> &'static str {
+    match command {
+        Commands::Search { .. } => "search",
+        Commands::Documents { .. } => "documents",
+        Commands::Add { .. } => "add",
+        Commands::Reindex { .. } => "reindex",
+        Commands::BenchReindex { .. } => "bench-reindex",
+        Commands::Status => "status",
+        Commands::Tasks { .. } => "tasks",
+        Commands::Focus { .. } => "focus",
+        Commands::Show { .. } => "show",
+        Commands::Deps { .. } => "deps",
+        Commands::Metrics { .. } => "metrics",
+        Commands::New { .. } => "new",
+        Commands::Subtask { .. } => "subtask",
+        Commands::Remember { .. } => "remember",
+        Commands::Append { .. } => "append",
+        Commands::Delete { .. } => "delete",
+        Commands::Done { .. } => "done",
+        Commands::Update { .. } => "update",
+        Commands::Context { .. } => "context",
+        Commands::Trace { .. } => "trace",
+        Commands::Orphans { .. } => "orphans",
+        Commands::Graph { .. } => "graph",
+        Commands::Recall { .. } => "recall",
+        Commands::Tags { .. } => "tags",
+        Commands::Forget { .. } => "forget",
+        Commands::Memories { .. } => "memories",
+        Commands::Blocks { .. } => "blocks",
+        Commands::RenameId { .. } => "rename-id",
+        Commands::MergeNode { .. } => "merge-node",
+        Commands::Lint { .. } => "lint",
+        Commands::Eval { .. } => "eval",
+        Commands::Batch(_) => "batch",
+        Commands::Excalidraw(_) => "excalidraw",
+        Commands::Migrate(_) => "migrate",
+        Commands::GraphStats { .. } => "graph-stats",
+        Commands::Mcp { .. } => "mcp",
+        Commands::Lsp { .. } => "lsp",
+        Commands::Duplicates { .. } => "duplicates",
+        Commands::Stats { .. } => "stats",
+        Commands::Similarity { .. } => "similarity",
+        Commands::SimilarityBench { .. } => "similarity-bench",
+    }
 }
 
 fn load_store(db_path: &Path, dim: usize) -> Result<Arc<RwLock<vectordb::VectorStore>>> {
@@ -1103,7 +1160,7 @@ fn remote_search(
     since: Option<&str>,
     before: Option<&str>,
 ) -> Result<()> {
-    if query_text.trim().is_empty() {
+    if is_blank_search_query(query_text) {
         eprintln!("Error: search query cannot be empty");
         std::process::exit(1);
     }
@@ -1195,6 +1252,62 @@ fn format_embeddings_label(embedder: &embeddings::Embedder) -> String {
     }
 }
 
+fn service_name_for_command(command: &Commands) -> &'static str {
+    match command {
+        Commands::Mcp { .. } => "mem-mcp",
+        Commands::Lsp { .. } => "pkb-lsp",
+        _ => "pkb-cli",
+    }
+}
+
+fn default_otel_filter() -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::new("info").add_directive("rmcp=warn".parse().unwrap())
+}
+
+fn extract_env_parent_context() -> Option<opentelemetry::Context> {
+    use opentelemetry::propagation::{TextMapCompositePropagator, TextMapPropagator};
+    use opentelemetry::trace::TraceContextExt;
+    use opentelemetry_sdk::propagation::{BaggagePropagator, TraceContextPropagator};
+
+    let traceparent = std::env::var("TRACEPARENT").ok()?;
+    let trimmed_tp = traceparent.trim();
+    if trimmed_tp.is_empty() {
+        return None;
+    }
+    let mut carrier = std::collections::HashMap::new();
+    carrier.insert("traceparent".to_string(), trimmed_tp.to_string());
+    for (env_key, header_key) in [("TRACESTATE", "tracestate"), ("BAGGAGE", "baggage")] {
+        if let Ok(val) = std::env::var(env_key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                carrier.insert(header_key.to_string(), trimmed.to_string());
+            }
+        }
+    }
+    let mut parent_cx = opentelemetry::global::get_text_map_propagator(|p| p.extract(&carrier));
+    if !parent_cx.span().span_context().is_valid() {
+        let fallback = TextMapCompositePropagator::new(vec![
+            Box::new(TraceContextPropagator::new()),
+            Box::new(BaggagePropagator::new()),
+        ]);
+        parent_cx = fallback.extract(&carrier);
+    }
+    parent_cx
+        .span()
+        .span_context()
+        .is_valid()
+        .then_some(parent_cx)
+}
+
+fn create_cli_span(command: &Commands) -> tracing::Span {
+    let span = tracing::info_span!("pkb.cli", command = command_name(command), surface = "cli",);
+    if let Some(parent_cx) = extract_env_parent_context() {
+        use tracing_opentelemetry::OpenTelemetrySpanExt;
+        let _ = span.set_parent(parent_cx);
+    }
+    span
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -1222,28 +1335,41 @@ async fn main() -> Result<()> {
         filter
     });
 
-    let fmt_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
-
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::Layer;
 
-    let otel_provider = mem::otel::init_telemetry();
+    let fmt_layer = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
+        .with_filter(env_filter);
 
-    if let Some(provider) = &otel_provider {
+    let _otel_guard = OtelGuard(mem::otel::init_telemetry_with_service(
+        service_name_for_command(&command),
+    ));
+
+    if let Some(provider) = &_otel_guard.0 {
         use opentelemetry::trace::TracerProvider;
         let tracer = provider.tracer("mem");
-        let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
+        let otel_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| default_otel_filter());
+        let otel_layer = tracing_opentelemetry::layer()
+            .with_tracer(tracer)
+            .with_filter(otel_filter);
         tracing_subscriber::registry()
-            .with(env_filter)
             .with(fmt_layer)
             .with(otel_layer)
             .init();
     } else {
-        tracing_subscriber::registry()
-            .with(env_filter)
-            .with(fmt_layer)
-            .init();
+        tracing_subscriber::registry().with(fmt_layer).init();
     }
+
+    // Enter a root CLI span after initializing `_otel_guard` so LIFO drop order
+    // ends `pkb.cli` before `OtelGuard::drop` flushes and shuts down the provider.
+    let _cli_span = if !is_protocol_server {
+        Some(create_cli_span(&command).entered())
+    } else {
+        None
+    };
 
     // `pkb search` goes to the PKB server unless --local is given. The URL
     // comes from --server or $PKB_MCP_URL; there is no fallback.
@@ -1280,13 +1406,7 @@ async fn main() -> Result<()> {
         std::process::exit(1);
     };
 
-    let db_path = if !cli.db_path.is_empty() {
-        PathBuf::from(&cli.db_path)
-    } else if let Ok(aca) = std::env::var("ACA_DATA") {
-        PathBuf::from(aca).join("pkb_vectors.bin")
-    } else {
-        pkb_root.join("pkb_vectors.bin")
-    };
+    let db_path = resolve_db_path(cli.db_path, &pkb_root);
 
     // Disable GPU for quick interactive commands unless explicitly overridden.
     // We explicitly list interactive commands here instead of whitelisting batch ops
@@ -1444,7 +1564,7 @@ async fn main() -> Result<()> {
             let embedder = embedder.as_ref().unwrap();
             let store = store.as_ref().unwrap();
             let query_text = query.join(" ");
-            if query_text.is_empty() {
+            if is_blank_search_query(&query_text) {
                 eprintln!("Error: search query cannot be empty");
                 std::process::exit(1);
             }
@@ -2803,7 +2923,7 @@ async fn main() -> Result<()> {
             let embedder = embedder.as_ref().unwrap();
             let store = store.as_ref().unwrap();
             let query_text = query.join(" ");
-            if query_text.is_empty() {
+            if is_blank_search_query(&query_text) {
                 eprintln!("Error: search query cannot be empty");
                 std::process::exit(1);
             }
@@ -3755,10 +3875,6 @@ async fn main() -> Result<()> {
                 eprintln!("   ✓ Shutdown complete");
             }
         }
-    }
-    if let Some(provider) = otel_provider {
-        eprintln!("   Flushing OpenTelemetry spans...");
-        let _ = provider.shutdown();
     }
 
     Ok(())
@@ -4960,6 +5076,51 @@ mod tests {
     }
 
     #[test]
+    fn test_db_path_has_no_baked_default_and_follows_root() {
+        use clap::CommandFactory;
+        let cmd = Cli::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "db_path")
+            .expect("db_path arg");
+        assert!(
+            arg.get_default_values().is_empty(),
+            "db_path must not bake $ACA_DATA into Clap's default before --root is resolved, got: {:?}",
+            arg.get_default_values()
+        );
+
+        let detached = Cli::command()
+            .mut_arg("db_path", |a| a.env(None))
+            .try_get_matches_from(["pkb", "--root", "/other/pkb", "status"])
+            .expect("parse --root without --db-path");
+        let parsed_db = detached.get_one::<PathBuf>("db_path").cloned();
+        assert_eq!(parsed_db, None);
+        assert_eq!(
+            resolve_db_path(parsed_db, Path::new("/other/pkb")),
+            PathBuf::from("/other/pkb/pkb_vectors.bin")
+        );
+        assert_eq!(
+            resolve_db_path(Some(PathBuf::from("")), Path::new("/other/pkb")),
+            PathBuf::from("/other/pkb/pkb_vectors.bin")
+        );
+        assert_eq!(
+            resolve_db_path(
+                Some(PathBuf::from("/custom/vec.bin")),
+                Path::new("/other/pkb")
+            ),
+            PathBuf::from("/custom/vec.bin")
+        );
+    }
+
+    #[test]
+    fn test_is_blank_search_query_rejects_whitespace() {
+        assert!(is_blank_search_query(""));
+        assert!(is_blank_search_query("   \t\n  "));
+        assert!(!is_blank_search_query("hello"));
+        assert!(!is_blank_search_query("  hello  "));
+    }
+
+    #[test]
     fn test_cli_model_arg_parses_fp16_and_preserves_existing_variants() {
         use clap::CommandFactory;
 
@@ -5062,5 +5223,88 @@ mod tests {
         assert!(is_overdue(Some("2026-01-01T00:00:00Z"), today));
         assert!(!is_overdue(Some("2026-12-01"), today));
         assert!(!is_overdue(None, today));
+    }
+
+    #[test]
+    fn test_service_name_for_command() {
+        assert_eq!(
+            service_name_for_command(&Commands::Mcp {
+                http: false,
+                port: 8026,
+                host: "127.0.0.1".to_string(),
+                allowed_hosts: vec![],
+            }),
+            "mem-mcp"
+        );
+        assert_eq!(
+            service_name_for_command(&Commands::Lsp { stdio: true }),
+            "pkb-lsp"
+        );
+        assert_eq!(service_name_for_command(&Commands::Status), "pkb-cli");
+    }
+
+    #[test]
+    fn test_default_otel_filter_suppresses_rmcp_info() {
+        let filter = default_otel_filter().to_string();
+        assert!(filter.contains("info"), "expected info default: {filter}");
+        assert!(
+            filter.contains("rmcp=warn"),
+            "expected rmcp=warn directive: {filter}"
+        );
+    }
+
+    #[test]
+    fn test_cli_span_inherits_traceparent_from_env() {
+        use opentelemetry::trace::TracerProvider;
+        use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+        use tracing_subscriber::layer::SubscriberExt;
+
+        static CLI_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct CliEnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for CliEnvGuard {
+            fn drop(&mut self) {
+                for (k, v) in self.0.drain(..).rev() {
+                    match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+
+        let _lock = CLI_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = CliEnvGuard(
+            ["TRACEPARENT", "TRACESTATE", "BAGGAGE"]
+                .iter()
+                .map(|&k| (k, std::env::var_os(k)))
+                .collect(),
+        );
+        std::env::set_var(
+            "TRACEPARENT",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        );
+        std::env::set_var("TRACESTATE", "vendor=test");
+        std::env::remove_var("BAGGAGE");
+
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("mem")));
+        tracing::subscriber::with_default(subscriber, || {
+            let _entered = create_cli_span(&Commands::Status).entered();
+        });
+        let _ = provider.force_flush();
+        let spans = exporter.get_finished_spans().expect("finished spans");
+        let cli_span = spans
+            .iter()
+            .find(|s| s.name == "pkb.cli")
+            .expect("expected pkb.cli span");
+        assert_eq!(
+            cli_span.span_context.trace_id().to_string(),
+            "4bf92f3577b34da6a3ce929d0e0e4736"
+        );
+        assert_eq!(cli_span.parent_span_id.to_string(), "00f067aa0ba902b7");
     }
 }
