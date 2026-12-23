@@ -7,6 +7,16 @@ use anyhow::{Context, Result};
 use serde_json::Value as JsonValue;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+const CONSOLIDATION_BODY_MAX_BYTES: usize = 4_096;
+
+fn is_excluded_from_cluster(node_type: Option<&str>) -> bool {
+    crate::graph::is_excluded_from_consolidation(node_type)
+        || matches!(
+            node_type.map(crate::graph::normalize_node_type),
+            Some("contact")
+        )
+}
+
 /// Get a subgraph of related notes for a consolidation batch.
 pub fn get_consolidation_cluster(
     graph: &GraphStore,
@@ -16,13 +26,16 @@ pub fn get_consolidation_cluster(
     vector_top_k: usize,
     pkb_root: &std::path::Path,
 ) -> Result<serde_json::Value> {
+    let max_nodes = max_nodes.clamp(1, crate::mcp_server::GET_BATCH_MAX_IDS);
+    let vector_top_k = vector_top_k.clamp(1, crate::mcp_server::SEARCH_MAX_LIMIT);
+
     let seed_node = if let Some(id) = seed_id {
         graph.get_node(id).context("Seed node not found")?
     } else {
         graph
             .nodes()
             .filter(|n| !n.consolidated.unwrap_or(false))
-            .filter(|n| !crate::graph::is_excluded_from_consolidation(n.node_type.as_deref()))
+            .filter(|n| !is_excluded_from_cluster(n.node_type.as_deref()))
             .filter(|n| {
                 matches!(
                     n.node_type.as_deref().unwrap_or(""),
@@ -35,6 +48,13 @@ pub fn get_consolidation_cluster(
                     .unwrap_or_else(|| "9999-99-99".to_string())
             })
             .context("No unconsolidated nodes found")?
+    };
+
+    let candidate_allowed = |id: &str| -> bool {
+        id != seed_node.id
+            && graph.get_node(id).is_some_and(|n| {
+                !n.path.as_os_str().is_empty() && !is_excluded_from_cluster(n.node_type.as_deref())
+            })
     };
 
     let mut candidate_scores: HashMap<String, f64> = HashMap::new();
@@ -51,7 +71,9 @@ pub fn get_consolidation_cluster(
         }
     }
     for id in &hop1 {
-        candidate_scores.insert(id.clone(), 0.3);
+        if candidate_allowed(id) {
+            candidate_scores.insert(id.clone(), 0.3);
+        }
         for e in edges {
             if &e.source == id {
                 graph_neighbors.insert(e.target.clone());
@@ -61,7 +83,7 @@ pub fn get_consolidation_cluster(
         }
     }
     for id in graph_neighbors {
-        if id != seed_node.id {
+        if candidate_allowed(&id) {
             let score = candidate_scores.entry(id).or_insert(0.0);
             if *score == 0.0 {
                 *score = 0.15;
@@ -89,7 +111,7 @@ pub fn get_consolidation_cluster(
     if let Some(emb) = seed_embedding {
         let results = vector_store.search(&emb, vector_top_k, pkb_root, None, None, None, None);
         for res in results {
-            if res.id != seed_node.id {
+            if candidate_allowed(&res.id) {
                 let score = candidate_scores.entry(res.id.clone()).or_insert(0.0);
                 *score += res.score as f64 * 0.5;
             }
@@ -100,7 +122,7 @@ pub fn get_consolidation_cluster(
     let seed_tags: HashSet<_> = seed_node.tags.iter().collect();
     if !seed_tags.is_empty() {
         for node in graph.nodes() {
-            if node.id != seed_node.id && node.indegree + node.outdegree <= 1 {
+            if candidate_allowed(&node.id) && node.indegree + node.outdegree <= 1 {
                 let node_tags: HashSet<_> = node.tags.iter().collect();
                 if seed_tags.intersection(&node_tags).next().is_some() {
                     let score = candidate_scores.entry(node.id.clone()).or_insert(0.0);
@@ -110,19 +132,25 @@ pub fn get_consolidation_cluster(
         }
     }
 
-    // Compile Top N
+    // Compile Top N total nodes (seed + at most max_nodes - 1 candidates)
     let mut candidates: Vec<(String, f64)> = candidate_scores.into_iter().collect();
-    candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    candidates.truncate(max_nodes);
+    candidates.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    candidates.truncate(max_nodes.saturating_sub(1));
 
     let mut result_nodes = vec![seed_node.clone()];
     for (id, _score) in candidates {
         if let Some(n) = graph.get_node(&id) {
-            result_nodes.push(n.clone());
+            if !n.path.as_os_str().is_empty() && !is_excluded_from_cluster(n.node_type.as_deref()) {
+                result_nodes.push(n.clone());
+            }
         }
     }
 
-    // Fetch Full content for these nodes
+    // Fetch bounded content for these nodes with legacy contact PII stripped
     let mut nodes_payload = Vec::new();
     for n in result_nodes {
         if n.path.as_os_str().is_empty() {
@@ -135,13 +163,34 @@ pub fn get_consolidation_cluster(
         };
 
         let pkb_doc = pkb::parse_file(&abs_path);
+        let frontmatter = pkb_doc.as_ref().and_then(|d| {
+            let mut fm = d.frontmatter.clone()?;
+            if let Some(map) = fm.as_object_mut() {
+                crate::mcp_server::helpers::strip_contact_pii_frontmatter(map);
+            }
+            Some(fm)
+        });
+        let (body, body_bytes, truncated) = match pkb_doc.as_ref().map(|d| d.body.as_str()) {
+            Some(raw_body) => {
+                let total = raw_body.len();
+                if total > CONSOLIDATION_BODY_MAX_BYTES {
+                    let end = raw_body.floor_char_boundary(CONSOLIDATION_BODY_MAX_BYTES);
+                    (Some(raw_body[..end].to_string()), total, true)
+                } else {
+                    (Some(raw_body.to_string()), total, false)
+                }
+            }
+            None => (None, 0, false),
+        };
 
         nodes_payload.push(serde_json::json!({
             "id": n.id,
             "title": n.label,
             "path": n.path.to_string_lossy().to_string(),
-            "frontmatter": pkb_doc.as_ref().and_then(|d| d.frontmatter.clone()),
-            "body": pkb_doc.as_ref().map(|d| d.body.clone()),
+            "frontmatter": frontmatter,
+            "body": body,
+            "body_bytes": body_bytes,
+            "truncated": truncated,
             "edges": graph.edges().iter().filter(|e| e.source == n.id || e.target == n.id).collect::<Vec<_>>(),
         }));
     }

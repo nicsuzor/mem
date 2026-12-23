@@ -194,9 +194,9 @@ impl PkbSearchServer {
 
         let total = hits.len();
         let page: Vec<_> = hits.into_iter().skip(offset).take(limit).collect();
-        let has_more = offset + page.len() < total;
+        let has_more = offset.saturating_add(page.len()) < total;
         let next_offset: Option<usize> = if has_more {
-            Some(offset + page.len())
+            Some(offset.saturating_add(page.len()))
         } else {
             None
         };
@@ -229,6 +229,11 @@ impl PkbSearchServer {
         );
         for (_, count, id, title, _, _, line, snip) in &page {
             text.push_str(&format!("- `{id}` {title} ({count}× , L{line}): {snip}\n"));
+        }
+        if let Some(next) = next_offset {
+            text.push_str(&format!(
+                "\n_More results available — pass offset={next} to read the next page._\n"
+            ));
         }
         let payload = serde_json::json!({
             "query": query,

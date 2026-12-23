@@ -1049,6 +1049,7 @@ impl PkbSearchServer {
             .unwrap_or(JsonValue::Object(serde_json::Map::new()));
 
         if let Some(obj) = frontmatter.as_object_mut() {
+            super::helpers::strip_contact_pii_frontmatter(obj);
             if !obj.contains_key("project") {
                 if let Some(ref proj) = node.project {
                     obj.insert("project".to_string(), serde_json::json!(proj));
@@ -1433,6 +1434,7 @@ impl PkbSearchServer {
         Self::enforce_item_max_bytes(
             &mut result,
             explicit_max_bytes,
+            effective_max_bytes,
             fields_filter
                 .as_ref()
                 .is_none_or(|f| f.contains("truncated")),
@@ -1490,36 +1492,74 @@ impl PkbSearchServer {
 
         let is_children = direction.eq_ignore_ascii_case("children")
             || direction.eq_ignore_ascii_case("subtasks");
-        let tree: Vec<(String, usize)> = if is_children {
+        let mut tree_truncated = false;
+        let mut tree: Vec<(String, usize)> = if is_children {
             if recursive {
                 let mut res = Vec::new();
+                let mut visited = HashSet::new();
+                visited.insert(node_id.to_lowercase());
+                #[allow(clippy::too_many_arguments)]
                 fn collect_children(
                     g: &GraphStore,
                     nid: &str,
                     depth: usize,
                     max: usize,
+                    max_rows: usize,
+                    visited: &mut HashSet<String>,
                     out: &mut Vec<(String, usize)>,
+                    truncated: &mut bool,
                 ) {
                     if depth > max {
                         return;
                     }
                     if let Some(n) = g.get_node(nid) {
                         for c in &n.children {
+                            let lower = c.to_lowercase();
+                            if !visited.insert(lower) {
+                                continue;
+                            }
+                            if out.len() >= max_rows {
+                                *truncated = true;
+                                return;
+                            }
                             out.push((c.clone(), depth));
-                            collect_children(g, c, depth + 1, max, out);
+                            collect_children(g, c, depth + 1, max, max_rows, visited, out, truncated);
+                            if *truncated {
+                                return;
+                            }
                         }
                     }
                 }
-                collect_children(&graph, &node_id, 1, max_depth, &mut res);
+                collect_children(
+                    &graph,
+                    &node_id,
+                    1,
+                    max_depth,
+                    LIST_MAX_LIMIT,
+                    &mut visited,
+                    &mut res,
+                    &mut tree_truncated,
+                );
                 res
             } else {
-                node.children.iter().map(|c| (c.clone(), 1)).collect()
+                if node.children.len() > LIST_MAX_LIMIT {
+                    tree_truncated = true;
+                }
+                node.children
+                    .iter()
+                    .take(LIST_MAX_LIMIT)
+                    .map(|c| (c.clone(), 1))
+                    .collect()
             }
         } else if direction.eq_ignore_ascii_case("downstream") {
             graph.blocks_tree_bounded(&node_id, max_depth)
         } else {
             graph.dependency_tree_bounded(&node_id, max_depth)
         };
+        if tree.len() > LIST_MAX_LIMIT {
+            tree_truncated = true;
+            tree.truncate(LIST_MAX_LIMIT);
+        }
 
         if format.eq_ignore_ascii_case("json") {
             let tree_json: Vec<serde_json::Value> = tree
@@ -1550,6 +1590,7 @@ impl PkbSearchServer {
                 "id": id,
                 "direction": direction,
                 "tree": tree_json,
+                "truncated": tree_truncated,
             });
             let json_str = serde_json::to_string(&payload).unwrap_or_default();
             return Ok(CallToolResult::success(vec![ContentBlock::text(json_str)]));
@@ -1583,6 +1624,11 @@ impl PkbSearchServer {
             let label = dep_node.map(|n| n.label.as_str()).unwrap_or("?");
             let status = dep_node.and_then(|n| n.status.as_deref()).unwrap_or("?");
             output.push_str(&format!("{indent}- `{dep_id}` [{status}] {label}\n"));
+        }
+        if tree_truncated {
+            output.push_str(&format!(
+                "\n_Tree truncated at {LIST_MAX_LIMIT} rows._\n"
+            ));
         }
 
         Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
@@ -2259,11 +2305,15 @@ impl PkbSearchServer {
 
         let total = tasks.len();
         let tasks: Vec<_> = tasks.into_iter().skip(offset).take(limit).collect();
-        let has_more = offset + tasks.len() < total;
-        let next_offset = if has_more {
-            serde_json::json!(offset + tasks.len())
+        let has_more = offset.saturating_add(tasks.len()) < total;
+        let next_offset_opt: Option<usize> = if has_more {
+            Some(offset.saturating_add(tasks.len()))
         } else {
-            serde_json::Value::Null
+            None
+        };
+        let next_offset = match next_offset_opt {
+            Some(next) => serde_json::json!(next),
+            None => serde_json::Value::Null,
         };
 
         if is_nested_json {
@@ -2414,7 +2464,7 @@ impl PkbSearchServer {
             return Ok(Self::structured_result(text, result));
         }
 
-        let output = if is_blocked {
+        let mut output = if is_blocked {
             // Blocked view: heading per task with blocker details
             let mut out = format!("**{total} blocked tasks** (showing {})\n\n", tasks.len());
             for t in &tasks {
@@ -2661,6 +2711,11 @@ impl PkbSearchServer {
                 out
             }
         };
+        if let Some(next) = next_offset_opt {
+            output.push_str(&format!(
+                "\n_More results available — pass offset={next} to read the next page._\n"
+            ));
+        }
 
         let payload = serde_json::json!({
             "total": total,

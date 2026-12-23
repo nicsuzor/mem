@@ -910,24 +910,111 @@ fn test_legacy_contact_frontmatter_not_emitted_by_get_document_or_export_graph()
     std::fs::create_dir_all(&contacts_dir).unwrap();
     std::fs::write(
         contacts_dir.join("contact-legacy.md"),
-        "---\nid: contact-legacy\ntitle: Legacy Contact\ntype: contact\nemail: legacy@example.org\nphone: \"+1-555-0100\"\norg: Example Corp\n---\n\nLegacy contact body.\n",
+        "---\nid: contact-legacy\ntitle: Legacy Contact\ntype: contact\nname: Legacy Name\nkind: person\nemail: legacy@example.org\nphone: \"+1-555-0100\"\norg: Example Corp\norganization: Example Corp\norganisation: Example Corp\naffiliation: Example Corp\nurl: https://example.org/legacy\nhandle: legacy_handle\norcid: 0000-0000-0000-0001\ncontact:\n  email: legacy@example.org\nrole: Chief Mathematician\n---\n\nLegacy contact body.\n",
     )
     .unwrap();
     let server = make_server(tmp.path(), false);
 
-    let doc = structured(
-        server
-            .dispatch_tool_sync(
-                "get_document",
-                &json!({ "id": "contact-legacy", "format": "json" }),
-            )
-            .expect("get_document on legacy contact"),
-    );
+    // get_document (json)
+    let doc_res = server
+        .dispatch_tool_sync(
+            "get_document",
+            &json!({ "id": "contact-legacy", "format": "json" }),
+        )
+        .expect("get_document json on legacy contact");
+    let doc_text = full_text(&doc_res);
+    let doc = structured(doc_res);
     assert!(
         doc.get("contact").is_none(),
         "get_document must not emit a 'contact' object: {doc}"
     );
+    assert!(
+        !doc_text.contains("legacy@example.org") && !doc_text.contains("+1-555-0100"),
+        "get_document json must not leak legacy contact PII: {doc_text}"
+    );
+    let fm = doc["frontmatter"]
+        .as_object()
+        .expect("get_document frontmatter object");
+    for key in [
+        "name",
+        "kind",
+        "email",
+        "org",
+        "organization",
+        "organisation",
+        "affiliation",
+        "phone",
+        "url",
+        "handle",
+        "orcid",
+        "contact",
+    ] {
+        assert!(
+            !fm.contains_key(key),
+            "get_document frontmatter must strip legacy PII key '{key}': {fm:?}"
+        );
+    }
+    assert_eq!(
+        fm.get("role").and_then(Value::as_str),
+        Some("Chief Mathematician"),
+        "role must remain preserved in frontmatter: {fm:?}"
+    );
 
+    // get_document (markdown)
+    let md_res = server
+        .dispatch_tool_sync(
+            "get_document",
+            &json!({ "id": "contact-legacy", "format": "markdown" }),
+        )
+        .expect("get_document markdown on legacy contact");
+    let md_text = full_text(&md_res);
+    assert!(
+        !md_text.contains("legacy@example.org") && !md_text.contains("+1-555-0100"),
+        "get_document markdown must not leak legacy contact PII: {md_text}"
+    );
+    assert!(
+        md_text.contains("Chief Mathematician"),
+        "get_document markdown must preserve role: {md_text}"
+    );
+
+    // get_document (summary markdown — must excerpt body, not raw YAML frontmatter)
+    let sum_res = server
+        .dispatch_tool_sync(
+            "get_document",
+            &json!({ "id": "contact-legacy", "detail": "summary", "format": "markdown" }),
+        )
+        .expect("get_document summary on legacy contact");
+    let sum_text = full_text(&sum_res);
+    assert!(
+        !sum_text.contains("legacy@example.org") && !sum_text.contains("+1-555-0100"),
+        "get_document summary must not leak legacy contact PII: {sum_text}"
+    );
+    assert!(
+        !sum_text.contains("---\nid:"),
+        "get_document summary markdown must excerpt body, not raw frontmatter: {sum_text}"
+    );
+    assert!(
+        sum_text.contains("Legacy contact body."),
+        "get_document summary markdown must contain body excerpt: {sum_text}"
+    );
+
+    // get_task on legacy contact node
+    let task_res = server
+        .dispatch_tool_sync("get_task", &json!({ "id": "contact-legacy" }))
+        .expect("get_task on legacy contact");
+    let task_text = full_text(&task_res);
+    assert!(
+        !task_text.contains("legacy@example.org") && !task_text.contains("+1-555-0100"),
+        "get_task must not leak legacy contact PII: {task_text}"
+    );
+    let task_json = structured(task_res);
+    assert_eq!(
+        task_json["frontmatter"]["role"].as_str(),
+        Some("Chief Mathematician"),
+        "get_task must preserve role in frontmatter: {task_json}"
+    );
+
+    // export_graph
     let export_res = server
         .dispatch_tool_sync(
             "export_graph",
@@ -949,5 +1036,666 @@ fn test_legacy_contact_frontmatter_not_emitted_by_get_document_or_export_graph()
     assert!(
         !export_text.contains("+1-555-0100"),
         "export_graph must not leak phone from legacy contact frontmatter"
+    );
+}
+
+// =========================================================================
+// 10. Revision pass: consolidation, excalidraw, search, fan-in, tree,
+//     resolve prompt, status stale paths, divergence paging, markdown cues,
+//     schema bounds
+// =========================================================================
+
+#[test]
+fn test_get_consolidation_cluster_bounds_exclusions_and_pii_strip() {
+    let schema = tool_input_schema("get_consolidation_cluster");
+    assert_eq!(schema["properties"]["max_nodes"]["minimum"].as_u64(), Some(1));
+    assert_eq!(schema["properties"]["max_nodes"]["maximum"].as_u64(), Some(10));
+    assert_eq!(
+        schema["properties"]["vector_top_k"]["minimum"].as_u64(),
+        Some(1)
+    );
+    assert_eq!(
+        schema["properties"]["vector_top_k"]["maximum"].as_u64(),
+        Some(50)
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let notes_dir = tmp.path().join("notes");
+    let works_dir = tmp.path().join("works");
+    let contacts_dir = tmp.path().join("contacts");
+    std::fs::create_dir_all(&notes_dir).unwrap();
+    std::fs::create_dir_all(&works_dir).unwrap();
+    std::fs::create_dir_all(&contacts_dir).unwrap();
+
+    // Seed node carries legacy PII keys + role + tag + long body
+    let long_body = format!("{}€€€TAIL_SENTINEL_CONSOL", "x".repeat(4_095));
+    std::fs::write(
+        notes_dir.join("seed-note.md"),
+        format!(
+            "---\nid: seed-note\ntitle: Seed Note\ntype: note\ntags: [cluster-tag]\nemail: seed@example.org\nphone: \"+1-555-0188\"\nrole: Lead Editor\n---\n\n{long_body}\n"
+        ),
+    )
+    .unwrap();
+
+    for i in 0..15 {
+        let links = if i < 12 { "depends_on: [seed-note]\n" } else { "" };
+        std::fs::write(
+            notes_dir.join(format!("cand-{i:02}.md")),
+            format!(
+                "---\nid: cand-{i:02}\ntitle: Candidate {i:02}\ntype: note\ntags: [cluster-tag]\n{links}---\n\n{long_body}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    for i in 0..2 {
+        std::fs::write(
+            works_dir.join(format!("work-ex-{i}.md")),
+            format!(
+                "---\nid: work-ex-{i}\ntitle: Work Excluded {i}\ntype: work\ntags: [cluster-tag]\ndepends_on: [seed-note]\n---\n\nAuthored work body {i}.\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            contacts_dir.join(format!("contact-ex-{i}.md")),
+            format!(
+                "---\nid: contact-ex-{i}\ntitle: Contact Excluded {i}\ntype: contact\ntags: [cluster-tag]\ndepends_on: [seed-note]\nemail: cluster-contact@example.org\nphone: \"+1-555-0199\"\n---\n\nPrivate contact body {i}.\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let server = make_server(tmp.path(), false);
+    let res = server
+        .dispatch_tool_sync(
+            "get_consolidation_cluster",
+            &json!({ "seed_id": "seed-note", "max_nodes": 50, "vector_top_k": 200 }),
+        )
+        .expect("get_consolidation_cluster");
+    let text = full_text(&res);
+    let payload: Value = serde_json::from_str(&text).expect("valid consolidation JSON");
+    let nodes = payload["nodes"].as_array().expect("nodes array");
+
+    assert!(
+        nodes.len() <= 10,
+        "get_consolidation_cluster must cap total returned nodes (including seed) at 10, got {}",
+        nodes.len()
+    );
+    assert_eq!(nodes.len(), 10, "expected seed + 9 eligible candidates");
+    assert!(
+        !text.contains("cluster-contact@example.org") && !text.contains("+1-555-0199"),
+        "consolidation cluster must not dump excluded contact notes: {text}"
+    );
+    assert!(
+        !text.contains("seed@example.org") && !text.contains("+1-555-0188"),
+        "consolidation cluster must strip legacy contact PII from seed frontmatter: {text}"
+    );
+    assert!(
+        !text.contains("TAIL_SENTINEL_CONSOL"),
+        "consolidation cluster must truncate oversized node bodies"
+    );
+
+    for n in nodes {
+        let id = n["id"].as_str().unwrap_or("");
+        assert!(
+            !id.starts_with("work-ex-") && !id.starts_with("contact-ex-"),
+            "consolidation cluster must exclude work and contact candidates, got {id}"
+        );
+        if let Some(body) = n.get("body").and_then(Value::as_str) {
+            assert!(
+                body.len() <= 4_096,
+                "consolidation node '{id}' body must be <= 4096 bytes, got {}",
+                body.len()
+            );
+        }
+    }
+    assert_eq!(
+        nodes[0]["frontmatter"]["role"].as_str(),
+        Some("Lead Editor"),
+        "seed role must remain intact after PII stripping"
+    );
+
+    // max_nodes=0 clamps to 1 (seed only)
+    let res_min = server
+        .dispatch_tool_sync(
+            "get_consolidation_cluster",
+            &json!({ "seed_id": "seed-note", "max_nodes": 0 }),
+        )
+        .expect("get_consolidation_cluster max_nodes=0");
+    let payload_min: Value =
+        serde_json::from_str(&full_text(&res_min)).expect("valid consolidation JSON");
+    assert_eq!(payload_min["nodes"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn test_graph_excalidraw_clamps_hops_and_schema() {
+    let schema = tool_input_schema("graph_excalidraw");
+    assert_eq!(schema["properties"]["hops"]["minimum"].as_u64(), Some(1));
+    assert_eq!(schema["properties"]["hops"]["maximum"].as_u64(), Some(5));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let tasks_dir = tmp.path().join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    for i in 0..=6 {
+        let dep = if i > 0 {
+            format!("depends_on: [chain-{prev}]\n", prev = i - 1)
+        } else {
+            String::new()
+        };
+        std::fs::write(
+            tasks_dir.join(format!("chain-{i}.md")),
+            format!(
+                "---\nid: chain-{i}\ntitle: Chain Node {i}\ntype: task\nstatus: ready\n{dep}---\n\nNode {i}.\n"
+            ),
+        )
+        .unwrap();
+    }
+    let server = make_server(tmp.path(), false);
+
+    let hi_res = server
+        .dispatch_tool_sync(
+            "graph_excalidraw",
+            &json!({ "node_id": "chain-0", "hops": 999 }),
+        )
+        .expect("graph_excalidraw hops=999");
+    let hi_text = full_text(&hi_res);
+    assert!(
+        hi_text.contains("chain-5"),
+        "hops=999 clamped to 5 must include 5-hop neighbor chain-5"
+    );
+    assert!(
+        !hi_text.contains("chain-6"),
+        "hops=999 clamped to 5 must exclude 6-hop neighbor chain-6"
+    );
+
+    let lo_res = server
+        .dispatch_tool_sync(
+            "graph_excalidraw",
+            &json!({ "node_id": "chain-0", "hops": 0 }),
+        )
+        .expect("graph_excalidraw hops=0");
+    let lo_text = full_text(&lo_res);
+    assert!(
+        lo_text.contains("chain-1"),
+        "hops=0 clamped to 1 must include 1-hop neighbor chain-1"
+    );
+    assert!(
+        !lo_text.contains("chain-2"),
+        "hops=0 clamped to 1 must exclude 2-hop neighbor chain-2"
+    );
+}
+
+#[test]
+fn test_search_literal_rejects_full_detail_and_max_bytes_zero_and_huge_offset() {
+    let schema = tool_input_schema("search");
+    assert_eq!(schema["properties"]["max_bytes"]["minimum"].as_u64(), Some(1));
+    assert_eq!(
+        schema["properties"]["max_bytes"]["maximum"].as_u64(),
+        Some(32_768)
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    seed_search_docs(tmp.path(), 5, "alphatoken");
+    let server = make_server(tmp.path(), false);
+
+    let err = server
+        .dispatch_tool_sync(
+            "search",
+            &json!({ "query": "alphatoken", "mode": "literal", "detail": "full" }),
+        )
+        .expect_err("literal search with detail='full' must fail");
+    assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+    let msg = err.message.to_ascii_lowercase();
+    assert!(msg.contains("get_document") && msg.contains("get_task"));
+
+    for bad_args in [
+        json!({ "query": "alphatoken", "max_bytes": 0 }),
+        json!({ "query": "alphatoken", "mode": "literal", "max_bytes": 0 }),
+        json!({ "query": "alphatoken", "max_bytes": -5 }),
+        json!({ "query": "alphatoken", "max_bytes": "big" }),
+    ] {
+        let err = server
+            .dispatch_tool_sync("search", &bad_args)
+            .expect_err(&format!("search with invalid max_bytes must fail: {bad_args}"));
+        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+    }
+
+    for huge_args in [
+        json!({ "query": "alphatoken", "offset": u64::MAX, "format": "json" }),
+        json!({ "query": "alphatoken", "type": "knowledge", "offset": u64::MAX, "format": "json" }),
+        json!({ "query": "alphatoken", "mode": "literal", "offset": u64::MAX, "format": "json" }),
+    ] {
+        let page = structured(
+            server
+                .dispatch_tool_sync("search", &huge_args)
+                .expect(&format!("search with huge offset must not panic: {huge_args}")),
+        );
+        assert_eq!(page["results"].as_array().unwrap().len(), 0);
+        assert_eq!(page["has_more"].as_bool(), Some(false));
+    }
+}
+
+#[test]
+fn test_get_document_and_get_task_shed_huge_fan_in_under_default_cap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let notes_dir = tmp.path().join("notes");
+    let tasks_dir = tmp.path().join("tasks");
+    std::fs::create_dir_all(&notes_dir).unwrap();
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+
+    std::fs::write(
+        notes_dir.join("hub-doc.md"),
+        "---\nid: hub-doc\ntitle: Hub Document\ntype: knowledge\ncustom_marker: keep-me\n---\n\nCompact hub body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tasks_dir.join("hub-task.md"),
+        "---\nid: hub-task\ntitle: Hub Task\ntype: task\nstatus: ready\ncustom_marker: keep-me-task\n---\n\nCompact hub task body.\n",
+    )
+    .unwrap();
+
+    for i in 0..400 {
+        std::fs::write(
+            notes_dir.join(format!("ref-{i:03}.md")),
+            format!(
+                "---\nid: ref-{i:03}\ntitle: Referrer Document With A Long Descriptive Title {i:03}\ntype: knowledge\nlinks:\n  - to: hub-doc\n    label: serves\n---\n\nRef {i:03}.\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            tasks_dir.join(format!("child-{i:03}.md")),
+            format!(
+                "---\nid: child-{i:03}\ntitle: Child Task With A Long Descriptive Title Number {i:03}\ntype: task\nstatus: ready\nparent: hub-task\n---\n\nChild {i:03}.\n"
+            ),
+        )
+        .unwrap();
+    }
+    let server = make_server(tmp.path(), false);
+
+    let doc_res = server
+        .dispatch_tool_sync(
+            "get_document",
+            &json!({ "id": "hub-doc", "include_fan_in": true, "format": "json" }),
+        )
+        .expect("get_document hub-doc");
+    let doc_text = full_text(&doc_res);
+    let doc = structured(doc_res);
+    assert!(
+        doc_text.len() <= 32_768,
+        "default get_document(include_fan_in=true) must stay <= 32768 bytes, got {}",
+        doc_text.len()
+    );
+    assert!(
+        doc.get("links_in").is_none(),
+        "oversized links_in must be shed under default 32 KiB cap"
+    );
+    assert_eq!(doc["links_in_count"].as_u64(), Some(400));
+    assert_eq!(doc["truncated"].as_bool(), Some(true));
+    assert_eq!(
+        doc["frontmatter"]["custom_marker"].as_str(),
+        Some("keep-me"),
+        "compact frontmatter must be preserved on default read"
+    );
+
+    let task_res = server
+        .dispatch_tool_sync(
+            "get_task",
+            &json!({ "id": "hub-task", "include_fan_in": true }),
+        )
+        .expect("get_task hub-task");
+    let task_text = full_text(&task_res);
+    let task = structured(task_res);
+    assert!(
+        task_text.len() <= 32_768,
+        "default get_task(include_fan_in=true) must stay <= 32768 bytes, got {}",
+        task_text.len()
+    );
+    assert!(
+        task.get("children").is_none(),
+        "oversized children must be shed under default 32 KiB cap"
+    );
+    assert_eq!(task["children_count"].as_u64(), Some(400));
+    assert_eq!(task["truncated"].as_bool(), Some(true));
+    assert_eq!(
+        task["frontmatter"]["custom_marker"].as_str(),
+        Some("keep-me-task"),
+        "compact frontmatter must be preserved on default task read"
+    );
+}
+
+#[test]
+fn test_get_dependency_tree_cycle_and_row_cap() {
+    let schema = tool_input_schema("get_dependency_tree");
+    assert_eq!(schema["properties"]["max_depth"]["maximum"].as_u64(), Some(20));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let tasks_dir = tmp.path().join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+
+    // Cyclic parent pair
+    std::fs::write(
+        tasks_dir.join("cyc-a.md"),
+        "---\nid: cyc-a\ntitle: Cycle A\ntype: task\nstatus: ready\nparent: cyc-b\n---\n\nA.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tasks_dir.join("cyc-b.md"),
+        "---\nid: cyc-b\ntitle: Cycle B\ntype: task\nstatus: ready\nparent: cyc-a\n---\n\nB.\n",
+    )
+    .unwrap();
+
+    // Wide parent with 120 children
+    std::fs::write(
+        tasks_dir.join("wide-root.md"),
+        "---\nid: wide-root\ntitle: Wide Root\ntype: task\nstatus: ready\n---\n\nRoot.\n",
+    )
+    .unwrap();
+    for i in 0..120 {
+        std::fs::write(
+            tasks_dir.join(format!("wchild-{i:03}.md")),
+            format!(
+                "---\nid: wchild-{i:03}\ntitle: Wide Child {i:03}\ntype: task\nstatus: ready\nparent: wide-root\n---\n\nChild {i:03}.\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let server = make_server(tmp.path(), false);
+
+    let cyc = structured(
+        server
+            .dispatch_tool_sync(
+                "get_dependency_tree",
+                &json!({ "id": "cyc-a", "direction": "children", "recursive": true, "max_depth": 10, "format": "json" }),
+            )
+            .expect("cyclic get_dependency_tree must terminate"),
+    );
+    assert!(cyc["tree"].as_array().unwrap().len() <= 2);
+
+    let wide = structured(
+        server
+            .dispatch_tool_sync(
+                "get_dependency_tree",
+                &json!({ "id": "wide-root", "direction": "children", "recursive": true, "format": "json" }),
+            )
+            .expect("wide get_dependency_tree json"),
+    );
+    assert_eq!(wide["tree"].as_array().unwrap().len(), 100);
+    assert_eq!(wide["truncated"].as_bool(), Some(true));
+
+    let wide_md = full_text(
+        &server
+            .dispatch_tool_sync(
+                "get_dependency_tree",
+                &json!({ "id": "wide-root", "direction": "children", "recursive": true, "format": "markdown" }),
+            )
+            .expect("wide get_dependency_tree markdown"),
+    );
+    assert!(
+        wide_md.to_ascii_lowercase().contains("truncated"),
+        "wide markdown tree must include truncation notice: {wide_md}"
+    );
+}
+
+#[test]
+fn test_resolve_prompt_caps_extracted_ids_at_25() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed_knowledge_docs(tmp.path(), 35);
+    let server = make_server(tmp.path(), false);
+
+    let prompt = (0..35)
+        .map(|i| format!("[[doc-{i:03}]]"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let res = structured(
+        server
+            .dispatch_tool_sync("resolve", &json!({ "prompt": prompt }))
+            .expect("resolve with 35 prompt wikilinks"),
+    );
+    let entries = res["entries"].as_array().expect("entries array");
+    assert_eq!(
+        entries.len(),
+        25,
+        "resolve(prompt) must cap extracted IDs at 25, got {}",
+        entries.len()
+    );
+}
+
+#[test]
+fn test_status_caps_stale_paths_at_100() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_server(tmp.path(), false);
+    seed_knowledge_docs(tmp.path(), 110);
+
+    let res = structured(
+        server
+            .dispatch_tool_sync("status", &json!({ "include_stale_paths": true }))
+            .expect("status include_stale_paths"),
+    );
+    let freshness = &res["freshness"];
+    let paths = freshness["stale_document_paths"]
+        .as_array()
+        .expect("stale_document_paths array");
+    assert_eq!(
+        paths.len(),
+        100,
+        "status must cap stale_document_paths at 100, got {}",
+        paths.len()
+    );
+    assert_eq!(freshness["stale_paths_truncated"].as_bool(), Some(true));
+    assert_eq!(freshness["stale_paths_total"].as_u64(), Some(110));
+    assert_eq!(freshness["stale_documents"].as_u64(), Some(110));
+}
+
+#[test]
+fn test_detect_weight_divergence_paging_and_schema() {
+    let schema = tool_input_schema("detect_weight_divergence");
+    assert_eq!(schema["properties"]["limit"]["minimum"].as_u64(), Some(1));
+    assert_eq!(schema["properties"]["limit"]["maximum"].as_u64(), Some(100));
+    assert_eq!(schema["properties"]["offset"]["minimum"].as_u64(), Some(0));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let tasks_dir = tmp.path().join("tasks");
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    std::fs::write(
+        tasks_dir.join("target-div.md"),
+        "---\nid: target-div\ntitle: Divergence Target\ntype: target\nstatus: ready\nseverity: 1\n---\n\nTarget.\n",
+    )
+    .unwrap();
+    for i in 0..60 {
+        std::fs::write(
+            tasks_dir.join(format!("div-{i:02}.md")),
+            format!(
+                "---\nid: div-{i:02}\ntitle: Divergent Task {i:02}\ntype: task\nstatus: ready\nmodified: 2020-01-01T00:00:00Z\ncontributes_to:\n  - to: target-div\n    weight: Certain\n    why: Crucial contribution\n---\n\nTask {i:02}.\n"
+            ),
+        )
+        .unwrap();
+    }
+    let server = make_server(tmp.path(), false);
+
+    let p1_res = server
+        .dispatch_tool_sync("detect_weight_divergence", &json!({ "threshold_days": 1 }))
+        .expect("detect_weight_divergence default");
+    let p1_text = full_text(&p1_res);
+    let p1 = p1_res
+        .structured_content
+        .as_ref()
+        .expect("detect_weight_divergence must return structured paging metadata");
+    assert_eq!(p1["total"].as_u64(), Some(60));
+    assert_eq!(p1["showing"].as_u64(), Some(50));
+    assert_eq!(p1["offset"].as_u64(), Some(0));
+    assert_eq!(p1["has_more"].as_bool(), Some(true));
+    assert_eq!(p1["next_offset"].as_u64(), Some(50));
+    assert!(
+        p1_text.contains("offset=50"),
+        "markdown output must include paging cue: {p1_text}"
+    );
+
+    let p2 = structured(
+        server
+            .dispatch_tool_sync(
+                "detect_weight_divergence",
+                &json!({ "threshold_days": 1, "limit": 20, "offset": 50 }),
+            )
+            .expect("detect_weight_divergence page 2"),
+    );
+    assert_eq!(p2["total"].as_u64(), Some(60));
+    assert_eq!(p2["showing"].as_u64(), Some(10));
+    assert_eq!(p2["offset"].as_u64(), Some(50));
+    assert_eq!(p2["has_more"].as_bool(), Some(false));
+    assert!(p2.get("next_offset").is_none_or(Value::is_null));
+}
+
+#[test]
+fn test_search_and_list_tasks_and_orphans_markdown_paging_cues() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed_search_docs(tmp.path(), 25, "pagingtoken");
+    seed_ready_tasks(tmp.path(), 60);
+    let server = make_server(tmp.path(), false);
+
+    let hybrid_md = full_text(
+        &server
+            .dispatch_tool_sync(
+                "search",
+                &json!({ "query": "pagingtoken", "limit": 5, "format": "markdown" }),
+            )
+            .expect("hybrid markdown search"),
+    );
+    assert!(
+        hybrid_md.contains("offset=5"),
+        "hybrid search markdown must include offset=5 cue: {hybrid_md}"
+    );
+
+    let ids_md = full_text(
+        &server
+            .dispatch_tool_sync(
+                "search",
+                &json!({ "query": "pagingtoken", "limit": 5, "ids_only": true, "format": "markdown" }),
+            )
+            .expect("ids_only markdown search"),
+    );
+    assert!(
+        ids_md.contains("offset=5"),
+        "ids_only search markdown must include offset=5 cue: {ids_md}"
+    );
+
+    let literal_md = full_text(
+        &server
+            .dispatch_tool_sync(
+                "search",
+                &json!({ "query": "pagingtoken", "mode": "literal", "limit": 5, "format": "markdown" }),
+            )
+            .expect("literal markdown search"),
+    );
+    assert!(
+        literal_md.contains("offset=5"),
+        "literal search markdown must include offset=5 cue: {literal_md}"
+    );
+
+    let tasks_md = full_text(
+        &server
+            .dispatch_tool_sync("list_tasks", &json!({ "limit": 10, "format": "markdown" }))
+            .expect("list_tasks markdown"),
+    );
+    assert!(
+        tasks_md.contains("offset=10"),
+        "list_tasks markdown must include offset=10 cue: {tasks_md}"
+    );
+
+    let orphans_md = full_text(
+        &server
+            .dispatch_tool_sync("pkb_orphans", &json!({ "limit": 10 }))
+            .expect("pkb_orphans markdown"),
+    );
+    assert!(
+        orphans_md.contains("offset=10"),
+        "pkb_orphans markdown must include offset=10 cue: {orphans_md}"
+    );
+}
+
+#[test]
+fn test_retired_and_published_schema_bounds_and_descriptions() {
+    let find_dup = tool_input_schema("find_duplicates");
+    assert_eq!(find_dup["properties"]["limit"]["minimum"].as_u64(), Some(1));
+    assert_eq!(find_dup["properties"]["limit"]["maximum"].as_u64(), Some(100));
+    let find_dup_desc = find_dup["properties"]["limit"]["description"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        find_dup_desc.contains("default: 50") && find_dup_desc.contains("max: 100"),
+        "find_duplicates limit description must document default 50 and max 100: {find_dup_desc}"
+    );
+
+    assert_eq!(
+        tool_input_schema("top_n_by_metric")["properties"]["n"]["maximum"].as_u64(),
+        Some(100)
+    );
+    assert_eq!(
+        tool_input_schema("nested_tasks")["properties"]["limit"]["maximum"].as_u64(),
+        Some(100)
+    );
+    assert_eq!(
+        tool_input_schema("get_dependency_tree")["properties"]["max_depth"]["maximum"].as_u64(),
+        Some(20)
+    );
+    assert_eq!(
+        tool_input_schema("pkb_trace")["properties"]["max_paths"]["maximum"].as_u64(),
+        Some(20)
+    );
+    assert_eq!(
+        tool_input_schema("graph_excalidraw")["properties"]["hops"]["minimum"].as_u64(),
+        Some(1)
+    );
+    assert_eq!(
+        tool_input_schema("graph_excalidraw")["properties"]["hops"]["maximum"].as_u64(),
+        Some(5)
+    );
+    assert_eq!(
+        tool_input_schema("detect_weight_divergence")["properties"]["limit"]["maximum"].as_u64(),
+        Some(100)
+    );
+    assert_eq!(
+        tool_input_schema("detect_weight_divergence")["properties"]["offset"]["minimum"].as_u64(),
+        Some(0)
+    );
+
+    let search_desc = PkbSearchServer::lookup_tool("search")
+        .unwrap()
+        .description
+        .unwrap_or_default();
+    assert!(
+        search_desc.contains("10") && search_desc.contains("20") && search_desc.contains("50"),
+        "search description must note defaults 10 hybrid / 20 literal and max 50: {search_desc}"
+    );
+
+    let list_tasks_desc = PkbSearchServer::lookup_tool("list_tasks")
+        .unwrap()
+        .description
+        .unwrap_or_default();
+    assert!(
+        list_tasks_desc.contains("50") && list_tasks_desc.contains("100"),
+        "list_tasks description must note default 50 and max 100: {list_tasks_desc}"
+    );
+
+    let feed_desc = PkbSearchServer::lookup_tool("feed")
+        .unwrap()
+        .description
+        .unwrap_or_default();
+    assert!(
+        feed_desc.contains("50")
+            && feed_desc.contains("100")
+            && feed_desc.contains("next_seq")
+            && feed_desc.contains("latest_seq"),
+        "feed description must note default 50, max 100, next_seq, and latest_seq: {feed_desc}"
+    );
+
+    let update_task_desc = PkbSearchServer::lookup_tool("update_task")
+        .unwrap()
+        .description
+        .unwrap_or_default();
+    assert!(
+        update_task_desc.to_ascii_lowercase().contains("contact")
+            && update_task_desc.to_ascii_lowercase().contains("body"),
+        "update_task description must note contact details live in body: {update_task_desc}"
     );
 }

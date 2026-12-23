@@ -323,6 +323,9 @@ impl PkbSearchServer {
             .as_ref()
             .and_then(|d| d.deserialize::<JsonValue>().ok())
             .unwrap_or(JsonValue::Object(serde_json::Map::new()));
+        if let Some(map) = frontmatter.as_object_mut() {
+            super::helpers::strip_contact_pii_frontmatter(map);
+        }
         if metadata_only {
             Self::prune_null_and_empty_preserving_arrays(&mut frontmatter);
         } else {
@@ -478,6 +481,7 @@ impl PkbSearchServer {
         Self::enforce_item_max_bytes(
             &mut structured,
             explicit_max_bytes,
+            effective_max_bytes,
             fields_filter
                 .as_ref()
                 .is_none_or(|f| f.contains("truncated")),
@@ -511,17 +515,17 @@ impl PkbSearchServer {
 
         let rendered_content = if detail == Some("summary") {
             let limit = explicit_max_bytes.unwrap_or(300).min(300);
-            let (exc, _) = Self::excerpt_body(&content, limit);
+            let (exc, _) = Self::excerpt_body(&body, limit);
             exc
         } else {
             let rendered_body = if truncated {
                 let shown_start = body.floor_char_boundary(body_offset.min(total_bytes));
                 let shown_end = shown_start + truncated_body.len();
                 let next_hint = next_body_offset
-                    .map(|off| format!("body_offset={off}"))
-                    .unwrap_or_else(|| "a higher max_bytes".to_string());
+                    .map(|off| format!(" — pass body_offset={off} to read the next page"))
+                    .unwrap_or_default();
                 format!(
-                    "{truncated_body}\n\n…[truncated: showing bytes {shown_start}..{shown_end} of {total_bytes} (max_bytes={effective_max_bytes}) — pass {next_hint} to read the next page]"
+                    "{truncated_body}\n\n…[truncated: showing bytes {shown_start}..{shown_end} of {total_bytes} (max_bytes={effective_max_bytes}){next_hint}]"
                 )
             } else {
                 truncated_body

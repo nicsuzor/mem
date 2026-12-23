@@ -295,7 +295,7 @@ impl PkbSearchServer {
         let mut tools = vec![
             Tool::new(
                 "search",
-                "Hybrid ONNX embedding search (retry/back off on timeout). Detail: chunk|snippet|summary|metadata|ids (read full bodies via get_document/get_task). mode=literal: exact substring/regex, true total.",
+                "ONNX hybrid (retry; 10/20 literal, max 50). chunk|snippet|summary|metadata|ids; full via get_document/get_task.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -325,7 +325,12 @@ impl PkbSearchServer {
                             "default": "snippet"
                         },
                         "ids_only": { "type": "boolean" },
-                        "max_bytes": { "type": "integer" },
+                        "max_bytes": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": MAX_READ_MAX_BYTES,
+                            "description": "Max bytes (def/max 32768)"
+                        },
                         "format": { "type": "string", "enum": ["markdown", "json"] },
                         "caller": { "type": "string" },
                         "surface": { "type": "string" },
@@ -454,7 +459,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "list_tasks",
-                "List tasks in flow order (cliff, gain + loss_averted desc).",
+                format!("List tasks (gain flow order; limit {LIST_DEFAULT_LIMIT}, max {LIST_MAX_LIMIT})."),
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -607,7 +612,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false)),
             Tool::new(
                 "update_task",
-                "Patch task (status, type; flat/updates/mixed; conflicts reject).",
+                "Patch task (status, type; flat/updates/mixed; conflicts reject; contact in body).",
                 {
                     let mut schema: JsonObject = serde_json::from_str(r#"{
                         "type": "object",
@@ -941,7 +946,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "feed",
-                "Read PKB event feed or post comment. Omit `since_seq` for newest `limit` events; pass `since_seq` for `seq > since_seq`. Returns `latest_seq`.",
+                format!("Event feed/comment (limit: 50, max {FEED_MAX_LIMIT}). Omit `since_seq` for newest; returns `next_seq`, `latest_seq`."),
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -986,8 +991,8 @@ impl PkbSearchServer {
                     "type": "object",
                     "properties": {
                         "seed_id": { "type": "string", "description": "Optional specific seed node ID" },
-                        "max_nodes": { "type": "integer", "description": "Max nodes to return (default: 10)" },
-                        "vector_top_k": { "type": "integer", "description": "Vector nearest neighbors to consider (default: 10)" }
+                        "max_nodes": { "type": "integer", "minimum": 1, "maximum": GET_BATCH_MAX_IDS, "description": "Max total nodes to return including seed (default: 10, max: 10)" },
+                        "vector_top_k": { "type": "integer", "minimum": 1, "maximum": SEARCH_MAX_LIMIT, "description": "Vector nearest neighbors to consider (default: 10, max: 50)" }
                     }
                 })).unwrap()
             )
@@ -1031,8 +1036,9 @@ impl PkbSearchServer {
                         },
                         "n": {
                             "type": "integer",
-                            "description": "Number of top nodes to return (default: 10)",
-                            "minimum": 1
+                            "description": "Number of top nodes to return (default: 10, max: 100)",
+                            "minimum": 1,
+                            "maximum": LIST_MAX_LIMIT
                         },
                         "node_type": {
                             "type": "string",
@@ -1068,7 +1074,7 @@ impl PkbSearchServer {
                         "tags": { "type": "array", "items": { "type": "string" }, "description": "Filter by tags (all must match)." },
                         "since": { "type": "string", "description": "Filter: return only tasks whose modified date is on or after YYYY-MM-DD or RFC 3339 timestamp." },
                         "before": { "type": "string", "description": "Filter: return only tasks whose modified date is on or before YYYY-MM-DD or RFC 3339 timestamp." },
-                        "limit": { "type": "integer", "description": "Max results (default: 50)" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": LIST_MAX_LIMIT, "description": "Max results (default: 50, max: 100)" },
                         "include_subtasks": { "type": "boolean", "description": "Include sub-tasks (type=subtask). Default: false." },
                         "include_done": { "type": "boolean", "description": "Include done and cancelled tasks. Default: false." },
                         "fields": {
@@ -1098,7 +1104,7 @@ impl PkbSearchServer {
                         "id": { "type": "string", "description": "Task ID" },
                         "direction": { "type": "string", "enum": ["upstream", "downstream", "children"], "description": "Direction: 'upstream' (depends on, default), 'downstream' (blocks), or 'children' (child tasks in hierarchy)" },
                         "recursive": { "type": "boolean", "description": "When direction is 'children', include all descendants, not just direct children (default: false)." },
-                        "max_depth": { "type": "integer", "description": "Maximum traversal depth in hops (default: 10)" },
+                        "max_depth": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Maximum traversal depth in hops (default: 10, max: 20; output capped at 100 rows)" },
                         "format": { "type": "string", "enum": ["markdown", "json"], "description": "Output format: 'markdown' (default) or structured 'json'." }
                     },
                     "required": ["id"]
@@ -1115,7 +1121,7 @@ impl PkbSearchServer {
                     "properties": {
                         "from": { "type": "string", "description": "Source node (ID, filename, or title)" },
                         "to": { "type": "string", "description": "Target node (ID, filename, or title)" },
-                        "max_paths": { "type": "integer", "description": "Maximum paths to return (default: 3)" }
+                        "max_paths": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Maximum paths to return (default: 3, max: 20)" }
                     },
                     "required": ["from", "to"]
                 }))
@@ -1156,7 +1162,9 @@ impl PkbSearchServer {
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "threshold_days": { "type": "integer", "description": "Staleness threshold in days (default: 14)" }
+                        "threshold_days": { "type": "integer", "description": "Staleness threshold in days (default: 14)" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": LIST_MAX_LIMIT, "description": "Max divergences to return (default: 50, max: 100)" },
+                        "offset": { "type": "integer", "minimum": 0, "description": "Offset into divergence list (default: 0)" }
                     }
                 }))
                 .unwrap(),
@@ -1170,7 +1178,7 @@ impl PkbSearchServer {
                     "type": "object",
                     "properties": {
                         "node_id": { "type": "string", "description": "Focus node ID, filename, or title (uses flexible resolution). If omitted, exports the union of the top-10 focus picks' ego neighborhoods." },
-                        "hops": { "type": "integer", "description": "Neighborhood depth in hops (1 to 5, default: 2)" }
+                        "hops": { "type": "integer", "minimum": 1, "maximum": 5, "description": "Neighborhood depth in hops (1 to 5, default: 2)" }
                     }
                 }))
                 .unwrap(),
@@ -1301,7 +1309,7 @@ impl PkbSearchServer {
                         "mode": { "type": "string", "description": "Detection mode: title, semantic, or both (default: both)" },
                         "title_threshold": { "type": "number", "description": "Title similarity threshold 0-1 (default: 0.7)" },
                         "similarity_threshold": { "type": "number", "description": "Semantic similarity threshold 0-1 (default: 0.85)" },
-                        "limit": { "type": "integer", "description": "Max duplicate clusters to return (default: 100). `total_clusters`/`total_duplicates` in the response still report the true totals." }
+                        "limit": { "type": "integer", "minimum": 1, "maximum": LIST_MAX_LIMIT, "description": "Max duplicate clusters to return (default: 50, max: 100). `total_clusters`/`total_duplicates` in the response still report the true totals." }
                     }
                 }))
                 .unwrap(),
@@ -1933,7 +1941,8 @@ impl PkbSearchServer {
                     "depth": { "type": "integer" },
                     "nodes": { "type": "array", "items": { "type": "object" } },
                     "edges": { "type": "array", "items": { "type": "object" } },
-                    "tree": { "type": "object" }
+                    "tree": { "type": "object" },
+                    "truncated": { "type": "boolean" }
                 }
             }),
             "pkb_trace" => serde_json::json!({
@@ -1949,7 +1958,12 @@ impl PkbSearchServer {
                 "type": "object",
                 "properties": {
                     "divergences": { "type": "array", "items": { "type": "object" } },
+                    "total": { "type": "integer" },
+                    "showing": { "type": "integer" },
                     "count": { "type": "integer" },
+                    "offset": { "type": "integer" },
+                    "has_more": { "type": "boolean" },
+                    "next_offset": { "type": ["integer", "null"] },
                     "threshold_days": { "type": "integer" }
                 }
             }),
@@ -2132,7 +2146,9 @@ impl PkbSearchServer {
                         "properties": {
                             "is_fresh": { "type": "boolean" },
                             "stale_documents": { "type": "integer" },
-                            "stale_document_paths": { "type": "array", "items": { "type": "string" } }
+                            "stale_document_paths": { "type": "array", "items": { "type": "string" } },
+                            "stale_paths_total": { "type": "integer" },
+                            "stale_paths_truncated": { "type": "boolean" }
                         }
                     }
                 }

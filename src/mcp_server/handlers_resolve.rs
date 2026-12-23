@@ -271,6 +271,9 @@ pub(crate) fn resolve_candidates(
     }
     if let Some(p) = prompt {
         for cand in extract_exact_id_candidates(p) {
+            if ordered_inputs.len() >= super::RESOLVE_MAX_IDS {
+                break;
+            }
             if seen.insert(cand.to_ascii_lowercase()) {
                 ordered_inputs.push(cand);
             }

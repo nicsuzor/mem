@@ -5,7 +5,10 @@ use serde_json::Value as JsonValue;
 use std::borrow::Cow;
 use std::sync::atomic::Ordering;
 
-use super::{PkbSearchServer, DRY_RUN_WARNING, LIST_MAX_LIMIT, SEARCH_MAX_LIMIT};
+use super::{
+    PkbSearchServer, DRY_RUN_WARNING, GET_BATCH_MAX_IDS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
+    SEARCH_MAX_LIMIT,
+};
 
 impl PkbSearchServer {
     pub(crate) fn handle_get_network_metrics(
@@ -459,7 +462,7 @@ impl PkbSearchServer {
     pub fn handle_graph_excalidraw(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         self.ensure_graph_fresh();
         let node_id = args.get("node_id").and_then(|v| v.as_str());
-        let hops = args.get("hops").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
+        let hops = (args.get("hops").and_then(|v| v.as_u64()).unwrap_or(2) as usize).clamp(1, 5);
 
         let graph = self.graph.read();
         let (json, _, _) = graph
@@ -771,6 +774,13 @@ impl PkbSearchServer {
             .get("threshold_days")
             .and_then(|v| v.as_i64())
             .unwrap_or(DEFAULT_DIVERGENCE_THRESHOLD_DAYS);
+        let limit = (args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(LIST_DEFAULT_LIMIT as u64)
+            .max(1) as usize)
+            .min(LIST_MAX_LIMIT);
+        let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
         let graph = self.graph.read();
         let divergences = graph.detect_weight_divergences(threshold_days);
@@ -779,20 +789,43 @@ impl PkbSearchServer {
         let total = divergences.len();
 
         if total == 0 {
-            return Ok(CallToolResult::success(vec![ContentBlock::text(
-                "No weight divergences detected (high stated weight with revealed inactivity).",
-            )]));
+            let payload = serde_json::json!({
+                "threshold_days": threshold_days,
+                "total": 0,
+                "count": 0,
+                "showing": 0,
+                "offset": offset,
+                "has_more": false,
+                "next_offset": JsonValue::Null,
+                "divergences": [],
+            });
+            return Ok(Self::structured_result(
+                "No weight divergences detected (high stated weight with revealed inactivity)."
+                    .to_string(),
+                payload,
+            ));
         }
 
+        let page: Vec<_> = divergences.into_iter().skip(offset).take(limit).collect();
+        let has_more = offset.saturating_add(page.len()) < total;
+        let next_offset: Option<usize> = if has_more {
+            Some(offset.saturating_add(page.len()))
+        } else {
+            None
+        };
+
         let mut out = format!(
-            "Detected **{}** weight divergences (high stated weight but source task inactive for >= {} days).\n\n",
-            total, threshold_days
+            "Detected **{}** weight divergences (showing {}, offset {}, threshold >= {} days).\n\n",
+            total,
+            page.len(),
+            offset,
+            threshold_days
         );
 
         out.push_str("| Source Task | Label | Quantum | Prob | Strength | Target | Inactive | Justification |\n");
         out.push_str("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n");
 
-        for div in &divergences {
+        for div in &page {
             let label_str = div.label.as_deref().unwrap_or("serves");
             let q_str = div
                 .quantum
@@ -821,9 +854,25 @@ impl PkbSearchServer {
             ));
         }
 
+        if let Some(next) = next_offset {
+            out.push_str(&format!(
+                "\n_More results available — pass offset={next} to read the next page._\n"
+            ));
+        }
+
         out.push_str("\n\n**Resolution surface:** For each divergence, consider if the contribution weight is still accurate given the lack of recent activity on the source task.");
 
-        Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
+        let payload = serde_json::json!({
+            "threshold_days": threshold_days,
+            "total": total,
+            "count": page.len(),
+            "showing": page.len(),
+            "offset": offset,
+            "has_more": has_more,
+            "next_offset": next_offset,
+            "divergences": page,
+        });
+        Ok(Self::structured_result(out, payload))
     }
 
     pub(crate) fn handle_batch_merge(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
@@ -984,8 +1033,17 @@ impl PkbSearchServer {
             "stale_documents": stale_docs,
         });
         if let Some(paths) = stale_paths {
-            last_reindex_json["stale_documents"] = serde_json::json!(&paths);
-            freshness_json["stale_document_paths"] = serde_json::json!(paths);
+            let stale_paths_total = paths.len();
+            let stale_paths_truncated = stale_paths_total > LIST_MAX_LIMIT;
+            let capped: Vec<String> = paths.into_iter().take(LIST_MAX_LIMIT).collect();
+            last_reindex_json["stale_documents"] = serde_json::json!(&capped);
+            freshness_json["stale_document_paths"] = serde_json::json!(&capped);
+            if stale_paths_truncated {
+                last_reindex_json["stale_paths_total"] = serde_json::json!(stale_paths_total);
+                last_reindex_json["stale_paths_truncated"] = serde_json::json!(true);
+                freshness_json["stale_paths_total"] = serde_json::json!(stale_paths_total);
+                freshness_json["stale_paths_truncated"] = serde_json::json!(true);
+            }
         }
 
         let (active_waiters, last_successful_embed_age_ms, max_mutex_hold_ms) =
@@ -1270,14 +1328,14 @@ impl PkbSearchServer {
         let max_nodes = (args
             .get("max_nodes")
             .and_then(|v| v.as_i64())
-            .unwrap_or(10)
-            .max(0) as usize)
-            .min(SEARCH_MAX_LIMIT);
+            .unwrap_or(GET_BATCH_MAX_IDS as i64)
+            .max(1) as usize)
+            .min(GET_BATCH_MAX_IDS);
         let vector_top_k = (args
             .get("vector_top_k")
             .and_then(|v| v.as_i64())
             .unwrap_or(10)
-            .max(0) as usize)
+            .max(1) as usize)
             .min(SEARCH_MAX_LIMIT);
 
         let graph = self.graph.read();

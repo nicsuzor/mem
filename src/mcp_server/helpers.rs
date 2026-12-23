@@ -9,6 +9,31 @@ use super::PkbSearchServer;
 /// Byte cap for tool input/output recorded on OTel spans.
 pub(crate) const SPAN_VALUE_MAX_BYTES: usize = 8192;
 
+/// Legacy contact PII frontmatter keys stripped on read (keeping `"role"` intact).
+pub(crate) const CONTACT_PII_FRONTMATTER_KEYS: &[&str] = &[
+    "name",
+    "kind",
+    "email",
+    "org",
+    "organization",
+    "organisation",
+    "affiliation",
+    "phone",
+    "url",
+    "handle",
+    "orcid",
+    "contact",
+];
+
+/// Remove legacy contact PII keys from a parsed JSON frontmatter object (case-insensitive).
+pub(crate) fn strip_contact_pii_frontmatter(fm: &mut serde_json::Map<String, JsonValue>) {
+    fm.retain(|k, _| {
+        !CONTACT_PII_FRONTMATTER_KEYS
+            .iter()
+            .any(|pii| k.eq_ignore_ascii_case(pii))
+    });
+}
+
 impl PkbSearchServer {
     /// Reject `new_text` if it introduces a machine-specific path to a PKB
     /// file (see `crate::path_lint`). `existing_text` is the body as it is
@@ -137,25 +162,29 @@ impl PkbSearchServer {
         Ok(self.abs_path(rel))
     }
 
+    /// Parse optional `max_bytes` (positive int, clamped to `MAX_READ_MAX_BYTES`).
+    pub(crate) fn parse_max_bytes_arg(args: &JsonValue) -> Result<Option<usize>, McpError> {
+        match args.get("max_bytes") {
+            None | Some(JsonValue::Null) => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .filter(|&n| n >= 1)
+                .map(|n| Some((n as usize).min(super::MAX_READ_MAX_BYTES)))
+                .ok_or_else(|| McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from("Parameter 'max_bytes' must be a positive integer."),
+                    data: None,
+                }),
+        }
+    }
+
     /// Parse optional `max_bytes` (positive int, clamped to `MAX_READ_MAX_BYTES`)
     /// and `body_offset` (non-negative int, default 0) for paged node reads.
     /// Returns `(explicit_max_bytes, effective_max_bytes, body_offset)`.
     pub(crate) fn parse_read_paging_args(
         args: &JsonValue,
     ) -> Result<(Option<usize>, usize, usize), McpError> {
-        let explicit_max_bytes = match args.get("max_bytes") {
-            None | Some(JsonValue::Null) => None,
-            Some(v) => Some(
-                v.as_u64()
-                    .filter(|&n| n >= 1)
-                    .map(|n| (n as usize).min(super::MAX_READ_MAX_BYTES))
-                    .ok_or_else(|| McpError {
-                        code: ErrorCode::INVALID_PARAMS,
-                        message: Cow::from("Parameter 'max_bytes' must be a positive integer."),
-                        data: None,
-                    })?,
-            ),
-        };
+        let explicit_max_bytes = Self::parse_max_bytes_arg(args)?;
         let effective_max_bytes = explicit_max_bytes.unwrap_or(super::DEFAULT_READ_MAX_BYTES);
         let body_offset = match args.get("body_offset") {
             None | Some(JsonValue::Null) => 0,
@@ -234,27 +263,19 @@ impl PkbSearchServer {
     }
 
     /// Enforce `max_bytes` across the entire serialized JSON item (not just `body`).
-    /// When oversized non-body arrays push the serialized response past `max_bytes`,
-    /// deterministically drops them while preserving exact `*_count` integers and
-    /// setting `truncated: true`, leaving `body` unmodified so `body_offset` paging
-    /// concatenates losslessly.
+    /// When `explicit_max_bytes` is `Some(max)`, sheds oversized non-body fields down
+    /// to `max` (including `frontmatter` if necessary). When `explicit_max_bytes` is
+    /// `None`, still sheds unbounded fan-in arrays (`links_in`, `children`, `subtasks`,
+    /// `blocks`, `soft_blocks`, `contributed_by`, `routes`) if the serialized item
+    /// exceeds `effective_max_bytes`, preserving compact `frontmatter` on normal reads.
+    /// Leaves `body` unmodified so `body_offset` paging concatenates losslessly.
     pub(crate) fn enforce_item_max_bytes(
         obj: &mut JsonValue,
-        max_bytes: Option<usize>,
+        explicit_max_bytes: Option<usize>,
+        effective_max_bytes: usize,
         wants_truncated_flag: bool,
     ) {
-        let Some(max) = max_bytes else {
-            return;
-        };
-        let serialized_len = |v: &JsonValue| serde_json::to_string(v).map(|s| s.len()).unwrap_or(0);
-        if serialized_len(obj) <= max {
-            return;
-        }
-        let Some(map) = obj.as_object_mut() else {
-            return;
-        };
-        let mut shed_any = false;
-        for key in [
+        const FULL_SHED_KEYS: &[&str] = &[
             "links_in",
             "children",
             "subtasks",
@@ -268,11 +289,36 @@ impl PkbSearchServer {
             "goals",
             "contributes_to",
             "frontmatter",
-        ] {
+        ];
+        const DEFAULT_FAN_IN_SHED_KEYS: &[&str] = &[
+            "links_in",
+            "children",
+            "subtasks",
+            "blocks",
+            "soft_blocks",
+            "contributed_by",
+            "routes",
+        ];
+        let (max, shed_keys) = match explicit_max_bytes {
+            Some(m) => (m, FULL_SHED_KEYS),
+            None => (effective_max_bytes, DEFAULT_FAN_IN_SHED_KEYS),
+        };
+        let serialized_len = |v: &JsonValue| serde_json::to_string(v).map(|s| s.len()).unwrap_or(0);
+        if serialized_len(obj) <= max {
+            return;
+        }
+        let Some(map) = obj.as_object_mut() else {
+            return;
+        };
+        let mut shed_any = false;
+        for key in shed_keys {
+            if !map.contains_key(*key) {
+                continue;
+            }
             if serialized_len(&JsonValue::Object(map.clone())) <= max {
                 break;
             }
-            if map.remove(key).is_some() {
+            if map.remove(*key).is_some() {
                 shed_any = true;
             }
         }

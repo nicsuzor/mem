@@ -460,36 +460,6 @@ impl PkbSearchServer {
     }
 
     pub(crate) fn handle_pkb_search(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
-        match args.get("mode").and_then(|v| v.as_str()) {
-            None | Some("hybrid") => {}
-            Some("literal") => return self.handle_literal_search(args),
-            Some(other) => {
-                return Err(McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(format!(
-                        "Invalid mode '{other}'. Valid values: hybrid, literal"
-                    )),
-                    data: None,
-                })
-            }
-        }
-        self.ensure_graph_fresh();
-        let search_start = std::time::Instant::now();
-        let query = args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("Missing required parameter: query"),
-                data: None,
-            })?;
-
-        let limit = (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize)
-            .min(SEARCH_MAX_LIMIT);
-        let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-
-        let boost_id = args.get("boost_id").and_then(|v| v.as_str());
         let detail = args
             .get("detail")
             .and_then(|v| v.as_str())
@@ -526,6 +496,38 @@ impl PkbSearchServer {
                 });
             }
         }
+        let max_bytes = Self::parse_max_bytes_arg(args)?;
+
+        match args.get("mode").and_then(|v| v.as_str()) {
+            None | Some("hybrid") => {}
+            Some("literal") => return self.handle_literal_search(args),
+            Some(other) => {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Invalid mode '{other}'. Valid values: hybrid, literal"
+                    )),
+                    data: None,
+                })
+            }
+        }
+        self.ensure_graph_fresh();
+        let search_start = std::time::Instant::now();
+        let query = args
+            .get("query")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from("Missing required parameter: query"),
+                data: None,
+            })?;
+
+        let limit = (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize)
+            .min(SEARCH_MAX_LIMIT);
+        let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+
+        let boost_id = args.get("boost_id").and_then(|v| v.as_str());
         let ids_only = args
             .get("ids_only")
             .and_then(|v| v.as_bool())
@@ -540,10 +542,6 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .or_else(|| args.get("include_closed").and_then(|v| v.as_bool()))
             .unwrap_or(false);
-        let max_bytes: Option<usize> = args
-            .get("max_bytes")
-            .and_then(|v| v.as_u64())
-            .map(|v| (v as usize).min(MAX_READ_MAX_BYTES));
         let format = super::validate_format_param(args, &["markdown", "json"], "markdown")?;
 
         let _date_filter = crate::date_filter::DateFilter::from_args(args)?;
@@ -685,17 +683,20 @@ impl PkbSearchServer {
             ..Default::default()
         };
 
-        let fetch_limit = (crate::ranking::POOL_SIZE_DENSE + crate::ranking::POOL_SIZE_LEX).max(
-            if effective_doc_type.is_some()
-                || implied_genre.is_some()
-                || explicit_genre.is_some()
-                || actionable_only
-            {
-                limit.saturating_add(offset) * 10
-            } else {
-                limit.saturating_add(offset) * 5
-            },
-        );
+        let pool_floor = crate::ranking::POOL_SIZE_DENSE + crate::ranking::POOL_SIZE_LEX;
+        let fetch_limit = pool_floor
+            .max(
+                if effective_doc_type.is_some()
+                    || implied_genre.is_some()
+                    || explicit_genre.is_some()
+                    || actionable_only
+                {
+                    limit.saturating_add(offset).saturating_mul(10)
+                } else {
+                    limit.saturating_add(offset).saturating_mul(5)
+                },
+            )
+            .min(store.len().max(pool_floor));
         let pkb_root: &std::path::Path = &self.pkb_root;
         let pre_pool_gate = |cand: &crate::vectordb::GateCandidate| -> bool {
             if !allowed_tiers.contains(crate::graph::effective_tier(cand.tier, cand.path, pkb_root))
@@ -842,9 +843,9 @@ impl PkbSearchServer {
 
         let total = scored.len();
         let scored: Vec<_> = scored.into_iter().skip(offset).take(limit).collect();
-        let has_more = offset + scored.len() < total;
+        let has_more = offset.saturating_add(scored.len()) < total;
         let next_offset: Option<usize> = if has_more {
-            Some(offset + scored.len())
+            Some(offset.saturating_add(scored.len()))
         } else {
             None
         };
@@ -933,6 +934,11 @@ impl PkbSearchServer {
             );
             for id in &id_list {
                 output.push_str(&format!("- `{}`\n", id));
+            }
+            if let Some(next) = next_offset {
+                output.push_str(&format!(
+                    "\n_More results available — pass offset={next} to read the next page._\n"
+                ));
             }
             return Ok(Self::structured_result(output, payload));
         }
@@ -1118,6 +1124,11 @@ impl PkbSearchServer {
                 }
             }
             output.push('\n');
+        }
+        if let Some(next) = next_offset {
+            output.push_str(&format!(
+                "\n_More results available — pass offset={next} to read the next page._\n"
+            ));
         }
 
         let mut payload = serde_json::json!({
@@ -1347,7 +1358,20 @@ impl PkbSearchServer {
         let orphans_total = orphans.len();
         let orphan_page: Vec<_> = orphans.into_iter().skip(offset).take(limit).collect();
         let orphans_showing = orphan_page.len();
-        let orphans_has_more = offset + orphans_showing < orphans_total;
+        let orphans_has_more = offset.saturating_add(orphans_showing) < orphans_total;
+
+        lint_warnings.sort_by(|a, b| a.label.cmp(&b.label).then_with(|| a.id.cmp(&b.id)));
+        let lint_total = lint_warnings.len();
+        let lint_page: Vec<_> = lint_warnings.into_iter().skip(offset).take(limit).collect();
+        let lint_showing = lint_page.len();
+        let lint_has_more = offset.saturating_add(lint_showing) < lint_total;
+
+        let has_more = orphans_has_more || lint_has_more;
+        let next_offset: Option<usize> = if has_more {
+            Some(offset.saturating_add(orphans_showing.max(lint_showing)))
+        } else {
+            None
+        };
 
         if orphans_total > 0 {
             let type_desc = type_filter
@@ -1371,19 +1395,16 @@ impl PkbSearchServer {
             }
 
             if orphans_has_more {
+                let next_hint = next_offset
+                    .map(|next| format!(" — pass offset={next} to read the next page."))
+                    .unwrap_or_default();
                 output.push_str(&format!(
-                    "\n...and {} more\n",
-                    orphans_total - (offset + orphans_showing)
+                    "\n...and {} more{next_hint}\n",
+                    orphans_total - offset.saturating_add(orphans_showing)
                 ));
             }
             output.push('\n');
         }
-
-        lint_warnings.sort_by(|a, b| a.label.cmp(&b.label).then_with(|| a.id.cmp(&b.id)));
-        let lint_total = lint_warnings.len();
-        let lint_page: Vec<_> = lint_warnings.into_iter().skip(offset).take(limit).collect();
-        let lint_showing = lint_page.len();
-        let lint_has_more = offset + lint_showing < lint_total;
 
         if lint_total > 0 {
             output.push_str(&format!(
@@ -1400,19 +1421,15 @@ impl PkbSearchServer {
             }
 
             if lint_has_more {
+                let next_hint = next_offset
+                    .map(|next| format!(" — pass offset={next} to read the next page."))
+                    .unwrap_or_default();
                 output.push_str(&format!(
-                    "\n...and {} more\n",
-                    lint_total - (offset + lint_showing)
+                    "\n...and {} more{next_hint}\n",
+                    lint_total - offset.saturating_add(lint_showing)
                 ));
             }
         }
-
-        let has_more = orphans_has_more || lint_has_more;
-        let next_offset: Option<usize> = if has_more {
-            Some(offset + orphans_showing.max(lint_showing))
-        } else {
-            None
-        };
         let payload = serde_json::json!({
             "total": orphans_total,
             "showing": orphans_showing,
