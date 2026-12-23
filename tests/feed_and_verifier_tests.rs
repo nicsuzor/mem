@@ -774,9 +774,12 @@ impl MockVerifier {
                                     (
                                         200,
                                         json!({
-                                            "verdict": "PASS",
-                                            "verdict_id": "verdict-default",
-                                            "findings": []
+                                            "ref_id": "hearsay-00000000",
+                                            "clean": true,
+                                            "format_valid": true,
+                                            "incomplete": false,
+                                            "argdown": "[Default]: Clean.",
+                                            "module_findings": []
                                         }),
                                         None,
                                     )
@@ -878,6 +881,124 @@ impl Drop for MockVerifier {
             let _ = h.join();
         }
     }
+}
+
+fn hearsay_clean(ref_id: &str) -> Value {
+    json!({
+        "exchange_id": "ex_test",
+        "trace_id": "00000000000000000000000000000001",
+        "ref_id": ref_id,
+        "clean": true,
+        "conclusion": "[Verified]: Complete.",
+        "format_valid": true,
+        "format_gate_us": 12,
+        "incomplete": false,
+        "modules_run": 3,
+        "total_duration_ms": 42.5,
+        "total_cost_usd": 0.0,
+        "restated_argdown": "[Verified]: Complete.",
+        "argdown": "[Verified]: Complete.",
+        "module_findings": [
+            { "module_id": "logic", "status": "COMPLETED", "objections_argdown": null, "error_detail": null },
+            { "module_id": "hearsay", "status": "COMPLETED", "objections_argdown": null, "error_detail": null },
+            { "module_id": "axioms", "status": "COMPLETED", "objections_argdown": null, "error_detail": null }
+        ],
+        "findings": [
+            { "module_id": "logic", "status": "COMPLETED", "objections_argdown": null, "error_detail": null },
+            { "module_id": "hearsay", "status": "COMPLETED", "objections_argdown": null, "error_detail": null },
+            { "module_id": "axioms", "status": "COMPLETED", "objections_argdown": null, "error_detail": null }
+        ],
+        "latency_ms": 42.5
+    })
+}
+
+fn hearsay_objected(ref_id: &str, module_id: &str, objection: &str) -> Value {
+    let finding = json!({
+        "module_id": module_id,
+        "status": "COMPLETED",
+        "objections_argdown": objection,
+        "error_detail": null
+    });
+    let clean_mod = json!({
+        "module_id": "hearsay",
+        "status": "COMPLETED",
+        "objections_argdown": null,
+        "error_detail": null
+    });
+    let argdown = format!(
+        "[Main]: Submitted claim.\n\n// {module_id} objections\n{objection}"
+    );
+    json!({
+        "exchange_id": "ex_test",
+        "trace_id": "00000000000000000000000000000002",
+        "ref_id": ref_id,
+        "clean": false,
+        "conclusion": "[Main]: Submitted claim.",
+        "format_valid": true,
+        "incomplete": false,
+        "modules_run": 2,
+        "restated_argdown": "[Main]: Submitted claim.",
+        "argdown": argdown,
+        "module_findings": [finding.clone(), clean_mod.clone()],
+        "findings": [finding, clean_mod],
+        "latency_ms": 55.0
+    })
+}
+
+fn hearsay_restate_gaps(ref_id: &str, gap: &str) -> Value {
+    let restated = format!("[Main]: Submitted claim.\n\n// restate gaps\n{gap}");
+    json!({
+        "exchange_id": "ex_test",
+        "trace_id": "00000000000000000000000000000003",
+        "ref_id": ref_id,
+        "clean": false,
+        "conclusion": "[Main]: Submitted claim.",
+        "format_valid": true,
+        "incomplete": false,
+        "modules_run": 1,
+        "restated_argdown": restated,
+        "argdown": restated,
+        "module_findings": [
+            { "module_id": "logic", "status": "COMPLETED", "objections_argdown": null, "error_detail": null }
+        ],
+        "latency_ms": 38.0
+    })
+}
+
+fn hearsay_incomplete(detail: &str) -> Value {
+    json!({
+        "exchange_id": "ex_test",
+        "trace_id": "00000000000000000000000000000004",
+        "ref_id": null,
+        "clean": false,
+        "conclusion": "",
+        "format_valid": true,
+        "incomplete": true,
+        "modules_run": 0,
+        "restated_argdown": "",
+        "argdown": format!("[Restate-Failed]: {detail}"),
+        "module_findings": [],
+        "findings": [],
+        "latency_ms": 50000.0
+    })
+}
+
+fn hearsay_input_rejected() -> Value {
+    json!({
+        "exchange_id": "ex_test",
+        "trace_id": "00000000000000000000000000000005",
+        "ref_id": null,
+        "clean": false,
+        "conclusion": "",
+        "format_valid": false,
+        "incomplete": true,
+        "modules_run": 0,
+        "restated_argdown": "",
+        "argdown": "",
+        "module_findings": [],
+        "findings": [],
+        "latency_ms": 0.1
+    })
 }
 
 #[test]
@@ -1596,7 +1717,7 @@ Integration test passes.
     );
     srv_unset.stop();
 
-    // 2. Local mock verifier: REVISE, FAIL, non-done bypass, PASS, AMENDED, update_task immutability
+    // 2. Local mock verifier: Stage 2 objections, Stage 1 gaps, non-done bypass, clean check, input rejection, update_task immutability
     let mock = MockVerifier::start();
     let srv_mock = TestServer::start(
         &pkb_root,
@@ -1627,16 +1748,16 @@ Integration test passes.
         json!({ "id": t_gate, "assignee": "builder-1" }),
     );
 
-    // 2a. REVISE verdict
+    // 2a. Stage 2 objections
     mock.push_response(
         200,
-        json!({
-            "verdict": "REVISE",
-            "verdict_id": "verdict-revise-1",
-            "findings": ["Missing edge-case assertion"]
-        }),
+        hearsay_objected(
+            "hearsay-11111111",
+            "logic",
+            "[Gap]: Missing edge-case assertion\n  -> [Main]",
+        ),
     );
-    let revise_err = call_tool_err_message(
+    let obj_err = call_tool_err_message(
         port,
         12,
         "release_task",
@@ -1651,37 +1772,32 @@ Integration test passes.
         }),
     );
     assert!(
-        revise_err.contains("REVISE") && revise_err.contains("Missing edge-case assertion"),
-        "REVISE error must include verdict and findings: {revise_err}"
+        obj_err.contains("objections")
+            && obj_err.contains("hearsay-11111111")
+            && obj_err.contains("Missing edge-case assertion"),
+        "objections error must include ref_id and findings: {obj_err}"
     );
     let req_payload = mock.last_request();
-    assert_eq!(req_payload["task_id"].as_str(), Some(t_gate.as_str()));
-    for required_key in ["task_id", "ask", "acceptance", "summary", "artifacts"] {
-        assert!(
-            req_payload.get(required_key).is_some_and(|v| !v.is_null()),
-            "verifier POST JSON missing '{required_key}': {req_payload}"
-        );
-    }
-    assert!(
-        req_payload.get("standard_of_proof").is_none(),
-        "verifier POST JSON must not carry 'standard_of_proof': {req_payload}"
+    assert_eq!(
+        req_payload,
+        json!({ "claims": VALID_ARGDOWN_HANDBACK.trim() }),
+        "verifier POST JSON must send only claims (no harness fields or provider_override): {req_payload}"
     );
-    let fm_after_revise = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
-    assert_eq!(fm_after_revise["status"].as_str(), Some("in_progress"));
-    assert!(fm_after_revise
+    let fm_after_obj = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
+    assert_eq!(fm_after_obj["status"].as_str(), Some("in_progress"));
+    assert!(fm_after_obj
         .get("verdict_id")
         .is_none_or(|v| v.is_null()));
 
-    // 2b. FAIL verdict
+    // 2b. Stage 1 restate gaps (with zero Stage 2 objections)
     mock.push_response(
         200,
-        json!({
-            "verdict": "FAIL",
-            "verdict_id": "verdict-fail-2",
-            "findings": ["Proof artifact does not match acceptance"]
-        }),
+        hearsay_restate_gaps(
+            "hearsay-22222222",
+            "[Unsupported: Proof]: Proof artifact does not match acceptance\n  -> [Main]",
+        ),
     );
-    let fail_err = call_tool_err_message(
+    let gap_err = call_tool_err_message(
         port,
         13,
         "release_task",
@@ -1696,12 +1812,13 @@ Integration test passes.
         }),
     );
     assert!(
-        fail_err.contains("FAIL") && fail_err.contains("Proof artifact does not match acceptance"),
-        "FAIL error must include verdict and findings: {fail_err}"
+        gap_err.contains("objections")
+            && gap_err.contains("Proof artifact does not match acceptance"),
+        "Stage 1 gap error must surface restate gaps: {gap_err}"
     );
-    let fm_after_fail = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
-    assert_eq!(fm_after_fail["status"].as_str(), Some("in_progress"));
-    assert!(fm_after_fail.get("verdict_id").is_none_or(|v| v.is_null()));
+    let fm_after_gap = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
+    assert_eq!(fm_after_gap["status"].as_str(), Some("in_progress"));
+    assert!(fm_after_gap.get("verdict_id").is_none_or(|v| v.is_null()));
 
     let feed_before_pass = call_tool_ok(
         port,
@@ -1714,7 +1831,7 @@ Integration test passes.
         !events_before_pass
             .iter()
             .any(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_gate)),
-        "REVISE/FAIL must not emit task.released for '{t_gate}': {events_before_pass:?}"
+        "objected release must not emit task.released for '{t_gate}': {events_before_pass:?}"
     );
 
     // 2c. Non-done status (partial with reason) bypasses verifier (0 HTTP calls)
@@ -1757,15 +1874,8 @@ Integration test passes.
         "non-done release_task(partial) must bypass verifier with 0 HTTP calls"
     );
 
-    // 2d. PASS stamps verdict_id, emits task.released with verdict_id, and update_task cannot mutate verdict_id
-    mock.push_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-pass-42",
-            "findings": []
-        }),
-    );
+    // 2d. Clean check stamps ref_id into verdict_id, emits task.released with verdict_id, and update_task cannot mutate verdict_id
+    mock.push_response(200, hearsay_clean("hearsay-a1b2c3d4"));
     call_tool_ok(
         port,
         18,
@@ -1782,7 +1892,7 @@ Integration test passes.
     );
     let fm_pass = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
     assert_eq!(fm_pass["status"].as_str(), Some("done"));
-    assert_eq!(fm_pass["verdict_id"].as_str(), Some("verdict-pass-42"));
+    assert_eq!(fm_pass["verdict_id"].as_str(), Some("hearsay-a1b2c3d4"));
 
     let feed_after_pass = call_tool_ok(
         port,
@@ -1795,10 +1905,10 @@ Integration test passes.
         .unwrap()
         .iter()
         .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_gate))
-        .expect("PASS release_task must emit task.released");
+        .expect("clean release_task must emit task.released");
     assert_eq!(
         pass_released["verdict_id"].as_str(),
-        Some("verdict-pass-42"),
+        Some("hearsay-a1b2c3d4"),
         "task.released must carry verdict_id: {pass_released}"
     );
 
@@ -1808,13 +1918,13 @@ Integration test passes.
         "update_task",
         json!({
             "id": t_gate,
-            "verdict_id": "verdict-tampered"
+            "verdict_id": "hearsay-tampered"
         }),
     );
     let fm_pass_after = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
     assert_eq!(
         fm_pass_after["verdict_id"].as_str(),
-        Some("verdict-pass-42"),
+        Some("hearsay-a1b2c3d4"),
         "verdict_id must remain immutable after rejected update_task"
     );
 
@@ -1858,7 +1968,7 @@ Integration test passes.
         "update_body",
         json!({
             "id": t_gate,
-            "new_body": format!("---\nid: {t_gate}\ntitle: Gate Task\ntype: task\nstatus: done\nverdict_id: verdict-tampered\n---\n\nTampered body.\n"),
+            "new_body": format!("---\nid: {t_gate}\ntitle: Gate Task\ntype: task\nstatus: done\nverdict_id: hearsay-tampered\n---\n\nTampered body.\n"),
             "preserve_frontmatter": false
         }),
     );
@@ -1873,8 +1983,8 @@ Integration test passes.
         "edit_body",
         json!({
             "id": t_gate,
-            "old_str": "verdict_id: verdict-pass-42",
-            "new_str": "verdict_id: verdict-tampered",
+            "old_str": "verdict_id: hearsay-a1b2c3d4",
+            "new_str": "verdict_id: hearsay-tampered",
             "preserve_frontmatter": false
         }),
     );
@@ -1889,7 +1999,7 @@ Integration test passes.
         "update_body",
         json!({
             "id": t_partial,
-            "new_body": format!("---\nid: {t_partial}\ntitle: Partial Handback Task\ntype: task\nstatus: partial\nverdict_id: verdict-forged\n---\n\nForged verdict.\n"),
+            "new_body": format!("---\nid: {t_partial}\ntitle: Partial Handback Task\ntype: task\nstatus: partial\nverdict_id: hearsay-forged00\n---\n\nForged verdict.\n"),
             "preserve_frontmatter": false
         }),
     );
@@ -1901,7 +2011,7 @@ Integration test passes.
     let fm_pass_after_body = read_task_frontmatter_on_disk(&pkb_root, &t_gate);
     assert_eq!(
         fm_pass_after_body["verdict_id"].as_str(),
-        Some("verdict-pass-42"),
+        Some("hearsay-a1b2c3d4"),
         "verdict_id must remain immutable after rejected update_body/edit_body"
     );
     let fm_partial_after_body = read_task_frontmatter_on_disk(&pkb_root, &t_partial);
@@ -1912,14 +2022,14 @@ Integration test passes.
         "verdict_id must remain absent after rejected manual add via update_body"
     );
 
-    // 2e. AMENDED stamps verdict_id, emits task.released with verdict_id, and update_task cannot mutate verdict_id
-    let t_amend = call_tool_ok(
+    // 2e. Input safety rejection (format_valid=false) rejects release and is never bypassed; clean check afterwards succeeds
+    let t_safety = call_tool_ok(
         port,
         21,
         "create_task",
         json!({
-            "title": "Amended Gate Task",
-            "slug": "amended-gate",
+            "title": "Input Safety Gate Task",
+            "slug": "input-safety-gate",
             "project": "alpha",
             "status": "ready",
             "body": task_body
@@ -1932,69 +2042,84 @@ Integration test passes.
         port,
         22,
         "claim_task",
-        json!({ "id": t_amend, "assignee": "builder-1" }),
+        json!({ "id": t_safety, "assignee": "builder-1" }),
     );
-    mock.push_response(
-        200,
-        json!({
-            "verdict": "AMENDED",
-            "verdict_id": "verdict-amend-99",
-            "findings": ["Clarified scope qualifier"]
-        }),
-    );
-    call_tool_ok(
+    mock.push_response(200, hearsay_input_rejected());
+    let safety_err = call_tool_err_message(
         port,
         23,
         "release_task",
         json!({
-            "id": t_amend,
+            "id": t_safety,
             "status": "done",
-            "summary": "Amended release completed",
+            "summary": "Input rejected release",
+            "handback": VALID_ARGDOWN_HANDBACK,
+            "wait": true
+        }),
+    );
+    assert!(
+        safety_err.contains("rejected before review"),
+        "format_valid=false must surface input rejection: {safety_err}"
+    );
+    assert_eq!(
+        read_task_frontmatter_on_disk(&pkb_root, &t_safety)["status"].as_str(),
+        Some("in_progress")
+    );
+
+    mock.push_response(200, hearsay_clean("hearsay-deadbeef"));
+    call_tool_ok(
+        port,
+        24,
+        "release_task",
+        json!({
+            "id": t_safety,
+            "status": "done",
+            "summary": "Clean release completed",
             "handback": VALID_ARGDOWN_HANDBACK,
             "wait": true,
             "pr_url": "https://example.com/pr/21"
         }),
     );
-    let fm_amend = read_task_frontmatter_on_disk(&pkb_root, &t_amend);
-    assert_eq!(fm_amend["status"].as_str(), Some("done"));
-    assert_eq!(fm_amend["verdict_id"].as_str(), Some("verdict-amend-99"));
-    let raw_amend = read_task_raw_on_disk(&pkb_root, &t_amend);
+    let fm_safety = read_task_frontmatter_on_disk(&pkb_root, &t_safety);
+    assert_eq!(fm_safety["status"].as_str(), Some("done"));
+    assert_eq!(fm_safety["verdict_id"].as_str(), Some("hearsay-deadbeef"));
+    let raw_safety = read_task_raw_on_disk(&pkb_root, &t_safety);
     assert!(
-        !raw_amend.contains("## Verifier Verdict"),
-        "the verdict must not be written on the task: {raw_amend}"
+        !raw_safety.contains("## Verifier Verdict"),
+        "the verdict must not be written on the task: {raw_safety}"
     );
 
-    let feed_after_amend = call_tool_ok(
+    let feed_after_safety = call_tool_ok(
         port,
-        24,
+        25,
         "feed",
         json!({ "project": "alpha", "since_seq": 0, "limit": 100 }),
     );
-    let amend_released = feed_after_amend["events"]
+    let safety_released = feed_after_safety["events"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_amend))
-        .expect("AMENDED release_task must emit task.released");
+        .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_safety))
+        .expect("clean release_task must emit task.released");
     assert_eq!(
-        amend_released["verdict_id"].as_str(),
-        Some("verdict-amend-99"),
-        "task.released must carry verdict_id for AMENDED: {amend_released}"
+        safety_released["verdict_id"].as_str(),
+        Some("hearsay-deadbeef"),
+        "task.released must carry verdict_id: {safety_released}"
     );
 
-    let _tamper_amend_err = call_tool_err_message(
+    let _tamper_safety_err = call_tool_err_message(
         port,
-        25,
+        26,
         "update_task",
         json!({
-            "id": t_amend,
-            "updates": { "verdict_id": "verdict-tampered-2" }
+            "id": t_safety,
+            "updates": { "verdict_id": "hearsay-tampered" }
         }),
     );
-    let fm_amend_after = read_task_frontmatter_on_disk(&pkb_root, &t_amend);
+    let fm_safety_after = read_task_frontmatter_on_disk(&pkb_root, &t_safety);
     assert_eq!(
-        fm_amend_after["verdict_id"].as_str(),
-        Some("verdict-amend-99"),
+        fm_safety_after["verdict_id"].as_str(),
+        Some("hearsay-deadbeef"),
         "verdict_id must remain immutable after rejected nested update_task"
     );
     srv_mock.stop();
@@ -2186,14 +2311,14 @@ fn test_release_task_adhoc_revise_writes_no_file_or_events() {
     collect_md_files(&pkb_root, &mut files_before);
     files_before.sort();
 
-    // REVISE on ad-hoc release_task(status="done") must create zero files and emit zero events
+    // Objections on ad-hoc release_task(status="done") must create zero files and emit zero events
     mock.push_response(
         200,
-        json!({
-            "verdict": "REVISE",
-            "verdict_id": "verdict-adhoc-revise-1",
-            "findings": ["Missing verification proof"]
-        }),
+        hearsay_objected(
+            "hearsay-33333333",
+            "logic",
+            "[Gap]: Missing verification proof\n  -> [Main]",
+        ),
     );
     let err = call_tool_err_message(
         port,
@@ -2210,16 +2335,14 @@ fn test_release_task_adhoc_revise_writes_no_file_or_events() {
         }),
     );
     assert!(
-        err.contains("REVISE") && err.contains("Missing verification proof"),
-        "expected REVISE error with findings, got: {err}"
+        err.contains("objections") && err.contains("Missing verification proof"),
+        "expected objections error with findings, got: {err}"
     );
     let revise_req = mock.last_request();
-    let req_task_id = revise_req["task_id"]
-        .as_str()
-        .expect("verifier request must include pre-generated task_id");
-    assert!(
-        req_task_id.starts_with("alpha_"),
-        "expected canonical project-prefixed task_id, got: {req_task_id}"
+    assert_eq!(
+        revise_req,
+        json!({ "claims": VALID_ARGDOWN_HANDBACK.trim() }),
+        "ad-hoc verifier request must send claims only: {revise_req}"
     );
 
     let mut files_after_revise = Vec::new();
@@ -2227,7 +2350,7 @@ fn test_release_task_adhoc_revise_writes_no_file_or_events() {
     files_after_revise.sort();
     assert_eq!(
         files_after_revise, files_before,
-        "REVISE on ad-hoc release_task must create zero markdown files on disk"
+        "objections on ad-hoc release_task must create zero markdown files on disk"
     );
 
     let feed_after_revise = call_tool_ok(
@@ -2239,18 +2362,11 @@ fn test_release_task_adhoc_revise_writes_no_file_or_events() {
     let events_after_revise = feed_after_revise["events"].as_array().unwrap();
     assert!(
         events_after_revise.is_empty(),
-        "REVISE on ad-hoc release_task must emit zero feed events, got: {events_after_revise:?}"
+        "objections on ad-hoc release_task must emit zero feed events, got: {events_after_revise:?}"
     );
 
-    // Subsequent PASS persists the ad-hoc task, stamps verdict_id, and emits task.created + task.released
-    mock.push_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-adhoc-pass-1",
-            "findings": []
-        }),
-    );
+    // Subsequent clean check persists the ad-hoc task, stamps ref_id into verdict_id, and emits task.created + task.released
+    mock.push_response(200, hearsay_clean("hearsay-44444444"));
     let pass_res = call_tool_ok(
         port,
         3,
@@ -2267,21 +2383,20 @@ fn test_release_task_adhoc_revise_writes_no_file_or_events() {
     );
     let created_id = pass_res["created_id"]
         .as_str()
-        .expect("PASS ad-hoc release must return created_id");
+        .expect("clean ad-hoc release must return created_id");
     assert_eq!(
         pass_res["verdict_id"].as_str(),
-        Some("verdict-adhoc-pass-1")
+        Some("hearsay-44444444")
     );
     let pass_req = mock.last_request();
     assert_eq!(
-        pass_req["task_id"].as_str(),
-        Some(created_id),
-        "VerifierRequest.task_id must match persisted ad-hoc task id"
+        pass_req,
+        json!({ "claims": VALID_ARGDOWN_HANDBACK.trim() })
     );
 
     let fm_pass = read_task_frontmatter_on_disk(&pkb_root, created_id);
     assert_eq!(fm_pass["status"].as_str(), Some("done"));
-    assert_eq!(fm_pass["verdict_id"].as_str(), Some("verdict-adhoc-pass-1"));
+    assert_eq!(fm_pass["verdict_id"].as_str(), Some("hearsay-44444444"));
 
     let feed_after_pass = call_tool_ok(
         port,
@@ -2294,15 +2409,15 @@ fn test_release_task_adhoc_revise_writes_no_file_or_events() {
         events_after_pass
             .iter()
             .any(|ev| event_type_of(ev) == "task.created" && event_matches_id(ev, created_id)),
-        "PASS ad-hoc release must emit task.created: {events_after_pass:?}"
+        "clean ad-hoc release must emit task.created: {events_after_pass:?}"
     );
     assert!(
         events_after_pass.iter().any(|ev| {
             event_type_of(ev) == "task.released"
                 && event_matches_id(ev, created_id)
-                && ev["verdict_id"].as_str() == Some("verdict-adhoc-pass-1")
+                && ev["verdict_id"].as_str() == Some("hearsay-44444444")
         }),
-        "PASS ad-hoc release must emit task.released with verdict_id: {events_after_pass:?}"
+        "clean ad-hoc release must emit task.released with verdict_id: {events_after_pass:?}"
     );
 }
 
@@ -2376,11 +2491,11 @@ fn test_update_task_and_complete_task_verifier_gating() {
 
     mock.push_response(
         200,
-        json!({
-            "verdict": "REVISE",
-            "verdict_id": "verdict-upd-revise-1",
-            "findings": ["Missing test output in completion_evidence"]
-        }),
+        hearsay_objected(
+            "hearsay-55555555",
+            "logic",
+            "[Gap]: Missing test output in completion_evidence\n  -> [Main]",
+        ),
     );
     let upd_revise_err = call_tool_err_message(
         port,
@@ -2394,18 +2509,16 @@ fn test_update_task_and_complete_task_verifier_gating() {
         }),
     );
     assert!(
-        upd_revise_err.contains("REVISE")
+        upd_revise_err.contains("objections")
             && upd_revise_err.contains("Missing test output in completion_evidence"),
-        "update_task REVISE error must include verdict and findings: {upd_revise_err}"
+        "update_task objections error must include findings: {upd_revise_err}"
     );
     assert_eq!(mock.request_count(), 1);
     let upd_req = mock.last_request();
-    assert_eq!(upd_req["task_id"].as_str(), Some(t_upd.as_str()));
     assert_eq!(
-        upd_req["summary"].as_str(),
-        Some("Initial update_task attempt")
+        upd_req,
+        json!({ "claims": "Initial update_task attempt" })
     );
-    assert_eq!(upd_req["artifacts"], json!([]));
 
     let fm_upd_after_revise = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
     assert_eq!(fm_upd_after_revise["status"].as_str(), Some("in_progress"));
@@ -2416,7 +2529,7 @@ fn test_update_task_and_complete_task_verifier_gating() {
     assert_eq!(
         fm_upd_child_after_revise["status"].as_str(),
         Some("ready"),
-        "REVISE on update_task must not cascade-close open children"
+        "objections on update_task must not cascade-close open children"
     );
 
     let feed_before_upd_pass = call_tool_ok(
@@ -2431,17 +2544,10 @@ fn test_update_task_and_complete_task_verifier_gating() {
             .unwrap()
             .iter()
             .any(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_upd)),
-        "REVISE on update_task must emit zero task.released events"
+        "objections on update_task must emit zero task.released events"
     );
 
-    mock.push_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-upd-pass-1",
-            "findings": []
-        }),
-    );
+    mock.push_response(200, hearsay_clean("hearsay-66666666"));
     let upd_pass_res = call_tool_ok(
         port,
         7,
@@ -2455,13 +2561,13 @@ fn test_update_task_and_complete_task_verifier_gating() {
     );
     assert_eq!(
         upd_pass_res["verdict_id"].as_str(),
-        Some("verdict-upd-pass-1")
+        Some("hearsay-66666666")
     );
     let fm_upd_pass = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
     assert_eq!(fm_upd_pass["status"].as_str(), Some("done"));
     assert_eq!(
         fm_upd_pass["verdict_id"].as_str(),
-        Some("verdict-upd-pass-1")
+        Some("hearsay-66666666")
     );
     let fm_upd_child_pass = read_task_frontmatter_on_disk(&pkb_root, &t_upd_child);
     assert_eq!(fm_upd_child_pass["status"].as_str(), Some("done"));
@@ -2477,15 +2583,15 @@ fn test_update_task_and_complete_task_verifier_gating() {
         .unwrap()
         .iter()
         .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_upd))
-        .expect("PASS update_task(status=\"done\") must emit task.released");
+        .expect("clean update_task(status=\"done\") must emit task.released");
     assert_eq!(
         upd_released["verdict_id"].as_str(),
-        Some("verdict-upd-pass-1"),
+        Some("hearsay-66666666"),
         "update_task task.released must carry verdict_id: {upd_released}"
     );
 
     // Verdict retirement on reopen: reopening retires verdict_id into verdict_history and clears
-    // active verdict_id; re-closing via update_task stamps the new verdict while keeping the old
+    // active verdict_id; re-closing via update_task stamps the new reference while keeping the old
     // one on record, and manual edits to verdict_id / verdict_history remain rejected.
     call_tool_ok(
         port,
@@ -2505,17 +2611,10 @@ fn test_update_task_and_complete_task_verifier_gating() {
     );
     assert_eq!(
         fm_upd_reopened["verdict_history"],
-        json!(["verdict-upd-pass-1"]),
+        json!(["hearsay-66666666"]),
         "reopening must retire prior verdict_id into verdict_history: {fm_upd_reopened}"
     );
-    mock.push_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-upd-pass-2",
-            "findings": []
-        }),
-    );
+    mock.push_response(200, hearsay_clean("hearsay-77777777"));
     let reclose_res = call_tool_ok(
         port,
         10,
@@ -2528,24 +2627,24 @@ fn test_update_task_and_complete_task_verifier_gating() {
     );
     assert_eq!(
         reclose_res["verdict_id"].as_str(),
-        Some("verdict-upd-pass-2"),
+        Some("hearsay-77777777"),
         "re-close via update_task must return new verdict_id: {reclose_res}"
     );
     let fm_upd_after_reclose = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
     assert_eq!(fm_upd_after_reclose["status"].as_str(), Some("done"));
     assert_eq!(
         fm_upd_after_reclose["verdict_id"].as_str(),
-        Some("verdict-upd-pass-2")
+        Some("hearsay-77777777")
     );
     assert_eq!(
         fm_upd_after_reclose["verdict_history"],
-        json!(["verdict-upd-pass-1"])
+        json!(["hearsay-66666666"])
     );
     let raw_upd_after_reclose = read_task_raw_on_disk(&pkb_root, &t_upd);
     assert!(
-        raw_upd_after_reclose.contains("verdict-upd-pass-1")
-            && raw_upd_after_reclose.contains("verdict-upd-pass-2"),
-        "task body must keep both verdicts: {raw_upd_after_reclose}"
+        raw_upd_after_reclose.contains("hearsay-66666666")
+            && raw_upd_after_reclose.contains("hearsay-77777777"),
+        "task frontmatter must keep both references: {raw_upd_after_reclose}"
     );
 
     let tamper_vid_err = call_tool_err_message(
@@ -2554,7 +2653,7 @@ fn test_update_task_and_complete_task_verifier_gating() {
         "update_task",
         json!({
             "id": t_upd,
-            "verdict_id": "verdict-tampered"
+            "verdict_id": "hearsay-tampered"
         }),
     );
     assert!(
@@ -2567,7 +2666,7 @@ fn test_update_task_and_complete_task_verifier_gating() {
         "update_task",
         json!({
             "id": t_upd,
-            "verdict_history": ["verdict-tampered"]
+            "verdict_history": ["hearsay-tampered"]
         }),
     );
     assert!(
@@ -2577,14 +2676,14 @@ fn test_update_task_and_complete_task_verifier_gating() {
     let fm_upd_after_tamper = read_task_frontmatter_on_disk(&pkb_root, &t_upd);
     assert_eq!(
         fm_upd_after_tamper["verdict_id"].as_str(),
-        Some("verdict-upd-pass-2")
+        Some("hearsay-77777777")
     );
     assert_eq!(
         fm_upd_after_tamper["verdict_history"],
-        json!(["verdict-upd-pass-1"])
+        json!(["hearsay-66666666"])
     );
 
-    // 2. complete_task: REVISE blocks closure; PASS stamps verdict_id and emits task.released.
+    // 2. complete_task: objections block closure; clean check stamps verdict_id and emits task.released.
     let t_cmp = call_tool_ok(
         port,
         11,
@@ -2625,11 +2724,11 @@ fn test_update_task_and_complete_task_verifier_gating() {
 
     mock.push_response(
         200,
-        json!({
-            "verdict": "REVISE",
-            "verdict_id": "verdict-cmp-revise-1",
-            "findings": ["Artifact URL missing test log"]
-        }),
+        hearsay_objected(
+            "hearsay-88888888",
+            "hearsay",
+            "[Attribution]: Artifact URL missing test log\n  -> [Main]",
+        ),
     );
     let cmp_revise_err = call_tool_err_message(
         port,
@@ -2643,9 +2742,9 @@ fn test_update_task_and_complete_task_verifier_gating() {
         }),
     );
     assert!(
-        cmp_revise_err.contains("REVISE")
+        cmp_revise_err.contains("objections")
             && cmp_revise_err.contains("Artifact URL missing test log"),
-        "complete_task REVISE error must include verdict and findings: {cmp_revise_err}"
+        "complete_task objections error must include findings: {cmp_revise_err}"
     );
     assert_eq!(
         read_task_frontmatter_on_disk(&pkb_root, &t_cmp)["status"].as_str(),
@@ -2657,7 +2756,7 @@ fn test_update_task_and_complete_task_verifier_gating() {
     assert_eq!(
         read_task_frontmatter_on_disk(&pkb_root, &t_cmp_child)["status"].as_str(),
         Some("ready"),
-        "REVISE on complete_task must not cascade-close open children"
+        "objections on complete_task must not cascade-close open children"
     );
 
     let feed_before_cmp_pass = call_tool_ok(
@@ -2672,17 +2771,10 @@ fn test_update_task_and_complete_task_verifier_gating() {
             .unwrap()
             .iter()
             .any(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_cmp)),
-        "REVISE on complete_task must emit zero task.released events"
+        "objections on complete_task must emit zero task.released events"
     );
 
-    mock.push_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-cmp-pass-1",
-            "findings": []
-        }),
-    );
+    mock.push_response(200, hearsay_clean("hearsay-99999999"));
     let cmp_pass_res = call_tool_ok(
         port,
         16,
@@ -2696,13 +2788,13 @@ fn test_update_task_and_complete_task_verifier_gating() {
     );
     assert_eq!(
         cmp_pass_res["verdict_id"].as_str(),
-        Some("verdict-cmp-pass-1")
+        Some("hearsay-99999999")
     );
     let fm_cmp_pass = read_task_frontmatter_on_disk(&pkb_root, &t_cmp);
     assert_eq!(fm_cmp_pass["status"].as_str(), Some("done"));
     assert_eq!(
         fm_cmp_pass["verdict_id"].as_str(),
-        Some("verdict-cmp-pass-1")
+        Some("hearsay-99999999")
     );
     assert_eq!(
         read_task_frontmatter_on_disk(&pkb_root, &t_cmp_child)["status"].as_str(),
@@ -2720,10 +2812,10 @@ fn test_update_task_and_complete_task_verifier_gating() {
         .unwrap()
         .iter()
         .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_cmp))
-        .expect("PASS complete_task must emit task.released");
+        .expect("clean complete_task must emit task.released");
     assert_eq!(
         cmp_released["verdict_id"].as_str(),
-        Some("verdict-cmp-pass-1"),
+        Some("hearsay-99999999"),
         "complete_task task.released must carry verdict_id: {cmp_released}"
     );
 }
@@ -2748,7 +2840,7 @@ fn test_release_task_verdict_on_record_and_no_format_gate() {
             "slug": "verdict-on-record",
             "project": "alpha",
             "status": "ready",
-            "body": "## Ask\nNic's own words: fix the widget.\n\n## Goal\nA later paraphrase.\n\n## Acceptance\n- [x] Widget fixed\n"
+            "body": "## Ask\nOriginal ask: fix the widget.\n\n## Goal\nA later paraphrase.\n\n## Acceptance\n- [x] Widget fixed\n"
         }),
     )["id"]
         .as_str()
@@ -2761,11 +2853,8 @@ fn test_release_task_verdict_on_record_and_no_format_gate() {
         json!({ "id": t, "assignee": "builder-1" }),
     );
 
-    // A. Unavailable check: never accepted, told plainly, task stays in progress.
-    mock.push_response(
-        200,
-        json!({ "verdict": "UNAVAILABLE", "findings": ["judge timed out"] }),
-    );
+    // A. Incomplete check: never accepted, told plainly, task stays in progress.
+    mock.push_response(200, hearsay_incomplete("judge timed out"));
     let err = call_tool_err_message(
         port,
         3,
@@ -2774,22 +2863,15 @@ fn test_release_task_verdict_on_record_and_no_format_gate() {
     );
     assert!(
         err.contains("could not run") && err.contains("NOT accepted"),
-        "unavailable must say the check could not run: {err}"
+        "incomplete check must say the check could not run: {err}"
     );
     assert_eq!(
         read_task_frontmatter_on_disk(&pkb_root, &t)["status"].as_str(),
         Some("in_progress")
     );
 
-    // B. Prose handback reaches the verifier (no format gate), judged against ## Ask.
-    mock.push_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-record-1",
-            "consolidated_argdown": "[Fixed]: The widget was fixed and the test shown."
-        }),
-    );
+    // B. Prose handback reaches the verifier (no format gate), sending claims only.
+    mock.push_response(200, hearsay_clean("hearsay-abcd1234"));
     let ok = call_tool_ok(
         port,
         4,
@@ -2797,17 +2879,14 @@ fn test_release_task_verdict_on_record_and_no_format_gate() {
         json!({ "id": t, "status": "done", "summary": "I fixed the widget and ran the test.", "wait": true }),
     );
     assert_eq!(ok["status"].as_str(), Some("done"));
+    assert_eq!(ok["verdict_id"].as_str(), Some("hearsay-abcd1234"));
     let req = mock.last_request();
     assert_eq!(
-        req["ask"].as_str(),
-        Some("Nic's own words: fix the widget.")
-    );
-    assert_eq!(
-        req["claims"].as_str(),
-        Some("I fixed the widget and ran the test.")
+        req,
+        json!({ "claims": "I fixed the widget and ran the test." })
     );
 
-    // C. The PASS verdict and its reasons are on the task.
+    // C. No verifier block is appended to the task body.
     let raw = read_task_raw_on_disk(&pkb_root, &t);
     assert!(
         !raw.contains("## Verifier Verdict"),
@@ -2850,11 +2929,11 @@ fn test_release_task_wait_true_failure_writes_critique_on_task() {
 
     mock.push_response(
         200,
-        json!({
-            "verdict": "FAIL",
-            "verdict_id": "verdict-sync-fail",
-            "text": "FAIL: nothing shown.\n\n[Fixed]: unsupported"
-        }),
+        hearsay_objected(
+            "hearsay-beef0001",
+            "logic",
+            "[Fixed]: unsupported — nothing shown",
+        ),
     );
     let err = call_tool_err_message(
         port,
@@ -2862,7 +2941,10 @@ fn test_release_task_wait_true_failure_writes_critique_on_task() {
         "release_task",
         json!({ "id": t, "status": "done", "summary": "All tests pass.", "wait": true }),
     );
-    assert!(err.contains("FAIL"), "caller still gets the failure: {err}");
+    assert!(
+        err.contains("objections") && err.contains("nothing shown"),
+        "caller still gets the objections: {err}"
+    );
     assert_eq!(
         read_task_frontmatter_on_disk(&pkb_root, &t)["status"].as_str(),
         Some("in_progress")
@@ -2907,14 +2989,7 @@ fn test_release_task_summary_argdown_fallback() {
         json!({ "id": t_fallback, "assignee": "builder-1" }),
     );
 
-    mock.push_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-fallback-1",
-            "findings": []
-        }),
-    );
+    mock.push_response(200, hearsay_clean("hearsay-fb000001"));
 
     let summary_argdown = "[Fallback-Claim]: Completed summary fallback test.\n  +> [Evidence]: Verified tests locally.";
     let res = call_tool_ok(
@@ -2929,11 +3004,10 @@ fn test_release_task_summary_argdown_fallback() {
         }),
     );
     assert_eq!(res["status"].as_str(), Some("done"));
-    assert_eq!(res["verdict_id"].as_str(), Some("verdict-fallback-1"));
+    assert_eq!(res["verdict_id"].as_str(), Some("hearsay-fb000001"));
     assert_eq!(mock.request_count(), 1);
     let req = mock.last_request();
-    assert_eq!(req["claims"].as_str(), Some(summary_argdown));
-    assert_eq!(req["provider_override"].as_str(), Some("headless_cli"));
+    assert_eq!(req, json!({ "claims": summary_argdown }));
 }
 
 #[test]
@@ -3005,16 +3079,14 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
         &format!("/events?project=alpha&since_seq={latest_seq}"),
     );
 
-    // 1. Omitted wait (wait=false default) with gated REVISE
+    // 1. Omitted wait (wait=false default) with gated Stage 2 objection
     let gate_revise = mock.push_gated_response(
         200,
-        json!({
-            "verdict": "REVISE",
-            "verdict_id": "verdict-async-revise-1",
-            "module_findings": [
-                { "module": "substance", "findings_argdown": "[Gap]: Missing boundary check." }
-            ]
-        }),
+        hearsay_objected(
+            "hearsay-a51c0001",
+            "logic",
+            "[Gap]: Missing boundary check.\n  -> [Main]",
+        ),
     );
 
     let settle_res = call_tool_ok(
@@ -3196,31 +3268,15 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
         "manual create(status=\"settling\") must be rejected: {manual_create_settling}"
     );
 
-    // Verify frozen ask/acceptance/claims/provider_override/artifacts reached mock verifier
+    // Verify claims-only payload reached mock verifier (omitting provider_override and harness fields)
     let req1 = mock.last_request();
-    assert_eq!(req1["task_id"].as_str(), Some(t_up.as_str()));
-    assert_eq!(req1["provider_override"].as_str(), Some("headless_cli"));
     assert_eq!(
-        req1["claims"].as_str().map(str::trim),
-        Some(VALID_ARGDOWN_HANDBACK.trim())
+        req1,
+        json!({ "claims": VALID_ARGDOWN_HANDBACK.trim() }),
+        "verifier POST JSON must send only claims: {req1}"
     );
-    assert_eq!(req1["ask"].as_str(), Some(original_ask));
-    assert_eq!(req1["acceptance"].as_str(), Some(original_acceptance));
-    assert!(
-        req1.get("standard_of_proof").is_none(),
-        "verifier POST JSON must not carry 'standard_of_proof': {req1}"
-    );
-    assert_eq!(
-        req1["summary"].as_str(),
-        Some("Submitting Phase 2 release for review")
-    );
-    assert!(req1["artifacts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|v| v.as_str() == Some("https://example.com/pr/70")));
 
-    // Release REVISE gate -> expect task.remanded on SSE, revert to in_progress, critique stored, verdict_id unstamped
+    // Release objection gate -> expect task.remanded on SSE, revert to in_progress, critique in event summary, verdict_id unstamped
     gate_revise.send(()).unwrap();
     let revise_frame = loop {
         let f = sse.next_frame(SSE_TIMEOUT);
@@ -3236,40 +3292,48 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
     assert!(
         revise_frame.data["summary"]
             .as_str()
-            .is_some_and(|s| !s.contains('\n') && s.contains("Missing boundary check")),
+            .is_some_and(|s| !s.contains('\n')
+                && s.contains("OBJECTIONS")
+                && s.contains("Missing boundary check")),
         "task.remanded summary must include single-line critique: {:?}",
         revise_frame.data
     );
+    assert!(
+        revise_frame.data["artifacts"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("https://example.com/pr/70"))),
+        "task.remanded must retain artifacts: {:?}",
+        revise_frame.data
+    );
 
-    // Confirm on-disk state after REVISE
+    // Confirm on-disk state after objection remand
     let fm_after_revise = read_task_frontmatter_on_disk(&pkb_root, &t_up);
     assert_eq!(fm_after_revise["status"].as_str(), Some("in_progress"));
     assert!(
         fm_after_revise
             .get("verdict_id")
             .is_none_or(|v| v.is_null()),
-        "REVISE remand must leave verdict_id unstamped so re-release can pass: {fm_after_revise}"
+        "objection remand must leave verdict_id unstamped so re-release can pass: {fm_after_revise}"
     );
     assert!(
         fm_after_revise.get("reason").is_none(),
-        "REVISE remand must not stamp the critique on frontmatter: {fm_after_revise}"
+        "objection remand must not stamp the critique on frontmatter: {fm_after_revise}"
     );
     let raw_after_revise = read_task_raw_on_disk(&pkb_root, &t_up);
     assert!(
         !raw_after_revise.contains("## Verifier Critique"),
-        "REVISE remand must not write a critique into the task body"
+        "objection remand must not write a critique into the task body"
     );
     let down_after_revise = call_tool_ok(port, 9, "get_task_status", json!({ "id": t_down }));
     assert_eq!(down_after_revise["blocked"].as_bool(), Some(true));
 
-    // 2. Re-release with FAIL verdict -> reverts to in_progress, stamps no verdict_id, emits task.remanded
+    // 2. Re-release with Stage 1 restate gaps -> reverts to in_progress, stamps no verdict_id, emits task.remanded
     mock.push_response(
         200,
-        json!({
-            "verdict": "FAIL",
-            "verdict_id": "verdict-async-fail-2",
-            "consolidated_argdown": "[Defect]: Missing negative path proof."
-        }),
+        hearsay_restate_gaps(
+            "hearsay-a51c0002",
+            "[Defect]: Missing negative path proof.\n  -> [Main]",
+        ),
     );
     let fail_settle = call_tool_ok(
         port,
@@ -3294,22 +3358,15 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
         fail_frame.data["summary"]
             .as_str()
             .is_some_and(|s| s.contains("Missing negative path proof")),
-        "FAIL task.remanded summary must include critique: {:?}",
+        "restate-gap task.remanded summary must include critique: {:?}",
         fail_frame.data
     );
     let fm_after_fail = read_task_frontmatter_on_disk(&pkb_root, &t_up);
     assert_eq!(fm_after_fail["status"].as_str(), Some("in_progress"));
     assert!(fm_after_fail.get("verdict_id").is_none_or(|v| v.is_null()));
 
-    // 3. Re-release with PASS verdict -> transitions settling -> done, stamps verdict_id, emits task.done + task.ready
-    mock.push_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-async-pass-3",
-            "findings": []
-        }),
-    );
+    // 3. Re-release with clean check -> transitions settling -> done, stamps verdict_id, emits task.done + task.ready
+    mock.push_response(200, hearsay_clean("hearsay-a51c0003"));
     let pass_settle = call_tool_ok(
         port,
         11,
@@ -3317,7 +3374,7 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
         json!({
             "id": t_up,
             "status": "done",
-            "summary": "Final PASS release",
+            "summary": "Final clean release",
             "handback": VALID_ARGDOWN_HANDBACK
         }),
     );
@@ -3329,39 +3386,46 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
     while !(saw_done && saw_ready) && wait_done.elapsed() < SSE_TIMEOUT {
         let f = sse.next_frame(SSE_TIMEOUT);
         if f.event.as_deref() == Some("task.done") && event_matches_id(&f.data, &t_up) {
-            assert_eq!(f.data["verdict_id"].as_str(), Some("verdict-async-pass-3"));
+            assert_eq!(f.data["verdict_id"].as_str(), Some("hearsay-a51c0003"));
+            assert!(
+                f.data["summary"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("(CLEAN)")),
+                "task.done summary must note CLEAN: {:?}",
+                f.data
+            );
             saw_done = true;
         } else if f.event.as_deref() == Some("task.ready") && event_matches_id(&f.data, &t_down) {
             saw_ready = true;
         }
     }
-    assert!(saw_done, "PASS async settlement must emit SSE task.done");
+    assert!(saw_done, "clean async settlement must emit SSE task.done");
     assert!(
         saw_ready,
-        "PASS async settlement must emit SSE task.ready for downstream depends_on task"
+        "clean async settlement must emit SSE task.ready for downstream depends_on task"
     );
 
     let fm_after_pass = read_task_frontmatter_on_disk(&pkb_root, &t_up);
     assert_eq!(fm_after_pass["status"].as_str(), Some("done"));
     assert_eq!(
         fm_after_pass["verdict_id"].as_str(),
-        Some("verdict-async-pass-3")
+        Some("hearsay-a51c0003")
     );
     let down_after_pass = call_tool_ok(port, 12, "get_task_status", json!({ "id": t_down }));
     assert_eq!(down_after_pass["blocked"].as_bool(), Some(false));
     assert_eq!(down_after_pass["ready"].as_bool(), Some(true));
 
-    // 4. AMENDED verdict under wait=false transitions settling -> done, stamps verdict_id, emits task.done
-    let t_amend_async = call_tool_ok(
+    // 4. Incomplete Stage 2 lens under wait=false remands as UNAVAILABLE with lens timeout detail
+    let t_incomplete_async = call_tool_ok(
         port,
         13,
         "create_task",
         json!({
-            "title": "Two Phase Amended Task",
-            "slug": "two-phase-amend",
+            "title": "Two Phase Incomplete Lens Task",
+            "slug": "two-phase-incomplete",
             "project": "alpha",
             "status": "ready",
-            "body": "## Ask\nTest AMENDED async settlement.\n\n## Acceptance\n- [x] Verified\n"
+            "body": "## Ask\nTest incomplete async settlement.\n\n## Acceptance\n- [x] Verified\n"
         }),
     )["id"]
         .as_str()
@@ -3371,50 +3435,53 @@ fn test_release_task_two_phase_wait_false_settlement_and_locking() {
         port,
         14,
         "claim_task",
-        json!({ "id": t_amend_async, "assignee": "builder-1" }),
+        json!({ "id": t_incomplete_async, "assignee": "builder-1" }),
     );
     mock.push_response(
         200,
         json!({
-            "verdict": "AMENDED",
-            "verdict_id": "verdict-async-amend-4",
-            "findings": ["Qualified conclusion scope"]
+            "ref_id": "hearsay-a51c0004",
+            "clean": false,
+            "format_valid": true,
+            "incomplete": true,
+            "argdown": "[Main]: ok\n\n[Check-Incomplete-axioms]: timeout",
+            "module_findings": [
+                { "module_id": "logic", "status": "COMPLETED", "objections_argdown": null, "error_detail": null },
+                { "module_id": "axioms", "status": "TIMEOUT", "objections_argdown": null, "error_detail": "module timed out after 50000 ms" }
+            ]
         }),
     );
-    let amend_res = call_tool_ok(
+    let inc_res = call_tool_ok(
         port,
         15,
         "release_task",
         json!({
-            "id": t_amend_async,
+            "id": t_incomplete_async,
             "status": "done",
-            "summary": "Amended async settlement",
+            "summary": "Incomplete async settlement",
             "handback": VALID_ARGDOWN_HANDBACK
         }),
     );
-    assert_eq!(amend_res["status"].as_str(), Some("settling"));
+    assert_eq!(inc_res["status"].as_str(), Some("settling"));
 
-    let amend_done_frame = loop {
+    let inc_remand_frame = loop {
         let f = sse.next_frame(SSE_TIMEOUT);
-        if f.event.as_deref() == Some("task.done") && event_matches_id(&f.data, &t_amend_async) {
+        if f.event.as_deref() == Some("task.remanded")
+            && event_matches_id(&f.data, &t_incomplete_async)
+        {
             break f;
         }
     };
-    assert_eq!(
-        amend_done_frame.data["verdict_id"].as_str(),
-        Some("verdict-async-amend-4")
-    );
-    let fm_amend_async = read_task_frontmatter_on_disk(&pkb_root, &t_amend_async);
-    assert_eq!(fm_amend_async["status"].as_str(), Some("done"));
-    assert_eq!(
-        fm_amend_async["verdict_id"].as_str(),
-        Some("verdict-async-amend-4")
-    );
-    let raw_amend_async = read_task_raw_on_disk(&pkb_root, &t_amend_async);
     assert!(
-        !raw_amend_async.contains("## Verifier Verdict"),
-        "the verdict must not be written on the task: {raw_amend_async}"
+        inc_remand_frame.data["summary"]
+            .as_str()
+            .is_some_and(|s| s.contains("UNAVAILABLE") && s.contains("axioms (TIMEOUT)")),
+        "incomplete lens remand summary must report UNAVAILABLE and lens timeout: {:?}",
+        inc_remand_frame.data
     );
+    let fm_inc_async = read_task_frontmatter_on_disk(&pkb_root, &t_incomplete_async);
+    assert_eq!(fm_inc_async["status"].as_str(), Some("in_progress"));
+    assert!(fm_inc_async.get("verdict_id").is_none_or(|v| v.is_null()));
 }
 
 #[test]
@@ -3429,14 +3496,7 @@ fn test_release_task_adhoc_wait_false_settlement() {
     let port = server.port;
 
     let mut sse = SseClient::connect(port, "/events?project=alpha&since_seq=0");
-    mock.push_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-adhoc-async-1",
-            "findings": []
-        }),
-    );
+    mock.push_response(200, hearsay_clean("hearsay-ad0c0001"));
 
     let res = call_tool_ok(
         port,
@@ -3468,16 +3528,16 @@ fn test_release_task_adhoc_wait_false_settlement() {
             saw_created = true;
         } else if f.event.as_deref() == Some("task.done") && event_matches_id(&f.data, &created_id)
         {
-            assert_eq!(f.data["verdict_id"].as_str(), Some("verdict-adhoc-async-1"));
+            assert_eq!(f.data["verdict_id"].as_str(), Some("hearsay-ad0c0001"));
             saw_done = true;
         }
     }
     assert!(saw_created, "ad-hoc wait=false must emit task.created");
-    assert!(saw_done, "ad-hoc wait=false PASS must emit task.done");
+    assert!(saw_done, "ad-hoc wait=false clean check must emit task.done");
 
     let fm = read_task_frontmatter_on_disk(&pkb_root, &created_id);
     assert_eq!(fm["status"].as_str(), Some("done"));
-    assert_eq!(fm["verdict_id"].as_str(), Some("verdict-adhoc-async-1"));
+    assert_eq!(fm["verdict_id"].as_str(), Some("hearsay-ad0c0001"));
 }
 
 fn find_task_path_on_disk(pkb_root: &Path, task_id: &str) -> PathBuf {
@@ -3552,14 +3612,7 @@ fn test_release_task_wait_false_recursive_cascade_fail_open_and_unreachable_rema
         "claim_task",
         json!({ "id": rec_parent, "assignee": "builder-1" }),
     );
-    mock.push_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-rec-async-1",
-            "findings": []
-        }),
-    );
+    mock.push_response(200, hearsay_clean("hearsay-0ec00001"));
     let rec_res = call_tool_ok(
         port,
         4,
@@ -3581,7 +3634,7 @@ fn test_release_task_wait_false_recursive_cascade_fail_open_and_unreachable_rema
     };
     assert_eq!(
         rec_done.data["verdict_id"].as_str(),
-        Some("verdict-rec-async-1")
+        Some("hearsay-0ec00001")
     );
     assert_eq!(
         read_task_frontmatter_on_disk(&pkb_root, &rec_parent)["status"].as_str(),
@@ -3632,14 +3685,8 @@ fn test_release_task_wait_false_recursive_cascade_fail_open_and_unreachable_rema
         "claim_task",
         json!({ "id": fail_parent, "assignee": "builder-1" }),
     );
-    let gate_cascade_pass = mock.push_gated_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-rec-fail-2",
-            "findings": []
-        }),
-    );
+    let gate_cascade_pass =
+        mock.push_gated_response(200, hearsay_clean("hearsay-0ec00002"));
     let calls_before = mock.request_count();
     let fail_settle = call_tool_ok(
         port,
@@ -3863,14 +3910,7 @@ fn test_release_task_wait_false_atomic_cascade_and_parent_rollback() {
         json!({ "id": p1, "assignee": "builder-1" }),
     );
 
-    let gate_partial = mock.push_gated_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-partial-cascade-1",
-            "findings": []
-        }),
-    );
+    let gate_partial = mock.push_gated_response(200, hearsay_clean("hearsay-ca5c0001"));
     let calls_before_1 = mock.request_count();
     let settle_p1 = call_tool_ok(
         port,
@@ -4023,14 +4063,7 @@ fn test_release_task_wait_false_atomic_cascade_and_parent_rollback() {
         "claim_task",
         json!({ "id": p2, "assignee": "builder-1" }),
     );
-    let gate_deleted = mock.push_gated_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-deleted-cascade-2",
-            "findings": []
-        }),
-    );
+    let gate_deleted = mock.push_gated_response(200, hearsay_clean("hearsay-ca5c0002"));
     let calls_before_2 = mock.request_count();
     let settle_p2 = call_tool_ok(
         port,
@@ -4143,14 +4176,7 @@ fn test_release_task_wait_false_atomic_cascade_and_parent_rollback() {
         json!({ "id": p3, "assignee": "builder-1" }),
     );
 
-    let gate_conflict = mock.push_gated_response(
-        200,
-        json!({
-            "verdict": "PASS",
-            "verdict_id": "verdict-post-cascade-new",
-            "findings": []
-        }),
-    );
+    let gate_conflict = mock.push_gated_response(200, hearsay_clean("hearsay-ca5c0003"));
     let calls_before_3 = mock.request_count();
     let settle_p3 = call_tool_ok(
         port,
@@ -4275,10 +4301,7 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
         "claim_task",
         json!({ "id": t_async, "assignee": "builder-1" }),
     );
-    mock.push_response(
-        200,
-        json!({ "verdict": "PASS", "verdict_id": "v-async-1", "findings": ["first pass"] }),
-    );
+    mock.push_response(200, hearsay_clean("hearsay-a1000001"));
     let r1 = call_tool_ok(
         port,
         3,
@@ -4294,14 +4317,14 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
     loop {
         let f = sse.next_frame(SSE_TIMEOUT);
         if f.event.as_deref() == Some("task.done") && event_matches_id(&f.data, &t_async) {
-            assert_eq!(f.data["verdict_id"].as_str(), Some("v-async-1"));
+            assert_eq!(f.data["verdict_id"].as_str(), Some("hearsay-a1000001"));
             break;
         }
     }
     let fm_v1 = read_task_frontmatter_on_disk(&pkb_root, &t_async);
-    assert_eq!(fm_v1["verdict_id"].as_str(), Some("v-async-1"));
+    assert_eq!(fm_v1["verdict_id"].as_str(), Some("hearsay-a1000001"));
 
-    // Reopen done -> ready retires v-async-1 to verdict_history
+    // Reopen done -> ready retires hearsay-a1000001 to verdict_history
     call_tool_ok(
         port,
         4,
@@ -4310,7 +4333,7 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
     );
     let fm_reopened = read_task_frontmatter_on_disk(&pkb_root, &t_async);
     assert!(fm_reopened.get("verdict_id").is_none_or(|v| v.is_null()));
-    assert_eq!(fm_reopened["verdict_history"], json!(["v-async-1"]));
+    assert_eq!(fm_reopened["verdict_history"], json!(["hearsay-a1000001"]));
 
     call_tool_ok(
         port,
@@ -4318,10 +4341,7 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
         "claim_task",
         json!({ "id": t_async, "assignee": "builder-2" }),
     );
-    mock.push_response(
-        200,
-        json!({ "verdict": "PASS", "verdict_id": "v-async-2", "findings": ["second pass"] }),
-    );
+    mock.push_response(200, hearsay_clean("hearsay-a1000002"));
     let r2 = call_tool_ok(
         port,
         6,
@@ -4337,16 +4357,19 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
     loop {
         let f = sse.next_frame(SSE_TIMEOUT);
         if f.event.as_deref() == Some("task.done") && event_matches_id(&f.data, &t_async) {
-            assert_eq!(f.data["verdict_id"].as_str(), Some("v-async-2"));
+            assert_eq!(f.data["verdict_id"].as_str(), Some("hearsay-a1000002"));
             break;
         }
     }
 
     let got_async = call_tool_ok(port, 7, "get_task", json!({ "id": t_async }));
-    assert_eq!(got_async["frontmatter"]["verdict_id"], json!("v-async-2"));
+    assert_eq!(
+        got_async["frontmatter"]["verdict_id"],
+        json!("hearsay-a1000002")
+    );
     assert_eq!(
         got_async["frontmatter"]["verdict_history"],
-        json!(["v-async-1"])
+        json!(["hearsay-a1000001"])
     );
     // Manual verdict_history edits via update_task and update_body are rejected
     let upd_hist_err = call_tool_err_message(
@@ -4367,7 +4390,7 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
         json!({
             "id": t_async,
             "preserve_frontmatter": false,
-            "new_body": format!("---\nid: {t_async}\ntitle: Reopened Async Task\ntype: task\nstatus: done\nverdict_id: v-async-2\n---\n\nTampered.\n")
+            "new_body": format!("---\nid: {t_async}\ntitle: Reopened Async Task\ntype: task\nstatus: done\nverdict_id: hearsay-a1000002\n---\n\nTampered.\n")
         }),
     );
     assert_eq!(strip_hist_resp["result"]["isError"], json!(true));
@@ -4395,7 +4418,10 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
         .as_str()
         .unwrap()
         .to_string();
-    for (idx, vid) in ["v-sync-1", "v-sync-2", "v-sync-3"].iter().enumerate() {
+    for (idx, vid) in ["hearsay-51000001", "hearsay-51000002", "hearsay-51000003"]
+        .iter()
+        .enumerate()
+    {
         if idx > 0 {
             call_tool_ok(
                 port,
@@ -4404,10 +4430,7 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
                 json!({ "id": t_sync, "status": "in_progress" }),
             );
         }
-        mock.push_response(
-            200,
-            json!({ "verdict": "PASS", "verdict_id": vid, "findings": [] }),
-        );
+        mock.push_response(200, hearsay_clean(vid));
         let res = call_tool_ok(
             port,
             30 + idx as u64,
@@ -4424,16 +4447,19 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
         assert_eq!(res["verdict_id"].as_str(), Some(*vid));
     }
     let got_sync = call_tool_ok(port, 40, "get_task", json!({ "id": t_sync }));
-    assert_eq!(got_sync["frontmatter"]["verdict_id"], json!("v-sync-3"));
+    assert_eq!(
+        got_sync["frontmatter"]["verdict_id"],
+        json!("hearsay-51000003")
+    );
     assert_eq!(
         got_sync["frontmatter"]["verdict_history"],
-        json!(["v-sync-1", "v-sync-2"])
+        json!(["hearsay-51000001", "hearsay-51000002"])
     );
 
     // 3. Legacy already-reopened tasks (status=partial, verdict_id set, no verdict_history)
     for (is_wait, slug, old_vid, new_vid) in [
-        (false, "legacy-partial-async", "v-legacy-a1", "v-legacy-a2"),
-        (true, "legacy-partial-sync", "v-legacy-s1", "v-legacy-s2"),
+        (false, "legacy-partial-async", "v-legacy-a1", "hearsay-0e000001"),
+        (true, "legacy-partial-sync", "v-legacy-s1", "hearsay-0e000002"),
     ] {
         let tid = call_tool_ok(
             port,
@@ -4459,10 +4485,7 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
         );
         std::fs::write(&tpath, patched).unwrap();
 
-        mock.push_response(
-            200,
-            json!({ "verdict": "PASS", "verdict_id": new_vid, "findings": [] }),
-        );
+        mock.push_response(200, hearsay_clean(new_vid));
         let rel = call_tool_ok(
             port,
             if is_wait { 53 } else { 52 },
@@ -4679,7 +4702,7 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
         }),
     );
     assert!(
-        cmp_err.contains("already \"done\"") && cmp_err.contains("v-sync-3"),
+        cmp_err.contains("already \"done\"") && cmp_err.contains("hearsay-51000003"),
         "unexpected complete_task error: {cmp_err}"
     );
 
