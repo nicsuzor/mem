@@ -116,20 +116,7 @@ pub(super) fn parse_search_tier_mask(
                 continue;
             }
             let exact = tok.strip_prefix('=').unwrap_or(tok).trim();
-            if matches!(
-                exact.to_ascii_lowercase().as_str(),
-                "log"
-                    | "daily"
-                    | "meeting"
-                    | "meeting-note"
-                    | "meeting-notes"
-                    | "session"
-                    | "session-log"
-                    | "session_log"
-                    | "transcript"
-                    | "verbatim-log"
-                    | "verbatim_log"
-            ) {
+            if crate::graph::derive_tier(Some(exact), None) == crate::graph::CorpusTier::Log {
                 mask.log = true;
             }
         }
@@ -178,7 +165,10 @@ impl PkbSearchServer {
 
         let _date_filter = crate::date_filter::DateFilter::from_args(args)?;
 
-        if self.reranker.is_enabled() && !self.reranker.is_model_loaded() {
+        if self.embedder.is_available()
+            && self.reranker.is_enabled()
+            && !self.reranker.is_model_loaded()
+        {
             return Err(McpError {
                 code: ErrorCode::INTERNAL_ERROR,
                 message: Cow::from("reranker_unavailable"),
@@ -587,7 +577,10 @@ impl PkbSearchServer {
 
         let _date_filter = crate::date_filter::DateFilter::from_args(args)?;
 
-        if self.reranker.is_enabled() && !self.reranker.is_model_loaded() {
+        if self.embedder.is_available()
+            && self.reranker.is_enabled()
+            && !self.reranker.is_model_loaded()
+        {
             return Err(McpError {
                 code: ErrorCode::INTERNAL_ERROR,
                 message: Cow::from("reranker_unavailable"),
@@ -706,16 +699,21 @@ impl PkbSearchServer {
             (recency * boost) as f32
         });
 
-        let floor = args
+        let explicit_floor = args
             .get("floor")
             .and_then(|v| v.as_f64())
-            .or_else(|| args.get("min_score").and_then(|v| v.as_f64()))
-            .unwrap_or(0.0);
+            .or_else(|| args.get("min_score").and_then(|v| v.as_f64()));
+        let default_floor = if ranking_requested {
+            crate::ranking::DEFAULT_RERANK_SEARCH_FLOOR as f64
+        } else {
+            crate::ranking::DEFAULT_FUSED_SEARCH_FLOOR as f64
+        };
+        let ranking_floor = explicit_floor.unwrap_or(default_floor);
 
         let ranking_config = crate::ranking::RankingConfig {
             include_done,
             apply_type_boost: true,
-            floor,
+            floor: ranking_floor,
             proximity_boosts: if boost_map.is_empty() {
                 None
             } else {
@@ -737,35 +735,41 @@ impl PkbSearchServer {
         );
         let pkb_root: &std::path::Path = &self.pkb_root;
         let pre_pool_gate = |cand: &crate::vectordb::GateCandidate| -> bool {
-            if !allowed_tiers.contains(crate::graph::effective_tier(cand.tier, cand.path, pkb_root))
-            {
+            // Re-check fresh GraphStore state so stale VectorStore entries (e.g. newly
+            // archived, deleted, superseded, or privatised files) never consume pool slots or leak.
+            let Some(node) = graph.get_node(cand.id).or_else(|| graph.resolve(cand.id)) else {
+                return false;
+            };
+            let fresh_tier = crate::graph::effective_tier(node.tier, &node.path, pkb_root);
+            if !allowed_tiers.contains(fresh_tier) {
                 return false;
             }
-            if !include_private && crate::graph::is_private_doc(cand.tags, cand.path, pkb_root) {
+            if !include_private && crate::graph::is_private_doc(&node.tags, &node.path, pkb_root) {
                 return false;
             }
             if !include_superseded
-                && (cand.superseded
-                    || graph
-                        .get_node(cand.id)
-                        .is_some_and(|n| !n.superseded_by.is_empty()))
+                && (crate::graph::is_superseded_status(node.status.as_deref())
+                    || !node.superseded_by.is_empty())
             {
                 return false;
             }
-            if implied_genre.is_some() || explicit_genre.is_some() {
-                let node_genre = graph
-                    .get_node(cand.id)
-                    .or_else(|| graph.resolve(cand.id))
-                    .and_then(|n| n.genre.as_deref());
-                if !super::handlers_document::matches_genre_filter(
-                    node_genre,
-                    implied_genre,
-                    explicit_genre,
-                ) {
+            if actionable_only {
+                let node_type = node.node_type.as_deref().unwrap_or("untyped");
+                let is_actionable = crate::graph::TASK_TYPES.contains(&node_type)
+                    || matches!(node_type, "project" | "epic" | "task" | "learn");
+                if !is_actionable {
+                    return false;
+                }
+                if !include_done && crate::graph::is_completed(node.status.as_deref()) {
                     return false;
                 }
             }
-            true
+            !(implied_genre.is_some() || explicit_genre.is_some())
+                || super::handlers_document::matches_genre_filter(
+                    node.genre.as_deref(),
+                    implied_genre,
+                    explicit_genre,
+                )
         };
 
         let retrieve_start = std::time::Instant::now();
@@ -831,29 +835,6 @@ impl PkbSearchServer {
             })
             .collect();
 
-        if actionable_only {
-            scored.retain(|(r, _, _, _, _)| {
-                let node = graph.get_node(&r.id);
-                let node_type = r
-                    .doc_type
-                    .as_deref()
-                    .or_else(|| node.and_then(|n| n.node_type.as_deref()))
-                    .unwrap_or("untyped");
-                let is_actionable = crate::graph::TASK_TYPES.contains(&node_type)
-                    || matches!(node_type, "project" | "epic" | "task" | "learn");
-                if !is_actionable {
-                    return false;
-                }
-                if !include_done {
-                    let status = node.and_then(|n| n.status.as_deref());
-                    if crate::graph::is_completed(status) {
-                        return false;
-                    }
-                }
-                true
-            });
-        }
-
         // Withhold any orphaned/unresolvable index entry so a search result
         // never serves title or tags for an id that get_task/get_document cannot resolve.
         scored.retain(|(r, _, _, _, _)| r.path.is_file() && graph.resolve(&r.id).is_some());
@@ -864,6 +845,33 @@ impl PkbSearchServer {
                 .then_with(|| a.0.id.cmp(&b.0.id))
                 .then_with(|| a.0.chunk_id.cmp(&b.0.chunk_id))
         });
+
+        // Apply relevance and relative drop-off floors (never dropping exact-ID 1.000 hits).
+        let is_exact_score = |s: f32| s >= crate::ranking::EXACT_ID_HYBRID_BOOST - 1e-6;
+        if let Some(f) = explicit_floor {
+            if f > 0.0 {
+                let f32_floor = f as f32;
+                scored.retain(|(_, score, _, _, _)| is_exact_score(*score) || *score >= f32_floor);
+            }
+        } else {
+            let abs_floor = if ranking_label == "reranked" {
+                crate::ranking::DEFAULT_RERANK_SEARCH_FLOOR
+            } else {
+                crate::ranking::DEFAULT_FUSED_SEARCH_FLOOR
+            };
+            let dropoff_ratio = if ranking_label == "reranked" {
+                crate::ranking::DEFAULT_RERANK_DROPOFF_RATIO
+            } else {
+                crate::ranking::DEFAULT_FUSED_DROPOFF_RATIO
+            };
+            let best_non_exact = scored
+                .iter()
+                .map(|(_, s, _, _, _)| *s)
+                .find(|s| !is_exact_score(*s))
+                .unwrap_or(0.0);
+            let min_keep = abs_floor.max(best_non_exact * dropoff_ratio);
+            scored.retain(|(_, score, _, _, _)| is_exact_score(*score) || *score >= min_keep);
+        }
 
         scored = crate::ranking::collapse_repetitive_series_by(
             scored,
@@ -2663,6 +2671,7 @@ mod search_status_projection_tests {
                 "query": "signal beacon",
                 "limit": 5,
                 "tiers": ["all"],
+                "floor": 0.0,
                 "format": "json",
             }))
             .expect("search");
@@ -2881,7 +2890,9 @@ mod search_status_projection_tests {
             "Actionable task for quarterly budget review.",
         );
 
-        // 1. Search across knowledge + log with limit=6: daily <= 2, transcript <= 2, canonical docs survive into top-K
+        // 1. Search across knowledge + log with limit=6: repetitive log series capped to
+        // MAX_REPETITIVE_SERIES_SLOTS (2) + know_budget_1 + task_budget_1 = 4 (unrelated
+        // build_seeded_server docs are excluded by the relevance floor).
         let res = server
             .handle_pkb_search(&serde_json::json!({
                 "query": "quarterly budget review",
@@ -2892,7 +2903,7 @@ mod search_status_projection_tests {
             .expect("unfiltered search");
         let parsed: serde_json::Value = serde_json::from_str(&result_text(&res)).unwrap();
         let hits = parsed["results"].as_array().unwrap();
-        assert_eq!(hits.len(), 6);
+        assert_eq!(hits.len(), 4, "expected 2 log + knowledge + task: {hits:?}");
         let log_count = hits.iter().filter(|h| h["type"] == "log").count();
         assert!(
             log_count <= crate::ranking::MAX_REPETITIVE_SERIES_SLOTS,
@@ -3117,12 +3128,14 @@ mod search_status_projection_tests {
             .collect();
         assert_eq!(default_ids, vec!["valid-kn-001"]);
 
-        // Opt-in tiers: ["archive"] surfaces archived docs
+        // Opt-in tiers: ["archive"] surfaces archived docs (pass floor: 0.0 because
+        // archived status carries a 0.30 prior multiplier).
         let arch_res = server
             .handle_pkb_search(&serde_json::json!({
                 "query": "quantum lattice beacon",
                 "limit": 5,
                 "tiers": ["archive"],
+                "floor": 0.0,
                 "format": "json",
             }))
             .expect("archive search");
@@ -3173,12 +3186,14 @@ mod search_status_projection_tests {
             .collect();
         assert!(priv_ids.iter().any(|id| id.starts_with("noise-priv-")));
 
-        // Opt-in include_superseded: true surfaces superseded docs
+        // Opt-in include_superseded: true surfaces superseded docs (pass floor: 0.0 because
+        // superseded status carries a 0.30 prior multiplier).
         let sup_res = server
             .handle_pkb_search(&serde_json::json!({
                 "query": "quantum lattice beacon",
                 "limit": 20,
                 "include_superseded": true,
+                "floor": 0.0,
                 "format": "json",
             }))
             .expect("superseded search");
@@ -3331,5 +3346,106 @@ mod search_status_projection_tests {
         let comp = parse_search_tier_mask(&serde_json::json!({}), Some("!transcript,verbatim-log"))
             .unwrap();
         assert!(comp.knowledge && comp.log && !comp.archive);
+    }
+
+    #[test]
+    fn test_search_rechecks_fresh_graph_state_for_stale_archived_vector_entry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = build_seeded_server(dir.path());
+        let path = server.pkb_root.join("notes/stale-arch.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "---\nid: stale-arch\ntitle: \"Stale Active Entry\"\ntype: note\nstatus: active\n---\n\nstale archival canary token",
+        )
+        .unwrap();
+        let active_doc = crate::pkb::parse_file(&path).unwrap();
+        let emb = server
+            .embedder
+            .encode_query("stale archival canary token")
+            .unwrap();
+        server
+            .store
+            .write()
+            .insert_precomputed(&active_doc, vec![active_doc.body.clone()], vec![emb]);
+
+        std::fs::write(
+            &path,
+            "---\nid: stale-arch\ntitle: \"Stale Active Entry\"\ntype: note\nstatus: archived\n---\n\nstale archival canary token",
+        )
+        .unwrap();
+        let archived_doc = crate::pkb::parse_file(&path).unwrap();
+        server
+            .graph
+            .write()
+            .replace_node(crate::graph::GraphNode::from_pkb_document(&archived_doc));
+
+        let res = server
+            .handle_pkb_search(&serde_json::json!({
+                "query": "stale archival canary token",
+                "format": "json"
+            }))
+            .unwrap();
+        let sc = res.structured_content.unwrap();
+        assert_eq!(
+            sc["showing"], 0,
+            "stale archived vector entry must not leak: {sc}"
+        );
+    }
+
+    #[test]
+    fn test_search_actionable_only_gates_pre_pool() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = build_seeded_server(dir.path());
+        let emb = server.embedder.encode_query("prepool target alpha").unwrap();
+        for i in 0..5 {
+            let p = server.pkb_root.join(format!("notes/noise-{i}.md"));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(
+                &p,
+                format!("---\nid: noise-{i}\ntitle: \"Prepool Noise {i}\"\ntype: knowledge\nstatus: active\n---\n\nprepool target alpha noise"),
+            )
+            .unwrap();
+            let doc = crate::pkb::parse_file(&p).unwrap();
+            server
+                .store
+                .write()
+                .insert_precomputed(&doc, vec![doc.body.clone()], vec![emb.clone()]);
+            server
+                .graph
+                .write()
+                .replace_node(crate::graph::GraphNode::from_pkb_document(&doc));
+        }
+        let tp = server.pkb_root.join("tasks/real-task.md");
+        std::fs::create_dir_all(tp.parent().unwrap()).unwrap();
+        std::fs::write(
+            &tp,
+            "---\nid: real-task\ntitle: \"Prepool Task Alpha\"\ntype: task\nstatus: ready\n---\n\nprepool target alpha task",
+        )
+        .unwrap();
+        let tdoc = crate::pkb::parse_file(&tp).unwrap();
+        server
+            .store
+            .write()
+            .insert_precomputed(&tdoc, vec![tdoc.body.clone()], vec![emb]);
+        server
+            .graph
+            .write()
+            .replace_node(crate::graph::GraphNode::from_pkb_document(&tdoc));
+
+        let res = server
+            .handle_pkb_search(&serde_json::json!({
+                "query": "prepool target alpha",
+                "actionable_only": true,
+                "limit": 1,
+                "format": "json"
+            }))
+            .unwrap();
+        let sc = res.structured_content.unwrap();
+        assert_eq!(
+            sc["total"], 1,
+            "actionable_only must exclude non-tasks pre-pool: {sc}"
+        );
+        assert_eq!(sc["results"][0]["id"], "real-task");
     }
 }

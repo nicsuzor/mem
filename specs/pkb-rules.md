@@ -60,7 +60,7 @@ Session transcripts are never PKB nodes. A task quotes only the user's words tha
 - `log`: any non-archived document whose canonical type is `log` (including `daily`, `meeting`, `session-log`, `transcript`, `verbatim-log`; `template` is never `log`).
 - `knowledge`: everything else, including active and closed tasks.
 
-These are the only two archive markers; no parallel archive fields exist. Archived and log material stays in place, hidden from hydration and default search, reachable on request via `tiers`. Nothing is moved out of the PKB by an archive script. `pkb lint --fix` migrates retired marker tags into this scheme and fills a missing `date` on `daily` notes (`doc-tier-legacy-marker`, `doc-daily-no-date`).
+These are the only two archive markers; no parallel archive fields exist. Archived and log material stays in place, hidden from default search and hydration (except `type: daily` entries within 14 days in `hydrate`), and reachable on request via `tiers`. Nothing is moved out of the PKB by an archive script. `pkb lint --fix` migrates retired marker tags into this scheme and fills a missing `date` on `daily` notes (`doc-tier-legacy-marker`, `doc-daily-no-date`).
 
 Documents tagged `confidential`, `private` or `sensitive`, or stored in a folder named `sensitive`, stay in the corpus but are excluded from retrieval unless `include_private: true` is passed to `search`, and are never surfaced by `hydrate`.
 

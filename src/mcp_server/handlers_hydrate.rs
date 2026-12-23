@@ -301,8 +301,25 @@ fn render_pkb_context(items: &[HydrateItem], max_chars: usize) -> (String, usize
 
 impl PkbSearchServer {
     pub(crate) fn handle_hydrate(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
-        self.ensure_graph_fresh();
         let hydrate_start = Instant::now();
+        // Non-blocking freshness check: never stall hydrate on a synchronous rebuild_graph().
+        self.freshness.drain_watcher_events();
+        if self.freshness.disk_generation() != self.freshness.synced_generation() {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                self.schedule_graph_rebuild();
+            } else if !self
+                .graph_rebuild_pending
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                let server = self.clone();
+                let _ = std::thread::Builder::new()
+                    .name("hydrate-graph-rebuild".to_string())
+                    .spawn(move || server.schedule_graph_rebuild());
+            } else {
+                self.graph_rebuild_dirty
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
 
         let raw_prompt = args
             .get("prompt")
@@ -374,13 +391,23 @@ impl PkbSearchServer {
             .filter(|s| !s.is_empty())
             .map(String::from);
 
+        let budget = Duration::from_millis(budget_ms);
+        let deadline = hydrate_start + budget;
+        let remaining_budget = || -> Option<Duration> {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            (!rem.is_zero()).then_some(rem)
+        };
+
         let query_truncated = raw_prompt.len() > HYDRATE_QUERY_MAX_BYTES;
         let query_slice_end =
             raw_prompt.floor_char_boundary(HYDRATE_QUERY_MAX_BYTES.min(raw_prompt.len()));
         let query = &raw_prompt[..query_slice_end];
         let trimmed = query.trim();
 
-        if self.reranker.is_enabled() && !self.reranker.is_model_loaded() {
+        if self.embedder.is_available()
+            && self.reranker.is_enabled()
+            && !self.reranker.is_model_loaded()
+        {
             return Err(McpError {
                 code: ErrorCode::INTERNAL_ERROR,
                 message: Cow::from("reranker_unavailable"),
@@ -437,14 +464,43 @@ impl PkbSearchServer {
             return Ok(build_abstain("slash", false, "none", None, None));
         }
 
+        if budget_ms == 0 || hydrate_start.elapsed() >= budget {
+            return Ok(build_abstain("overloaded", true, "none", None, None));
+        }
+
         // 2. Embed query within deadline budget
         let embed_start = Instant::now();
-        let query_embedding = self.embedder.encode_query(trimmed).map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("embedder_unavailable: {e}")),
-            data: None,
-        })?;
+        let query_embedding = match self.embedder.encode_query_with_deadline(trimmed, deadline) {
+            Ok(vec) => vec,
+            Err(crate::embeddings::QueryEmbedError::Timeout) => {
+                let embed_ms = embed_start.elapsed().as_secs_f64() * 1000.0;
+                return Ok(build_abstain(
+                    "overloaded",
+                    true,
+                    "none",
+                    Some(embed_ms),
+                    None,
+                ));
+            }
+            Err(crate::embeddings::QueryEmbedError::Unavailable(e)) => {
+                return Err(McpError {
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from(format!("embedder_unavailable: {e}")),
+                    data: None,
+                });
+            }
+        };
         let embed_ms = embed_start.elapsed().as_secs_f64() * 1000.0;
+
+        if hydrate_start.elapsed() >= budget {
+            return Ok(build_abstain(
+                "overloaded",
+                true,
+                "none",
+                Some(embed_ms),
+                None,
+            ));
+        }
 
         let default_rerank_n = self.reranker.config().top_n_candidates;
         let plan = plan_hydrate_rerank(
@@ -463,27 +519,73 @@ impl PkbSearchServer {
         }
 
         let (rerank_ref, rerank_top_n, ranking_label, degraded) = match plan {
-            HydrateRerankPlan::Full(n) => {
+            HydrateRerankPlan::Full(_) => {
                 if reranker_active {
-                    (Some(&self.reranker), n, "reranked", false)
+                    (Some(&self.reranker), default_rerank_n, "reranked", false)
                 } else {
-                    (None, n, "fused", false)
+                    (None, default_rerank_n, "fused", false)
                 }
             }
-            HydrateRerankPlan::Half(n) => {
+            // Pass unhalved default_rerank_n so ranking.rs halves it exactly once when re-evaluating the ladder.
+            HydrateRerankPlan::Half(_) => {
                 if reranker_active {
-                    (Some(&self.reranker), n, "reranked", true)
+                    (Some(&self.reranker), default_rerank_n, "reranked", true)
                 } else {
-                    (None, n, "fused", false)
+                    (None, default_rerank_n, "fused", false)
                 }
             }
             HydrateRerankPlan::SkipFusedDegraded => (None, 0, "fused", true),
             HydrateRerankPlan::Overloaded => unreachable!(),
         };
 
-        // 3. Shared graph/store read + policy gate (strict graph -> store lock order)
-        let graph = self.graph.read();
-        let store = self.acquire_store_read();
+        // 3. Shared graph/store/salience reads bounded by remaining budget (strict graph -> store -> salience order)
+        let Some(rem) = remaining_budget() else {
+            return Ok(build_abstain(
+                "overloaded",
+                true,
+                "none",
+                Some(embed_ms),
+                None,
+            ));
+        };
+        let Some(graph) = self.graph.inner().try_read_for(rem) else {
+            return Ok(build_abstain(
+                "overloaded",
+                true,
+                "none",
+                Some(embed_ms),
+                None,
+            ));
+        };
+        let Some(rem) = remaining_budget() else {
+            return Ok(build_abstain(
+                "overloaded",
+                true,
+                "none",
+                Some(embed_ms),
+                None,
+            ));
+        };
+        let store = {
+            let tracer = opentelemetry::global::tracer("mem");
+            use opentelemetry::trace::Tracer;
+            let mut span = tracer.start("store_lock_acquisition");
+            let guard = self.store.try_read_for(rem);
+            use opentelemetry::trace::Span;
+            span.end();
+            match guard {
+                Some(g) => g,
+                None => {
+                    return Ok(build_abstain(
+                        "overloaded",
+                        true,
+                        "none",
+                        Some(embed_ms),
+                        None,
+                    ));
+                }
+            }
+        };
         let graph_doc_count = graph
             .nodes_map()
             .values()
@@ -498,13 +600,38 @@ impl PkbSearchServer {
                 None,
             ));
         }
-        let now = self.salience_store.read().clock().now();
-
-        let (salience_snapshot, salience_config) = {
-            let s = self.salience_store.read();
-            let map: HashMap<String, f64> = s.iter_scores().into_iter().collect();
-            (std::sync::Arc::new(map), s.config().clone())
+        let Some(rem) = remaining_budget() else {
+            return Ok(build_abstain(
+                "overloaded",
+                true,
+                "none",
+                Some(embed_ms),
+                None,
+            ));
         };
+        let (now, salience_snapshot, salience_config) = {
+            let Some(s) = self.salience_store.try_read_for(rem) else {
+                return Ok(build_abstain(
+                    "overloaded",
+                    true,
+                    "none",
+                    Some(embed_ms),
+                    None,
+                ));
+            };
+            let now = s.clock().now();
+            let map: HashMap<String, f64> = s.iter_scores().into_iter().collect();
+            (now, std::sync::Arc::new(map), s.config().clone())
+        };
+        if hydrate_start.elapsed() >= budget {
+            return Ok(build_abstain(
+                "overloaded",
+                true,
+                "none",
+                Some(embed_ms),
+                None,
+            ));
+        }
         let hook_salience = std::sync::Arc::clone(&salience_snapshot);
         let hook_config = salience_config.clone();
         let temporal_hook: crate::ranking::TemporalAccessHook = std::sync::Arc::new(move |r| {
@@ -523,29 +650,16 @@ impl PkbSearchServer {
         });
 
         let hydrate_gate = |cand: &GateCandidate| -> bool {
-            let eff = effective_tier(cand.tier, cand.path, &self.pkb_root);
-            if eff == CorpusTier::Archive {
+            let Some(node) = graph.get_node(cand.id).or_else(|| graph.resolve(cand.id)) else {
                 return false;
-            }
-            if is_private_doc(cand.tags, cand.path, &self.pkb_root) {
-                return false;
-            }
-            let node = graph.get_node(cand.id);
-            if cand.superseded || node.is_some_and(|n| !n.superseded_by.is_empty()) {
-                return false;
-            }
-            if eff == CorpusTier::Log {
-                let is_daily = cand
-                    .doc_type
-                    .is_some_and(|t| t.eq_ignore_ascii_case("daily"))
-                    || node.is_some_and(|n| n.is_daily_log());
-                if !is_daily {
-                    return false;
-                }
-                let mod_str = node.and_then(|n| n.modified.as_deref());
-                return daily_within_14_days(cand.date, mod_str, now);
-            }
-            true
+            };
+            node_passes_hydrate_policy(node, &self.pkb_root, now)
+        };
+
+        let target_floor = if rerank_ref.is_some() {
+            self.reranker.config().tau_s
+        } else {
+            crate::ranking::DEFAULT_FUSED_HYDRATE_FLOOR
         };
 
         // Include closed tasks cleanly without the done discount so closed tasks remain surfaceable with status label.
@@ -553,6 +667,9 @@ impl PkbSearchServer {
             include_done: true,
             apply_type_boost: true,
             rerank_top_n,
+            floor: target_floor as f64,
+            deadline_start: Some(hydrate_start),
+            deadline_budget: Some(budget),
             ..Default::default()
         };
 
@@ -580,8 +697,9 @@ impl PkbSearchServer {
                 data: None,
             })?;
         let reranker_degraded = outcome.reranker_degraded;
-        let degraded = degraded || reranker_degraded;
-        let ranking_label = if reranker_degraded {
+        let degraded =
+            degraded || reranker_degraded || (reranker_active && outcome.rerank_halved);
+        let ranking_label = if reranker_degraded || rerank_ref.is_none() {
             "fused"
         } else {
             ranking_label
@@ -589,7 +707,7 @@ impl PkbSearchServer {
         let results = outcome.results;
         let retrieve_ms = retrieve_start.elapsed().as_secs_f64() * 1000.0;
 
-        if hydrate_start.elapsed() > Duration::from_millis(budget_ms) {
+        if outcome.deadline_exceeded || hydrate_start.elapsed() >= budget {
             return Ok(build_abstain(
                 "overloaded",
                 true,
@@ -601,6 +719,15 @@ impl PkbSearchServer {
 
         // 4. Pin explicit IDs mentioned in `prompt` via shared `resolve_candidates`
         let resolved_mentions = resolve_candidates(&graph, &self.pkb_root, &[], Some(trimmed));
+        if hydrate_start.elapsed() >= budget {
+            return Ok(build_abstain(
+                "overloaded",
+                true,
+                "none",
+                Some(embed_ms),
+                Some(retrieve_ms),
+            ));
+        }
         let mut pinned_ids: Vec<String> = Vec::new();
         for entry in resolved_mentions {
             if !entry.state.is_live() {
@@ -680,6 +807,15 @@ impl PkbSearchServer {
             if selected.len() >= max_items {
                 break;
             }
+            if hydrate_start.elapsed() >= budget {
+                return Ok(build_abstain(
+                    "overloaded",
+                    true,
+                    "none",
+                    Some(embed_ms),
+                    Some(retrieve_ms),
+                ));
+            }
             if let Some(hit) = hybrid_by_id.get(pid) {
                 selected.push(build_item_from_hit(hit, true));
                 seen_ids.insert(pid.clone());
@@ -700,8 +836,23 @@ impl PkbSearchServer {
                             .or_else(|| doc_entry.chunk_texts.first())
                             .cloned()
                     })
-                    .or_else(|| crate::pkb::parse_file(&abs).map(|d| d.body))
+                    .or_else(|| {
+                        if hydrate_start.elapsed() >= budget {
+                            None
+                        } else {
+                            crate::pkb::parse_file(&abs).map(|d| d.body)
+                        }
+                    })
                     .unwrap_or_default();
+                if hydrate_start.elapsed() >= budget {
+                    return Ok(build_abstain(
+                        "overloaded",
+                        true,
+                        "none",
+                        Some(embed_ms),
+                        Some(retrieve_ms),
+                    ));
+                }
                 let (heading, extract) = extract_heading_and_snippet(&raw_body, "");
                 let display_id = node.task_id.as_deref().unwrap_or(&node.id).to_string();
                 let conflict_warnings = Self::collect_conflict_warnings(&graph, &node.id);
@@ -728,14 +879,37 @@ impl PkbSearchServer {
             }
         }
 
-        // Silence floor: `try_fuse_tm2c2_with_exact` enforces the Stage 2 cosine floor (0.55)
-        // and multi-term lexical gate on fused retrieval; when cross-encoder reranking ran,
-        // apply its calibrated `tau_s` floor cleanly.
-        let silence_floor = if rerank_ref.is_some() && !reranker_degraded {
+        // Silence and relative drop-off floors: enforce calibrated `tau_s` when
+        // cross-encoder reranking ran, and `DEFAULT_FUSED_HYDRATE_FLOOR` in fused mode.
+        let used_reranker = rerank_ref.is_some() && !reranker_degraded;
+        let silence_floor = if used_reranker {
             self.reranker.config().tau_s
         } else {
-            f32::MIN_POSITIVE
+            crate::ranking::DEFAULT_FUSED_HYDRATE_FLOOR
         };
+        let dropoff_ratio = if used_reranker {
+            crate::ranking::DEFAULT_RERANK_DROPOFF_RATIO
+        } else {
+            crate::ranking::DEFAULT_FUSED_DROPOFF_RATIO
+        };
+        let is_exact_score = |s: f32| s >= crate::ranking::EXACT_ID_HYBRID_BOOST - 1e-6;
+        let best_unpinned = results
+            .iter()
+            .filter(|r| {
+                !seen_ids.contains(&r.id)
+                    && r.path.is_file()
+                    && graph
+                        .get_node(&r.id)
+                        .or_else(|| graph.resolve(&r.id))
+                        .is_some_and(|n| {
+                            !seen_ids.contains(&n.id)
+                                && node_passes_hydrate_policy(n, &self.pkb_root, now)
+                        })
+                    && !is_exact_score(r.score)
+            })
+            .map(|r| r.score)
+            .fold(0.0f32, f32::max);
+        let min_keep = silence_floor.max(best_unpinned * dropoff_ratio);
 
         for r in &results {
             if selected.len() >= max_items {
@@ -750,10 +924,11 @@ impl PkbSearchServer {
             let Some(node) = graph.get_node(&r.id).or_else(|| graph.resolve(&r.id)) else {
                 continue;
             };
-            if seen_ids.contains(&node.id) {
+            if seen_ids.contains(&node.id) || !node_passes_hydrate_policy(node, &self.pkb_root, now)
+            {
                 continue;
             }
-            if r.score < silence_floor {
+            if !is_exact_score(r.score) && r.score < min_keep {
                 continue;
             }
             selected.push(build_item_from_hit(r, false));
@@ -771,7 +946,26 @@ impl PkbSearchServer {
             ));
         }
 
+        if hydrate_start.elapsed() >= budget {
+            return Ok(build_abstain(
+                "overloaded",
+                true,
+                "none",
+                Some(embed_ms),
+                Some(retrieve_ms),
+            ));
+        }
+
         let (brief, rendered_count) = render_pkb_context(&selected, max_chars);
+        if hydrate_start.elapsed() >= budget {
+            return Ok(build_abstain(
+                "overloaded",
+                true,
+                "none",
+                Some(embed_ms),
+                Some(retrieve_ms),
+            ));
+        }
         if rendered_count == 0 {
             return Ok(build_abstain(
                 "below_floor",
@@ -1231,5 +1425,144 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_hydrate_fused_floor_abstains_and_blocks_stale_archived_and_log_types() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = make_seeded_server(dir.path());
+
+        // Seed stale VectorStore entry that is archived in GraphStore + log-typed meeting/transcript notes
+        let arch_path = server.pkb_root.join("notes/stale-hyd.md");
+        std::fs::create_dir_all(arch_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &arch_path,
+            "---\nid: stale-hyd\ntitle: \"Stale Hydrate\"\ntype: note\nstatus: active\n---\n\nhydration quality canary",
+        )
+        .unwrap();
+        let active_doc = crate::pkb::parse_file(&arch_path).unwrap();
+        let emb = server
+            .embedder
+            .encode_query("hydration quality canary")
+            .unwrap();
+        server.store.write().insert_precomputed(
+            &active_doc,
+            vec![active_doc.body.clone()],
+            vec![emb],
+        );
+        std::fs::write(
+            &arch_path,
+            "---\nid: stale-hyd\ntitle: \"Stale Hydrate\"\ntype: note\nstatus: archived\n---\n\nhydration quality canary",
+        )
+        .unwrap();
+        server
+            .graph
+            .write()
+            .replace_node(crate::graph::GraphNode::from_pkb_document(
+                &crate::pkb::parse_file(&arch_path).unwrap(),
+            ));
+
+        seed_doc(
+            &server,
+            "notes/meeting-sync-1.md",
+            "---\nid: meeting-sync-1\ntitle: \"Weekly Sync\"\ntype: meeting\n---\n\nhydration quality canary",
+            "hydration quality canary",
+        );
+        seed_doc(
+            &server,
+            "notes/transcript-1.md",
+            "---\nid: transcript-1\ntitle: \"Session Transcript\"\ntype: transcript\n---\n\nhydration quality canary",
+            "hydration quality canary",
+        );
+
+        let res = server
+            .handle_hydrate(&serde_json::json!({"prompt": "hydration quality canary"}))
+            .unwrap();
+        let sc = res.structured_content.unwrap();
+        assert_eq!(sc["abstained"], true);
+        assert_eq!(sc["reason"], "below_floor");
+        assert_eq!(sc["count"], 0);
+    }
+
+    #[test]
+    fn test_hydrate_does_not_block_on_sync_rebuild_graph() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = make_seeded_server(dir.path());
+        seed_doc(
+            &server,
+            "notes/nonblock.md",
+            "---\nid: nonblock-doc\ntitle: \"Nonblocking Note\"\ntype: knowledge\nstatus: active\n---\n\nnonblocking freshness canary",
+            "nonblocking freshness canary",
+        );
+
+        let initial_rebuilds = server
+            .rebuild_count
+            .load(std::sync::atomic::Ordering::Relaxed);
+        server.freshness.bump_disk_generation();
+
+        // Hold rebuild_mutex as if a synchronous rebuild_graph() were in progress.
+        let _guard = server.rebuild_mutex.lock();
+        let t0 = Instant::now();
+        let res = server
+            .handle_hydrate(&serde_json::json!({
+                "prompt": "nonblocking freshness canary",
+                "budget_ms": 200,
+            }))
+            .expect("hydrate must not block on rebuild_mutex");
+        let elapsed = t0.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(180),
+            "hydrate stalled waiting on rebuild_mutex: {elapsed:?}"
+        );
+        assert_eq!(
+            server
+                .rebuild_count
+                .load(std::sync::atomic::Ordering::Relaxed),
+            initial_rebuilds,
+            "hydrate must not execute synchronous rebuild_graph()"
+        );
+        let sc = res.structured_content.unwrap();
+        assert_eq!(sc["abstained"], false, "unexpected result: {sc}");
+    }
+
+    #[test]
+    fn test_hydrate_overloaded_on_salience_lock_stall() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = make_seeded_server(dir.path());
+        seed_doc(
+            &server,
+            "notes/sal-stall.md",
+            "---\nid: sal-stall\ntitle: \"Salience Stall\"\ntype: knowledge\n---\n\nsalience stall canary",
+            "salience stall canary",
+        );
+
+        let sal_lock = Arc::clone(&server.salience_store);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _g = sal_lock.write();
+            let _ = tx.send(());
+            std::thread::sleep(Duration::from_millis(600));
+        });
+        rx.recv().unwrap();
+
+        let t0 = Instant::now();
+        let res = server
+            .handle_hydrate(&serde_json::json!({
+                "prompt": "salience stall canary",
+                "budget_ms": 80,
+            }))
+            .expect("salience lock stall must abstain cleanly");
+        let elapsed = t0.elapsed();
+        holder.join().unwrap();
+
+        let sc = res.structured_content.unwrap();
+        assert_eq!(sc["abstained"], true);
+        assert_eq!(sc["reason"], "overloaded");
+        assert_eq!(sc["degraded"], true);
+        assert!(
+            elapsed < Duration::from_millis(300),
+            "hydrate exceeded budget waiting on salience_store lock: {elapsed:?}"
+        );
     }
 }
