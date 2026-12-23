@@ -46,3 +46,4 @@ As a PKB operator, I want stateless `/mcp` calls to carry verified client identi
 
 - **AC-3.1** Client identity (`client_name`) is extracted per request from `_meta["io.modelcontextprotocol/clientInfo"]["name"]` (with `x-client-name` header fallback) and recorded on server telemetry spans statelessly without persistent transport sessions.
 - **AC-3.2** Caller-supplied `_client` in tool arguments is always stripped by `execute_tool_call` so callers cannot spoof client identity.
+- **AC-3.3** `caller_kind` is extracted per request from protocol-level `_meta` (`caller_kind`, `callerKind`, or `io.modelcontextprotocol/callerKind`) with `x-caller-kind` HTTP header fallback — never from tool `arguments` or `arguments._meta` — and recorded on server spans as `aops.caller.kind` (plus `aops.caller.deterministic = true` when classified deterministic).

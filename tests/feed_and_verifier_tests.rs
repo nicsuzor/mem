@@ -89,6 +89,7 @@ impl TestServer {
             .env_remove("PKB_MCP_URL")
             .env_remove("MEM_VERIFIER_URL")
             .env_remove("MEM_VERIFIER_FAIL_OPEN")
+            .env_remove("MEM_VERIFIER_DETERMINISTIC_CLIENTS")
             .env("ACA_DATA", pkb_root.to_str().unwrap())
             .env("AOPS_DUMMY_EMBEDDER", "1")
             .env(
@@ -212,7 +213,13 @@ fn connect_with_timeout(port: u16, read_timeout: Duration) -> TcpStream {
     stream
 }
 
-fn http_post_mcp(port: u16, body: &str, method: &str, tool_name: Option<&str>) -> (u16, String) {
+fn http_post_mcp_with_headers(
+    port: u16,
+    body: &str,
+    method: &str,
+    tool_name: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> (u16, String) {
     let mut stream = connect_with_timeout(port, IO_TIMEOUT);
     let mut req = format!(
         "POST /mcp HTTP/1.1\r\n\
@@ -226,6 +233,9 @@ fn http_post_mcp(port: u16, body: &str, method: &str, tool_name: Option<&str>) -
     );
     if let Some(name) = tool_name {
         req.push_str(&format!("Mcp-Name: {name}\r\n"));
+    }
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
     }
     req.push_str("Connection: close\r\n\r\n");
     req.push_str(body);
@@ -265,6 +275,82 @@ fn http_post_mcp(port: u16, body: &str, method: &str, tool_name: Option<&str>) -
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or_else(|| panic!("invalid HTTP status line in response:\n{text}"));
     (status, resp_body.to_string())
+}
+
+fn http_post_mcp(port: u16, body: &str, method: &str, tool_name: Option<&str>) -> (u16, String) {
+    http_post_mcp_with_headers(port, body, method, tool_name, &[])
+}
+
+fn call_tool_with_transport(
+    port: u16,
+    id: u64,
+    tool: &str,
+    args: Value,
+    extra_headers: &[(&str, &str)],
+    meta: Value,
+) -> (u16, Value) {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": {
+            "name": tool,
+            "arguments": args,
+            "_meta": meta,
+        }
+    })
+    .to_string();
+
+    let (status, resp_body) =
+        http_post_mcp_with_headers(port, &body, "tools/call", Some(tool), extra_headers);
+    let parsed: Value = serde_json::from_str(&resp_body).unwrap_or_else(|e| {
+        panic!("invalid JSON from tool '{tool}' (status {status}): {e}\nBody:\n{resp_body}")
+    });
+    (status, parsed)
+}
+
+fn extract_tool_ok(tool: &str, status: u16, resp: Value) -> Value {
+    assert_eq!(
+        status, 200,
+        "tool '{tool}' expected HTTP 200, got {status}: {resp}"
+    );
+    assert!(
+        resp.get("error").is_none(),
+        "tool '{tool}' returned JSON-RPC error: {resp}"
+    );
+    let result = resp
+        .get("result")
+        .unwrap_or_else(|| panic!("tool '{tool}' missing 'result': {resp}"));
+    assert_ne!(
+        result.get("isError").and_then(|v| v.as_bool()),
+        Some(true),
+        "tool '{tool}' returned isError=true: {resp}"
+    );
+    if let Some(sc) = result.get("structuredContent") {
+        return sc.clone();
+    }
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("tool '{tool}' missing structuredContent and text: {resp}"));
+    serde_json::from_str(text).unwrap_or_else(|_| json!({ "text": text }))
+}
+
+fn extract_tool_err_message(tool: &str, status: u16, resp: Value) -> String {
+    if let Some(err) = resp.get("error") {
+        return err["message"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| err.to_string());
+    }
+    if let Some(result) = resp.get("result") {
+        if result.get("isError").and_then(|v| v.as_bool()) == Some(true) {
+            return result["content"][0]["text"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| result.to_string());
+        }
+    }
+    panic!("expected tool '{tool}' to fail, but got HTTP {status}: {resp}");
 }
 
 fn call_tool_raw(port: u16, id: u64, tool: &str, mut args: Value) -> (u16, Value) {
@@ -4711,4 +4797,471 @@ fn test_reopened_task_release_keeps_verdict_history_and_refuses_before_verifier(
         calls_before,
         "verifier must NOT be called for any locally refused release/complete"
     );
+}
+
+#[test]
+fn test_deterministic_callers_bypass_verifier_while_agents_remain_checked() {
+    let (_temp_dir, pkb_root, db_path) = create_test_pkb();
+    let mock = MockVerifier::start();
+    let server = TestServer::start(
+        &pkb_root,
+        &db_path,
+        &[("MEM_VERIFIER_URL", Some(&mock.url))],
+    );
+    let port = server.port;
+
+    let task_body = "## Goal\nDeterministic vs agent release gating.\n\n## Acceptance\n- [x] Done\n";
+    let mut seq_id = 1u64;
+    let mut next_id = || {
+        let id = seq_id;
+        seq_id += 1;
+        id
+    };
+    let make_task = |next: &mut dyn FnMut() -> u64, slug: &str, parent: Option<&str>| -> String {
+        let mut args = json!({
+            "title": format!("Task {slug}"),
+            "slug": slug,
+            "project": "alpha",
+            "status": "ready",
+            "body": task_body
+        });
+        if let Some(p) = parent {
+            args["parent"] = json!(p);
+        }
+        call_tool_ok(port, next(), "create_task", args)["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let dash_meta = json!({
+        "baggage": "session.id=overwhelm-dashboard",
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {
+            "name": "overwhelm-dashboard",
+            "version": "1.0.0"
+        }
+    });
+    let dash_headers = [("baggage", "session.id=overwhelm-dashboard")];
+
+    // 1a. Dashboard update_task(status=done) with "Manually completed via dashboard" + recursive child
+    let t_dash_upd = make_task(&mut next_id, "det-dash-upd", None);
+    let t_dash_child = make_task(&mut next_id, "det-dash-child", Some(&t_dash_upd));
+    let (st, resp) = call_tool_with_transport(
+        port,
+        next_id(),
+        "update_task",
+        json!({
+            "id": t_dash_upd,
+            "updates": { "status": "paused" }
+        }),
+        &dash_headers,
+        dash_meta.clone(),
+    );
+    extract_tool_ok("update_task", st, resp);
+    let (st, resp) = call_tool_with_transport(
+        port,
+        next_id(),
+        "update_task",
+        json!({
+            "id": t_dash_upd,
+            "updates": {
+                "status": "done",
+                "completion_evidence": "Manually completed via dashboard"
+            },
+            "completion_evidence": "Manually completed via dashboard",
+            "recursive": true
+        }),
+        &dash_headers,
+        dash_meta.clone(),
+    );
+    let upd_ok = extract_tool_ok("update_task", st, resp);
+    assert_eq!(upd_ok["status"].as_str(), Some("done"));
+    assert!(upd_ok.get("verdict_id").is_none_or(|v| v.is_null()));
+    assert_eq!(read_task_frontmatter_on_disk(&pkb_root, &t_dash_upd)["status"], "done");
+    assert_eq!(read_task_frontmatter_on_disk(&pkb_root, &t_dash_child)["status"], "done");
+    assert!(read_task_frontmatter_on_disk(&pkb_root, &t_dash_upd)
+        .get("verdict_id")
+        .is_none_or(|v| v.is_null()));
+
+    // Verify task.released emitted with verdict_id = null
+    let feed = call_tool_ok(
+        port,
+        next_id(),
+        "feed",
+        json!({ "project": "alpha", "since_seq": 0, "limit": 200 }),
+    );
+    let rel_ev = feed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ev| event_type_of(ev) == "task.released" && event_matches_id(ev, &t_dash_upd))
+        .expect("deterministic update_task(done) must emit task.released");
+    assert!(
+        rel_ev.get("verdict_id").is_none_or(|v| v.is_null()),
+        "deterministic task.released must have null verdict_id: {rel_ev}"
+    );
+
+    // 1b. Dashboard update_task(status=done) without completion_evidence, plus non-done transitions
+    let t_dash_no_ev = make_task(&mut next_id, "det-dash-no-ev", None);
+    for st_val in ["in_progress", "ready", "cancelled", "done"] {
+        let (st, resp) = call_tool_with_transport(
+            port,
+            next_id(),
+            "update_task",
+            json!({ "id": t_dash_no_ev, "status": st_val }),
+            &dash_headers,
+            dash_meta.clone(),
+        );
+        extract_tool_ok("update_task", st, resp);
+        assert_eq!(
+            read_task_frontmatter_on_disk(&pkb_root, &t_dash_no_ev)["status"],
+            st_val
+        );
+    }
+
+    // 2. Dashboard release_task(status=done) and complete_task succeed directly (no settling 202)
+    let t_dash_rel = make_task(&mut next_id, "det-dash-rel", None);
+    let (st, resp) = call_tool_with_transport(
+        port,
+        next_id(),
+        "release_task",
+        json!({
+            "id": t_dash_rel,
+            "status": "done",
+            "summary": "Manually completed via dashboard"
+        }),
+        &dash_headers,
+        dash_meta.clone(),
+    );
+    let rel_ok = extract_tool_ok("release_task", st, resp);
+    assert_eq!(rel_ok["status"].as_str(), Some("done"));
+    assert_ne!(rel_ok.get("http_status").and_then(|v| v.as_u64()), Some(202));
+    assert_eq!(read_task_frontmatter_on_disk(&pkb_root, &t_dash_rel)["status"], "done");
+    assert!(read_task_frontmatter_on_disk(&pkb_root, &t_dash_rel)
+        .get("verdict_id")
+        .is_none_or(|v| v.is_null()));
+
+    let t_dash_cmp = make_task(&mut next_id, "det-dash-cmp", None);
+    let (st, resp) = call_tool_with_transport(
+        port,
+        next_id(),
+        "complete_task",
+        json!({ "id": t_dash_cmp }),
+        &dash_headers,
+        dash_meta.clone(),
+    );
+    let cmp_ok = extract_tool_ok("complete_task", st, resp);
+    assert_eq!(cmp_ok["status"].as_str(), Some("done"));
+    assert_eq!(read_task_frontmatter_on_disk(&pkb_root, &t_dash_cmp)["status"], "done");
+
+    // 3. Generic deterministic caller via HTTP header x-caller-kind: deterministic
+    let webhook_meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {
+            "name": "github-webhook",
+            "version": "1.0.0"
+        }
+    });
+    for (tool, slug, extra) in [
+        ("update_task", "det-hdr-upd", json!({ "status": "done" })),
+        (
+            "release_task",
+            "det-hdr-rel",
+            json!({ "status": "done", "summary": "Webhook closed PR" }),
+        ),
+        ("complete_task", "det-hdr-cmp", json!({})),
+    ] {
+        let tid = make_task(&mut next_id, slug, None);
+        let mut args = extra;
+        args["id"] = json!(tid);
+        let (st, resp) = call_tool_with_transport(
+            port,
+            next_id(),
+            tool,
+            args,
+            &[("x-caller-kind", "deterministic")],
+            webhook_meta.clone(),
+        );
+        let ok = extract_tool_ok(tool, st, resp);
+        assert_eq!(ok["status"].as_str(), Some("done"));
+        assert_eq!(read_task_frontmatter_on_disk(&pkb_root, &tid)["status"], "done");
+    }
+
+    // 4. Generic deterministic caller via params._meta.caller_kind = "deterministic"
+    let t_meta_det = make_task(&mut next_id, "det-meta-kind", None);
+    let (st, resp) = call_tool_with_transport(
+        port,
+        next_id(),
+        "release_task",
+        json!({
+            "id": t_meta_det,
+            "status": "done",
+            "summary": "Mechanical sync"
+        }),
+        &[],
+        json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "caller_kind": "deterministic"
+        }),
+    );
+    assert_eq!(extract_tool_ok("release_task", st, resp)["status"], "done");
+
+    assert_eq!(
+        mock.request_count(),
+        0,
+        "deterministic callers must never invoke MEM_VERIFIER_URL"
+    );
+
+    // 6. Agent callers (claude-code / unattributed) are still checked and rejected on objections
+    let agent_meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {
+            "name": "claude-code",
+            "version": "2.0.0"
+        }
+    });
+    for (tool, slug, extra) in [
+        (
+            "release_task",
+            "agent-rel-obj",
+            json!({ "status": "done", "wait": true, "summary": "Claimed done" }),
+        ),
+        (
+            "update_task",
+            "agent-upd-obj",
+            json!({ "status": "done", "completion_evidence": "Claimed done" }),
+        ),
+        (
+            "complete_task",
+            "agent-cmp-obj",
+            json!({ "completion_evidence": "Claimed done" }),
+        ),
+    ] {
+        let tid = make_task(&mut next_id, slug, None);
+        let mut args = extra;
+        args["id"] = json!(tid);
+        mock.push_response(
+            200,
+            hearsay_objected("hearsay-aa112233", "hearsay", "[Unsupported]: No evidence"),
+        );
+        let (st, resp) = call_tool_with_transport(
+            port,
+            next_id(),
+            tool,
+            args,
+            &[],
+            agent_meta.clone(),
+        );
+        let err = extract_tool_err_message(tool, st, resp);
+        assert!(
+            err.contains("objections"),
+            "agent {tool} must be rejected by verifier: {err}"
+        );
+    }
+
+    // 7. Spoofing attempts in tool arguments are ignored and still checked
+    let t_spoof = make_task(&mut next_id, "agent-spoof", None);
+    mock.push_response(
+        200,
+        hearsay_objected("hearsay-bb223344", "hearsay", "[Unsupported]: Spoofed"),
+    );
+    let (st, resp) = call_tool_with_transport(
+        port,
+        next_id(),
+        "update_task",
+        json!({
+            "id": t_spoof,
+            "status": "done",
+            "completion_evidence": "Completed via dashboard",
+            "_client": "overwhelm-dashboard",
+            "_meta": {
+                "caller_kind": "deterministic",
+                "io.modelcontextprotocol/clientInfo": { "name": "overwhelm-dashboard" }
+            }
+        }),
+        &[],
+        json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+        }),
+    );
+    let spoof_err = extract_tool_err_message("update_task", st, resp);
+    assert!(
+        spoof_err.contains("objections"),
+        "spoofed arguments must still hit verifier: {spoof_err}"
+    );
+
+    // 8. Agent signals win over deterministic hints
+    let cli_meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {
+            "name": "pkb-cli",
+            "version": "2.0.0"
+        }
+    });
+    for (idx, (hdrs, meta)) in [
+        (vec![("x-agent-id", "agent-1")], cli_meta.clone()),
+        (vec![("x-prompt-id", "prompt-1")], cli_meta.clone()),
+        (
+            vec![("x-caller-kind", "deterministic"), ("x-agent-id", "agent-2")],
+            webhook_meta.clone(),
+        ),
+        (
+            vec![("x-caller-kind", "agent")],
+            cli_meta.clone(),
+        ),
+        (
+            vec![("x-caller-kind", "deterministic")],
+            json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "antigravity.google/conversation_id": "conv-123"
+            }),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tid = make_task(&mut next_id, &format!("agent-wins-{idx}"), None);
+        mock.push_response(
+            200,
+            hearsay_objected("hearsay-cc334455", "logic", "[Gap]: Agent signal wins"),
+        );
+        let (st, resp) = call_tool_with_transport(
+            port,
+            next_id(),
+            "update_task",
+            json!({
+                "id": tid,
+                "status": "done",
+                "completion_evidence": "Agent using CLI"
+            }),
+            &hdrs,
+            meta,
+        );
+        let err = extract_tool_err_message("update_task", st, resp);
+        assert!(
+            err.contains("objections"),
+            "case {idx}: agent signal must override deterministic hint: {err}"
+        );
+    }
+
+    // 9. A task currently in `settling` still refuses deterministic mutations
+    let t_settling = make_task(&mut next_id, "det-settling-lock", None);
+    let settling_path = find_task_path_on_disk(&pkb_root, &t_settling);
+    let raw = std::fs::read_to_string(&settling_path).unwrap();
+    std::fs::write(
+        &settling_path,
+        raw.replacen("status: ready", "status: settling", 1),
+    )
+    .unwrap();
+    for (tool, args) in [
+        ("update_task", json!({ "id": t_settling, "status": "done" })),
+        (
+            "release_task",
+            json!({ "id": t_settling, "status": "done", "summary": "Override settling" }),
+        ),
+        ("complete_task", json!({ "id": t_settling })),
+    ] {
+        let (st, resp) = call_tool_with_transport(
+            port,
+            next_id(),
+            tool,
+            args,
+            &dash_headers,
+            dash_meta.clone(),
+        );
+        let err = extract_tool_err_message(tool, st, resp);
+        assert!(
+            err.to_lowercase().contains("settling"),
+            "settling task must still refuse deterministic {tool}: {err}"
+        );
+    }
+
+    assert_eq!(mock.request_count(), 9);
+    server.stop();
+
+    // 5. Custom MEM_VERIFIER_DETERMINISTIC_CLIENTS override
+    let mock_custom = MockVerifier::start();
+    let srv_custom = TestServer::start(
+        &pkb_root,
+        &db_path,
+        &[
+            ("MEM_VERIFIER_URL", Some(&mock_custom.url)),
+            ("MEM_VERIFIER_DETERMINISTIC_CLIENTS", Some("custom-bot")),
+        ],
+    );
+    let cport = srv_custom.port;
+    let t_custom_ok = call_tool_ok(
+        cport,
+        1,
+        "create_task",
+        json!({
+            "title": "Custom Bot OK",
+            "slug": "custom-bot-ok",
+            "project": "alpha",
+            "status": "ready",
+            "body": task_body
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (st, resp) = call_tool_with_transport(
+        cport,
+        2,
+        "update_task",
+        json!({ "id": t_custom_ok, "status": "done" }),
+        &[("x-client-name", "custom-bot")],
+        json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+        }),
+    );
+    assert_eq!(extract_tool_ok("update_task", st, resp)["status"], "done");
+    assert_eq!(mock_custom.request_count(), 0);
+
+    let t_dash_denied = call_tool_ok(
+        cport,
+        3,
+        "create_task",
+        json!({
+            "title": "Dash Denied By Custom Allowlist",
+            "slug": "dash-denied-custom",
+            "project": "alpha",
+            "status": "ready",
+            "body": task_body
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    mock_custom.push_response(
+        200,
+        hearsay_objected("hearsay-dd445566", "hearsay", "[Unsupported]: Not allowed"),
+    );
+    let (st, resp) = call_tool_with_transport(
+        cport,
+        4,
+        "update_task",
+        json!({
+            "id": t_dash_denied,
+            "status": "done",
+            "completion_evidence": "Manually completed via dashboard"
+        }),
+        &dash_headers,
+        dash_meta,
+    );
+    let denied_err = extract_tool_err_message("update_task", st, resp);
+    assert!(
+        denied_err.contains("objections"),
+        "overwhelm-dashboard must be verified when overridden by MEM_VERIFIER_DETERMINISTIC_CLIENTS: {denied_err}"
+    );
+    assert_eq!(mock_custom.request_count(), 1);
 }

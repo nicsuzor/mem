@@ -2650,6 +2650,7 @@ impl PkbSearchServer {
         } else {
             let fallback_cx = DispatchCallerContext {
                 session_id: extract_fallback_session_from_args(args),
+                deterministic_caller: false,
             };
             _guard = Some(CallerContextGuard::enter(fallback_cx));
             let (stripped, _) = strip_envelope_and_legacy_keys(args);
@@ -2817,6 +2818,15 @@ impl PkbSearchServer {
         }
         if let Some(ref caller) = client_context.caller {
             attrs.push(opentelemetry::KeyValue::new("caller", caller.clone()));
+        }
+        if let Some(ref ck) = client_context.caller_kind {
+            attrs.push(opentelemetry::KeyValue::new("aops.caller.kind", ck.clone()));
+        }
+        if crate::verifier::is_deterministic_caller(client_context) {
+            attrs.push(opentelemetry::KeyValue::new(
+                "aops.caller.deterministic",
+                true,
+            ));
         }
         if let Some(ref proto_ver) = client_context.mcp_protocol_version {
             attrs.push(opentelemetry::KeyValue::new(
@@ -3059,6 +3069,7 @@ impl PkbSearchServer {
                 let (clean_args, _) = strip_envelope_and_legacy_keys(&args);
                 let dispatch_cx = DispatchCallerContext {
                     session_id: client_context.session_id.clone(),
+                    deterministic_caller: crate::verifier::is_deterministic_caller(&client_context),
                 };
                 let _caller_guard = CallerContextGuard::enter(dispatch_cx);
                 let res = match this_task.dispatch_tool_sync(&canonical_name_task, &clean_args) {
@@ -4031,11 +4042,20 @@ impl FactsProvider for PkbSearchServer {}
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DispatchCallerContext {
     pub session_id: Option<String>,
+    pub deterministic_caller: bool,
 }
 
 thread_local! {
     static DISPATCH_CALLER_CONTEXT: std::cell::RefCell<Option<DispatchCallerContext>> =
         const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn is_deterministic_caller_active() -> bool {
+    DISPATCH_CALLER_CONTEXT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|cx| cx.deterministic_caller)
+    })
 }
 
 pub(crate) struct CallerContextGuard {

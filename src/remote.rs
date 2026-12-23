@@ -46,8 +46,30 @@ pub fn client_session_id() -> String {
         .unwrap_or_else(|| "pkb-cli".to_string())
 }
 
-/// Build the JSON-RPC body for a `tools/call` request.
-pub fn tool_call_body(tool: &str, arguments: Value, session_id: &str) -> Value {
+/// Classify this CLI invocation as `"agent"` when agent session/identity env vars
+/// are present, otherwise `"deterministic"`.
+pub fn client_caller_kind() -> &'static str {
+    if [
+        "CLAUDE_CODE_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "AOPS_AGENT_ID",
+    ]
+    .iter()
+    .any(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
+    {
+        "agent"
+    } else {
+        "deterministic"
+    }
+}
+
+/// Build the JSON-RPC body for a `tools/call` request with an explicit `caller_kind`.
+pub fn tool_call_body_with_caller_kind(
+    tool: &str,
+    arguments: Value,
+    session_id: &str,
+    caller_kind: &str,
+) -> Value {
     let mut meta = serde_json::Map::new();
     meta.insert(
         "io.modelcontextprotocol/protocolVersion".to_string(),
@@ -56,6 +78,17 @@ pub fn tool_call_body(tool: &str, arguments: Value, session_id: &str) -> Value {
     meta.insert(
         "io.modelcontextprotocol/clientCapabilities".to_string(),
         json!({}),
+    );
+    meta.insert(
+        "io.modelcontextprotocol/clientInfo".to_string(),
+        json!({
+            "name": "pkb-cli",
+            "version": env!("CARGO_PKG_VERSION"),
+        }),
+    );
+    meta.insert(
+        "caller_kind".to_string(),
+        Value::String(caller_kind.to_string()),
     );
     if !session_id.trim().is_empty() {
         meta.insert(
@@ -73,6 +106,11 @@ pub fn tool_call_body(tool: &str, arguments: Value, session_id: &str) -> Value {
             "arguments": arguments,
         }
     })
+}
+
+/// Build the JSON-RPC body for a `tools/call` request.
+pub fn tool_call_body(tool: &str, arguments: Value, session_id: &str) -> Value {
+    tool_call_body_with_caller_kind(tool, arguments, session_id, client_caller_kind())
 }
 
 /// Parse a response body, accepting plain JSON or a single SSE `data:` frame.
@@ -136,7 +174,8 @@ pub fn call_tool(url: &str, tool: &str, arguments: Value) -> Result<Value> {
     let project_param = arguments.get("project").and_then(header_param_value);
     let id_param = arguments.get("id").and_then(header_param_value);
     let session_id = client_session_id();
-    let body = tool_call_body(tool, arguments, &session_id);
+    let caller_kind = client_caller_kind();
+    let body = tool_call_body_with_caller_kind(tool, arguments, &session_id, caller_kind);
     let mut req = ureq::post(url)
         .timeout(TIMEOUT)
         .set("Content-Type", "application/json")
@@ -144,7 +183,9 @@ pub fn call_tool(url: &str, tool: &str, arguments: Value) -> Result<Value> {
         .set("MCP-Protocol-Version", PROTOCOL_VERSION)
         .set("Mcp-Method", "tools/call")
         .set("Mcp-Name", tool)
-        .set("x-session-id", &session_id);
+        .set("x-session-id", &session_id)
+        .set("x-client-name", "pkb-cli")
+        .set("x-caller-kind", caller_kind);
     if let Some(ref project) = project_param {
         req = req.set("Mcp-Param-Project", project);
     }
@@ -263,5 +304,30 @@ mod tests {
             lower.contains("mcp-param-id: task-123"),
             "call_tool must emit Mcp-Param-Id header, got:\n{raw_req}"
         );
+        assert!(
+            lower.contains("x-client-name: pkb-cli"),
+            "call_tool must emit x-client-name header, got:\n{raw_req}"
+        );
+        assert!(
+            lower.contains("x-caller-kind: deterministic")
+                || lower.contains("x-caller-kind: agent"),
+            "call_tool must emit x-caller-kind header, got:\n{raw_req}"
+        );
+    }
+
+    #[test]
+    fn tool_call_body_tags_client_info_and_caller_kind() {
+        for kind in ["deterministic", "agent"] {
+            let b = tool_call_body_with_caller_kind("update_task", json!({"id": "t1"}), "sid", kind);
+            assert_eq!(b["params"]["_meta"]["caller_kind"], kind);
+            assert_eq!(
+                b["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"],
+                "pkb-cli"
+            );
+            assert_eq!(
+                b["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["version"],
+                env!("CARGO_PKG_VERSION")
+            );
+        }
     }
 }

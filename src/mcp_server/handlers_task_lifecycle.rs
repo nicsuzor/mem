@@ -555,8 +555,15 @@ impl PkbSearchServer {
                 data: None,
             })?;
 
-        let evidence =
-            Self::require_evidence(args.get("completion_evidence").and_then(|v| v.as_str()))?;
+        let is_deterministic = crate::mcp_server::is_deterministic_caller_active();
+        let evidence = if is_deterministic {
+            args.get("completion_evidence")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("")
+        } else {
+            Self::require_evidence(args.get("completion_evidence").and_then(|v| v.as_str()))?
+        };
 
         let pr_url = args.get("pr_url").and_then(|v| v.as_str());
 
@@ -629,7 +636,13 @@ impl PkbSearchServer {
         }
 
         let (verified_outcome, artifacts) = self.verify_existing_task_closure(
-            &abs_path, id, evidence, pr_url, None, None, true,
+            &abs_path,
+            id,
+            evidence,
+            pr_url,
+            None,
+            None,
+            !is_deterministic,
         )?;
         let verified_verdict_id = verified_outcome.as_ref().map(|o| o.verdict_id.clone());
 
@@ -676,7 +689,11 @@ impl PkbSearchServer {
             doc_id: None,
             verdict_id: event_verdict_id,
             artifacts,
-            summary: format!("Released {node_id} -> done: {}", evidence.trim()),
+            summary: if evidence.trim().is_empty() {
+                format!("Released {node_id} -> done")
+            } else {
+                format!("Released {node_id} -> done: {}", evidence.trim())
+            },
         });
         self.emit_task_ready_events(&newly_ready);
 
@@ -1753,7 +1770,8 @@ impl PkbSearchServer {
             })?;
         }
 
-        let verifier_url_opt = if status == "done" {
+        let is_deterministic = crate::mcp_server::is_deterministic_caller_active();
+        let verifier_url_opt = if status == "done" && !is_deterministic {
             crate::verifier::verifier_url()
         } else {
             None

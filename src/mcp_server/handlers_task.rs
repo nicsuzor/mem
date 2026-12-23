@@ -3342,8 +3342,10 @@ impl PkbSearchServer {
             }
         }
 
-        // When setting status to "done", require completion_evidence
-        if setting_done {
+        let is_deterministic = crate::mcp_server::is_deterministic_caller_active();
+
+        // When setting status to "done", require completion_evidence for non-deterministic callers.
+        if setting_done && !is_deterministic {
             let evidence = updates
                 .get("completion_evidence")
                 .and_then(|v| v.as_str())
@@ -3461,7 +3463,8 @@ impl PkbSearchServer {
         }
 
         let closing_as_done = setting_done && !was_already_done;
-        let verifier_configured = closing_as_done && crate::verifier::verifier_url().is_some();
+        let verifier_configured =
+            closing_as_done && !is_deterministic && crate::verifier::verifier_url().is_some();
         let (verified_outcome, release_artifacts) = if verifier_configured {
             let max_len = crate::document_crud::max_frontmatter_scalar_len();
             for (k, v) in &update_map {
@@ -3507,7 +3510,7 @@ impl PkbSearchServer {
         let elapsed_write = t.elapsed();
         tracing::debug!(target: "perf::update_task", phase = "write_and_refresh", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
 
-        if verifier_configured {
+        if verifier_configured || (closing_as_done && is_deterministic) {
             let (task_project, task_role) = {
                 let graph = self.graph.read();
                 let project = self.resolve_node_project_in_graph(&graph, &canonical_id);
@@ -3524,6 +3527,11 @@ impl PkbSearchServer {
                 crate::mcp_server::effective_session_id(args).or_else(|| self.current_actor_opt());
             let event_verdict_id = verified_verdict_id.clone();
             let evidence_summary = evidence_text.as_deref().map(str::trim).unwrap_or("");
+            let release_summary = if evidence_summary.is_empty() {
+                format!("Released {canonical_id} -> done")
+            } else {
+                format!("Released {canonical_id} -> done: {evidence_summary}")
+            };
             self.emit_feed_event(crate::event_feed::NewEvent {
                 event_type: "task.released".to_string(),
                 project: task_project,
@@ -3533,7 +3541,7 @@ impl PkbSearchServer {
                 doc_id: None,
                 verdict_id: event_verdict_id,
                 artifacts: release_artifacts,
-                summary: format!("Released {canonical_id} -> done: {evidence_summary}"),
+                summary: release_summary,
             });
         }
         self.emit_task_ready_events(&newly_ready);

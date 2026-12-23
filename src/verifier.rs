@@ -123,6 +123,75 @@ pub fn verifier_url() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// Default trusted client names for deterministic (non-agent, mechanical) callers.
+pub const DEFAULT_DETERMINISTIC_CLIENTS: &[&str] =
+    &["overwhelm-dashboard", "pkb-cli", "pkb-vscode"];
+
+/// Parse `MEM_VERIFIER_DETERMINISTIC_CLIENTS` (comma-separated, case-insensitive).
+///
+/// When unset, returns [`DEFAULT_DETERMINISTIC_CLIENTS`]. When explicitly set to
+/// an empty string, returns an empty list (disabling client-name bypass matching).
+pub fn deterministic_clients() -> Vec<String> {
+    match std::env::var("MEM_VERIFIER_DETERMINISTIC_CLIENTS") {
+        Ok(raw) => raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+            .collect(),
+        Err(_) => DEFAULT_DETERMINISTIC_CLIENTS
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    }
+}
+
+/// Return true when `ctx` represents a deterministic (non-agent, mechanical) caller
+/// allowed to bypass the external claim checker.
+///
+/// Agent indicators always take precedence over deterministic hints.
+pub fn is_deterministic_caller_with_clients(
+    ctx: &crate::otel::client_context::ClientContext,
+    allowed_clients: &[String],
+) -> bool {
+    if ctx
+        .caller_kind
+        .as_deref()
+        .is_some_and(|k| k.eq_ignore_ascii_case("agent"))
+    {
+        return false;
+    }
+    if ctx.agent_id.is_some()
+        || ctx.prompt_id.is_some()
+        || ctx.antigravity_conversation_id.is_some()
+        || ctx.antigravity_root_conversation_id.is_some()
+    {
+        return false;
+    }
+    if ctx
+        .caller_kind
+        .as_deref()
+        .is_some_and(|k| k.eq_ignore_ascii_case("deterministic"))
+    {
+        return true;
+    }
+    if let Some(name) = ctx.client_name.as_deref() {
+        if allowed_clients
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(name))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Return true when `ctx` represents a deterministic caller using the configured
+/// `MEM_VERIFIER_DETERMINISTIC_CLIENTS` allowlist.
+pub fn is_deterministic_caller(ctx: &crate::otel::client_context::ClientContext) -> bool {
+    is_deterministic_caller_with_clients(ctx, &deterministic_clients())
+}
+
 /// True when `MEM_VERIFIER_FAIL_OPEN` equals `"true"` (case-insensitive).
 pub fn fail_open_enabled() -> bool {
     std::env::var("MEM_VERIFIER_FAIL_OPEN")
@@ -904,5 +973,101 @@ mod tests {
 
         std::env::set_var("MEM_VERIFIER_TIMEOUT_SECS", "not-a-number");
         assert_eq!(verifier_timeout(), Duration::from_secs(180));
+    }
+
+    #[test]
+    fn test_is_deterministic_caller_classification_and_precedence() {
+        use crate::otel::client_context::ClientContext;
+
+        let defaults: Vec<String> = DEFAULT_DETERMINISTIC_CLIENTS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        let base_ctx = || ClientContext::extract(None, None, &json!({}));
+
+        // Unknown / unattributed caller -> false
+        assert!(!is_deterministic_caller_with_clients(&base_ctx(), &defaults));
+
+        // Known deterministic client names -> true (case-insensitive)
+        for name in ["overwhelm-dashboard", "PKB-CLI", "pkb-vscode"] {
+            let mut ctx = base_ctx();
+            ctx.client_name = Some(name.to_string());
+            assert!(
+                is_deterministic_caller_with_clients(&ctx, &defaults),
+                "expected {name} to be deterministic"
+            );
+        }
+
+        // Custom / empty allowlist overrides defaults
+        let mut dash = base_ctx();
+        dash.client_name = Some("overwhelm-dashboard".to_string());
+        assert!(!is_deterministic_caller_with_clients(&dash, &[]));
+        assert!(!is_deterministic_caller_with_clients(
+            &dash,
+            &["custom-bot".to_string()]
+        ));
+        let mut custom = base_ctx();
+        custom.client_name = Some("custom-bot".to_string());
+        assert!(is_deterministic_caller_with_clients(
+            &custom,
+            &["custom-bot".to_string()]
+        ));
+
+        // Explicit caller_kind = deterministic -> true even for non-allowlisted client
+        let mut det = base_ctx();
+        det.client_name = Some("github-webhook".to_string());
+        det.caller_kind = Some("DETERMINISTIC".to_string());
+        assert!(is_deterministic_caller_with_clients(&det, &defaults));
+
+        // Explicit caller_kind = agent overrides allowlisted client_name
+        let mut agent_override = base_ctx();
+        agent_override.client_name = Some("overwhelm-dashboard".to_string());
+        agent_override.caller_kind = Some("agent".to_string());
+        assert!(!is_deterministic_caller_with_clients(
+            &agent_override,
+            &defaults
+        ));
+
+        // Agent signals override both caller_kind = deterministic and client_name
+        for field in ["agent_id", "prompt_id", "agy_conv", "agy_root"] {
+            let mut ctx = base_ctx();
+            ctx.client_name = Some("overwhelm-dashboard".to_string());
+            ctx.caller_kind = Some("deterministic".to_string());
+            match field {
+                "agent_id" => ctx.agent_id = Some("agent-1".to_string()),
+                "prompt_id" => ctx.prompt_id = Some("prompt-1".to_string()),
+                "agy_conv" => ctx.antigravity_conversation_id = Some("conv-1".to_string()),
+                "agy_root" => ctx.antigravity_root_conversation_id = Some("root-1".to_string()),
+                _ => unreachable!(),
+            }
+            assert!(
+                !is_deterministic_caller_with_clients(&ctx, &defaults),
+                "agent signal {field} must override deterministic hints"
+            );
+        }
+
+        // Env var parsing: empty string disables client-name matching
+        static DET_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct DetEnvGuard(Option<std::ffi::OsString>);
+        impl Drop for DetEnvGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => std::env::set_var("MEM_VERIFIER_DETERMINISTIC_CLIENTS", v),
+                    None => std::env::remove_var("MEM_VERIFIER_DETERMINISTIC_CLIENTS"),
+                }
+            }
+        }
+        let _lock = DET_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = DetEnvGuard(std::env::var_os("MEM_VERIFIER_DETERMINISTIC_CLIENTS"));
+
+        std::env::remove_var("MEM_VERIFIER_DETERMINISTIC_CLIENTS");
+        assert_eq!(deterministic_clients(), defaults);
+
+        std::env::set_var("MEM_VERIFIER_DETERMINISTIC_CLIENTS", "  ");
+        assert!(deterministic_clients().is_empty());
+
+        std::env::set_var("MEM_VERIFIER_DETERMINISTIC_CLIENTS", " Bot-A, ,bot-b ");
+        assert_eq!(deterministic_clients(), vec!["bot-a", "bot-b"]);
     }
 }

@@ -49,6 +49,7 @@ Release verification is optional (`MEM_VERIFIER_URL`); the full wire contract an
 - With a verifier configured, `done` defaults to a two-phase release (`settling`, then `done` or remanded to `in_progress`), so a failed check or write never strands a task. While a release is being verified the task rejects other mutations; this is not a general lock.
 - Objections, input rejections, and incomplete checks (a lens timeout or provider error) are never accepted as `done`, even with `MEM_VERIFIER_FAIL_OPEN`; the task stays or returns to `in_progress`.
 - A clean check stamps the returned reference ID into frontmatter `verdict_id`. While a task stays `done` or `settling`, `verdict_id` cannot be overwritten. When a `done` task is reopened to a non-`done` status (or a legacy already-reopened task transitions status), its prior `verdict_id` is retired into `verdict_history` (oldest-first, deduplicated). Both `verdict_id` and `verdict_history` are server-managed: `update_task`, `batch_update`, `update_body` and `edit_body` reject manual edits.
+- Deterministic (non-agent, mechanical) callers bypass the external claim checker and settle `done` directly without `settling` or `verdict_id` (details in `specs/pkb-server-spec.md`).
 
 ### Intent
 

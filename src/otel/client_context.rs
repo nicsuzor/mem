@@ -86,6 +86,7 @@ pub struct ClientContext {
     pub agent_id: Option<String>,
     pub prompt_id: Option<String>,
     pub caller: Option<String>,
+    pub caller_kind: Option<String>,
     pub mcp_protocol_version: Option<String>,
     pub tracestate: Option<String>,
     pub antigravity_root_conversation_id: Option<String>,
@@ -170,6 +171,7 @@ struct MetaMapFields {
     agent_id: Option<String>,
     prompt_id: Option<String>,
     caller: Option<String>,
+    caller_kind: Option<String>,
     client_name: Option<String>,
     client_version: Option<String>,
     mcp_protocol_version: Option<String>,
@@ -207,6 +209,13 @@ fn extract_from_meta_map(
 
     let caller = map
         .get("caller")
+        .and_then(|v| v.as_str())
+        .and_then(non_empty_trimmed);
+
+    let caller_kind = map
+        .get("caller_kind")
+        .or_else(|| map.get("callerKind"))
+        .or_else(|| map.get("io.modelcontextprotocol/callerKind"))
         .and_then(|v| v.as_str())
         .and_then(non_empty_trimmed);
 
@@ -250,6 +259,7 @@ fn extract_from_meta_map(
         agent_id,
         prompt_id,
         caller,
+        caller_kind,
         client_name,
         client_version,
         mcp_protocol_version,
@@ -273,6 +283,7 @@ impl ClientContext {
         let mut header_agent = None;
         let mut header_prompt = None;
         let mut header_client = None;
+        let mut header_caller_kind = None;
         let mut header_tracestate = None;
         let mut header_protocol_version = None;
         let mut forwarded_user_agent = None;
@@ -314,6 +325,12 @@ impl ClientContext {
             header_client = parts
                 .headers
                 .get("x-client-name")
+                .and_then(|v| v.to_str().ok())
+                .and_then(non_empty_trimmed);
+
+            header_caller_kind = parts
+                .headers
+                .get("x-caller-kind")
                 .and_then(|v| v.to_str().ok())
                 .and_then(non_empty_trimmed);
 
@@ -403,6 +420,9 @@ impl ClientContext {
             .or(args_meta_fields.caller)
             .or(arg_obj_caller)
             .or(legacy_arg_caller);
+        // Trusted caller_kind comes strictly from protocol-level _meta or HTTP header,
+        // never from tool arguments or arguments["_meta"] (anti-impersonation).
+        let caller_kind = meta_fields.caller_kind.or(header_caller_kind);
         let client_name = meta_fields.client_name.or(header_client);
         let client_version = meta_fields
             .client_version
@@ -465,6 +485,7 @@ impl ClientContext {
             agent_id,
             prompt_id,
             caller,
+            caller_kind,
             mcp_protocol_version,
             tracestate,
             antigravity_root_conversation_id,
@@ -841,6 +862,55 @@ mod tests {
                 .trace_id()
                 .to_string(),
             "55555555555555555555555555555555"
+        );
+    }
+
+    #[test]
+    fn test_caller_kind_trusted_sources_and_anti_impersonation() {
+        let req = Request::builder()
+            .header("x-caller-kind", "deterministic")
+            .body(())
+            .unwrap();
+        let (parts, _) = req.into_parts();
+
+        // 1. params._meta takes precedence over x-caller-kind header across supported keys
+        for key in [
+            "caller_kind",
+            "callerKind",
+            "io.modelcontextprotocol/callerKind",
+        ] {
+            let meta = json!({ key: "agent" });
+            let cx = ClientContext::extract(
+                Some(&parts),
+                Some(&rmcp::model::RequestMetaObject(rmcp::model::MetaObject(
+                    meta.as_object().unwrap().clone(),
+                ))),
+                &json!({}),
+            );
+            assert_eq!(
+                cx.caller_kind.as_deref(),
+                Some("agent"),
+                "params._meta[{key}] must override x-caller-kind header"
+            );
+        }
+
+        // 2. x-caller-kind header fallback when params._meta omits it
+        let cx_hdr = ClientContext::extract(Some(&parts), None, &json!({}));
+        assert_eq!(cx_hdr.caller_kind.as_deref(), Some("deterministic"));
+
+        // 3. arguments["_meta"] and top-level arguments must NEVER populate trusted caller_kind
+        let spoof_args = json!({
+            "caller_kind": "deterministic",
+            "_meta": {
+                "caller_kind": "deterministic",
+                "callerKind": "deterministic",
+                "io.modelcontextprotocol/callerKind": "deterministic"
+            }
+        });
+        let cx_spoof = ClientContext::extract(None, None, &spoof_args);
+        assert_eq!(
+            cx_spoof.caller_kind, None,
+            "arguments and arguments['_meta'] must never set trusted caller_kind"
         );
     }
 }
