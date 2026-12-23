@@ -504,9 +504,11 @@ async fn test_search_and_hydrate_otel_span_untruncated_ids_and_timings() {
     let embedder = Arc::new(Embedder::new_dummy());
     let query_vec = embedder.encode_query("telemetry lattice signal").unwrap();
 
-    // Seed 200 docs with 50-char IDs so JSON array of `search.result_ids` exceeds 8,192 bytes!
+    // Seed 200 docs with 175-char IDs so even capped at SEARCH_MAX_LIMIT (50),
+    // the JSON array of `search.result_ids` exceeds 8,192 bytes!
+    let pad = "x".repeat(136);
     for i in 0..200 {
-        let id = format!("telemetry-long-identifier-entry-{i:04}-padding-xxxx");
+        let id = format!("telemetry-long-identifier-entry-{i:04}-{pad}");
         std::fs::write(
             root.join(format!("notes/{id}.md")),
             format!(
@@ -543,7 +545,8 @@ async fn test_search_and_hydrate_otel_span_untruncated_ids_and_timings() {
     );
     let meta = rmcp::model::RequestMetaObject(rmcp::model::MetaObject(meta_map));
 
-    // 1. Search returning all 200 docs (>10KB of result IDs) with caller/surface/prompt_kind
+    // 1. Search with limit=200 (clamped to SEARCH_MAX_LIMIT=50; still >8KB of result IDs)
+    //    with caller/surface/prompt_kind
     let search_res = server
         .execute_tool_call(
             "search",
@@ -617,8 +620,8 @@ async fn test_search_and_hydrate_otel_span_untruncated_ids_and_timings() {
         raw_ids.len()
     );
     let parsed_ids: Vec<String> = serde_json::from_str(raw_ids).expect("valid JSON array");
-    assert_eq!(parsed_ids.len(), 200);
-    assert_eq!(s_attrs.get("search.result_count").unwrap(), "200");
+    assert_eq!(parsed_ids.len(), 50);
+    assert_eq!(s_attrs.get("search.result_count").unwrap(), "50");
     assert_eq!(s_attrs.get("search.abstained").unwrap(), "false");
     assert_eq!(s_attrs.get("search.reranker_loaded").unwrap(), "false");
     assert_eq!(s_attrs.get("search.degraded").unwrap(), "false");

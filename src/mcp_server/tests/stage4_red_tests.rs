@@ -40,7 +40,7 @@ fn seed_note_and_index(server: &PkbSearchServer, rel_path: &str, content: &str) 
 }
 
 #[test]
-fn test_search_full_uncapped_single_suffix_and_explicit_max_bytes() {
+fn test_search_rejects_full_and_truncates_chunk_and_snippet_with_single_suffix() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_disk_server(tmp.path());
 
@@ -50,31 +50,34 @@ fn test_search_full_uncapped_single_suffix_and_explicit_max_bytes() {
     );
     seed_note_and_index(&server, "notes/long-full-doc.md", &doc_text);
 
-    // 1. detail="full" WITHOUT max_bytes must return uncapped body (>4000 bytes)
-    let uncapped = server
-        .handle_pkb_search(&json!({
+    // 1. detail="full" (with or without max_bytes) must be rejected with INVALID_PARAMS
+    // directing callers to get_document / get_task.
+    for extra in [json!({}), json!({ "max_bytes": 500 })] {
+        let mut args = json!({
             "query": "quantum entanglement protocol verification",
             "detail": "full",
             "format": "json"
-        }))
-        .unwrap()
-        .structured_content
-        .unwrap();
-    let hits = uncapped["results"].as_array().unwrap();
-    assert_eq!(hits.len(), 1);
-    let extract_uncapped = hits[0]["extract"].as_str().unwrap();
-    assert!(
-        extract_uncapped.len() > 6000,
-        "search(detail='full') without max_bytes must not cap at 4000 bytes, got len={}",
-        extract_uncapped.len()
-    );
-    assert!(extract_uncapped.contains("END_SENTINEL_MARKER"));
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        let err = server
+            .handle_pkb_search(&args)
+            .expect_err("search(detail='full') must be rejected");
+        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+        let msg = err.message.to_ascii_lowercase();
+        assert!(
+            msg.contains("get_document") && msg.contains("get_task"),
+            "error message must direct callers to get_document / get_task, got: {}",
+            err.message
+        );
+    }
 
-    // 2. detail="full" WITH explicit max_bytes=500 must emit truncated: true, total_bytes, and ONE truncation suffix
+    // 2. detail="chunk" WITH explicit max_bytes=500 must emit truncated: true, total_bytes, and ONE truncation suffix
     let capped = server
         .handle_pkb_search(&json!({
             "query": "quantum entanglement protocol verification",
-            "detail": "full",
+            "detail": "chunk",
             "max_bytes": 500,
             "format": "json"
         }))
@@ -83,9 +86,10 @@ fn test_search_full_uncapped_single_suffix_and_explicit_max_bytes() {
         .unwrap();
     let cap_hit = &capped["results"].as_array().unwrap()[0];
     assert_eq!(cap_hit["truncated"].as_bool(), Some(true));
-    assert!(
-        cap_hit["total_bytes"].as_u64().unwrap_or(0) > 6000,
-        "total_bytes must reflect uncapped length: {cap_hit}"
+    assert_eq!(
+        cap_hit["total_bytes"].as_u64(),
+        Some(crate::chunker::CHUNK_TARGET_CHARS as u64),
+        "total_bytes must reflect chunk length: {cap_hit}"
     );
     let cap_extract = cap_hit["extract"].as_str().unwrap();
     assert_eq!(
@@ -96,6 +100,31 @@ fn test_search_full_uncapped_single_suffix_and_explicit_max_bytes() {
     assert!(
         !cap_extract.contains("[truncated at"),
         "must not emit duplicate legacy truncation suffix: {cap_extract}"
+    );
+
+    // 3. detail="snippet" WITH explicit max_bytes=50 must also emit ONE truncation suffix
+    let capped_snip = server
+        .handle_pkb_search(&json!({
+            "query": "quantum entanglement protocol verification",
+            "detail": "snippet",
+            "max_bytes": 50,
+            "format": "json"
+        }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let snip_hit = &capped_snip["results"].as_array().unwrap()[0];
+    assert_eq!(snip_hit["truncated"].as_bool(), Some(true));
+    assert!(snip_hit["total_bytes"].as_u64().unwrap_or(0) > 50);
+    let snip_extract = snip_hit["extract"].as_str().unwrap();
+    assert_eq!(
+        snip_extract.matches("…[truncated:").count(),
+        1,
+        "must emit exactly one truncation suffix on snippet, got: {snip_extract}"
+    );
+    assert!(
+        !snip_extract.contains("[truncated at"),
+        "must not emit duplicate legacy truncation suffix on snippet: {snip_extract}"
     );
 }
 
@@ -750,26 +779,26 @@ fn test_part_d_draft_2020_12_output_schema_and_edge_cases() {
     assert_eq!(empty_search["results"], json!([]));
     assert_valid("search", &empty_search);
 
-    // 3b. search detail="full" + max_bytes + offset + provenance/conflict cues
-    let full_search = server
+    // 3b. search detail="chunk" + max_bytes + offset + provenance/conflict cues
+    let chunk_search = server
         .dispatch_tool_sync(
             "search",
             &json!({
                 "query": "Provenance Findings",
-                "detail": "full",
+                "detail": "chunk",
                 "max_bytes": 120,
                 "include_superseded": true,
                 "limit": 5,
                 "offset": 0
             }),
         )
-        .expect("full max_bytes search")
+        .expect("chunk max_bytes search")
         .structured_content
         .unwrap();
-    assert_valid("search", &full_search);
-    assert_eq!(full_search["offset"], 0);
-    assert!(full_search["has_more"].is_boolean());
-    let hit = full_search["results"]
+    assert_valid("search", &chunk_search);
+    assert_eq!(chunk_search["offset"], 0);
+    assert!(chunk_search["has_more"].is_boolean());
+    let hit = chunk_search["results"]
         .as_array()
         .unwrap()
         .iter()

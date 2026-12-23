@@ -23,12 +23,14 @@ Every document has one of seven canonical node types (`VALID_NODE_TYPES` in `src
 | `index` | Map-of-content router traversed first by `locate()` | Knowledge tier; `<= 8,000` B body limit (`INDEX_MAX_BYTES`) |
 | `knowledge` | Synthesised evergreen factual notes (canonical truth) | Knowledge tier; `<= 8,000` B body limit (`KNOWLEDGE_MAX_BYTES`); updated via `upsert_section` / `edit_body` |
 | `work` | Authored long-form artifacts (`manuscript`, `grant`, `review`, `case`, `spec`, `audit-report`, `template`, `paper`) with optional `genre` | Uncapped size. Automatic consolidation and merging leave `work` notes alone: they are never merged into another note, and links inside them are not rewritten when other notes merge, so authored writing is not rewritten by tidying. Ordinary edits are unaffected. Decided by type alone. |
-| `contact` | Structured person/organization records (`name`, `kind`, `email`, `org`, `role`, `phone`, `url`, `handle`, `orcid`) | Knowledge tier |
+| `contact` | Person/organization records routed to `contacts/`; contact details (`name`, `kind`, `email`, `org`, `phone`, `url`, `handle`, `orcid`) belong in the markdown body, not YAML frontmatter | Knowledge tier |
 | `task` | Actionable work containers and deliverables (`ACTIONABLE_TYPES = ["task"]`) | Optional `parent` (root-level containers or parented leaves); actionable task statuses |
 | `target` | Out-of-tree strategic destination / outcome (`STRATEGIC_TARGET_TYPES = ["target"]`) | Never a structural parent, never parented; carries open-ended finite `worth` |
 | `log` | Chronological records (`daily`, `meeting`, `session-log`, `transcript`, `verbatim-log`, `archive`) with optional `genre` | Append-only via `append`; `CorpusTier::Log` (`daily` genre entries within 14 days surface in `hydrate`) |
 
 The 8,000 B body limits on `index` and `knowledge` are checked on every write (`document_crud.rs`) and by lint (`src/lint.rs`). They keep these notes small enough to read whole.
+
+Contact details (`name`, `kind`, `email`, `org`, `phone`, `url`, `handle`, `orcid`) are not accepted as contact frontmatter properties on `create` or `update_task`, are not stored on `GraphNode`, and are not serialized by `export_graph` or `get_document`. Top-level `role` remains supported as a task/document metadata field for event-feed attribution where set.
 
 Behavioural rules, operational constraints, and standing doctrine about agent or PKB behaviour live exclusively in specifications, agent definitions, or axioms (`specs/pkb-rules.md`), never in `knowledge` (or legacy `memory`/`note`) documents.
 

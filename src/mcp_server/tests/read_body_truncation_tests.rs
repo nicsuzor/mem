@@ -88,7 +88,7 @@ fn test_ac1_single_node_read_no_size_limit_returns_full_body_longer_than_4000_by
 }
 
 #[test]
-fn test_ac2_read_that_cuts_body_returns_notice_inside_body_text_at_cut() {
+fn test_ac2_read_that_cuts_body_returns_raw_slice_and_paging_metadata() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let server = make_test_server(root);
@@ -103,7 +103,8 @@ fn test_ac2_read_that_cuts_body_returns_notice_inside_body_text_at_cut() {
     let doc = crate::pkb::parse_file_relative(&doc_path, root).unwrap();
     server.rebuild_graph_for_pkb_document(&doc);
 
-    // 1. Single get_document with max_bytes=100
+    // 1. Single get_document with max_bytes=100 returns raw slice + next_body_offset in JSON
+    //    and a human-readable cut/paging notice in rendered markdown content[0].text.
     let doc_res = server
         .handle_get_document(&json!({"id": "task-long-ac2", "max_bytes": 100}))
         .expect("get_document should succeed");
@@ -116,28 +117,47 @@ fn test_ac2_read_that_cuts_body_returns_notice_inside_body_text_at_cut() {
         doc_val.get("body_bytes").and_then(|v| v.as_u64()),
         Some(5000)
     );
+    assert_eq!(
+        doc_val.get("next_body_offset").and_then(|v| v.as_u64()),
+        Some(100),
+        "AC2: get_document must emit next_body_offset=100 for lossless paging"
+    );
     let doc_body = doc_val.get("body").and_then(|v| v.as_str()).unwrap();
-    assert!(
-        doc_body.starts_with(&"B".repeat(100)),
-        "AC2: get_document body must preserve initial bytes before cut"
+    assert_eq!(
+        doc_body,
+        "B".repeat(100),
+        "AC2: get_document structured_content.body must be the raw UTF-8 byte slice without notice"
     );
-    assert!(
-        doc_body.contains("truncated") && doc_body.contains("100") && doc_body.contains("5000"),
-        "AC2: get_document body text at cut must name the cut: {doc_body}"
-    );
-    assert!(
-        doc_body.contains("max_bytes"),
-        "AC2: get_document body text at cut must explain how to read the rest: {doc_body}"
-    );
-
-    // Also check text in markdown content
     let doc_text = &doc_res.content[0].as_text().unwrap().text;
     assert!(
-        doc_text.contains("truncated") && doc_text.contains("max_bytes"),
-        "AC2: get_document markdown text must also include notice at cut: {doc_text}"
+        doc_text.contains(&"B".repeat(100))
+            && doc_text.contains("showing bytes 0..100 of 5000")
+            && doc_text.contains("truncated")
+            && doc_text.contains("max_bytes")
+            && doc_text.contains("body_offset=100"),
+        "AC2: get_document markdown text must match body slice and paging metadata: {doc_text}"
     );
 
-    // 2. Single get_task with max_bytes=100
+    // Paging with body_offset=100 returns the exact remaining raw slice.
+    let doc_p2 = server
+        .handle_get_document(&json!({"id": "task-long-ac2", "body_offset": 100}))
+        .expect("get_document page 2 should succeed");
+    let doc_p2_val = doc_p2.structured_content.expect("structured content");
+    assert_eq!(
+        doc_p2_val.get("truncated").and_then(|v| v.as_bool()),
+        Some(false)
+    );
+    assert!(doc_p2_val.get("next_body_offset").is_none());
+    let doc_p2_body = doc_p2_val.get("body").and_then(|v| v.as_str()).unwrap();
+    assert_eq!(format!("{doc_body}{doc_p2_body}"), long_body);
+    let doc_p2_text = &doc_p2.content[0].as_text().unwrap().text;
+    assert_eq!(
+        doc_p2_text,
+        &format!("## AC2 Long Task\n\n{doc_p2_body}"),
+        "AC2: get_document markdown page 2 must match structured_content.body without frontmatter skew"
+    );
+
+    // 2. Single get_task with max_bytes=100 returns raw slice + next_body_offset in JSON
     let task_res = server
         .handle_get_task(&json!({"id": "task-long-ac2", "max_bytes": 100}))
         .expect("get_task should succeed");
@@ -146,30 +166,52 @@ fn test_ac2_read_that_cuts_body_returns_notice_inside_body_text_at_cut() {
         task_val.get("truncated").and_then(|v| v.as_bool()),
         Some(true)
     );
+    assert_eq!(
+        task_val.get("body_bytes").and_then(|v| v.as_u64()),
+        Some(5000)
+    );
+    assert_eq!(
+        task_val.get("next_body_offset").and_then(|v| v.as_u64()),
+        Some(100),
+        "AC2: get_task must emit next_body_offset=100 for lossless paging"
+    );
     let task_body = task_val.get("body").and_then(|v| v.as_str()).unwrap();
-    assert!(
-        task_body.starts_with(&"B".repeat(100)),
-        "AC2: get_task body must preserve initial bytes before cut"
+    assert_eq!(
+        task_body,
+        "B".repeat(100),
+        "AC2: get_task structured_content.body must be the raw UTF-8 byte slice without notice"
     );
-    assert!(
-        task_body.contains("truncated") && task_body.contains("100") && task_body.contains("5000"),
-        "AC2: get_task body text at cut must name the cut: {task_body}"
+
+    let task_p2 = server
+        .handle_get_task(&json!({"id": "task-long-ac2", "body_offset": 100}))
+        .expect("get_task page 2 should succeed");
+    let task_p2_val = task_p2.structured_content.expect("structured content");
+    assert_eq!(
+        task_p2_val.get("truncated").and_then(|v| v.as_bool()),
+        Some(false)
     );
-    assert!(
-        task_body.contains("max_bytes"),
-        "AC2: get_task body text at cut must explain how to read the rest: {task_body}"
+    assert!(task_p2_val.get("next_body_offset").is_none());
+    assert_eq!(
+        format!(
+            "{task_body}{}",
+            task_p2_val.get("body").and_then(|v| v.as_str()).unwrap()
+        ),
+        long_body
     );
 }
 
 #[test]
-fn test_ac3_batch_reads_return_full_body_by_default_and_cut_notice_when_limited() {
+fn test_ac3_batch_reads_cap_at_32k_and_page_with_body_offset() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let server = make_test_server(root);
 
-    for i in 1..=2 {
+    let bodies: Vec<String> = (1..=2)
+        .map(|i| format!("Content of node {i}. {}", "C".repeat(40_000)))
+        .collect();
+    for (idx, long_body) in bodies.iter().enumerate() {
+        let i = idx + 1;
         let doc_path = root.join(format!("tasks/task-batch-{i}.md"));
-        let long_body = format!("Content of node {i}. {}", "C".repeat(4800));
         let content = format!(
             "---\nid: task-batch-{i}\ntitle: Batch Task {i}\ntype: task\nstatus: ready\n---\n\n{long_body}\n"
         );
@@ -178,7 +220,7 @@ fn test_ac3_batch_reads_return_full_body_by_default_and_cut_notice_when_limited(
         server.rebuild_graph_for_pkb_document(&doc);
     }
 
-    // --- 1. Batch get_document with NO size limit returns full bodies ---
+    // --- 1. Batch get_document defaults to 32,768 bytes and emits next_body_offset ---
     let doc_batch_res = server
         .handle_get_document(&json!({"ids": ["task-batch-1", "task-batch-2"]}))
         .expect("batch get_document should succeed");
@@ -190,42 +232,51 @@ fn test_ac3_batch_reads_return_full_body_by_default_and_cut_notice_when_limited(
         .and_then(|v| v.as_array())
         .unwrap();
     assert_eq!(doc_items.len(), 2);
-    for item in doc_items {
+    for (idx, item) in doc_items.iter().enumerate() {
         assert_eq!(
             item.get("truncated").and_then(|v| v.as_bool()),
-            Some(false),
-            "AC3: batch get_document with no size limit must have truncated=false"
+            Some(true),
+            "AC3: batch get_document over 32,768 bytes must have truncated=true"
         );
         let body = item.get("body").and_then(|v| v.as_str()).unwrap();
-        assert!(
-            body.len() > 4000,
-            "AC3: batch get_document with no size limit must return full body (>4000 bytes), got len {}",
-            body.len()
+        assert_eq!(
+            body.len(),
+            MAX_READ_MAX_BYTES,
+            "AC3: batch get_document default cap must be 32,768 bytes"
+        );
+        assert_eq!(
+            item.get("body_bytes").and_then(|v| v.as_u64()),
+            Some(bodies[idx].len() as u64)
+        );
+        assert_eq!(
+            item.get("next_body_offset").and_then(|v| v.as_u64()),
+            Some(MAX_READ_MAX_BYTES as u64)
         );
         assert!(!body.contains("[truncated"));
     }
 
-    // --- 2. Batch get_document with max_bytes=80 cuts body with notice ---
+    // --- 2. Batch get_document with max_bytes=80 returns raw 80-byte slice + next_body_offset ---
     let doc_cut_res = server
         .handle_get_document(&json!({"ids": ["task-batch-1", "task-batch-2"], "max_bytes": 80}))
         .expect("batch get_document with max_bytes should succeed");
     let doc_cut_val = doc_cut_res.structured_content.expect("structured content");
     let doc_cut_items = doc_cut_val.get("items").and_then(|v| v.as_array()).unwrap();
     assert_eq!(doc_cut_items.len(), 2);
-    for item in doc_cut_items {
+    for (idx, item) in doc_cut_items.iter().enumerate() {
         assert_eq!(
             item.get("truncated").and_then(|v| v.as_bool()),
             Some(true),
             "AC3: batch get_document with max_bytes must have truncated=true"
         );
         let body = item.get("body").and_then(|v| v.as_str()).unwrap();
-        assert!(
-            body.contains("truncated") && body.contains("max_bytes"),
-            "AC3: batch get_document cut body must carry cut notice: {body}"
+        assert_eq!(body, &bodies[idx][..80]);
+        assert_eq!(
+            item.get("next_body_offset").and_then(|v| v.as_u64()),
+            Some(80)
         );
     }
 
-    // --- 3. Batch get_task with NO size limit returns full bodies ---
+    // --- 3. Batch get_task defaults to 32,768 bytes and emits next_body_offset ---
     let task_batch_res = server
         .handle_get_task(&json!({"ids": ["task-batch-1", "task-batch-2"]}))
         .expect("batch get_task should succeed");
@@ -237,22 +288,30 @@ fn test_ac3_batch_reads_return_full_body_by_default_and_cut_notice_when_limited(
         .and_then(|v| v.as_array())
         .unwrap();
     assert_eq!(task_items.len(), 2);
-    for item in task_items {
+    for (idx, item) in task_items.iter().enumerate() {
         assert_eq!(
             item.get("truncated").and_then(|v| v.as_bool()),
-            Some(false),
-            "AC3: batch get_task with no size limit must have truncated=false"
+            Some(true),
+            "AC3: batch get_task over 32,768 bytes must have truncated=true"
         );
         let body = item.get("body").and_then(|v| v.as_str()).unwrap();
-        assert!(
-            body.len() > 4000,
-            "AC3: batch get_task with no size limit must return full body (>4000 bytes), got len {}",
-            body.len()
+        assert_eq!(
+            body.len(),
+            MAX_READ_MAX_BYTES,
+            "AC3: batch get_task default cap must be 32,768 bytes"
+        );
+        assert_eq!(
+            item.get("body_bytes").and_then(|v| v.as_u64()),
+            Some(bodies[idx].len() as u64)
+        );
+        assert_eq!(
+            item.get("next_body_offset").and_then(|v| v.as_u64()),
+            Some(MAX_READ_MAX_BYTES as u64)
         );
         assert!(!body.contains("[truncated"));
     }
 
-    // --- 4. Batch get_task with max_bytes=80 cuts body with notice ---
+    // --- 4. Batch get_task with max_bytes=80 returns raw 80-byte slice + next_body_offset ---
     let task_cut_res = server
         .handle_get_task(&json!({"ids": ["task-batch-1", "task-batch-2"], "max_bytes": 80}))
         .expect("batch get_task with max_bytes should succeed");
@@ -262,16 +321,17 @@ fn test_ac3_batch_reads_return_full_body_by_default_and_cut_notice_when_limited(
         .and_then(|v| v.as_array())
         .unwrap();
     assert_eq!(task_cut_items.len(), 2);
-    for item in task_cut_items {
+    for (idx, item) in task_cut_items.iter().enumerate() {
         assert_eq!(
             item.get("truncated").and_then(|v| v.as_bool()),
             Some(true),
             "AC3: batch get_task with max_bytes must have truncated=true"
         );
         let body = item.get("body").and_then(|v| v.as_str()).unwrap();
-        assert!(
-            body.contains("truncated") && body.contains("max_bytes"),
-            "AC3: batch get_task cut body must carry cut notice: {body}"
+        assert_eq!(body, &bodies[idx][..80]);
+        assert_eq!(
+            item.get("next_body_offset").and_then(|v| v.as_u64()),
+            Some(80)
         );
     }
 }
@@ -286,8 +346,10 @@ fn test_ac4_read_tools_descriptions_state_their_defaults() {
         .expect("get_document tool must exist");
     let doc_desc = doc_tool.description.as_deref().unwrap_or_default();
     assert!(
-        doc_desc.contains("full body by default") || doc_desc.contains("default: full body") || doc_desc.contains("Returns full body by default"),
-        "AC4: get_document tool description must state that it returns full body by default: {doc_desc}"
+        doc_desc.contains("32,768")
+            && doc_desc.contains("max 32,768")
+            && doc_desc.contains("body_offset"),
+        "AC4: get_document tool description must state default/max 32,768 bytes and body_offset paging: {doc_desc}"
     );
 
     let task_tool = tools
@@ -296,7 +358,9 @@ fn test_ac4_read_tools_descriptions_state_their_defaults() {
         .expect("get_task tool must exist");
     let task_desc = task_tool.description.as_deref().unwrap_or_default();
     assert!(
-        task_desc.contains("full body by default") || task_desc.contains("default: full body") || task_desc.contains("Returns full body by default"),
-        "AC4: get_task tool description must state that it returns full body by default: {task_desc}"
+        task_desc.contains("32,768")
+            && task_desc.contains("max 32,768")
+            && task_desc.contains("body_offset"),
+        "AC4: get_task tool description must state default/max 32,768 bytes and body_offset paging: {task_desc}"
     );
 }

@@ -228,7 +228,8 @@ fn test_get_document_unknown_and_known_fields() {
         .unwrap();
     assert_eq!(val["id"], "alice");
     assert_eq!(val["title"], "Alice Example");
-    assert_eq!(val["frontmatter"]["email"], "alice@example.com");
+    assert_eq!(val["frontmatter"]["genre"], "person");
+    assert!(val.get("contact").is_none());
     assert!(val.get("body").is_none());
 }
 
@@ -388,12 +389,16 @@ fn test_field_allowlists_cover_all_emitted_keys() {
         );
     }
 
-    // get_document on richly populated contact node
+    // get_document on contact node with legacy frontmatter keys must not emit "contact"
     let doc_val = server
         .handle_get_document(&json!({ "id": "alice", "format": "json" }))
         .unwrap()
         .structured_content
         .unwrap();
+    assert!(
+        doc_val.get("contact").is_none(),
+        "get_document must not emit structured 'contact': {doc_val}"
+    );
     for key in doc_val.as_object().unwrap().keys() {
         assert!(
             GET_DOCUMENT_FIELDS.contains(&key.as_str()),

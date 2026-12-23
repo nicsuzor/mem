@@ -316,7 +316,7 @@ fn test_work_uncapped_genre_consolidation_exclusion_and_contact_fields() {
         "automatic consolidation must refuse work notes"
     );
 
-    // 2. Contact primitive accepts structured person/org fields without unknown-key warnings
+    // 2. Contact primitive routes to contacts/, stores details in body, and lints cleanly
     server
         .dispatch_tool_sync(
             "create",
@@ -325,15 +325,10 @@ fn test_work_uncapped_genre_consolidation_exclusion_and_contact_fields() {
                 "title": "Ada Lovelace",
                 "slug": "ada-lovelace",
                 "type": "contact",
-                "email": "ada@example.org",
-                "org": "Analytical Engines Ltd",
-                "role": "Chief Mathematician",
-                "phone": "+61-400-000-001",
-                "url": "https://example.org/ada",
-                "body": "Key research collaborator."
+                "body": "Key research collaborator.\n\n- Email: ada@example.org\n- Org: Analytical Engines Ltd\n- Role: Chief Mathematician\n- Phone: +61-400-000-001\n- URL: https://example.org/ada\n"
             }),
         )
-        .expect("contact node creation with structured fields must succeed");
+        .expect("contact node creation with body details must succeed");
 
     let contact_doc = structured(
         server
@@ -341,25 +336,66 @@ fn test_work_uncapped_genre_consolidation_exclusion_and_contact_fields() {
             .unwrap(),
     );
     assert_eq!(contact_doc["type"], "contact");
-    assert_eq!(contact_doc["frontmatter"]["email"], "ada@example.org");
-    assert_eq!(contact_doc["frontmatter"]["org"], "Analytical Engines Ltd");
-    assert_eq!(contact_doc["frontmatter"]["role"], "Chief Mathematician");
+    assert!(
+        contact_doc.get("contact").is_none(),
+        "get_document must not emit structured contact field: {contact_doc}"
+    );
+    assert!(
+        contact_doc["body"]
+            .as_str()
+            .unwrap_or("")
+            .contains("ada@example.org"),
+        "contact details must live in markdown body: {contact_doc}"
+    );
 
-    let contact_path = tmp
-        .path()
-        .join("contacts")
-        .join("contact-ada_ada_lovelace.md");
-    let raw_contact = std::fs::read_to_string(
-        mem::pkb::scan_directory_all(tmp.path())
-            .into_iter()
-            .find(|p| p.to_string_lossy().contains("contact"))
-            .unwrap_or(contact_path),
-    )
-    .unwrap();
+    let contact_path = mem::pkb::scan_directory_all(tmp.path())
+        .into_iter()
+        .find(|p| p.to_string_lossy().contains("contact-ada"))
+        .expect("created contact file must exist");
+    assert!(
+        contact_path
+            .strip_prefix(tmp.path())
+            .unwrap()
+            .starts_with("contacts"),
+        "contact node must route to contacts/: {}",
+        contact_path.display()
+    );
+    let raw_contact = std::fs::read_to_string(&contact_path).unwrap();
     let contact_diags = lint_markdown(&raw_contact);
     assert!(
         !contact_diags.iter().any(|d| d.rule == "fm-unknown-key"),
-        "structured contact keys must not trigger fm-unknown-key: {contact_diags:?}"
+        "body-only contact note must not trigger fm-unknown-key: {contact_diags:?}"
+    );
+
+    // Legacy contact PII frontmatter keys trigger fm-unknown-key; role remains valid
+    let legacy_contact = "---\nid: contact-legacy\ntitle: Legacy Contact\ntype: contact\nname: Ada\nkind: person\nemail: ada@example.org\norg: Analytical Engines\norganization: Analytical Engines\norganisation: Analytical Engines\naffiliation: Analytical Engines\nphone: +61-400-000-001\nurl: https://example.org/ada\nhandle: ada\norcid: 0000-0000-0000-0000\ncontact:\n  email: ada@example.org\nrole: Chief Mathematician\n---\n\nDetails.\n";
+    let legacy_diags = lint_markdown(legacy_contact);
+    for key in [
+        "name",
+        "kind",
+        "email",
+        "org",
+        "organization",
+        "organisation",
+        "affiliation",
+        "phone",
+        "url",
+        "handle",
+        "orcid",
+        "contact",
+    ] {
+        assert!(
+            legacy_diags
+                .iter()
+                .any(|d| d.rule == "fm-unknown-key" && d.message.contains(&format!("'{key}'"))),
+            "expected fm-unknown-key for removed contact key '{key}', got: {legacy_diags:?}"
+        );
+    }
+    assert!(
+        !legacy_diags
+            .iter()
+            .any(|d| d.rule == "fm-unknown-key" && d.message.contains("'role'")),
+        "role must remain a known frontmatter key: {legacy_diags:?}"
     );
 }
 

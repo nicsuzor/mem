@@ -6,7 +6,7 @@ use serde_json::Value as JsonValue;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use super::{PkbSearchServer, MAX_RESULTS};
+use super::{PkbSearchServer, GET_BATCH_MAX_IDS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT};
 
 /// Parse and validate the `status` filter parameter for `list_tasks`.
 /// Supports:
@@ -158,6 +158,7 @@ pub(crate) const GET_TASK_FIELDS: &[&str] = &[
     "links_in_count",
     "links_out",
     "lint_warnings",
+    "next_body_offset",
     "parent",
     "parse_warnings",
     "project",
@@ -744,8 +745,7 @@ impl PkbSearchServer {
                 .or_else(|| self.canonicalize_project_opt(project.as_deref()));
             let r = g
                 .get_node(&task_id)
-                .and_then(|n| n.contact.as_ref())
-                .and_then(|c| c.role.clone())
+                .and_then(|n| n.role.clone())
                 .filter(|s| !s.trim().is_empty())
                 .or(role);
             (proj, r)
@@ -836,6 +836,7 @@ impl PkbSearchServer {
         super::parse_and_validate_fields_param(args, "get_task", GET_TASK_FIELDS)?;
 
         if let Some(id_array) = args.get("ids").and_then(|v| v.as_array()) {
+            Self::check_batch_ids_cap("get_task", id_array.len(), GET_BATCH_MAX_IDS)?;
             let mut items = Vec::new();
             let mut not_found = Vec::new();
             let mut timed_out = Vec::new();
@@ -1136,10 +1137,8 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let detail = args.get("detail").and_then(|v| v.as_str());
-        let max_bytes = args
-            .get("max_bytes")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as usize);
+        let (explicit_max_bytes, effective_max_bytes, body_offset) =
+            Self::parse_read_paging_args(args)?;
         let include_routes = args
             .get("include_routes")
             .and_then(|v| v.as_bool())
@@ -1175,13 +1174,15 @@ impl PkbSearchServer {
             body
         };
 
-        let (body, truncated, total_bytes) = if detail == Some("summary") {
-            let limit = max_bytes.unwrap_or(300).min(300);
+        let (body, truncated, total_bytes, next_body_offset) = if detail == Some("summary") {
+            let limit = explicit_max_bytes.unwrap_or(300).min(300);
             let (exc, was_cut) = Self::excerpt_body(&body, limit);
             let total = body.len();
-            (exc, was_cut, total)
+            (exc, was_cut, total, None)
         } else {
-            Self::truncate_body_with_info(body, max_bytes)
+            let (slice, was_cut, total, next_off) =
+                Self::slice_body_page(&body, body_offset, effective_max_bytes);
+            (slice.to_string(), was_cut, total, next_off)
         };
 
         // Compute deadline metadata
@@ -1321,6 +1322,9 @@ impl PkbSearchServer {
             "body_bytes": total_bytes,
             "salience": self.salience_store.write().record_access(&node.id, crate::salience::AccessType::McpRetrieval),
         });
+        if let Some(next_off) = next_body_offset.filter(|_| !metadata_only) {
+            result["next_body_offset"] = serde_json::json!(next_off);
+        }
         if wants_field("links_in_count") {
             result["links_in_count"] = serde_json::json!(links_in_all.len());
         }
@@ -1428,7 +1432,7 @@ impl PkbSearchServer {
         Self::prune_null_and_empty(&mut result);
         Self::enforce_item_max_bytes(
             &mut result,
-            max_bytes,
+            explicit_max_bytes,
             fields_filter
                 .as_ref()
                 .is_none_or(|f| f.contains("truncated")),
@@ -1470,10 +1474,10 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
         // Bounds traversal depth so a densely-linked graph can't return an
-        // unbounded tree. MAX_RESULTS is not the right cap here (this bounds
-        // hops, not row count) so it just gets a sane ceiling of its own.
+        // unbounded tree. This bounds hops rather than row count, so it uses
+        // a dedicated ceiling.
         let max_depth =
-            (args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(10) as usize).min(1000);
+            (args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(10) as usize).min(20);
 
         let graph = self.graph.read();
         let node = graph.resolve(id).ok_or_else(|| McpError {
@@ -1606,8 +1610,11 @@ impl PkbSearchServer {
         // epic subtree could otherwise dump thousands of rows). The
         // completion summary (`total`/`done_count`) still walks the whole
         // subtree so the counts stay accurate even when printing is capped.
-        let limit =
-            (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200) as usize).min(MAX_RESULTS);
+        let limit = (args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(LIST_DEFAULT_LIMIT as u64) as usize)
+            .min(LIST_MAX_LIMIT);
 
         let graph = self.graph.read();
         let node = graph.resolve(id).ok_or_else(|| McpError {
@@ -1939,8 +1946,11 @@ impl PkbSearchServer {
             })
             .unwrap_or_default();
         let has_superseded_by = args.get("has_superseded_by").and_then(|v| v.as_bool());
-        let limit =
-            (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize).min(MAX_RESULTS);
+        let limit = (args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(LIST_DEFAULT_LIMIT as u64) as usize)
+            .min(LIST_MAX_LIMIT);
         let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let date_filter = crate::date_filter::DateFilter::from_args(args)?;
         let released_since =
@@ -3356,8 +3366,7 @@ impl PkbSearchServer {
                 let project = self.resolve_node_project_in_graph(&graph, &canonical_id);
                 let role = graph
                     .get_node(&canonical_id)
-                    .and_then(|n| n.contact.as_ref())
-                    .and_then(|c| c.role.as_deref())
+                    .and_then(|n| n.role.as_deref())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from);

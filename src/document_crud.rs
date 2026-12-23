@@ -114,16 +114,8 @@ pub struct DocumentFields {
     pub slug: Option<String>,
     /// Optional genre for `work` (e.g. "manuscript", "grant", "review", "case", "spec") or `log`
     pub genre: Option<String>,
-    /// Structured person/organisation fields for `type: contact`
-    pub name: Option<String>,
-    pub kind: Option<String>,
-    pub email: Option<String>,
-    pub org: Option<String>,
+    /// Optional agent/task role used for task and event-feed attribution.
     pub role: Option<String>,
-    pub phone: Option<String>,
-    pub url: Option<String>,
-    pub handle: Option<String>,
-    pub orcid: Option<String>,
 }
 
 /// Fields for creating a new task.
@@ -390,15 +382,7 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
     }
     for (k, v) in [
         ("genre", fields.genre.as_deref()),
-        ("name", fields.name.as_deref()),
-        ("kind", fields.kind.as_deref()),
-        ("email", fields.email.as_deref()),
-        ("org", fields.org.as_deref()),
         ("role", fields.role.as_deref()),
-        ("phone", fields.phone.as_deref()),
-        ("url", fields.url.as_deref()),
-        ("handle", fields.handle.as_deref()),
-        ("orcid", fields.orcid.as_deref()),
     ] {
         if let Some(s) = v {
             validate_str_scalar(k, s, max_len)?;
@@ -688,20 +672,13 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
             ));
         }
     }
-    for (k, v) in [
-        ("name", fields.name.as_deref()),
-        ("kind", fields.kind.as_deref()),
-        ("email", fields.email.as_deref()),
-        ("org", fields.org.as_deref()),
-        ("role", fields.role.as_deref()),
-        ("phone", fields.phone.as_deref()),
-        ("url", fields.url.as_deref()),
-        ("handle", fields.handle.as_deref()),
-        ("orcid", fields.orcid.as_deref()),
-    ] {
-        if let Some(s) = v.map(str::trim).filter(|s| !s.is_empty()) {
-            fm.push_str(&format!("{}: \"{}\"\n", k, yaml_escape_double_quoted(s)));
-        }
+    if let Some(s) = fields
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        fm.push_str(&format!("role: \"{}\"\n", yaml_escape_double_quoted(s)));
     }
 
     fm.push_str("---\n\n");
@@ -9852,18 +9829,7 @@ fn validate_update_field_with_options(
         | "pr_url"
         | "classification"
         | "genre"
-        | "name"
-        | "kind"
-        | "email"
-        | "org"
-        | "organization"
-        | "organisation"
-        | "affiliation"
         | "role"
-        | "phone"
-        | "url"
-        | "handle"
-        | "orcid"
         | "branch"
         | "container" => {
             if value.is_string() {

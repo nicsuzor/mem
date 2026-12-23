@@ -38,11 +38,46 @@ impl PkbSearchServer {
         args: &JsonValue,
     ) -> Result<CallToolResult, McpError> {
         let dir = args.get("dir").and_then(|v| v.as_str());
+        let limit = match args.get("limit") {
+            None | Some(JsonValue::Null) => super::LIST_DEFAULT_LIMIT,
+            Some(v) => v
+                .as_u64()
+                .filter(|&n| n >= 1)
+                .map(|n| (n as usize).min(super::LIST_MAX_LIMIT))
+                .ok_or_else(|| McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from("Parameter 'limit' must be a positive integer."),
+                    data: None,
+                })?,
+        };
+        let offset = match args.get("offset") {
+            None | Some(JsonValue::Null) => 0,
+            Some(v) => v.as_u64().ok_or_else(|| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from("Parameter 'offset' must be a non-negative integer."),
+                data: None,
+            })? as usize,
+        };
         let canvases = files::list_canvases(&self.pkb_root, dir).map_err(to_mcp)?;
-        let out = serde_json::json!({ "count": canvases.len(), "canvases": canvases });
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            out.to_string(),
-        )]))
+        let total = canvases.len();
+        let page: Vec<_> = canvases.into_iter().skip(offset).take(limit).collect();
+        let showing = page.len();
+        let has_more = offset + showing < total;
+        let next_offset = if has_more {
+            serde_json::json!(offset + showing)
+        } else {
+            serde_json::Value::Null
+        };
+        let out = serde_json::json!({
+            "count": showing,
+            "total": total,
+            "showing": showing,
+            "offset": offset,
+            "has_more": has_more,
+            "next_offset": next_offset,
+            "canvases": page,
+        });
+        Ok(Self::structured_result(out.to_string(), out))
     }
 
     pub(crate) fn handle_get_excalidraw(

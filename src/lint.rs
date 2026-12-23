@@ -319,21 +319,9 @@ const KNOWN_KEYS: &[&str] = &[
     "manuscript",
     "publication",
     "journal",
-    // v1.0 work & contact primitive keys
+    // v1.0 work primitive & task role keys
     "genre",
-    "name",
-    "kind",
-    "email",
-    "org",
-    "organization",
-    "organisation",
-    "affiliation",
     "role",
-    "phone",
-    "url",
-    "handle",
-    "orcid",
-    "contact",
 ];
 
 /// Frontmatter keys mem no longer reads. Lint reports them; `--fix` drops them.

@@ -137,6 +137,84 @@ impl PkbSearchServer {
         Ok(self.abs_path(rel))
     }
 
+    /// Parse optional `max_bytes` (positive int, clamped to `MAX_READ_MAX_BYTES`)
+    /// and `body_offset` (non-negative int, default 0) for paged node reads.
+    /// Returns `(explicit_max_bytes, effective_max_bytes, body_offset)`.
+    pub(crate) fn parse_read_paging_args(
+        args: &JsonValue,
+    ) -> Result<(Option<usize>, usize, usize), McpError> {
+        let explicit_max_bytes = match args.get("max_bytes") {
+            None | Some(JsonValue::Null) => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .filter(|&n| n >= 1)
+                    .map(|n| (n as usize).min(super::MAX_READ_MAX_BYTES))
+                    .ok_or_else(|| McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from("Parameter 'max_bytes' must be a positive integer."),
+                        data: None,
+                    })?,
+            ),
+        };
+        let effective_max_bytes = explicit_max_bytes.unwrap_or(super::DEFAULT_READ_MAX_BYTES);
+        let body_offset = match args.get("body_offset") {
+            None | Some(JsonValue::Null) => 0,
+            Some(v) => v.as_u64().ok_or_else(|| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from("Parameter 'body_offset' must be a non-negative integer."),
+                data: None,
+            })? as usize,
+        };
+        Ok((explicit_max_bytes, effective_max_bytes, body_offset))
+    }
+
+    /// Reject batch `ids` arrays that exceed a tool's published `maxItems` cap.
+    pub(crate) fn check_batch_ids_cap(
+        tool_name: &str,
+        count: usize,
+        max_ids: usize,
+    ) -> Result<(), McpError> {
+        if count > max_ids {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "{tool_name} accepts at most {max_ids} ids per call (got {count}). Split into smaller batches."
+                )),
+                data: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Return a UTF-8-safe byte page of `body` starting at `body_offset` and
+    /// spanning at most `max_bytes` bytes (advancing by one char only if a single
+    /// UTF-8 scalar value at `start` exceeds `max_bytes`, guaranteeing forward progress).
+    /// Returns `(slice, truncated, total_bytes, next_body_offset)`.
+    pub(crate) fn slice_body_page(
+        body: &str,
+        body_offset: usize,
+        max_bytes: usize,
+    ) -> (&str, bool, usize, Option<usize>) {
+        let total = body.len();
+        let start = body.floor_char_boundary(body_offset.min(total));
+        let rest = &body[start..];
+        if rest.len() <= max_bytes {
+            return (rest, false, total, None);
+        }
+        let mut end_rel = rest.floor_char_boundary(max_bytes);
+        if end_rel == 0 {
+            end_rel = rest.chars().next().map_or(0, char::len_utf8);
+        }
+        let next_offset = start + end_rel;
+        let has_more = next_offset < total;
+        (
+            &rest[..end_rel],
+            has_more,
+            total,
+            has_more.then_some(next_offset),
+        )
+    }
+
     pub(crate) fn truncate_body_with_info(
         body: String,
         max_bytes: Option<usize>,
@@ -157,15 +235,14 @@ impl PkbSearchServer {
 
     /// Enforce `max_bytes` across the entire serialized JSON item (not just `body`).
     /// When oversized non-body arrays push the serialized response past `max_bytes`,
-    /// deterministically drops them while preserving exact `*_count` integers, sets
-    /// `truncated: true`, and appends a compact navigation hint to `body` if present.
+    /// deterministically drops them while preserving exact `*_count` integers and
+    /// setting `truncated: true`, leaving `body` unmodified so `body_offset` paging
+    /// concatenates losslessly.
     pub(crate) fn enforce_item_max_bytes(
         obj: &mut JsonValue,
         max_bytes: Option<usize>,
         wants_truncated_flag: bool,
     ) {
-        const HINT: &str =
-            "\n\n…[truncated to max_bytes; use fields or list_tasks(parent=...) for fan-in]";
         let Some(max) = max_bytes else {
             return;
         };
@@ -199,15 +276,8 @@ impl PkbSearchServer {
                 shed_any = true;
             }
         }
-        if shed_any {
-            if wants_truncated_flag || map.contains_key("truncated") {
-                map.insert("truncated".to_string(), JsonValue::Bool(true));
-            }
-            if let Some(JsonValue::String(ref mut body)) = map.get_mut("body") {
-                if !body.contains("list_tasks(parent=") {
-                    body.push_str(HINT);
-                }
-            }
+        if shed_any && (wants_truncated_flag || map.contains_key("truncated")) {
+            map.insert("truncated".to_string(), JsonValue::Bool(true));
         }
     }
 

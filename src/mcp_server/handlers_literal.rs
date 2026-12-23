@@ -11,7 +11,7 @@ use serde_json::Value as JsonValue;
 use std::borrow::Cow;
 
 use super::handlers_search::parse_search_tier_mask;
-use super::{PkbSearchServer, MAX_RESULTS};
+use super::{PkbSearchServer, SEARCH_MAX_LIMIT};
 
 const SNIPPET_CHARS: usize = 160;
 
@@ -75,8 +75,8 @@ impl PkbSearchServer {
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .ok_or_else(|| invalid("Missing required parameter: query".into()))?;
-        let limit =
-            (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize).min(MAX_RESULTS);
+        let limit = (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize)
+            .min(SEARCH_MAX_LIMIT);
         let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let as_regex = args.get("regex").and_then(|v| v.as_bool()).unwrap_or(false);
         let case_sensitive = args
@@ -195,6 +195,11 @@ impl PkbSearchServer {
         let total = hits.len();
         let page: Vec<_> = hits.into_iter().skip(offset).take(limit).collect();
         let has_more = offset + page.len() < total;
+        let next_offset: Option<usize> = if has_more {
+            Some(offset + page.len())
+        } else {
+            None
+        };
         let results: Vec<JsonValue> = page
             .iter()
             .map(|(title_hit, count, id, title, ty, status, line, snip)| {
@@ -233,6 +238,7 @@ impl PkbSearchServer {
             "count": results.len(),
             "offset": offset,
             "has_more": has_more,
+            "next_offset": next_offset,
             "results": results,
         });
         Ok(Self::structured_result(text, payload))

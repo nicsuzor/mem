@@ -5,7 +5,7 @@ use serde_json::Value as JsonValue;
 use std::borrow::Cow;
 use std::sync::atomic::Ordering;
 
-use super::{PkbSearchServer, DRY_RUN_WARNING, MAX_RESULTS};
+use super::{PkbSearchServer, DRY_RUN_WARNING, LIST_MAX_LIMIT, SEARCH_MAX_LIMIT};
 
 impl PkbSearchServer {
     pub(crate) fn handle_get_network_metrics(
@@ -109,7 +109,7 @@ impl PkbSearchServer {
             });
         }
 
-        let n = (args.get("n").and_then(|v| v.as_u64()).unwrap_or(10) as usize).min(MAX_RESULTS);
+        let n = (args.get("n").and_then(|v| v.as_u64()).unwrap_or(10) as usize).min(LIST_MAX_LIMIT);
 
         let node_type = args.get("node_type").and_then(|v| v.as_str());
 
@@ -1267,11 +1267,18 @@ impl PkbSearchServer {
     ) -> Result<CallToolResult, McpError> {
         self.ensure_graph_fresh();
         let seed_id = args.get("seed_id").and_then(|v| v.as_str());
-        let max_nodes = args.get("max_nodes").and_then(|v| v.as_i64()).unwrap_or(10) as usize;
-        let vector_top_k = args
+        let max_nodes = (args
+            .get("max_nodes")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(10)
+            .max(0) as usize)
+            .min(SEARCH_MAX_LIMIT);
+        let vector_top_k = (args
             .get("vector_top_k")
             .and_then(|v| v.as_i64())
-            .unwrap_or(10) as usize;
+            .unwrap_or(10)
+            .max(0) as usize)
+            .min(SEARCH_MAX_LIMIT);
 
         let graph = self.graph.read();
         let store = self.store.read();

@@ -186,7 +186,7 @@ impl PkbSearchServer {
             if let Some(n) = g.resolve(id) {
                 (
                     self.resolve_node_project_in_graph(&g, &n.id),
-                    n.contact.as_ref().and_then(|c| c.role.clone()),
+                    n.role.clone(),
                     n.label.clone(),
                     n.id.clone(),
                 )
@@ -390,8 +390,7 @@ impl PkbSearchServer {
             let proj = self.resolve_node_project_in_graph(&g, &instance_id);
             let r = g
                 .get_node(&instance_id)
-                .and_then(|n| n.contact.as_ref())
-                .and_then(|c| c.role.clone());
+                .and_then(|n| n.role.clone());
             let title = g
                 .get_node(&instance_id)
                 .map(|n| n.label.clone())
@@ -616,9 +615,8 @@ impl PkbSearchServer {
         let node_type = node.node_type.as_deref().unwrap_or("task").to_string();
         let task_project = self.resolve_node_project_in_graph(&graph, &node_id);
         let task_role = node
-            .contact
-            .as_ref()
-            .and_then(|c| c.role.as_deref())
+            .role
+            .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
@@ -1033,8 +1031,7 @@ impl PkbSearchServer {
             let proj = self.resolve_node_project_in_graph(&g, &id);
             let r = g
                 .get_node(&id)
-                .and_then(|n| n.contact.as_ref())
-                .and_then(|c| c.role.clone());
+                .and_then(|n| n.role.clone());
             let title = g
                 .get_node(&id)
                 .map(|n| n.label.clone())
@@ -1915,9 +1912,8 @@ impl PkbSearchServer {
                 let node_type = node.node_type.as_deref().unwrap_or("task").to_string();
                 let task_project = self.resolve_node_project_in_graph(&graph, &node_id);
                 let task_role = node
-                    .contact
-                    .as_ref()
-                    .and_then(|c| c.role.as_deref())
+                    .role
+                    .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from);
@@ -2056,9 +2052,8 @@ impl PkbSearchServer {
                         let node_type = node.node_type.as_deref().unwrap_or("task").to_string();
                         let task_project = self.resolve_node_project_in_graph(&graph, &node_id);
                         let task_role = node
-                            .contact
-                            .as_ref()
-                            .and_then(|c| c.role.as_deref())
+                            .role
+                            .as_deref()
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(String::from);
@@ -2307,9 +2302,8 @@ impl PkbSearchServer {
                 let node_type = node.node_type.as_deref().unwrap_or("task").to_string();
                 let task_project = self.resolve_node_project_in_graph(&graph, &node_id);
                 let task_role = node
-                    .contact
-                    .as_ref()
-                    .and_then(|c| c.role.as_deref())
+                    .role
+                    .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from);
@@ -2884,8 +2878,7 @@ impl PkbSearchServer {
                 let proj = self.resolve_node_project_in_graph(&g, id_str);
                 let r = g
                     .get_node(id_str)
-                    .and_then(|n| n.contact.as_ref())
-                    .and_then(|c| c.role.clone());
+                    .and_then(|n| n.role.clone());
                 let title = g
                     .get_node(id_str)
                     .map(|n| n.label.clone())
