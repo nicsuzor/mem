@@ -23,7 +23,7 @@ Other specs hold the mechanisms these rules sit on, and this one does not restat
 | Flow rule, its stored fields and the `display_cmp` ordering | `specs/flow-rule.md`, `specs/pkb-flow-engine.md`, `specs/ranking.md` |
 | Node types, `classification`, size limits, the `work` consolidation rule | `specs/pkb-type-taxonomy.md` |
 | Status values, transitions, edge semantics | `references/TAXONOMY.md` |
-| MCP tools and write-path mechanics | `specs/pkb-server-spec.md`, `.agent/CORE.md` |
+| MCP tools and write-path mechanics | `specs/pkb-server-spec.md`, `AGENTS.md` |
 | CRUD, capture, search, and task-graph guides | `instructions/` (workflows live in PKB `genre: template` notes) |
 
 Where a PKB note and this repository disagree, the repository wins.
@@ -251,7 +251,7 @@ A success response from a write means the write landed; do not read the node bac
 
 ### 4.3. Index lag, orphans and reindexing
 
-- A write is not searchable when it lands: embedding is deferred (`.agent/CORE.md`, "Deferred ONNX re-embed"), and a retitled node surfaces under its old title until re-embedded. So a search miss on a fresh write is not evidence of loss, and workers launch against a node by id, not after a search confirms it.
+- A write is not searchable when it lands: embedding is deferred (`AGENTS.md`, "Working Rules"), and a retitled node surfaces under its old title until re-embedded. So a search miss on a fresh write is not evidence of loss, and workers launch against a node by id, not after a search confirms it.
 - A search hit is not proof a node exists: the vector index can serve a deleted document. Resolve an id through `get_document` or `get_task` before citing it.
 - A delete is not finished until `repair_index_orphans` reports zero orphans (dry run first). `refresh_graph` does not touch the vector index.
 - A by-id "not found" is identical for a deleted, never-existing or invented id. Before reporting a record missing, probe a deliberately fabricated id as a control.

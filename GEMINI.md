@@ -1,1 +1,1 @@
-@.agent/CORE.md
+@AGENTS.md
