@@ -484,6 +484,16 @@ pub fn is_superseded_status(status: Option<&str>) -> bool {
     status.is_some_and(|s| s.trim().eq_ignore_ascii_case("superseded"))
 }
 
+impl GraphNode {
+    /// True when the node is superseded: its frontmatter status is
+    /// `superseded`, or a newer node supersedes it.
+    pub fn is_superseded(&self) -> bool {
+        self.status_superseded
+            || is_superseded_status(self.status.as_deref())
+            || !self.superseded_by.is_empty()
+    }
+}
+
 /// A stored flow link on a node (pkb-flow-engine §3.1, R4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Link {
@@ -1212,6 +1222,11 @@ pub struct GraphNode {
     /// `contributes_to`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub superseded_by: Vec<String>,
+    /// True when the frontmatter status is `superseded`. `status` holds the
+    /// canonical form, which folds `superseded` into `cancelled`, so this
+    /// keeps the distinction the superseded gates need.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub status_superseded: bool,
     #[serde(skip_serializing_if = "is_zero_i32")]
     pub depth: i32,
     #[serde(skip_serializing_if = "is_zero_i32")]
@@ -2255,6 +2270,9 @@ impl GraphNode {
             f.get("status")
                 .and_then(|v| v.as_str())
                 .map(|s| resolve_status_alias(s).to_string())
+        });
+        let status_superseded = fm.as_ref().is_some_and(|f| {
+            is_superseded_status(f.get("status").and_then(|v| v.as_str()))
         });
         let intent = fm.as_ref().and_then(|f| {
             f.get("intent")
@@ -3433,6 +3451,7 @@ impl GraphNode {
             confidence,
             supersedes,
             superseded_by,
+            status_superseded,
             depth,
             word_count,
             leaf,
