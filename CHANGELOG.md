@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.13](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.12...mem-v2.0.0-pre.13) (2026-12-23)
+
+
+### Bug Fixes
+
+* **mcp:** reconcile vector index, graph-back list_documents, harden lookup, enforce schema validation, and bound hydrate ([#956](https://github.com/nicsuzor/mem/issues/956)) ([63d1e70](https://github.com/nicsuzor/mem/commit/63d1e70208e606faa03f580c4b4a3e8e7a1e001a))
+* **search:** calibrate fusion, enforce fresh graph gates and relevance floors, and bound hydrate latency ([#957](https://github.com/nicsuzor/mem/issues/957)) ([bd627db](https://github.com/nicsuzor/mem/commit/bd627db37cb30510de28889bf05af2ef68011ea4))
+
 ## [2.0.0-pre.12](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.11...mem-v2.0.0-pre.12) (2026-12-23)
 
 
