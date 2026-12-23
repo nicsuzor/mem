@@ -211,7 +211,7 @@ These run on each candidate before the top-100 cut, so excluded documents never 
 
 ### 9.5. `resolve`
 
-Read-only. It resolves explicit `ids` and identifiers found in `prompt` (via `extract_exact_id_candidates` and `matches_doc_identity`). Each entry gets a `state`, tried in this order: `exact` (id, task_id or permalink; `ghost` for a pathless synthetic node), `alias`, `prefix` (unique ID prefix of six or more characters), `title` (whole-query title match). Other states: `deleted` (the indexed file is gone), `ambiguous` (several matches in the winning tier, with sorted `candidates`), `unknown`. A unique match also returns `id`, `title`, `type`, `status` and `tier`.
+Read-only. It resolves explicit `ids` and identifiers found in `prompt` (via `extract_exact_id_candidates` and `matches_doc_identity`). Each entry gets a `state`, tried in this order: `exact` (id, task_id or permalink; `ghost` for a pathless synthetic node), `alias`, `prefix` (unique ID prefix of six or more characters), `title` (whole-query title match). Other states: `deleted` (the indexed file is gone; after background orphan eviction this is remembered only in a bounded in-memory cache of 512 ids, lost on restart, after which the id reports `unknown`), `ambiguous` (several matches in the winning tier, with sorted `candidates`), `unknown`. A unique match also returns `id`, `title`, `type`, `status` and `tier`.
 
 ### 9.6. `hydrate`
 

@@ -21,7 +21,7 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 - **`depends_on`**: tasks that must be `done` before this one can start (mapped to `needs` links in the graph; `links` entries use `label: needs`).
 - **`serves`**: worth to a `type: target`, placed on the lasting component, initiative or standalone deliverable (`links` entry with `label: serves`, `quantum`, `probability`) with the reason in its body. Worth flows only through `serves` and `depends_on` (`needs`), not `parent` (`part_of`, `PART_OF_QUANTUM = 0.0`), which is structural grouping only.
 - Put other references in the body as `[[wikilinks]]` under `## Pointers`.
-- Omit retired `supports`, `soft_depends_on`, `settles`, `alternative` links and unused `intent`, `stakeholder` fields. `severity` (`0`–`4`, `SEV0`–`SEV4`) belongs only to `type: target`, never `type: task`, and sits outside flow maths (a task's contribution to a target's severity is carried by the edge weight to the target). There is no epic type; a task with children is the container.
+- Don't write the legacy `soft_depends_on` and `contributes_to` keys (use `links`), or the unused `intent` and `stakeholder` fields (the flow maths never reads them). `severity` (`0`–`4`, `SEV0`–`SEV4`) belongs only to `type: target`, never `type: task`, and sits outside flow maths (a task's contribution to a target's severity is carried by the edge weight to the target). There is no epic type; a task with children is the container.
 
 ## The task body
 
@@ -36,5 +36,5 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 - New tasks start in `inbox`. Leaf tasks with acceptance items and no unmet `depends_on` are ready automatically; set `ready` or `queued` only intentionally (both require `project`). `claim_task` sets `in_progress`.
 - `review` is a prepared decision on an action reserved to the user, with groundwork and a recommendation in the body. It has no assignee: Ida alone decides whether and when it reaches the user. Never assign a task to the user or word one as needing them; a blocked agent logs a framework fault or fixes the workflow instead.
 - `release_task` sets `done`, `review`, `cancelled`, `partial` or `failed` with a `summary` (`reason` required except for `done`). Update the body first so `done` finds ticked acceptance items. With verification on, `done` defaults to async `settling` (`wait: false`, HTTP `202`); exit after `202` while the verifier settles `task.done` or `task.remanded` out-of-band.
-- Track events with `feed` (see `instructions.md`). Never cancel or delete a task for age alone; returning untouched tasks to `inbox` is not cancelling.
+- Track events with `feed` (see `pkb://instructions`). Never cancel or delete a task for age alone; returning untouched tasks to `inbox` is not cancelling.
 - By convention, open questions needing investigation carry `classification: probe` (waiting work lists them in `depends_on`), and unagreed offers carry `classification: opportunity` in `review`, unassigned, with options in the body.

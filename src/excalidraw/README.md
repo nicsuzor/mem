@@ -4,7 +4,7 @@
 
 | Level | Binary / surface | What it touches | Knows about the PKB? |
 |-------|------------------|-----------------|----------------------|
-| **Graph canvas** (server side) | `pkb excalidraw export\|diff\|sync`, `pkb graph --format excalidraw`, MCP tools `graph_excalidraw` / `diff_excalidraw` / `sync_excalidraw` | The knowledge graph and the markdown files behind it | Yes — the whole point |
+| **Graph canvas** (server side) | `pkb excalidraw export\|diff\|sync`, `pkb graph --format excalidraw`, retired MCP tools `graph_excalidraw` / `diff_excalidraw` / `sync_excalidraw` (see below) | The knowledge graph and the markdown files behind it | Yes — the whole point |
 | **File tooling** (companion binary) | `pkb-excalidraw FILE <command>` | One `.excalidraw` or `.excalidrawlib` file on disk | No — never reads or writes the PKB |
 
 The graph canvas turns a neighbourhood of PKB nodes into a scene of cards and arrows, lets a human (or agent) edit it in any Excalidraw editor, and writes the structural edits back into frontmatter. The companion binary is a token-cheap inspector and invariant-preserving mutator for any Excalidraw file, whether or not it came from the PKB.
@@ -132,7 +132,7 @@ pkb graph --format excalidraw [-o <path>] [-F|--focus <node>] [-H|--hops <n>] # 
 
 ### MCP tools
 
-Served over stdio or Streamable HTTP at `/mcp` ([`cli.rs:3431`](../cli.rs#L3431)); there is no other HTTP surface. Schemas: [`schemas.rs:587-653`](../mcp_server/schemas.rs#L587-L653).
+All six Excalidraw tools are retired: they are not in `tools/list` (`get_retired_tools()` in `schemas.rs`, and `specs/pkb-server-spec.md`), and still answer `tools/call` only so older callers keep working. New callers use the CLI above. They are served over stdio or Streamable HTTP at `/mcp` ([`cli.rs:3431`](../cli.rs#L3431)); there is no other HTTP surface. Schemas: [`schemas.rs:587-653`](../mcp_server/schemas.rs#L587-L653).
 
 | Tool | Parameters | Read-only | Returns |
 |------|------------|-----------|---------|
