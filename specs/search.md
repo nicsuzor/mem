@@ -203,7 +203,7 @@ A `type` filter expands a family keyword to its member types. The families are t
 
 ### 9.4. Pre-pool gates
 
-These run on each candidate before the top-100 cut, so excluded documents never use up pool slots. Both `search` and `hydrate` re-check fresh `GraphStore` node state (tier, privacy, superseded status, genre) so stale `VectorStore` entries never leak or occupy pool slots. Because the graph folds `status: superseded` into `cancelled`, the indexed raw status is also checked for superseded records. When `actionable_only` is set in `search`, non-task types (and completed tasks when `!include_done`) are also excluded pre-pool:
+These run on each candidate before the top-100 cut, so excluded documents never use up pool slots. Both `search` and `hydrate` re-check fresh `GraphStore` node state (tier, privacy, superseded status, genre) so stale `VectorStore` entries never leak or occupy pool slots. The graph keeps whether the frontmatter status is `superseded` (its canonical `status` folds that into `cancelled`), so a record marked superseded on disk is gated once the graph is reloaded. When `actionable_only` is set in `search`, non-task types (and completed tasks when `!include_done`) are also excluded pre-pool:
 
 - **Tier** (`tiers`): defaults to `knowledge`. `log`, `archive` or `all` widens it, as does a `type` filter naming a log type. A document under a folder named `archive` or `archived` (any depth, case-insensitive; file names do not count) is in the `archive` tier whatever its frontmatter says. (Tiers: `specs/pkb-rules.md` §1.2.)
 - **Privacy** (`include_private`, default false): excludes documents tagged `confidential`, `private` or `sensitive`, or stored under a folder named `sensitive`.

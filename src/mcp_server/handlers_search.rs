@@ -747,13 +747,7 @@ impl PkbSearchServer {
             if !include_private && crate::graph::is_private_doc(&node.tags, &node.path, pkb_root) {
                 return false;
             }
-            // The graph folds `status: superseded` into `cancelled`, so the
-            // indexed raw status (`cand.superseded`) is checked as well.
-            if !include_superseded
-                && (cand.superseded
-                    || crate::graph::is_superseded_status(node.status.as_deref())
-                    || !node.superseded_by.is_empty())
-            {
+            if !include_superseded && node.is_superseded() {
                 return false;
             }
             if actionable_only {

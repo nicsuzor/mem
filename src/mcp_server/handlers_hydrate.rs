@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::graph::{effective_tier, is_private_doc, is_superseded_status, CorpusTier, GraphNode};
+use crate::graph::{effective_tier, is_private_doc, CorpusTier, GraphNode};
 use crate::vectordb::{GateCandidate, SearchResult};
 
 use super::handlers_resolve::resolve_candidates;
@@ -100,7 +100,7 @@ fn node_passes_hydrate_policy(node: &GraphNode, pkb_root: &Path, now: DateTime<U
     if is_private_doc(&node.tags, &node.path, pkb_root) {
         return false;
     }
-    if is_superseded_status(node.status.as_deref()) || !node.superseded_by.is_empty() {
+    if node.is_superseded() {
         return false;
     }
     if eff == CorpusTier::Log {
@@ -653,11 +653,6 @@ impl PkbSearchServer {
         });
 
         let hydrate_gate = |cand: &GateCandidate| -> bool {
-            // The graph folds `status: superseded` into `cancelled`, so the
-            // indexed raw status is checked as well.
-            if cand.superseded {
-                return false;
-            }
             let Some(node) = graph.get_node(cand.id).or_else(|| graph.resolve(cand.id)) else {
                 return false;
             };
@@ -943,7 +938,6 @@ impl PkbSearchServer {
                 continue;
             };
             if seen_ids.contains(&node.id)
-                || crate::graph::is_superseded_status(r.status.as_deref())
                 || !node_passes_hydrate_policy(node, &self.pkb_root, now)
             {
                 continue;
@@ -1536,6 +1530,52 @@ mod tests {
         let sc = res.structured_content.unwrap();
         assert_eq!(sc["abstained"], true, "unexpected result: {sc}");
         assert_eq!(sc["reason"], "overloaded");
+    }
+
+    #[test]
+    fn test_hydrate_gates_note_marked_superseded_on_disk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = make_seeded_server(dir.path());
+        let raw = "---\nid: soon-superseded\ntitle: \"Soon Superseded Note\"\ntype: knowledge\nstatus: active\n---\n\nsupersession freshness canary";
+        seed_doc(
+            &server,
+            "notes/soon-superseded.md",
+            raw,
+            "supersession freshness canary",
+        );
+        // The graph folds `superseded` into `cancelled`; the gate must still
+        // see it once the graph is reloaded from disk.
+        std::fs::write(
+            server.pkb_root.join("notes/soon-superseded.md"),
+            raw.replace("status: active", "status: superseded"),
+        )
+        .unwrap();
+        server.freshness.bump_disk_generation();
+
+        let after = server
+            .handle_hydrate(&serde_json::json!({"prompt": "supersession freshness canary"}))
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert!(
+            !after.to_string().contains("soon-superseded"),
+            "a note marked superseded on disk must not be hydrated: {after}"
+        );
+        let search = server
+            .handle_pkb_search(&serde_json::json!({
+                "query": "supersession freshness canary",
+                "format": "json",
+            }))
+            .unwrap();
+        let text: String = search
+            .content
+            .iter()
+            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+            .collect();
+        assert!(
+            !text.contains("soon-superseded"),
+            "default search must not return a note marked superseded on disk: {text}"
+        );
     }
 
     #[test]
