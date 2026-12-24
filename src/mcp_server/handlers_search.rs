@@ -2,7 +2,6 @@ use rmcp::model::*;
 use rmcp::ErrorData as McpError;
 use serde_json::Value as JsonValue;
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::path::PathBuf;
 
 use super::{PkbSearchServer, MAX_RESULTS};
@@ -125,277 +124,6 @@ pub(super) fn parse_search_tier_mask(
 }
 
 impl PkbSearchServer {
-    pub(crate) fn handle_task_search(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
-        self.ensure_graph_fresh();
-        let query = args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("Missing required parameter: query"),
-                data: None,
-            })?;
-
-        let limit =
-            (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize).min(MAX_RESULTS);
-        let include_subtasks = args
-            .get("include_subtasks")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        // By default `task_search` hides done/cancelled tasks — when the user
-        // is searching for work to do, completed work is noise. Set
-        // `include_done=true` (or `include_closed=true`) to opt back in.
-        let include_done = args
-            .get("include_done")
-            .and_then(|v| v.as_bool())
-            .or_else(|| args.get("include_closed").and_then(|v| v.as_bool()))
-            .unwrap_or(false);
-
-        // Optional `type` filter: either a single type ("epic") or a comma-
-        // separated list ("epic,feature"). When set, only matching types are
-        // returned. Recognised actionable types: project, epic, task, learn.
-        let type_filter: Option<HashSet<String>> =
-            args.get("type").and_then(|v| v.as_str()).map(|s| {
-                s.split(',')
-                    .map(|t| t.trim().to_ascii_lowercase())
-                    .filter(|t| !t.is_empty())
-                    .collect()
-            });
-
-        let _date_filter = crate::date_filter::DateFilter::from_args(args)?;
-
-        if self.embedder.is_available()
-            && self.reranker.is_enabled()
-            && !self.reranker.is_model_loaded()
-        {
-            return Err(McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from("reranker_unavailable"),
-                data: None,
-            });
-        }
-
-        let query_embedding = self.embedder.encode_query(query).map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("embedder_unavailable: {e}")),
-            data: None,
-        })?;
-
-        let graph = self.graph.read();
-        let store = self.acquire_store_read();
-        // When a type filter is present (or done tasks are excluded) fetch
-        // more candidates so we still fill the limit after filtering.
-        let since = args.get("since").and_then(|v| v.as_str());
-        let before = args.get("before").and_then(|v| v.as_str());
-
-        let fetch_limit = (crate::ranking::POOL_SIZE_DENSE + crate::ranking::POOL_SIZE_LEX).max(
-            if type_filter.is_some() || !include_done {
-                limit * 10
-            } else {
-                limit * 5
-            },
-        );
-        let ranking_config = crate::ranking::RankingConfig {
-            include_done,
-            apply_type_boost: false,
-            ..Default::default()
-        };
-        let results = store
-            .try_search_hybrid_with_config(
-                query,
-                &query_embedding,
-                fetch_limit,
-                &self.pkb_root,
-                since,
-                before,
-                None,
-                Some(&self.reranker),
-                None,
-                &*graph,
-                None,
-                &ranking_config,
-            )
-            .map_err(|e| McpError {
-                code: ErrorCode::INTERNAL_ERROR,
-                message: Cow::from(e.to_string()),
-                data: None,
-            })?;
-
-        let mut candidates: Vec<(&crate::vectordb::SearchResult, f32)> = Vec::new();
-
-        for r in &results {
-            // Withhold unresolvable / orphaned index entries
-            if !r.path.is_file() {
-                continue;
-            }
-            let node = match graph.get_node(&r.id).or_else(|| graph.resolve(&r.id)) {
-                Some(n) => n,
-                None => continue,
-            };
-
-            let effective_type = node.node_type.as_deref().or(r.doc_type.as_deref());
-
-            let is_target = effective_type == Some("target")
-                || r.doc_type
-                    .as_deref()
-                    .map(|t| {
-                        t.eq_ignore_ascii_case("target")
-                            || t.eq_ignore_ascii_case("goal")
-                            || t.eq_ignore_ascii_case("capability")
-                    })
-                    .unwrap_or(false);
-            let explicit_target = is_target
-                && type_filter
-                    .as_ref()
-                    .map(|f| {
-                        f.iter().any(|t| {
-                            t.eq_ignore_ascii_case("target") || t.eq_ignore_ascii_case("goal")
-                        })
-                    })
-                    .unwrap_or(false);
-
-            let is_task = effective_type
-                .map(|t| crate::graph_store::ACTIONABLE_TYPES.contains(&t))
-                .unwrap_or(false)
-                || explicit_target;
-
-            if !is_task {
-                continue;
-            }
-            let is_subtask = effective_type
-                .map(|t| t.eq_ignore_ascii_case("subtask"))
-                .unwrap_or(false)
-                || node
-                    .raw_node_type
-                    .as_deref()
-                    .map(|t| t.eq_ignore_ascii_case("subtask"))
-                    .unwrap_or(false)
-                || r.doc_type
-                    .as_deref()
-                    .map(|t| t.eq_ignore_ascii_case("subtask"))
-                    .unwrap_or(false);
-            let subtask_allowed = include_subtasks
-                || type_filter
-                    .as_ref()
-                    .map(|f| f.contains("subtask"))
-                    .unwrap_or(false);
-            if is_subtask && !subtask_allowed {
-                continue;
-            }
-            if let Some(ref filter) = type_filter {
-                let matches = filter.iter().any(|f| {
-                    effective_type
-                        .map(|t| t.eq_ignore_ascii_case(f))
-                        .unwrap_or(false)
-                        || r.doc_type
-                            .as_deref()
-                            .map(|t| t.eq_ignore_ascii_case(f))
-                            .unwrap_or(false)
-                        || node
-                            .raw_node_type
-                            .as_deref()
-                            .map(|t| t.eq_ignore_ascii_case(f))
-                            .unwrap_or(false)
-                });
-                if !matches {
-                    continue;
-                }
-            }
-
-            // Closed-status filter (default on): hide done/cancelled unless the
-            // caller explicitly asked for them via include_done.
-            if !include_done {
-                if let Some(status) = node.status.as_deref() {
-                    let s = status.to_ascii_lowercase();
-                    if s == "done" || s == "cancelled" || s == "canceled" || s == "failed" {
-                        continue;
-                    }
-                }
-            }
-
-            candidates.push((r, r.score));
-        }
-
-        candidates.sort_by(|a, b| {
-            ordered_float::OrderedFloat(b.1)
-                .cmp(&ordered_float::OrderedFloat(a.1))
-                .then_with(|| a.0.id.cmp(&b.0.id))
-                .then_with(|| a.0.chunk_id.cmp(&b.0.chunk_id))
-        });
-
-        let mut output = String::new();
-        let mut count = 0;
-
-        for (r, score) in candidates.into_iter().take(limit) {
-            count += 1;
-            output.push_str(&format!(
-                "### {}. {} (score: {:.3})\n",
-                count, r.title, score
-            ));
-
-            // Direct ID lookup in the graph
-            if let Some(node) = graph.get_node(&r.id) {
-                let id = node.task_id.as_deref().unwrap_or(&node.id);
-                output.push_str(&format!("**ID:** `{id}`\n"));
-                if let Some(ref s) = node.status {
-                    output.push_str(&format!("**Status:** {s}\n"));
-                }
-                if let Some(p) = node.intent {
-                    output.push_str(&format!("**Intent:** {p}\n"));
-                }
-                if !node.blocks.is_empty() {
-                    output.push_str(&format!("**Blocks:** {}\n", node.blocks.join(", ")));
-                }
-                if !node.depends_on.is_empty() {
-                    output.push_str(&format!("**Depends on:** {}\n", node.depends_on.join(", ")));
-                }
-                if let Some(ref flow) = node.flow {
-                    let g = flow.gain.unwrap_or(0.0);
-                    let l = flow.loss_averted.unwrap_or(0.0);
-                    if g > 0.0 || l > 0.0 {
-                        output
-                            .push_str(&format!("**Flow:** gain={:.2} loss_averted={:.2}\n", g, l));
-                    }
-                }
-            } else if let Some(node) = graph.resolve(&r.id) {
-                let id = node.task_id.as_deref().unwrap_or(&node.id);
-                output.push_str(&format!("**ID:** `{id}`\n"));
-                if let Some(ref s) = node.status {
-                    output.push_str(&format!("**Status:** {s}\n"));
-                }
-            } else {
-                output.push_str(&format!("**ID:** `{}`\n", r.id));
-            }
-            output.push('\n');
-        }
-
-        if count == 0 {
-            let zero = serde_json::json!({
-                "total": 0,
-                "showing": 0,
-                "items": [],
-                "tasks": [],
-            });
-            return Ok(Self::structured_result(
-                "No tasks found matching query.".to_string(),
-                zero,
-            ));
-        }
-
-        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-            "**Found {count} tasks for:** \"{query}\"\n\n{output}"
-        ))]))
-    }
-
-    #[cfg(test)]
-    const TITLE_BOOST_WEIGHT: f32 = crate::ranking::TITLE_BOOST_WEIGHT;
-
-    #[cfg(test)]
-    pub(crate) fn title_match_boost(query: &str, title: &str) -> f32 {
-        crate::ranking::title_match_boost(query, title)
-    }
-
     #[cfg(test)]
     pub(crate) fn ranked_score(query: &str, r: &crate::vectordb::SearchResult, boost: f32) -> f32 {
         crate::ranking::ranked_score(query, r, boost)
@@ -496,6 +224,7 @@ impl PkbSearchServer {
                 serde_json::json!(self.reranker.absent_reason().unwrap_or("model absent"));
         }
     }
+
 
     pub(crate) fn handle_pkb_search(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         match args.get("mode").and_then(|v| v.as_str()) {
@@ -1245,401 +974,8 @@ impl PkbSearchServer {
         Ok(Self::structured_result(output, payload))
     }
 
-    pub(crate) fn handle_pkb_trace(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
-        self.ensure_graph_fresh();
-        let from = args
-            .get("from")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(
-                    "Missing required parameter: from. Example: pkb_trace(from=\"node-a\", to=\"node-b\")",
-                ),
-                data: None,
-            })?;
-
-        let to = args
-            .get("to")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(
-                    "Missing required parameter: to. Example: pkb_trace(from=\"node-a\", to=\"node-b\")",
-                ),
-                data: None,
-            })?;
-
-        let max_paths = args.get("max_paths").and_then(|v| v.as_u64()).unwrap_or(3) as usize;
-
-        let graph = self.graph.read();
-
-        let from_node = graph.resolve(from).ok_or_else(|| McpError {
-            code: ErrorCode::INVALID_PARAMS,
-            message: Cow::from(format!("Source node not found: {from}")),
-            data: None,
-        })?;
-        let from_id = from_node.id.clone();
-        let from_label = from_node.label.clone();
-
-        let to_node = graph.resolve(to).ok_or_else(|| McpError {
-            code: ErrorCode::INVALID_PARAMS,
-            message: Cow::from(format!("Target node not found: {to}")),
-            data: None,
-        })?;
-        let to_id = to_node.id.clone();
-        let to_label = to_node.label.clone();
-
-        let paths = graph.all_shortest_paths(&from_id, &to_id, max_paths);
-
-        if paths.is_empty() {
-            return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-                "No path found between `{from_id}` ({from_label}) and `{to_id}` ({to_label})."
-            ))]));
-        }
-
-        let mut output = format!(
-            "## Paths from `{from_id}` to `{to_id}`\n\n**{} path(s) found** (length: {} hops)\n\n",
-            paths.len(),
-            paths[0].len() - 1
-        );
-
-        for (i, path) in paths.iter().enumerate() {
-            output.push_str(&format!("### Path {}\n", i + 1));
-            for (j, nid) in path.iter().enumerate() {
-                let label = graph.get_node(nid).map(|n| n.label.as_str()).unwrap_or("?");
-                let prefix = if j == 0 { "  " } else { "  → " };
-                output.push_str(&format!("{prefix}`{nid}` ({label})\n"));
-            }
-            output.push('\n');
-        }
-
-        Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
-    }
-
-    pub(crate) fn handle_pkb_orphans(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
-        self.ensure_graph_fresh();
-        let limit = args
-            .get("limit")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as usize);
-
-        let include_all = args
-            .get("include_all")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        let type_filter: Option<Vec<String>> =
-            args.get("types").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            });
-        let graph = self.graph.read();
-        let mut orphans = graph.orphans();
-        let mut lint_warnings: Vec<&crate::graph::GraphNode> = graph
-            .nodes()
-            .filter(|n| !n.parse_warnings.is_empty())
-            .collect();
-
-        // Filter by type if requested
-        if let Some(ref types) = type_filter {
-            let matches_type = |n: &&crate::graph::GraphNode| {
-                n.node_type
-                    .as_deref()
-                    .map(|t| types.iter().any(|f| f.eq_ignore_ascii_case(t)))
-                    .unwrap_or(false)
-            };
-            orphans.retain(matches_type);
-            lint_warnings.retain(matches_type);
-        } else if !include_all {
-            // Default: only show actionable types and exclude completed nodes
-            // — matches graph_stats orphan_count definition
-            let matches_default = |n: &&crate::graph::GraphNode| {
-                let is_actionable = n
-                    .node_type
-                    .as_deref()
-                    .map(|t| crate::graph_store::ACTIONABLE_TYPES.contains(&t))
-                    .unwrap_or(false);
-                let is_completed = crate::graph::is_completed(n.status.as_deref());
-                is_actionable && !is_completed
-            };
-            orphans.retain(matches_default);
-            lint_warnings.retain(matches_default);
-        }
-
-        if orphans.is_empty() && lint_warnings.is_empty() {
-            return Ok(CallToolResult::success(vec![ContentBlock::text(
-                "No orphan nodes or lint warnings found.",
-            )]));
-        }
-
-        let mut output = String::new();
-
-        if !orphans.is_empty() {
-            // Sort by label for consistent output
-            orphans.sort_by(|a, b| a.label.cmp(&b.label));
-
-            let max = match limit {
-                None | Some(0) => orphans.len(),
-                Some(n) => n,
-            };
-            let total = orphans.len();
-            let showing = total.min(max);
-
-            let type_desc = type_filter
-                .as_ref()
-                .map(|t| format!(" (types: {})", t.join(", ")))
-                .unwrap_or_default();
-
-            output.push_str(&format!(
-                "**{total} orphan nodes{type_desc}** (showing {showing})\n\nThese nodes have no valid parent.\n\n"
-            ));
-
-            for node in orphans.iter().take(max) {
-                output.push_str(&format!("- **{}**", node.label));
-                if let Some(ref t) = node.node_type {
-                    output.push_str(&format!(" [{t}]"));
-                }
-                // Project status (AC2) so callers can tell open orphans from closed.
-                output.push_str(&format!(" [{}]", node.status.as_deref().unwrap_or("-")));
-                let cid = node.task_id.as_deref().unwrap_or(&node.id);
-                output.push_str(&format!(" — `{cid}`\n"));
-            }
-
-            if total > max {
-                output.push_str(&format!("\n...and {} more\n", total - max));
-            }
-            output.push('\n');
-        }
-
-        if !lint_warnings.is_empty() {
-            lint_warnings.sort_by(|a, b| a.label.cmp(&b.label));
-
-            let max = match limit {
-                None | Some(0) => lint_warnings.len(),
-                Some(n) => n,
-            };
-            let total = lint_warnings.len();
-            let showing = total.min(max);
-
-            output.push_str(&format!(
-                "**{total} nodes with lint warnings** (showing {showing})\n\n"
-            ));
-
-            for node in lint_warnings.iter().take(max) {
-                output.push_str(&format!("- **{}**", node.label));
-                let cid = node.task_id.as_deref().unwrap_or(&node.id);
-                output.push_str(&format!(" — `{cid}`\n"));
-                for w in &node.parse_warnings {
-                    output.push_str(&format!("  - [{}] {}\n", w.field, w.message));
-                }
-            }
-
-            if total > max {
-                output.push_str(&format!("\n...and {} more\n", total - max));
-            }
-        }
-
-        Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
-    }
-
-    pub(crate) fn handle_get_semantic_neighbors(
-        &self,
-        args: &JsonValue,
-    ) -> Result<CallToolResult, McpError> {
-        self.ensure_graph_fresh();
-        let id = args
-            .get("id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("Missing required parameter: id"),
-                data: None,
-            })?;
-
-        let threshold = args
-            .get("threshold")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.85);
-        let limit =
-            (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize).min(MAX_RESULTS);
-
-        let graph = self.graph.read();
-        let store = self.acquire_store_read();
-
-        let neighbors =
-            crate::batch_ops::similarity::find_neighbors(id, &graph, &store, threshold, limit);
-
-        if neighbors.is_empty() {
-            return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-                "No semantic neighbors found for '{}' above threshold {:.2}.",
-                id, threshold
-            ))]));
-        }
-
-        let mut output = format!(
-            "## Semantic Neighbors for `{id}` (threshold {:.2})\n\n**{} neighbor(s) found**\n\n",
-            threshold,
-            neighbors.len()
-        );
-
-        for n in neighbors {
-            let edge = if n.is_explicit_edge {
-                " (explicitly linked)"
-            } else {
-                ""
-            };
-            output.push_str(&format!(
-                "- **{}** (`{}`): score {:.3}{}\n",
-                n.title, n.id, n.score, edge
-            ));
-        }
-
-        Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
-    }
-
-    pub(crate) fn handle_search_by_tag(
-        &self,
-        args: &JsonValue,
-    ) -> Result<CallToolResult, McpError> {
-        self.ensure_graph_fresh();
-        let tags: Vec<String> = args
-            .get("tags")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .ok_or_else(|| McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("Missing required parameter: tags"),
-                data: None,
-            })?;
-
-        if tags.is_empty() {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("tags array cannot be empty"),
-                data: None,
-            });
-        }
-
-        let type_filter = args.get("type").and_then(|v| v.as_str());
-        let limit =
-            (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize).min(MAX_RESULTS);
-
-        let store = self.acquire_store_read();
-        let all = store.list_documents(None, None, None, &self.pkb_root);
-        drop(store);
-
-        let graph = self.graph.read();
-        let mut matching: Vec<_> = all
-            .into_iter()
-            .filter(|r| {
-                tags.iter()
-                    .all(|tag| r.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
-            })
-            // Withhold unresolvable / orphaned index entries and filter on fresh graph type
-            .filter(|r| {
-                r.path.is_file()
-                    && graph.resolve(&r.id).is_some_and(|n| {
-                        crate::vectordb::matches_type_filter(n.node_type.as_deref(), type_filter)
-                    })
-            })
-            .collect();
-        matching.truncate(limit);
-
-        if matching.is_empty() {
-            let zero = serde_json::json!({
-                "total": 0,
-                "showing": 0,
-                "items": [],
-                "documents": [],
-            });
-            return Ok(Self::structured_result(
-                format!("No documents found with tags: {}", tags.join(", ")),
-                zero,
-            ));
-        }
-
-        let total = matching.len();
-        let mut output = format!("**{total} documents with tags [{}]**\n\n", tags.join(", "));
-
-        for r in &matching {
-            let fresh_type = graph
-                .resolve(&r.id)
-                .and_then(|n| n.node_type.as_deref())
-                .or(r.doc_type.as_deref());
-            output.push_str(&format!("- **{}**", r.title));
-            if let Some(dt) = fresh_type {
-                output.push_str(&format!(" [{dt}]"));
-            }
-            output.push_str(&format!(" ({})", r.tags.join(", ")));
-            let id = &r.id;
-            output.push_str(&format!(" — `{id}`"));
-            output.push('\n');
-        }
-
-        Ok(CallToolResult::success(vec![ContentBlock::text(output)]))
-    }
-
-    pub(crate) fn handle_find_duplicates(
-        &self,
-        args: &JsonValue,
-    ) -> Result<CallToolResult, McpError> {
-        self.ensure_graph_fresh();
-        let filters = crate::batch_ops::filters::parse_filter_set(args);
-        let mode_str = args.get("mode").and_then(|v| v.as_str()).unwrap_or("both");
-        let mode = crate::batch_ops::duplicates::DuplicateMode::from_str(mode_str);
-        let title_threshold = args
-            .get("title_threshold")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.7);
-        let semantic_threshold = args
-            .get("similarity_threshold")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.85);
-        let limit =
-            (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as usize).min(MAX_RESULTS);
-
-        let graph = self.graph.read();
-        let store = self.acquire_store_read();
-        let mut report = crate::batch_ops::duplicates::find_duplicates(
-            &graph,
-            &store,
-            &filters,
-            mode,
-            title_threshold,
-            semantic_threshold,
-            &self.pkb_root,
-        );
-        drop(graph);
-        drop(store);
-
-        // Cap the number of returned clusters (output only — the O(n²) pairwise
-        // comparison above already ran; `total_clusters`/`total_duplicates` still
-        // report the true totals so a caller can tell truncation happened).
-        report.clusters.truncate(limit);
-
-        let json = serde_json::to_string(&report).unwrap_or_default();
-        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
-    }
 }
 
-// ===========================================================================
-
-/// Regression coverage: `search`/`task_search` previously had
-/// no title-match term at all, so a near-exact title match could sit in the
-/// same tight score band as tangential body hits (or lose outright to the
-/// PR #406 `type_boost` given to knowledge/memory docs). These tests exercise
-/// the exact pure functions (`title_match_boost`, `ranked_score`,
-/// `task_search_score`) the handlers call — no ONNX/store round-trip needed,
-/// since the dummy test embedder returns zero vectors and would collapse the
-/// multiplicative formula to zero regardless of the fix.
 #[cfg(test)]
 mod title_match_ranking_tests {
     use super::*;
@@ -1667,19 +1003,19 @@ mod title_match_ranking_tests {
 
     #[test]
     fn title_match_boost_is_max_for_exact_match() {
-        let boost = PkbSearchServer::title_match_boost(
+        let boost = crate::ranking::title_match_boost(
             "write reference for Sam Rivera",
             "Write Reference For Sam Rivera",
         );
         assert!(
-            (boost - PkbSearchServer::TITLE_BOOST_WEIGHT).abs() < 1e-6,
+            (boost - crate::ranking::TITLE_BOOST_WEIGHT).abs() < 1e-6,
             "case/whitespace-only differences must still score as an exact match, got {boost}"
         );
     }
 
     #[test]
     fn title_match_boost_is_zero_for_disjoint_titles() {
-        let boost = PkbSearchServer::title_match_boost(
+        let boost = crate::ranking::title_match_boost(
             "write reference for Sam Rivera promotion",
             "Quarterly infrastructure budget review",
         );
@@ -1690,17 +1026,17 @@ mod title_match_ranking_tests {
     fn title_match_boost_is_zero_when_either_side_has_no_content_words() {
         // Only stopwords on the query side after filtering.
         let boost =
-            PkbSearchServer::title_match_boost("the a of", "Write Reference For Sam Rivera");
+            crate::ranking::title_match_boost("the a of", "Write Reference For Sam Rivera");
         assert_eq!(boost, 0.0);
     }
 
     #[test]
     fn title_match_boost_scales_with_partial_overlap() {
-        let strong = PkbSearchServer::title_match_boost(
+        let strong = crate::ranking::title_match_boost(
             "write reference for Sam Rivera promotion north state university",
             "Referee report for Dr Samantha Rivera promotion (North State)",
         );
-        let weak = PkbSearchServer::title_match_boost(
+        let weak = crate::ranking::title_match_boost(
             "write reference for Sam Rivera promotion north state university",
             "Jodie Siganto Paper Collaboration (2013)",
         );
@@ -1708,7 +1044,7 @@ mod title_match_ranking_tests {
             strong > weak,
             "a title sharing 'rivera'/'promotion'/'north' must score higher than one sharing nothing relevant (strong={strong}, weak={weak})"
         );
-        assert!(strong > 0.0 && strong < PkbSearchServer::TITLE_BOOST_WEIGHT);
+        assert!(strong > 0.0 && strong < crate::ranking::TITLE_BOOST_WEIGHT);
         assert_eq!(weak, 0.0);
     }
 
@@ -1893,11 +1229,6 @@ mod search_status_projection_tests {
     fn build_seeded_server(pkb_root: &Path) -> PkbSearchServer {
         std::fs::create_dir_all(pkb_root.join("projects")).unwrap();
         std::fs::write(
-            pkb_root.join("polecat.yaml"),
-            "projects:\n  p: {}\n  aops: {}\n",
-        )
-        .unwrap();
-        std::fs::write(
             pkb_root.join("projects/p.md"),
             "---\nid: p\ntitle: P\ntype: project\nstatus: active\n---\n\n# P\n",
         )
@@ -1986,33 +1317,6 @@ mod search_status_projection_tests {
             .iter()
             .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
             .collect::<String>()
-    }
-
-    #[test]
-    fn test_task_search_projects_status_on_hits() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let server = build_seeded_server(dir.path());
-
-        let result = server
-            .handle_task_search(&serde_json::json!({"query": "widget retrieval", "limit": 5}))
-            .expect("task_search");
-        let text = result_text(&result);
-
-        assert!(
-            !text.contains("No tasks found"),
-            "seeded tasks should be retrievable; got: {text}"
-        );
-        // Every hit heading is followed by a Status line in the default projection.
-        let hit_count = text.matches("**ID:**").count();
-        let status_count = text.matches("**Status:**").count();
-        assert!(
-            hit_count >= 1,
-            "expected at least one hit, got text: {text}"
-        );
-        assert_eq!(
-            status_count, hit_count,
-            "every task_search hit must project status (hits={hit_count}, status lines={status_count}). Text:\n{text}"
-        );
     }
 
     #[test]
@@ -2466,20 +1770,12 @@ mod search_status_projection_tests {
         );
         let err = result.unwrap_err();
         assert_eq!(err.message, "reranker_unavailable");
-
-        let task_result = server.handle_task_search(&serde_json::json!({"query": "widget"}));
-        assert!(
-            task_result.is_err(),
-            "task_search must error when reranker fails to load"
-        );
-        let err = task_result.unwrap_err();
-        assert_eq!(err.message, "reranker_unavailable");
     }
 
     #[test]
     fn test_embedder_unavailable_returns_typed_error_and_default_search_emits_display_id_and_project(
     ) {
-        // 1. Missing real embedder surfaces typed "embedder_unavailable:" across search, task_search, retrieve_memory, hydrate
+        // 1. Missing real embedder surfaces typed "embedder_unavailable:" across search and hydrate
         let dir = tempfile::tempdir().expect("tempdir");
         let pkb_root = dir.path();
         let store = VectorStore::new(EMBEDDING_DIM);
@@ -2500,14 +1796,6 @@ mod search_status_projection_tests {
             (
                 "search",
                 server_no_emb.handle_pkb_search(&serde_json::json!({"query": "widget"})),
-            ),
-            (
-                "task_search",
-                server_no_emb.handle_task_search(&serde_json::json!({"query": "widget"})),
-            ),
-            (
-                "retrieve_memory",
-                server_no_emb.handle_retrieve_memory(&serde_json::json!({"query": "widget"})),
             ),
             (
                 "hydrate",

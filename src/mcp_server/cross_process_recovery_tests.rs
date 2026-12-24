@@ -11,11 +11,6 @@ mod cross_process_recovery_tests {
     fn build_disk_server(pkb_root: &Path) -> PkbSearchServer {
         std::fs::create_dir_all(pkb_root.join("projects")).unwrap();
         std::fs::write(
-            pkb_root.join("polecat.yaml"),
-            "projects:\n  p: {}\n  aops: {}\n",
-        )
-        .unwrap();
-        std::fs::write(
             pkb_root.join("projects/p.md"),
             "---\nid: p\ntitle: P\ntype: project\nstatus: active\n---\n\n# P\n",
         )

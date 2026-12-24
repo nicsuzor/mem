@@ -100,7 +100,7 @@ The tools published by `tools/list`:
 | Find and read | `search`, `resolve`, `locate`, `hydrate`, `get_document`, `list_documents` |
 | Tasks | `get_task`, `get_task_status`, `list_tasks`, `create_task`, `update_task`, `claim_task`, `release_task`, `decompose_task` |
 | Write notes | `create`, `update_body`, `edit_body`, `upsert_section`, `append`, `convert_document`, `delete` |
-| System | `status`, `feed` |
+| System | `export_graph`, `status`, `feed` |
 
 One search request over HTTP:
 
@@ -131,7 +131,6 @@ Details of every tool and response are in [`specs/pkb-server-spec.md`](specs/pkb
 | `AOPS_MODEL_VARIANT` | Model size: `auto` (default), `quantized`, `fp16`, or `fp32`. |
 | `AOPS_MODEL_PATH` | Use a model folder you downloaded yourself. |
 | `AOPS_OFFLINE` | `true` stops the automatic model download. |
-| `MEM_VERIFIER_URL` | Optional. Address of a service that checks the completion report before a task is marked done. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Optional. Where to send OpenTelemetry traces. |
 | `RUST_LOG` | Log detail, for example `info` or `debug`. |
 

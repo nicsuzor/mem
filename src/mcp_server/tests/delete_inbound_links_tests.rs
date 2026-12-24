@@ -5,7 +5,6 @@ use std::sync::Arc;
 fn make_test_server(root: &Path) -> PkbSearchServer {
     std::fs::create_dir_all(root.join("tasks")).unwrap();
     std::fs::create_dir_all(root.join("notes")).unwrap();
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build(&[], root);
     let store = VectorStore::new(3);
     let embedder = Embedder::new_dummy();
@@ -37,7 +36,7 @@ fn test_delete_lists_records_still_linking_to_deleted_note() {
         "Linker Note",
         "# Linker\nSee [[note-doomed]].",
     );
-    server.handle_refresh_graph(&json!({})).unwrap();
+    server.rebuild_graph();
 
     let res = server
         .handle_delete_document(&json!({"id": "note-doomed"}))
@@ -67,7 +66,7 @@ fn test_delete_without_inbound_links_omits_still_linked_from() {
     let server = make_test_server(root);
 
     write_note(root, "note-lonely", "Lonely Note", "# Lonely");
-    server.handle_refresh_graph(&json!({})).unwrap();
+    server.rebuild_graph();
 
     let res = server
         .handle_delete_document(&json!({"id": "note-lonely"}))
@@ -96,7 +95,7 @@ fn test_batch_delete_excludes_linkers_deleted_in_same_batch() {
         "Note C",
         "# C\nLinks [[note-a]] and [[note-b]].",
     );
-    server.handle_refresh_graph(&json!({})).unwrap();
+    server.rebuild_graph();
 
     let res = server
         .handle_delete_document(&json!({"ids": ["note-a", "note-b"]}))
@@ -127,7 +126,7 @@ fn test_delete_reports_other_lint_violations_on_surviving_linker() {
     write_note(root, "note-target", "Target Note", "# Target");
     let linker_content = "---\nid: note-bad-linker\ntitle: Bad Linker\ntype: knowledge\ndepends_on:\n  - missing-dep-9999\n---\n# Linker\nSee [[note-target]].\n";
     std::fs::write(root.join("notes").join("note-bad-linker.md"), linker_content).unwrap();
-    server.handle_refresh_graph(&json!({})).unwrap();
+    server.rebuild_graph();
 
     let res = server
         .handle_delete_document(&json!({"id": "note-target"}))

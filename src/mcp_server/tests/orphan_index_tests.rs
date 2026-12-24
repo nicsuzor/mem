@@ -50,7 +50,6 @@ fn setup_server_with_orphaned_index_entry() -> (tempfile::TempDir, PkbSearchServ
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
 
     std::fs::write(
         root.join("tasks/task-live.md"),
@@ -101,96 +100,6 @@ fn setup_server_with_orphaned_index_entry() -> (tempfile::TempDir, PkbSearchServ
     (tmp, server)
 }
 
-// ── Goal 1 + 3: detect and repair via repair_index_orphans ──
-
-#[test]
-fn test_repair_index_orphans_dry_run_reports_without_purging() {
-    let (_tmp, server) = setup_server_with_orphaned_index_entry();
-
-    let result = server
-        .handle_repair_index_orphans(&json!({}))
-        .expect("dry-run repair call succeeds");
-    let val: serde_json::Value =
-        serde_json::from_str(&result_text(&result)).expect("valid JSON output");
-
-    assert_eq!(val["ok"], json!(true));
-    assert_eq!(val["dry_run"], json!(true));
-    assert_eq!(val["orphan_count"], json!(1));
-    let orphan_ids: Vec<&str> = val["orphans"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|o| o["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(orphan_ids, vec!["task-ghost"]);
-
-    // Dry run must not mutate the store: calling again reports the same orphan.
-    let result2 = server
-        .handle_repair_index_orphans(&json!({}))
-        .expect("second dry-run call succeeds");
-    let val2: serde_json::Value = serde_json::from_str(&result_text(&result2)).unwrap();
-    assert_eq!(val2["orphan_count"], json!(1));
-}
-
-#[test]
-fn test_repair_index_orphans_purges_when_dry_run_false() {
-    let (_tmp, server) = setup_server_with_orphaned_index_entry();
-
-    let result = server
-        .handle_repair_index_orphans(&json!({"dry_run": false}))
-        .expect("repair call succeeds");
-    let val: serde_json::Value = serde_json::from_str(&result_text(&result)).unwrap();
-
-    assert_eq!(val["ok"], json!(true));
-    assert_eq!(val["dry_run"], json!(false));
-    assert_eq!(val["orphan_count"], json!(1));
-    let purged_ids: Vec<&str> = val["purged"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|o| o["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(purged_ids, vec!["task-ghost"]);
-
-    // The orphan is gone from the store...
-    assert!(
-        server
-            .store_for_test()
-            .read()
-            .get_entry("task-ghost")
-            .is_none(),
-        "orphaned entry must be removed from the vector store"
-    );
-    // ...but the live entry is untouched.
-    assert!(
-        server
-            .store_for_test()
-            .read()
-            .get_entry("task-live")
-            .is_some(),
-        "live entry must survive the repair"
-    );
-
-    // A follow-up dry run now reports clean.
-    let result2 = server
-        .handle_repair_index_orphans(&json!({}))
-        .expect("dry-run after purge succeeds");
-    let val2: serde_json::Value = serde_json::from_str(&result_text(&result2)).unwrap();
-    assert_eq!(val2["orphan_count"], json!(0));
-}
-
-#[test]
-fn test_repair_index_orphans_reports_clean_store_as_clean() {
-    // build_test_server's VectorStore is empty — nothing to flag.
-    let server = build_test_server();
-    let result = server
-        .handle_repair_index_orphans(&json!({}))
-        .expect("repair call succeeds on an empty store");
-    let val: serde_json::Value = serde_json::from_str(&result_text(&result)).unwrap();
-    assert_eq!(val["orphan_count"], json!(0));
-    assert_eq!(val["orphans"], json!([]));
-}
-
 // ── Goal 2: search results withhold the orphan and never serve title/tags ──
 
 #[test]
@@ -239,35 +148,10 @@ fn test_pkb_search_withholds_orphaned_hit_and_spares_live_hit() {
 }
 
 #[test]
-fn test_search_by_tag_withholds_orphaned_hit_and_spares_live_hit() {
-    let (_tmp, server) = setup_server_with_orphaned_index_entry();
-
-    let result = server
-        .handle_search_by_tag(&json!({"tags": ["orphantest"]}))
-        .expect("search_by_tag succeeds");
-    let text = result_text(&result);
-
-    assert!(
-        !text.contains("task-ghost") && !text.contains("Ghost Task"),
-        "orphaned hit must be withheld from search_by_tag: {text}"
-    );
-
-    let live_line = text
-        .lines()
-        .find(|l| l.contains("`task-live`"))
-        .unwrap_or_else(|| panic!("expected a line for task-live in: {text}"));
-    assert!(
-        !live_line.contains("ORPHANED INDEX ENTRY"),
-        "live hit must not be mislabelled: {live_line}"
-    );
-}
-
-#[test]
 fn test_delete_document_removes_vector_index_entry_and_leaves_zero_orphans() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
 
     std::fs::write(
         root.join("tasks/task-live.md"),
@@ -297,12 +181,12 @@ fn test_delete_document_removes_vector_index_entry_and_leaves_zero_orphans() {
         Arc::new(RwLock::new(graph)),
     );
 
-    // Initial state: 0 orphans
-    let initial_repair = server
-        .handle_repair_index_orphans(&json!({"dry_run": true}))
-        .expect("repair call succeeds");
-    let val_init: serde_json::Value = serde_json::from_str(&result_text(&initial_repair)).unwrap();
-    assert_eq!(val_init["orphan_count"], json!(0));
+    // Initial state: entry present in vector store
+    assert!(server
+        .store_for_test()
+        .read()
+        .get_entry("task-live")
+        .is_some());
 
     // Delete the task via handle_delete_document
     let del_res = server
@@ -310,15 +194,14 @@ fn test_delete_document_removes_vector_index_entry_and_leaves_zero_orphans() {
         .expect("delete succeeds");
     assert!(result_text(&del_res).contains("Deleted task: Live Task (`task-live`)"));
 
-    // Immediately check for orphans: must be 0 orphans (no vector index entry left behind!)
-    let after_repair = server
-        .handle_repair_index_orphans(&json!({"dry_run": true}))
-        .expect("repair call succeeds");
-    let val_after: serde_json::Value = serde_json::from_str(&result_text(&after_repair)).unwrap();
-    assert_eq!(
-        val_after["orphan_count"],
-        json!(0),
-        "delete must not leave orphaned index entry behind: {val_after}"
+    // Vector index entry must be gone immediately
+    assert!(
+        server
+            .store_for_test()
+            .read()
+            .get_entry("task-live")
+            .is_none(),
+        "delete must not leave orphaned index entry behind"
     );
 
     // Search must not return the deleted document
@@ -341,7 +224,6 @@ fn setup_server_with_directory_collision() -> (tempfile::TempDir, PkbSearchServe
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
 
     std::fs::write(
         root.join("tasks/task-collide.md"),

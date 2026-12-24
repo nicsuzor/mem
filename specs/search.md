@@ -126,7 +126,7 @@ After fusion and reranking, a candidate's score is multiplied by $M_{\text{struc
 |---|---|
 | `ready`, `in_progress`, `active` | 1.05 |
 | `inbox`, `queued`, missing or unknown status | 1.00 |
-| `review`, `paused`, `someday`, `partial`, `settling` | 0.85 |
+| `review`, `paused`, `someday`, `partial` | 0.85 |
 | `done`, `complete`, `completed` | 0.60 (1.00 when the caller passes `include_done`) |
 | `cancelled`, `failed`, `archived`, `superseded` | 0.30 |
 

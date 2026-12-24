@@ -34,7 +34,6 @@ fn server_with_index_disk_disagreement() -> (tempfile::TempDir, PkbSearchServer)
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(&root);
 
     let server = PkbSearchServer::new(
         Arc::new(RwLock::new(VectorStore::new(3))),
@@ -96,10 +95,8 @@ fn list_tasks_empty_result_carries_no_index_disk_warning() {
 }
 
 #[test]
-fn task_summary_list_documents_and_search_carry_no_index_disk_warning() {
+fn list_documents_and_search_carry_no_index_disk_warning() {
     let (_tmp, server) = server_with_index_disk_disagreement();
-    let res = server.handle_task_summary(&json!({})).unwrap();
-    assert_no_index_warning("task_summary", &text_of(&res));
     for format in ["markdown", "json"] {
         let res = server
             .handle_list_documents(&json!({"format": format}))

@@ -123,20 +123,6 @@ impl PkbSearchServer {
         Ok(self.abs_path(&node.path))
     }
 
-    /// Resolve a relative path to absolute, rejecting empty paths with a ghost node error.
-    pub(crate) fn abs_path_checked(
-        &self,
-        rel: &Path,
-        node_id: Option<&str>,
-        graph: Option<&crate::graph_store::GraphStore>,
-    ) -> Result<PathBuf, McpError> {
-        if rel.as_os_str().is_empty() {
-            let id = node_id.unwrap_or("<unknown>");
-            return Err(Self::ghost_node_error(id, graph));
-        }
-        Ok(self.abs_path(rel))
-    }
-
     pub(crate) fn truncate_body_with_info(
         body: String,
         max_bytes: Option<usize>,
@@ -282,29 +268,6 @@ impl PkbSearchServer {
     /// cannot see this `impl` block) enforces the identical set — see
     /// the bulk-update path.
     pub(crate) const FAILURE_HANDBACK_STATUSES: &[&str] = crate::graph::FAILURE_HANDBACK_STATUSES;
-
-    /// Validate that completion_evidence is present and non-empty.
-    pub(crate) fn require_evidence(evidence: Option<&str>) -> Result<&str, McpError> {
-        let ev = evidence.ok_or_else(|| McpError {
-            code: ErrorCode::INVALID_PARAMS,
-            message: Cow::from(
-                "completion_evidence is required. Describe what was done before completing this task. \
-                 Example: complete_task(id=\"...\", completion_evidence=\"...\")",
-            ),
-            data: None,
-        })?;
-        if !ev.chars().any(|c| !c.is_whitespace()) {
-            return Err(McpError {
-                code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from(
-                    "completion_evidence is required. Describe what was done before completing this task. \
-                     Example: complete_task(id=\"...\", completion_evidence=\"...\")",
-                ),
-                data: None,
-            });
-        }
-        Ok(ev)
-    }
 
     /// Cap a JSON string recorded as an OTel span attribute (`input.value` /
     /// `output.value`) at `SPAN_VALUE_MAX_BYTES`, wrapping over-cap payloads in

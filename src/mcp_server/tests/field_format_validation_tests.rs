@@ -8,7 +8,6 @@ use super::*;
 
 fn make_server(root: &Path) -> PkbSearchServer {
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build(&[], root);
     let store = VectorStore::new(3);
     let embedder = Embedder::new_dummy();
@@ -32,29 +31,6 @@ fn text_of(res: &CallToolResult) -> String {
 fn json_of(res: &CallToolResult) -> serde_json::Value {
     let text = text_of(res);
     serde_json::from_str(&text).unwrap_or_else(|_| panic!("expected JSON, got: {text}"))
-}
-
-fn batch_errors(res: &CallToolResult) -> Vec<String> {
-    let text = text_of(res);
-    let json_start = text.find('{').unwrap_or(0);
-    let val: serde_json::Value = serde_json::from_str(&text[json_start..])
-        .unwrap_or_else(|_| panic!("expected batch_update JSON, got: {text}"));
-    val.get("errors")
-        .and_then(|e| e.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|e| e.get("error").and_then(|s| s.as_str()).map(String::from))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn batch_changed(res: &CallToolResult) -> u64 {
-    let text = text_of(res);
-    let json_start = text.find('{').unwrap_or(0);
-    let val: serde_json::Value = serde_json::from_str(&text[json_start..])
-        .unwrap_or_else(|_| panic!("expected batch_update JSON, got: {text}"));
-    val.get("changed").and_then(|v| v.as_u64()).unwrap_or(0)
 }
 
 fn create_task(server: &PkbSearchServer, title: &str) -> String {
@@ -156,37 +132,6 @@ fn test_update_task_refuses_malformed_contributes_to_missing_target() {
         err.message.contains("target") || err.message.contains("to"),
         "error message must specify required 'to' or 'target' field, got: {}",
         err.message
-    );
-}
-
-/// Acceptance criterion 1 & 2:
-/// Batch update parity: `batch_update` must also refuse malformed `contributes_to`.
-#[test]
-fn test_batch_update_refuses_malformed_contributes_to() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let server = make_server(root);
-    let id = create_task(&server, "Batch malformed contributes_to fixture");
-
-    let res = server
-        .handle_batch_update(&json!({
-            "ids": [id],
-            "updates": { "contributes_to": "demo_11112222" },
-            "dry_run": false,
-        }))
-        .expect("handle_batch_update returns Ok with errors in body");
-
-    assert_eq!(
-        batch_changed(&res),
-        0,
-        "batch_update must not report changed=1 on malformed contributes_to"
-    );
-    let errors = batch_errors(&res);
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.contains("contributes_to") && e.contains("array of objects")),
-        "batch_update errors must name field and expected shape, got: {errors:?}"
     );
 }
 

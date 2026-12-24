@@ -44,11 +44,6 @@ tags:
             "---\nid: proj-test\ntitle: \"Test Project\"\ntype: epic\nproject: proj-test\nstatus: active\n---\n",
         )
         .unwrap();
-        std::fs::write(
-            root.join("polecat.yaml"),
-            "projects:\n  proj-test: {}\n  aops: {}\n",
-        )
-        .unwrap();
 
         let docs = crate::pkb::scan_directory(root)
             .iter()
@@ -68,302 +63,13 @@ tags:
         (server, tmp)
     }
 
-    /// A template whose `project:` slug is not registered in polecat.yaml
-    /// must fail to claim — the claim path validates like every other write
-    /// path that stamps an explicit project value.
     #[test]
-    fn claim_task_rejects_unregistered_template_project() {
-        let (server, tmp) = setup_with_template();
-
-        // Rewrite the template's project to a slug the fixture registry
-        // (proj-test, aops) does not contain, then refresh the graph.
-        let template_path = tmp.path().join("tasks/daily-template.md");
-        let content = std::fs::read_to_string(&template_path).unwrap();
-        let stale = content.replace("project: aops", "project: deregistered-slug");
-        assert_ne!(content, stale, "fixture must carry project: aops");
-        std::fs::write(&template_path, stale).unwrap();
-        {
-            let graph = GraphStore::build_from_directory(tmp.path());
-            *server.graph.write() = graph;
-        }
-
+    fn claim_task_rejects_template() {
+        let (server, _tmp) = setup_with_template();
         let err = server
             .handle_claim_task(&serde_json::json!({ "id": "daily-template" }))
-            .expect_err("claiming a template with an unregistered project must fail");
-        assert!(
-            err.message.contains("deregistered-slug"),
-            "error should name the unknown slug; got: {}",
-            err.message
-        );
-    }
-
-    #[test]
-    fn claim_task_creates_datestamped_instance() {
-        let (server, tmp) = setup_with_template();
-
-        let result = server
-            .handle_claim_task(&serde_json::json!({ "id": "daily-template" }))
-            .expect("claim_task should succeed");
-
-        let text = result
-            .content
-            .iter()
-            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
-            .next()
-            .expect("result should have text content");
-
-        // Response is get_task JSON — must contain the instance id
-        assert!(
-            text.contains("daily-"),
-            "instance id should contain template slug; got: {text}"
-        );
-        assert!(
-            text.contains("template_id"),
-            "instance should back-reference the template; got: {text}"
-        );
-
-        // Verify instance file was written to tasks/
-        let tasks_dir = tmp.path().join("tasks");
-        let instance_files: Vec<_> = std::fs::read_dir(&tasks_dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                let name = e.file_name().to_string_lossy().to_string();
-                name.starts_with("daily-") && name != "daily-template.md"
-            })
-            .collect();
-        assert_eq!(
-            instance_files.len(),
-            1,
-            "exactly one instance file should exist; found: {:?}",
-            instance_files
-                .iter()
-                .map(|e| e.file_name())
-                .collect::<Vec<_>>()
-        );
-
-        // Instance must be type: task, not type: template
-        let instance_path = instance_files[0].path();
-        let content = std::fs::read_to_string(&instance_path).unwrap();
-        assert!(
-            content.contains("type: task"),
-            "instance must be type: task"
-        );
-        assert!(
-            content.contains("status: in_progress"),
-            "instance must start as in_progress"
-        );
-        assert!(
-            content.contains("template_id: \"daily-template\""),
-            "instance must reference the template"
-        );
-        assert!(
-            content.contains("- [ ] Review inbox"),
-            "instance must inherit template body"
-        );
-    }
-
-    /// Write a template whose body contains `#NNNN`-shaped GitHub issue
-    /// references — the exact shape reported for daily templates (tpl_daily
-    /// picking up bare-integer tags from body text like "fixes #1847").
-    fn setup_with_template_containing_body_hashtags() -> (PkbSearchServer, TempDir) {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let tasks_dir = root.join("tasks");
-        std::fs::create_dir_all(&tasks_dir).unwrap();
-
-        let template_content = "\
----
-id: daily-template
-title: \"Daily\"
-type: template
-status: active
-priority: 2
-parent: proj-test
-project: aops
-tags:
-  - daily
-  - recurring
----
-
-## Daily checklist
-
-- [ ] Merged fixes #1847 and #1849 overnight, verify the fix landed.
-- [ ] Follow up on PR #1850 review comments.
-";
-        std::fs::write(tasks_dir.join("daily-template.md"), template_content).unwrap();
-
-        let projects_dir = root.join("projects");
-        std::fs::create_dir_all(&projects_dir).unwrap();
-        std::fs::write(
-            projects_dir.join("proj-test.md"),
-            "---\nid: proj-test\ntitle: \"Test Project\"\ntype: epic\nproject: proj-test\nstatus: active\n---\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("polecat.yaml"),
-            "projects:\n  proj-test: {}\n  aops: {}\n",
-        )
-        .unwrap();
-
-        let docs = crate::pkb::scan_directory(root)
-            .iter()
-            .filter_map(|p| crate::pkb::parse_file_relative(p, root))
-            .collect::<Vec<_>>();
-
-        let graph = GraphStore::build(&docs, root);
-        let store = VectorStore::new(3);
-        let embedder = Embedder::new_dummy();
-        let server = PkbSearchServer::new(
-            Arc::new(RwLock::new(store)),
-            Arc::new(embedder),
-            root.to_path_buf(),
-            root.join("db.bin"),
-            Arc::new(RwLock::new(graph)),
-        );
-        (server, tmp)
-    }
-
-    /// Read the raw YAML `tags:` list straight out of a claimed instance's
-    /// frontmatter — deliberately bypassing `get_task`/`GraphNode.tags`,
-    /// which (by design, out of scope here) also unions in inline body
-    /// hashtags. The acceptance criteria are about what
-    /// `claim_task` *writes* to frontmatter, not what a later read renders.
-    fn raw_frontmatter_tags(path: &std::path::Path) -> Vec<String> {
-        let content = std::fs::read_to_string(path).unwrap();
-        let matter = gray_matter::Matter::<gray_matter::engine::YAML>::new();
-        let parsed = matter.parse(&content);
-        let fm: serde_json::Value = parsed
-            .data
-            .as_ref()
-            .and_then(|d| d.deserialize::<serde_json::Value>().ok())
-            .unwrap_or(serde_json::Value::Object(serde_json::Map::new()));
-        // Deliberately NOT `parse_string_array` here: an unquoted bare-integer
-        // YAML scalar (`  - 1847`, which is exactly what an unfixed
-        // `claim_template_instance` writes for a scraped `#1847` reference)
-        // round-trips as a YAML *integer*, not a string, and
-        // `parse_string_array`'s `.as_str()` filter silently drops it —
-        // which would hide the exact defect this test exists to catch.
-        // Render every scalar (string or number) to its string form instead,
-        // so this test sees what a human opening the file would see.
-        match fm.get("tags").and_then(|v| v.as_array()) {
-            Some(arr) => arr
-                .iter()
-                .map(|v| match v {
-                    serde_json::Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                })
-                .collect(),
-            None => Vec::new(),
-        }
-    }
-
-    fn latest_instance_file(tasks_dir: &std::path::Path) -> std::path::PathBuf {
-        let mut files: Vec<_> = std::fs::read_dir(tasks_dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                let name = e.file_name().to_string_lossy().to_string();
-                name.starts_with("daily-") && name != "daily-template.md"
-            })
-            .map(|e| e.path())
-            .collect();
-        files.sort();
-        files.pop().expect("at least one instance file must exist")
-    }
-
-    /// AC2: no bare-integer tag appears on a node instantiated
-    /// from a template whose own frontmatter tags contain none — even though
-    /// the template body is full of `#NNNN` GitHub references.
-    #[test]
-    fn claim_task_does_not_scrape_body_hashtag_references_into_frontmatter_tags() {
-        let (server, tmp) = setup_with_template_containing_body_hashtags();
-
-        server
-            .handle_claim_task(&serde_json::json!({ "id": "daily-template" }))
-            .expect("claim_task should succeed");
-
-        let tasks_dir = tmp.path().join("tasks");
-        let instance_path = latest_instance_file(&tasks_dir);
-        let tags = raw_frontmatter_tags(&instance_path);
-
-        assert_eq!(
-            tags,
-            vec!["daily".to_string(), "recurring".to_string()],
-            "instance frontmatter tags must match the template's own frontmatter \
-             tags exactly, with no bare-integer tags scraped from body #NNNN \
-             references; got: {tags:?}"
-        );
-        for tag in &tags {
-            assert!(
-                tag.parse::<u64>().is_err(),
-                "no frontmatter tag should be a bare integer (GitHub issue \
-                 reference leakage); got: {tag}"
-            );
-        }
-    }
-
-    /// AC1: instantiating the same template twice in a row
-    /// yields frontmatter tags that exactly match the template's own tags —
-    /// on both instances, independently. Before the fix, tags were scraped
-    /// from the body via a HashSet with nondeterministic iteration order and
-    /// no guarantee of content stability, so runs could carry different
-    /// numbers of bare-integer tags (the reported symptom was 6/4/6/14 tags
-    /// varying *across separate daily CLI invocations*, i.e. separate
-    /// processes).
-    ///
-    /// This does NOT assert `tags_1 == tags_2`: within a single test
-    /// process, two `claim_task` calls hit the same `HashSet` hasher state
-    /// (siphash keys are seeded once per process), so a body-hashtag-scraped
-    /// tag set comes out in the same order both times even on unfixed code —
-    /// that equality check cannot fail here regardless of the defect. The
-    /// discriminating assertion is on content: each instance's tags must
-    /// match the template's own tags exactly, with no bare-integer tags
-    /// scraped from the `#1847`/`#1849`/`#1850` body references.
-    #[test]
-    fn claim_task_twice_yields_identical_frontmatter_tags() {
-        let (server, tmp) = setup_with_template_containing_body_hashtags();
-        let tasks_dir = tmp.path().join("tasks");
-
-        server
-            .handle_claim_task(&serde_json::json!({ "id": "daily-template" }))
-            .expect("first claim_task should succeed");
-        // Force a distinct filesystem timestamp so the second instance gets
-        // a different filename and both are visible on disk simultaneously.
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        server
-            .handle_claim_task(&serde_json::json!({ "id": "daily-template" }))
-            .expect("second claim_task should succeed");
-
-        let mut files: Vec<_> = std::fs::read_dir(&tasks_dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                let name = e.file_name().to_string_lossy().to_string();
-                name.starts_with("daily-") && name != "daily-template.md"
-            })
-            .map(|e| e.path())
-            .collect();
-        files.sort();
-        assert_eq!(files.len(), 2, "two distinct instances expected");
-
-        let expected = vec!["daily".to_string(), "recurring".to_string()];
-        for (i, file) in files.iter().enumerate() {
-            let tags = raw_frontmatter_tags(file);
-            assert_eq!(
-                tags, expected,
-                "instance {i} frontmatter tags must match the template's own \
-                 tags exactly, with no bare-integer tags scraped from body \
-                 #NNNN references; got: {tags:?}"
-            );
-            for tag in &tags {
-                assert!(
-                    tag.parse::<u64>().is_err(),
-                    "instance {i}: no frontmatter tag should be a bare integer \
-                     (GitHub issue reference leakage); got: {tag}"
-                );
-            }
-        }
+            .expect_err("claiming a template must be rejected");
+        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
     }
 
     #[test]
@@ -388,42 +94,10 @@ tags:
             .expect_err("should fail on non-template, non-task node");
 
         assert!(
-            err.message.contains("not 'workflow' or 'task'"),
-            "error should mention workflow type requirement; got: {}",
+            err.message.contains("only works on task nodes"),
+            "error should mention task type requirement; got: {}",
             err.message
         );
-    }
-
-    #[test]
-    fn claim_task_instantiates_canonical_workflow_node() {
-        let (server, tmp) = setup_with_template();
-
-        let workflows_dir = tmp.path().join("workflows");
-        std::fs::create_dir_all(&workflows_dir).unwrap();
-        std::fs::write(
-            workflows_dir.join("wf_canonical.md"),
-            "---\nid: wf-canonical\ntitle: \"Canonical Workflow\"\ntype: workflow\nparent: proj-test\nproject: aops\n---\n\n## Steps\n- Do work\n",
-        )
-        .unwrap();
-        {
-            let graph = GraphStore::build_from_directory(tmp.path());
-            *server.graph.write() = graph;
-        }
-
-        let res = server
-            .handle_claim_task(&serde_json::json!({ "id": "wf-canonical" }))
-            .expect("claiming a canonical type: workflow node must instantiate a task copy");
-        let text = res
-            .content
-            .iter()
-            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
-            .next()
-            .expect("result should have text content");
-        let json: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
-        assert_eq!(json["frontmatter"]["type"], "task");
-        assert_eq!(json["frontmatter"]["status"], "in_progress");
-        assert_eq!(json["frontmatter"]["template_id"], "wf-canonical");
-        assert_ne!(json["id"], "wf-canonical");
     }
 
     /// Regression test: `claim_task` on a regular `type:
@@ -1004,9 +678,9 @@ project: aops
         let tools = PkbSearchServer::get_all_tools();
         assert!(tools.iter().any(|t| t.name.as_ref() == "export_graph"));
         assert!(!tools.iter().any(|t| t.name.as_ref() == "graph_json"));
-        assert!(tools.iter().any(|t| t.name.as_ref() == "graph_excalidraw"));
-        assert!(tools.iter().any(|t| t.name.as_ref() == "diff_excalidraw"));
-        assert!(tools.iter().any(|t| t.name.as_ref() == "sync_excalidraw"));
+        assert!(!tools.iter().any(|t| t.name.as_ref() == "graph_excalidraw"));
+        assert!(!tools.iter().any(|t| t.name.as_ref() == "diff_excalidraw"));
+        assert!(!tools.iter().any(|t| t.name.as_ref() == "sync_excalidraw"));
 
         // Verify that every single tool registered in get_all_tools has a dispatch arm
         for tool in &tools {
@@ -1020,239 +694,6 @@ project: aops
                 );
             }
         }
-    }
-
-    #[test]
-    fn test_excalidraw_mcp_tools_flow() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        std::fs::create_dir_all(root.join("tasks")).unwrap();
-
-        // Seed initial task file
-        let task_file = root.join("tasks").join("task-init.md");
-        std::fs::write(
-            &task_file,
-            "---\nid: task-init\ntitle: Initial Task\ntype: task\nstatus: ready\n---\n\nInitial task body.",
-        ).unwrap();
-
-        let doc = crate::pkb::parse_file_relative(&task_file, root).unwrap();
-        let graph = GraphStore::build(&[doc], root);
-        let store = VectorStore::new(3);
-        let embedder = Embedder::new_dummy();
-        let server = PkbSearchServer::new(
-            Arc::new(RwLock::new(store)),
-            Arc::new(embedder),
-            root.to_path_buf(),
-            root.join("db.bin"),
-            Arc::new(RwLock::new(graph)),
-        );
-
-        // 1. Test graph_excalidraw
-        let res = server
-            .handle_graph_excalidraw(&serde_json::json!({
-                "node_id": "task-init",
-                "hops": 1
-            }))
-            .expect("graph_excalidraw should succeed");
-        let text: String = res
-            .content
-            .iter()
-            .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-            .collect();
-        assert!(
-            text.contains("Initial Task"),
-            "diagram JSON should contain Initial Task"
-        );
-
-        // 2. Test diff_excalidraw
-        let diff_res = server
-            .handle_diff_excalidraw(&serde_json::json!({
-                "canvas": text
-            }))
-            .expect("diff_excalidraw should succeed");
-        let diff_text: String = diff_res
-            .content
-            .iter()
-            .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-            .collect();
-        let diff: crate::excalidraw::GraphDiff =
-            serde_json::from_str(&diff_text).expect("valid diff json");
-        assert!(diff.is_empty(), "clean canvas diff should be empty");
-
-        // 3. Test sync_excalidraw dry_run
-        let sync_dry_res = server
-            .handle_sync_excalidraw(&serde_json::json!({
-                "canvas": text,
-                "dry_run": true
-            }))
-            .expect("sync dry_run should succeed");
-        let dry_text: String = sync_dry_res
-            .content
-            .iter()
-            .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
-            .collect();
-        assert!(
-            dry_text.contains("Dry run"),
-            "dry run response mentions dry run"
-        );
-    }
-
-    #[test]
-    fn test_excalidraw_mcp_tools_reject_invalid_canvas() {
-        // Route B: `parse_canvas` is now the mandatory
-        // validation gate for every MCP ingestion path. Prove it end-to-end
-        // through the actual tool handlers, not just the library function.
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        std::fs::create_dir_all(root.join("tasks")).unwrap();
-        let graph = GraphStore::build(&[], root);
-        let store = VectorStore::new(3);
-        let embedder = Embedder::new_dummy();
-        let server = PkbSearchServer::new(
-            Arc::new(RwLock::new(store)),
-            Arc::new(embedder),
-            root.to_path_buf(),
-            root.join("db.bin"),
-            Arc::new(RwLock::new(graph)),
-        );
-
-        // Acceptance criterion: `{}` no longer deserializes as a valid canvas.
-        let diff_err = server
-            .handle_diff_excalidraw(&serde_json::json!({ "canvas": "{}" }))
-            .expect_err("diff_excalidraw must reject {} as a canvas");
-        assert!(
-            diff_err.message.contains("elements") || diff_err.message.contains("type"),
-            "error should explain the missing top-level shape, got: {}",
-            diff_err.message
-        );
-
-        // Acceptance criterion: sync_excalidraw cannot write from an unvalidated
-        // canvas — {} must be rejected before any diff or disk write occurs.
-        let sync_err = server
-            .handle_sync_excalidraw(&serde_json::json!({ "canvas": "{}" }))
-            .expect_err("sync_excalidraw must reject {} as a canvas");
-        assert!(
-            sync_err.message.contains("elements") || sync_err.message.contains("type"),
-            "error should explain the missing top-level shape, got: {}",
-            sync_err.message
-        );
-
-        // Acceptance criterion: a canvas Excalidraw refuses to open is rejected,
-        // naming the offending element. Half-bound arrow ("bad-arrow") is one of
-        // the crash-causing invariants documented in specs/excalidraw-tooling.md.
-        let half_bound_canvas = serde_json::json!({
-            "type": "excalidraw",
-            "version": 2,
-            "elements": [
-                {
-                    "id": "shape-1",
-                    "type": "rectangle",
-                    "x": 0.0, "y": 0.0, "width": 100.0, "height": 50.0
-                },
-                {
-                    "id": "bad-arrow",
-                    "type": "arrow",
-                    "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0,
-                    "startBinding": { "elementId": "shape-1", "focus": 0.0, "gap": 1.0 },
-                    "endBinding": null
-                }
-            ]
-        })
-        .to_string();
-
-        let sync_err = server
-            .handle_sync_excalidraw(&serde_json::json!({ "canvas": half_bound_canvas }))
-            .expect_err("sync_excalidraw must reject a half-bound arrow");
-        assert!(
-            sync_err.message.contains("bad-arrow") && sync_err.message.contains("half-bound"),
-            "error should name the offending arrow, got: {}",
-            sync_err.message
-        );
-
-        let diff_err = server
-            .handle_diff_excalidraw(&serde_json::json!({ "canvas": half_bound_canvas }))
-            .expect_err("diff_excalidraw must reject a half-bound arrow");
-        assert!(
-            diff_err.message.contains("bad-arrow") && diff_err.message.contains("half-bound"),
-            "error should name the offending arrow, got: {}",
-            diff_err.message
-        );
-    }
-
-    // Added during independent review: the original
-    // branch hard-rejected the two Evidence violation classes (stale
-    // boundElements backref, text/originalText drift) through this same handler
-    // path, which meant the real academicops.excalidraw canvas — which carries
-    // 41 such pre-existing, Excalidraw-tolerated violations and opens fine —
-    // would be refused wholesale by sync_excalidraw/diff_excalidraw the moment
-    // Nic tried to sync a hand edit. validate_file now reports these as
-    // warnings, not fatal errors; this proves it end-to-end through the MCP
-    // handler, not just the library function.
-    #[test]
-    fn test_sync_excalidraw_accepts_canvas_with_only_preexisting_drift() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        std::fs::create_dir_all(root.join("tasks")).unwrap();
-        let graph = GraphStore::build(&[], root);
-        let store = VectorStore::new(3);
-        let embedder = Embedder::new_dummy();
-        let server = PkbSearchServer::new(
-            Arc::new(RwLock::new(store)),
-            Arc::new(embedder),
-            root.to_path_buf(),
-            root.join("db.bin"),
-            Arc::new(RwLock::new(graph)),
-        );
-
-        // Models the real academicops.excalidraw: a container whose boundElements
-        // lists an arrow that used to bind it but has since been rewired
-        // elsewhere (stale backref — accumulates silently, Excalidraw tolerates
-        // it), plus a text element whose wrapped `text` disagrees in *content*
-        // (not just wrapping) with `originalText`.
-        let drifted_canvas = serde_json::json!({
-            "type": "excalidraw",
-            "version": 2,
-            "elements": [
-                {
-                    "id": "container-1", "type": "rectangle",
-                    "x": 0.0, "y": 0.0, "width": 100.0, "height": 50.0,
-                    "boundElements": [{"id": "arrow-old", "type": "arrow"}]
-                },
-                {
-                    "id": "other-a", "type": "rectangle",
-                    "x": 200.0, "y": 0.0, "width": 100.0, "height": 50.0,
-                    "boundElements": [{"id": "arrow-old", "type": "arrow"}]
-                },
-                {
-                    "id": "other-b", "type": "rectangle",
-                    "x": 400.0, "y": 0.0, "width": 100.0, "height": 50.0,
-                    "boundElements": [{"id": "arrow-old", "type": "arrow"}]
-                },
-                {
-                    "id": "arrow-old", "type": "arrow",
-                    "x": 200.0, "y": 0.0, "width": 200.0, "height": 0.0,
-                    "startBinding": {"elementId": "other-a", "focus": 0.0, "gap": 1.0},
-                    "endBinding": {"elementId": "other-b", "focus": 0.0, "gap": 1.0}
-                },
-                {
-                    "id": "text-1", "type": "text",
-                    "x": 0.0, "y": 60.0, "width": 100.0, "height": 20.0,
-                    "text": "Renamed label",
-                    "originalText": "Original label"
-                }
-            ]
-        })
-        .to_string();
-
-        let result = server.handle_sync_excalidraw(&serde_json::json!({
-            "canvas": drifted_canvas, "dry_run": true
-        }));
-        assert!(
-            result.is_ok(),
-            "a canvas carrying only the two Evidence violation classes (no newly-introduced \
-             breakage) must not be rejected by sync_excalidraw — got: {:?}",
-            result.err().map(|e| e.message)
-        );
     }
 
     #[test]
@@ -1376,22 +817,20 @@ project: aops
         assert_eq!(s1["freshness"]["stale_documents"], 2);
         assert_eq!(s1["freshness"]["is_fresh"], false);
 
-        // Mutation 2: Refresh graph index -> immediately reflects updated document_count and last_reindex timestamp
+        // Mutation 2: Rebuild graph index -> immediately reflects updated document_count and last_reindex timestamp
         let initial_reindex_ts = s1["index"]["last_reindex"]["timestamp"]
             .as_str()
             .unwrap()
             .to_string();
         std::thread::sleep(std::time::Duration::from_millis(10));
-        server
-            .handle_refresh_graph(&serde_json::json!({}))
-            .expect("refresh_graph succeeds");
+        server.rebuild_graph();
 
         let s2 = get_status();
         assert_eq!(s2["index"]["document_count"], 2);
         assert_ne!(
             s2["index"]["last_reindex"]["timestamp"].as_str().unwrap(),
             initial_reindex_ts,
-            "last_reindex timestamp should update on refresh_graph"
+            "last_reindex timestamp should update on rebuild_graph"
         );
 
         // Mutation 3: Insert into embed_pending queue -> immediately live in queue diagnostics

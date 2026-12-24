@@ -623,11 +623,11 @@ async fn test_task_summary_accepts_injected_baggage_and_client_info() {
     let meta = make_meta(meta_map);
 
     let res = server
-        .execute_tool_call("task_summary", &json!({}), None, Some(&meta))
+        .execute_tool_call("status", &json!({}), None, Some(&meta))
         .await
-        .expect("task_summary with baggage and clientInfo must succeed");
+        .expect("status with baggage and clientInfo must succeed");
     assert!(
         !res.is_error.unwrap_or(false),
-        "task_summary must not reject injected _baggage_session_id or _client: {res:?}"
+        "status must not reject injected _baggage_session_id or _client: {res:?}"
     );
 }

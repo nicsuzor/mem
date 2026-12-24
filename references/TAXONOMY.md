@@ -17,7 +17,7 @@ Other facts live elsewhere:
 - Node types, aliases, `classification`, size limits: `specs/pkb-type-taxonomy.md`.
 - Edge labels, quantum and probability scales: `specs/flow-rule.md` §4.
 - Ordering, the ready/blocked predicate, and the computed fields `scope`, `uncertainty`, `leaf`: `specs/ranking.md`.
-- Release and `settling` behaviour: `specs/pkb-server-spec.md`.
+- Release behaviour: `specs/pkb-server-spec.md`.
 
 ## Every node is one object
 
@@ -51,7 +51,6 @@ The tree is a spanning tree of the dependency graph: it keeps containment and dr
 | `ready` | Decomposed leaf task with all hard blockers (`depends_on`) resolved, ready for reification and dispatch. | PKB engine (computed graduation when leaf + no unmet blockers + AC), or human/planner at creation. |
 | `queued` | Explicitly promoted and reified dispatch gate; bound to executor and workflow, awaiting immediate worker execution. | User (by requesting work or promoting via dispatch queue), or the workflow composer during reification when binding a node next to run. Automated workers never set `queued` on un-asked work. |
 | `in_progress` | Actively claimed and being executed in an active human or agent session. | Executing worker or agent via `pkb_claim_task` (or `update_task(status="in_progress")`). |
-| `settling` | Asynchronous release verification in flight (`release_task` verification); deliverable submitted and awaiting release verification. | Server lifecycle transition when release verification starts; locked against concurrent status changes until settled to `done` or reverted to `in_progress`. |
 | `done` | Every element the task requires is complete, meeting its acceptance criteria with verifiable evidence. A single artefact such as an open PR is not by itself `done`. | Executing worker via `release_task` when the task's requirements are met, or `/reconcile` on observed completion. |
 | `partial` | Legitimately stopped at a scope seam, missing tool, external blocker, or context boundary before all ACs were met. | Executing worker via `release_task` (`partial` with required non-empty `reason` documenting unfinished items). |
 | `failed` | Terminal failure or check failure (e.g. QA check or review lens rejected deliverable) that cannot be completed in this task. | Executing worker or QA/verifier via `release_task` (`failed` with required non-empty `reason` documenting failure evidence and root cause). |
@@ -91,7 +90,7 @@ The code defines these in `src/graph.rs`:
 
 A workflow (`type: workflow`, or legacy `type: template` / `type: work, genre: template`) holds the canonical body and metadata for a recurring workflow (daily standup, retrospective, issue sweep, etc.). Workflows are **never** directly worked or completed — they are instantiated.
 
-**To create an instance**: call `claim_task(id="<workflow-id>")`. The server creates a datestamped copy named `<slug>-<YYYYMMDD>-<HHMMSS>-<host>.md` and returns it as a normal `type: task`. The instance inherits the workflow body, tags, priority, project, and parent; it gets its own `id`, `status: in_progress`, and a `template_id` back-reference.
+**To create an instance**: read the workflow with `get_document(id="<workflow-id>")` and create a new `type: task` record via `create_task`, copying the relevant fields and body. (`claim_task` only claims `type: task` nodes in place.)
 
 **Placement**: a workflow is filed as `<snake_case id>.md` (id only, no title) in `workflows/`, or in `<project>/workflows/` when it has a `project`. `create` and `convert_document` route `type: workflow` there by default.
 

@@ -3,8 +3,6 @@
 //! Provides [`BatchContext`] for deferred-rebuild batch mutations, and
 //! individual operation modules for update, reparent, archive, and stats.
 
-pub mod consolidation;
-pub mod decay;
 pub mod duplicates;
 pub mod epics;
 pub mod filters;

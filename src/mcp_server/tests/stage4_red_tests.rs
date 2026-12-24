@@ -2,7 +2,6 @@ use super::*;
 use serde_json::json;
 
 fn make_disk_server(root: &Path) -> PkbSearchServer {
-    write_test_polecat_yaml(root);
     std::fs::create_dir_all(root.join("tasks")).unwrap();
     std::fs::create_dir_all(root.join("notes")).unwrap();
     let graph = GraphStore::build_from_directory(root);
@@ -36,7 +35,7 @@ fn seed_note_and_index(server: &PkbSearchServer, rel_path: &str, content: &str) 
         .graph
         .write()
         .replace_node(crate::graph::GraphNode::from_pkb_document(&doc));
-    server.handle_refresh_graph(&json!({})).unwrap();
+    server.rebuild_graph();
 }
 
 #[test]

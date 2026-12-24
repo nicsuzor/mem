@@ -7,7 +7,6 @@ use crate::batch_ops::reparent::batch_reparent;
 use crate::batch_ops::update::batch_update;
 
 fn make_server(root: &Path) -> PkbSearchServer {
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build_from_directory(root);
     let store = VectorStore::new(3);
     let embedder = Embedder::new_dummy();

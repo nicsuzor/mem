@@ -132,15 +132,13 @@ fn test_status_diagnostics_live_state_mutations() {
     assert_eq!(s_file["freshness"]["stale_documents"], 2);
     assert_eq!(s_file["freshness"]["is_fresh"], false);
 
-    // Live refresh_graph test
+    // Live rebuild_graph test
     let ts_before = s_file["index"]["last_reindex"]["timestamp"]
         .as_str()
         .unwrap()
         .to_string();
     std::thread::sleep(std::time::Duration::from_millis(10));
-    server
-        .dispatch_tool_sync("refresh_graph", &serde_json::json!({}))
-        .expect("refresh_graph succeeds");
+    server.rebuild_graph();
 
     let s_refreshed = query_status();
     assert_eq!(s_refreshed["index"]["document_count"], 2);

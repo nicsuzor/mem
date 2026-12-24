@@ -314,55 +314,6 @@ fn test_effort_vs_complexity_error_and_descriptions() {
     }
 }
 
-// ── 5. Sample 4: soft_depends_on accepted on create_task and create ──
-
-// ── 6. Sample 5: pkb_trace missing parameter rejection carries examples ──
-
-#[test]
-fn test_pkb_trace_missing_params_rejection_examples() {
-    let (server, _tmp) = setup_fixture_pkb();
-
-    let err_from = server
-        .dispatch_tool_sync(
-            "pkb_trace",
-            &json!({
-                "to": "task-seed2"
-            }),
-        )
-        .expect_err("pkb_trace without from must fail");
-    assert!(
-        err_from
-            .message
-            .contains("Missing required parameter: from"),
-        "error must name missing 'from': {}",
-        err_from.message
-    );
-    assert!(
-        err_from.message.contains("Example:"),
-        "error must contain example: {}",
-        err_from.message
-    );
-
-    let err_to = server
-        .dispatch_tool_sync(
-            "pkb_trace",
-            &json!({
-                "from": "task-seed1"
-            }),
-        )
-        .expect_err("pkb_trace without to must fail");
-    assert!(
-        err_to.message.contains("Missing required parameter: to"),
-        "error must name missing 'to': {}",
-        err_to.message
-    );
-    assert!(
-        err_to.message.contains("Example:"),
-        "error must contain example: {}",
-        err_to.message
-    );
-}
-
 // ── 7. Sample 6: Search family latency and timeout backoff warnings ──
 
 #[test]

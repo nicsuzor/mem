@@ -3633,9 +3633,8 @@ fn compute_centrality_metrics(nodes: &mut [GraphNode], edges: &[Edge]) {
 /// to the nearest ancestor that declared an explicit `project: <slug>` in its
 /// own frontmatter, and inheriting that value.
 ///
-/// `project` is an operational routing slug validated against polecat.yaml at
-/// write time — not a node type. A node's own explicit value always wins (the
-/// skip below preserves it); descendants without one inherit the nearest
+/// `project` is a project slug validated for syntax at write time — not a node
+/// type. A node's own explicit value always wins (the skip below preserves it); descendants without one inherit the nearest
 /// ancestor's. Only `parent` edges participate: `contributes_to`/`closes`
 /// point at out-of-tree goals/targets, which carry no routing slug.
 fn compute_project_field(nodes: &mut [GraphNode], edges: &[Edge]) {

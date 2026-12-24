@@ -49,9 +49,9 @@ The CLI exists for the human. Everything an agent needs is an MCP tool; the CLI 
   - Tasks live in a tree whose backbone is `parent`. A task is an orphan if its `parent` is absent or dangling; dependency or link edges do not excuse a missing parent.
   - Every other node type lives in a web of associations. It is an orphan only if it has no valid parent and no deliberate edge in either direction. Body `[[wikilinks]]` count as deliberate links; auto-computed `similar_to` edges do not.
 
-## MCP Tool Inventory (23 published tools)
+## MCP Tool Inventory (24 published tools)
 
-`tools/list` publishes 23 tools (`PkbSearchServer::get_published_tools()`). Parameters and output shapes are defined by the schemas in `src/mcp_server/schemas.rs`, not here. Every published tool declares `additionalProperties: false`, and input validation enforces declared JSON Schema types and `enum` values across all published tools. An undeclared or invalid argument is rejected before the handler runs: over MCP the call returns a tool error (`isError: true`) whose text names the offending parameter, the value given and the allowed options (internally `INVALID_PARAMS`, never `INTERNAL_ERROR`).
+`tools/list` publishes 24 tools (`PkbSearchServer::get_published_tools()`). Parameters and output shapes are defined by the schemas in `src/mcp_server/schemas.rs`, not here. Every published tool declares `additionalProperties: false`, and input validation enforces declared JSON Schema types and `enum` values across all published tools. An undeclared or invalid argument is rejected before the handler runs: over MCP the call returns a tool error (`isError: true`) whose text names the offending parameter, the value given and the allowed options (internally `INVALID_PARAMS`, never `INTERNAL_ERROR`).
 
 | Group | Tool | Purpose |
 | --- | --- | --- |
@@ -63,11 +63,11 @@ The CLI exists for the human. Everything an agent needs is an MCP tool; the CLI 
 | | `list_documents` | Browse and filter documents, with pagination |
 | Tasks | `get_task` | Task detail, relationships and flow context, single or batch |
 | | `get_task_status` | Lean status, readiness and blocker flags |
-| | `list_tasks` | Filter and paginate tasks in flow order. `status` matches the stored status exactly (`ready` means stored `ready`); whether a task is blocked is a computed flag on each row |
-| | `create_task` | Create a task or target with routing, parent and dependency links, and a body |
-| | `update_task` | Update frontmatter fields on a task or document; manual `verdict_id` and `verdict_history` edits are rejected |
-| | `claim_task` | Move a task to `in_progress`, or instantiate a workflow (`type: workflow`, or legacy `type: template` / `type: work, genre: template`) as a dated task |
-| | `release_task` | Hand back or close a task (`done`, `review`, `partial`, `cancelled`, `failed`), optionally cascading to task descendants; see Release and the verifier |
+| | `list_tasks` | Filter and paginate tasks in flow order. `status` matches the stored status exactly (`ready` means stored `ready`); whether a task is blocked is a computed flag on each row; `unhandled: true` selects stopped tasks (`done`/`partial`/`failed` with `released_at`, or `review`) where `handled_at` is unset |
+| | `create_task` | Create a task or target with project slug, parent and dependency links, and a body |
+| | `update_task` | Update frontmatter fields on a task or document (including nullable `verdict_id`, `handled_at`, `handled_by`, `reason`) |
+| | `claim_task` | Move a task to `in_progress` |
+| | `release_task` | Synchronously hand back or close a task (`done`, `review`, `partial`, `cancelled`, `failed`), optionally cascading to task descendants |
 | | `decompose_task` | Create several child tasks under a parent in one call |
 | Document CRUD | `create` | Create a document of any node type |
 | | `update_body` | Replace a body, preserving frontmatter |
@@ -76,17 +76,13 @@ The CLI exists for the human. Everything an agent needs is an MCP tool; the CLI 
 | | `append` | Append a timestamped entry to a `type: log` document only |
 | | `convert_document` | Retype, move and rename a document in place, recording its old identifiers as aliases |
 | | `delete` | Delete one or more documents, cleaning up index and graph |
-| System | `status` | Index counts, queue depth, write-lock state and freshness |
+| Graph & system | `export_graph` | Export the knowledge/task graph as GraphViz DOT or JSON (bounded subgraph, compact inline with `allow_full: true`, or file pointer with `format: "file"`) |
+| | `status` | Index counts, queue depth, write-lock state and freshness |
 | | `feed` | Read the chronological event feed and/or post a `comment.posted` event |
 
-### Tools that resolve but are not published
+Published names with a `pkb_` prefix also resolve (`canonical_tool_name()`). There are no retired tools or dispatch-only shims; unknown tool names return `METHOD_NOT_FOUND`.
 
-Two groups still answer `tools/call` without appearing in `tools/list`, so older callers keep working. New callers should use published tools only.
-
-- **Retired tools** are listed by `get_retired_tools()` (22): `top_n_by_metric`, `nested_tasks`, `get_dependency_tree`, `pkb_trace`, `detect_weight_divergence`, `task_summary`, `find_duplicates`, `get_consolidation_cluster`, `apply_consolidation_batch`, `batch_update`, `batch_merge`, `batch_create_epics`, `export_graph`, `get_stats`, `refresh_graph`, `repair_index_orphans`, and the six Excalidraw tools (`list_`, `get_`, `write_`, `graph_`, `diff_`, `sync_excalidraw`).
-- **Dispatch-only shims** are handled in the dispatch table in `src/mcp_server/mod.rs` with no retired-tool definition: `complete_task`, `create_memory`, `retrieve_memory`, `list_memories`, `search_by_tag`, `task_search`, `get_network_metrics`, `get_task_children`, `pkb_orphans`, `get_semantic_neighbors`, `graph_stats`, `batch_reparent`, `batch_archive`, `merge_node`, `batch_reclassify`, `add_observations`, `delete_observations`, and `edit` (an alias for `edit_body`). Published names with a `pkb_` prefix also resolve (`canonical_tool_name()`).
-
-Excalidraw canvases (`*.excalidraw`) may sit beside the markdown. They are files, not documents: no frontmatter, not graph nodes, never indexed. Only the retired Excalidraw shims touch them.
+Excalidraw canvases (`*.excalidraw`) may sit beside the markdown. They are files, not documents: no frontmatter, not graph nodes, never indexed. The standalone `pkb-excalidraw` CLI manages them.
 
 ### Known gap: search `floor` / `min_score`
 
@@ -106,7 +102,7 @@ Excalidraw canvases (`*.excalidraw`) may sit beside the markdown. They are files
 - `locate` traverses `index` routers first, strictly enforces `domain` across routed non-index targets (and never crosses into an index router belonging to a different domain), and abstains cleanly (`canonical_id: null`, `abstained: true`, `candidates: []`) when zero candidates are relevant.
 - `hydrate` enforces an outer `budget_ms` timeout (default 2500 ms, max 5000 ms) in `execute_tool_call`, returning `abstained: true, reason: "overloaded"` instead of hanging to a client-side timeout; retrieval rules are specified in [`specs/search.md`](search.md).
 - Read tools that accept `fields` (`get_task`, `get_document`, `list_tasks`, `list_documents`) reject unknown field names with `INVALID_PARAMS`, naming the unknown fields and listing the valid ones.
-- Statuses and transitions: [`references/TAXONOMY.md`](../references/TAXONOMY.md) ("Status Values and Transitions"). `blocked` is a computed condition, not a stored status. `settling` is server-managed (see Release).
+- Statuses and transitions: [`references/TAXONOMY.md`](../references/TAXONOMY.md) ("Status Values and Transitions"). `blocked` is a computed condition, not a stored status.
 - Archived material stays in place and is hidden from hydration and default search; see [[pkb-rules]].
 - How long settled tasks are kept is curation policy ([[pkb-rules]]), not server behaviour. The server never deletes a task on a timer.
 
@@ -119,28 +115,19 @@ Excalidraw canvases (`*.excalidraw`) may sit beside the markdown. They are files
 - Post-mutation lint reporting is non-blocking across `delete` (linting surviving inbound linker files against the post-delete graph) and write tools (`create`, `create_task`, `update_task`, `update_body`, `edit_body`, `upsert_section`, `convert_document`, `append`). When `lint_file` reports `warning` or `error` diagnostics (for example broken wikilinks, dangling frontmatter references, or invalid frontmatter values), the response includes `lint_warnings: [{id, rule, severity, message, line?}]` and a one-line summary in `message`. The key is omitted when no warnings or errors are found. Style-level diagnostics are excluded to avoid noisy auto-fix hints on writes.
 - `convert_document` keeps the canonical `id`, records any previous filename stem or ID under `alias` so old identifiers still resolve, and moves the file as a separate git commit so git sees a rename. Converting to a task type always leaves a valid task status (the `status` argument, else the existing one, else `inbox`). All checks run before any write, and re-running with the same arguments is a no-op that finishes a half-done conversion.
 - A write whose body contains a machine-specific path to a PKB file (`~/brain/...`) is rejected (`path_lint.rs`).
-- `project` values are validated against the project registry (below) and written as the canonical slug.
-- `claim_task` and `release_task(status="done")` clear stale `reason` and `blocker` fields.
+- `project` values are validated for syntax (`^[a-z0-9][a-z0-9_-]{0,63}$` after trimming and lowercasing) and written in lowercase.
 - Cascades (`recursive=true`) and `open_descendants` checks consider only descendants of `type: task`. Other node types never block a close and never receive a cascaded `done`.
 - The reply to `release_task` carries a small graph neighbourhood; see [`specs/mutation-neighborhood.md`](mutation-neighborhood.md).
 
-### Release and the verifier
+### Release
 
-When `MEM_VERIFIER_URL` is set, `release_task(status="done")` is checked by an external claim checker before the task counts as done (`update_task(status="done")` and `complete_task` also run this check synchronously with `completion_evidence`, without `settling`). The server posts `{ claims }` — `handback` when provided and non-empty, falling back to `summary` (or `completion_evidence`) as written, with no format gate — and omits `provider_override` so the checker's configured route governs.
+`release_task` is synchronous and performs local CRUD checks only: valid `status` (`done`, `review`, `cancelled`, `partial`, `failed`), non-empty `summary`, non-empty `reason` for non-`done` statuses, disk status not already terminal, writable frontmatter, no unticked acceptance items for `done`, no open task descendants unless `recursive=true`, and scalar length limits.
 
-The checker returns `{ ref_id, clean, incomplete, format_valid, restated_argdown, argdown, module_findings, findings, latency_ms | total_duration_ms }` (directly or in a JSON-RPC `result` envelope), not verdict labels:
-
-- **Default (`wait: false`).** The task moves to `settling` and the call returns at once with `{ ok: true, status: "settling", accepted: true, http_status: 202 }`. Verification then runs in the background. On a clean check the task becomes `done` (descendants cascade first) and `task.done` is emitted with `verdict_id` set to `ref_id`. Otherwise it returns to `in_progress` and `task.remanded` is emitted with a single-line critique summary. Nothing is appended to the task body.
-- **`wait: true`.** Verification runs before any cascade or write, and `task.released` is emitted with `verdict_id` set to `ref_id`.
-- **Clean checks and `verdict_id` history.** A clean check (`clean: true`, `incomplete: false`, `format_valid != false`) requires a non-empty `ref_id`; the server stamps it into frontmatter `verdict_id`. When a `done` task is reopened (or a legacy already-reopened task transitions status), its prior `verdict_id` is retired into `verdict_history` (oldest-first, deduplicated) rather than overwritten.
-- **Objections and input rejections.** When `format_valid: false` (submission rejected by input safety) or `clean: false` with `incomplete: false` (Stage 1 gaps or Stage 2 objections), the task stays or returns to `in_progress` with `verdict_id` unstamped, and the critique (Stage 1 `// restate gaps` and Stage 2 `objections_argdown`, falling back to `argdown`) is returned to the caller or emitted on `task.remanded`. Never bypassed by `MEM_VERIFIER_FAIL_OPEN` (whether HTTP 2xx or non-2xx).
-- **Incomplete checks.** When `format_valid != false` and either `incomplete: true` or any `module_findings` (or `findings`) entry has a status other than `COMPLETED`, the check could not finish (e.g., Stage 1 failure or Stage 2 lens timeout/provider error). It is never accepted as done, even with `MEM_VERIFIER_FAIL_OPEN=true`, and the task stays or returns to `in_progress` with a plain "check could not run" message.
-- **Why `settling` is locked and local checks run first.** While verification is in flight, every write path refuses the task and a manual `status: "settling"` is rejected, so nothing changes under the verifier. For the same reason `verdict_id` and `verdict_history` cannot be edited by hand: a stamp or history entry always means the server/verifier produced it. Release preconditions (disk status not terminal or `settling`, writable frontmatter, unticked acceptance items, open descendants unless `recursive=true`, writable non-`settling` recursive descendants, scalar lengths) are checked before calling the verifier.
-- **Transport and parse failures.** A transport, HTTP, or parse error (including a response without boolean `clean`, or `clean: true` without a non-empty `ref_id`) fails closed. With `MEM_VERIFIER_FAIL_OPEN=true`, the release proceeds without a `verdict_id` on those errors only; it never bypasses objections, input rejections, or incomplete checks.
+On success it updates `status`, sets `released_at`, clears `handled_at` and `handled_by` (and a stale `reason` or `blocker` for `done`), cascades `done` to task descendants if requested, emits `task.released` (with `verdict_id: null`, the `summary` and any `reason`) and `task.ready` for newly unblocked tasks, and returns `{ ok: true, id, type, title, status, modified, message, neighborhood, created_id? }`. Nothing is appended to the task body.
 
 ### Events
 
-`GET /events` and the `feed` tool read the same chronological event log (`task.created`, `task.claimed`, `task.ready`, `task.released`, `task.done`, `task.remanded`, `knowledge.updated`, `comment.posted`). `/events` subscribes before replaying from SQLite, so a client that reconnects with `since_seq` or `Last-Event-ID` misses nothing and sees no duplicates. In `feed`, omitting `since_seq` returns the newest `limit` matching events in chronological (ascending `seq`) order, passing `since_seq` catches up ascending on `seq > since_seq`, and every response includes `latest_seq` (the current head sequence number across the event log, even when the page is empty or filtered).
+`GET /events` and the `feed` tool read the same chronological event log (`task.created`, `task.claimed`, `task.ready`, `task.released`, `knowledge.updated`, `comment.posted`). `/events` subscribes before replaying from SQLite, so a client that reconnects with `since_seq` or `Last-Event-ID` misses nothing and sees no duplicates. In `feed`, omitting `since_seq` returns the newest `limit` matching events in chronological (ascending `seq`) order, passing `since_seq` catches up ascending on `seq > since_seq`, and every response includes `latest_seq` (the current head sequence number across the event log, even when the page is empty or filtered). The nullable `verdict_id` column remains in `.events.db` for backward compatibility with historical rows; new events emitted by `mem` always set it to `null`.
 
 ## HTTP Routes
 
@@ -148,7 +135,7 @@ When the MCP server runs over Streamable HTTP (`pkb mcp --http`):
 
 | Route | Purpose |
 | --- | --- |
-| `/mcp` | The single, stateless MCP endpoint (no sticky sessions; JSON responses). Serves `server/discover`, `initialize`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`, `resources/list` and `resources/read`. |
+| `/mcp` | The single, stateless MCP endpoint (no sticky sessions; JSON responses). Serves `server/discover`, `initialize`, `tools/list`, `tools/call`, `resources/list` and `resources/read`. |
 | `/events` | Server-sent events stream of the event log, filtered by optional `project` and replayed after `since_seq` or `Last-Event-ID`. |
 | `/health` | `200` with `status: "ok"` when the index and embedder are ready, `503` otherwise. |
 
@@ -156,7 +143,7 @@ When the MCP server runs over Streamable HTTP (`pkb mcp --http`):
 
 ## Data Format
 
-All PKB files are markdown with YAML frontmatter (US1). Keys include `id`, `title`, `type`, `created`, `modified`, and optionally `alias`, `permalink`, `status`, `project`, `role`, `tags`, `assignee`, `depends_on`, `parent`, `verdict_id` and `verdict_history`. Node types are in [`specs/pkb-type-taxonomy.md`](pkb-type-taxonomy.md).
+All PKB files are markdown with YAML frontmatter (US1). Keys include `id`, `title`, `type`, `created`, `modified`, and optionally `alias`, `permalink`, `status`, `project`, `role`, `tags`, `assignee`, `depends_on`, `parent`, `handled_at`, `handled_by` and `verdict_id`. Node types are in [`specs/pkb-type-taxonomy.md`](pkb-type-taxonomy.md).
 
 ### Derived stores
 
@@ -180,17 +167,12 @@ Behaviour that matters to callers:
 | `PKB_DB_PATH` | `<pkb_root>/pkb_vectors.bin` | Vector store path |
 | `PKB_MCP_URL` | unset | Remote PKB MCP server URL for CLI requests |
 | `RUST_LOG` | `info,rmcp=warn` | Log filter. Each tool call logs one INFO line on target `pkb::tool_call`; per-write detail is DEBUG. |
-| `MEM_VERIFIER_URL` | unset | Verifier webhook for `release_task(status="done")` |
-| `MEM_VERIFIER_TIMEOUT_SECS` | `180` | Verifier request timeout; zero or invalid values warn and use the default |
-| `MEM_VERIFIER_FAIL_OPEN` | `false` | See Release and the verifier |
 
 CLI flags (`--root`, `--db-path`, `--model`) override environment defaults.
 
-### Project registry
+### Project slugs
 
-`project:` values are routing slugs validated against the project-slug registry config (`projects:` map key = canonical slug, optional `slug:` override, per-project `aliases:`, plus a top-level `project_aliases:` map). The PKB root's own registry file is checked first, so isolated test roots are deterministic, then any configured external registries.
-
-Write paths (`create`, `create_task`, `update_task`) reject values that do not resolve and write the canonical slug. The built-in slugs `task` and `adhoc-sessions` are always valid. A task without `project` inherits the nearest ancestor's explicit value when the graph is built. Read filters resolve aliases through the same registry and fall back to literal matching if the registry is missing or malformed.
+`project:` values are validated for syntax only: trimmed, lowercased ASCII, matching `^[a-z0-9][a-z0-9_-]{0,63}$`. The server consults no external project registry. Write paths (`create`, `create_task`, `update_task`, ad-hoc `release_task`) reject invalid syntax and write the normalized lowercase slug. A task without `project` inherits the nearest ancestor's explicit value when the graph is built. Read filters match `project` case-insensitively.
 
 ## Non-Goals
 

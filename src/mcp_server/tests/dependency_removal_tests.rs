@@ -5,7 +5,6 @@ fn setup_test_server() -> (PkbSearchServer, String, String) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.keep();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(&root);
 
     let graph = GraphStore::build(&[], &root);
     let store = VectorStore::new(3);

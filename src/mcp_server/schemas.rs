@@ -86,6 +86,7 @@ fn export_graph_node_item_schema() -> serde_json::Value {
     let meta = serde_json::json!({
         "handled_at": { "type": ["string", "null"] },
         "handled_by": { "type": ["string", "null"] },
+        "verdict_id": { "type": ["string", "null"] },
         "pr_url": { "type": ["string", "null"] },
         "branch": { "type": ["string", "null"] },
         "release_summary": { "type": ["string", "null"] },
@@ -288,11 +289,7 @@ impl PkbSearchServer {
     }
 
     pub fn canonical_tool_name(name: &str) -> &str {
-        match name {
-            "pkb_trace" | "pkb_orphans" => name,
-            "edit" => "edit_body",
-            other => other.strip_prefix("pkb_").unwrap_or(other),
-        }
+        name.strip_prefix("pkb_").unwrap_or(name)
     }
 
     pub fn lookup_tool(name: &str) -> Option<Tool> {
@@ -640,8 +637,9 @@ impl PkbSearchServer {
                             "parent": { "type": "string" },
                             "depends_on": { "type": "array", "items": { "type": "string" } },
                             "assignee": { "type": "string" },
-                            "handled_at": { "type": "string" },
-                            "handled_by": { "type": "string" },
+                            "handled_at": { "type": ["string", "null"] },
+                            "handled_by": { "type": ["string", "null"] },
+                            "verdict_id": { "type": ["string", "null"] },
                             "consequence": { "type": "string" },
                             "waiting_since": { "type": "string" },
                             "complexity": { "type": "string", "description": "S/M/L (not effort)" },
@@ -655,6 +653,7 @@ impl PkbSearchServer {
                             "released_at": { "type": "string" },
                             "contributes_to": { "type": "array", "items": { "type": "object" } },
                             "supersedes": { "type": "string" },
+                            "reason": { "type": ["string", "null"] },
                             "completion_evidence": { "type": "string", "description": "Required for status=done" },
                             "evidence": { "type": "string" },
                             "_add_tags": { "type": "array", "items": { "type": "string" } },
@@ -792,7 +791,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false).idempotent(true)),
             Tool::new(
                 "delete",
-                "Delete docs by `id`/`ids` (optional `type`; refuses settling). Reports `still_linked_from` and `lint_warnings`.",
+                "Delete docs by `id`/`ids` (optional `type`). Reports `still_linked_from` and `lint_warnings`.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -829,7 +828,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false).destructive(false)),
             Tool::new(
                 "claim_task",
-                "Claim task (in_progress) or instantiate workflow.",
+                "Claim task (in_progress).",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -844,7 +843,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(false)),
             Tool::new(
                 "release_task",
-                "Release task (`summary` required; releasing to done requires all acceptance checklist items in the task body to be ticked (- [x]); verifier defaults `wait: false` -> `settling` 202; non-done needs `reason`). Omit `id` for ad-hoc task (needs `project`).",
+                "Release task (`summary` required; releasing to done requires all acceptance checklist items in the task body to be ticked (- [x]); non-done needs `reason`). Omit `id` for ad-hoc task (needs `project`).",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -856,8 +855,6 @@ impl PkbSearchServer {
                         },
                         "summary": { "type": "string" },
                         "completion_evidence": { "type": "string", "description": "Releasing as done requires all acceptance checklist items to be checked (- [x])." },
-                        "handback": { "type": "string", "description": "Natural-language Argdown handback (or summary)." },
-                        "wait": { "type": "boolean", "default": false, "description": "True waits for verification; default settling (202)." },
                         "pr_url": { "type": "string" },
                         "branch": { "type": "string" },
                         "reason": { "type": "string" },
@@ -986,219 +983,10 @@ impl PkbSearchServer {
                     .destructive(false)
                     .idempotent(false)
                     .open_world(false),
-            )
-        ];
-        for tool in &mut tools {
-            Arc::make_mut(&mut tool.input_schema)
-                .insert("additionalProperties".to_string(), serde_json::json!(false));
-        }
-        Self::attach_output_schemas(&mut tools);
-        tools
-    }
-
-    pub fn get_retired_tools() -> Vec<Tool> {
-        let mut tools = vec![
-            Tool::new(
-                "get_consolidation_cluster",
-                "Get a subgraph of related notes for a consolidation batch. Returns the seed node and top related notes based on graph proximity, vector similarity, and tag orphans.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "seed_id": { "type": "string", "description": "Optional specific seed node ID" },
-                        "max_nodes": { "type": "integer", "description": "Max nodes to return (default: 10)" },
-                        "vector_top_k": { "type": "integer", "description": "Vector nearest neighbors to consider (default: 10)" }
-                    }
-                })).unwrap()
-            )
-            .with_title("Get Consolidation Cluster")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "apply_consolidation_batch",
-                "Applies a batch mutation for a consolidation run across multiple documents with pre-flight checks, atomic per-file writes, and verified rollback on failure. Aborts if any node is a 'work' note.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "seed_id": { "type": "string", "description": "The seed node ID being consolidated" },
-                        "updates": {
-                            "type": "object",
-                            "description": "Map of node ID to frontmatter modifications and/or 'body' replacement."
-                        },
-                        "dry_run": {
-                            "type": "boolean",
-                            "description": "Preview only (default: true — must explicitly set false to execute)"
-                        }
-                    },
-                    "required": ["seed_id", "updates"]
-                })).unwrap()
-            )
-            .with_title("Apply Consolidation Batch")
-            .with_annotations(ToolAnnotations::new().read_only(false).destructive(true)),
-            Tool::new(
-                "top_n_by_metric",
-                "Return the top N nodes ranked by a specified centrality metric (pagerank, betweenness, degree), or full network metrics for a single node via 'id'.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "metric": {
-                            "type": "string",
-                            "enum": ["pagerank", "betweenness", "degree", "gain", "loss_averted", "decision_value"],
-                            "description": "Centrality or flow metric to rank by (pagerank, betweenness, degree, gain, loss_averted, decision_value). Required unless 'id' is supplied."
-                        },
-                        "id": {
-                            "type": "string",
-                            "description": "Optional: node ID to compute full centrality metrics for a single node."
-                        },
-                        "n": {
-                            "type": "integer",
-                            "description": "Number of top nodes to return (default: 10)",
-                            "minimum": 1
-                        },
-                        "node_type": {
-                            "type": "string",
-                            "description": "Optional node type filter (e.g. 'task', 'epic')"
-                        }
-                    }
-                }))
-                .unwrap(),
-            )
-            .with_title("Top N Nodes by Centrality Metric")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "nested_tasks",
-                "List tasks in a hierarchical tree view grouped by project and epic (metadata only), mirroring the `pkb tasks` CLI command. Supports ASCII tree or brief JSON output. Ideal for understanding work hierarchy and structure without heavy body text.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "project": { "type": "string", "description": "Filter by project slug or any polecat.yaml alias (case-insensitive)." },
-                        "status": {
-                            "anyOf": [
-                                { "type": "string" },
-                                { "type": "array", "items": { "type": "string" } }
-                            ],
-                            "description": "Filter by task status (e.g. 'ready', 'blocked', 'in_progress')."
-                        },
-                        "intent": { "type": "integer", "description": "Filter to tasks whose intent ≤ N." },
-                        "severity": { "type": "integer", "minimum": 0, "maximum": 4, "description": "Filter by target-only severity (0=SEV0..4=SEV4)" },
-                        "goal_type": { "type": "string", "description": "Filter by goal type" },
-                        "assignee": { "type": "string", "description": "Filter by assignee" },
-                        "type": { "type": "string", "description": "Filter by document type (e.g. 'task', 'epic')" },
-                        "title_contains": { "type": "string", "description": "Filter by title substring (case-insensitive)" },
-                        "complexity": { "type": "string", "description": "Filter by complexity (e.g. 'low', 'medium', 'high')" },
-                        "tags": { "type": "array", "items": { "type": "string" }, "description": "Filter by tags (all must match)." },
-                        "since": { "type": "string", "description": "Filter: return only tasks whose modified date is on or after YYYY-MM-DD or RFC 3339 timestamp." },
-                        "before": { "type": "string", "description": "Filter: return only tasks whose modified date is on or before YYYY-MM-DD or RFC 3339 timestamp." },
-                        "limit": { "type": "integer", "description": "Max results (default: 50)" },
-                        "include_subtasks": { "type": "boolean", "description": "Include sub-tasks (type=subtask). Default: false." },
-                        "include_done": { "type": "boolean", "description": "Include done and cancelled tasks. Default: false." },
-                        "fields": {
-                            "description": "Optional: return only specific fields per task in JSON mode to reduce token usage. Comma-separated string or array of field names (e.g. ['id', 'title', 'status']).",
-                            "anyOf": [
-                                { "type": "string" },
-                                { "type": "array", "items": { "type": "string" } }
-                            ]
-                        },
-                        "format": {
-                            "type": "string",
-                            "enum": ["ascii_tree", "tree", "json", "nested_json", "json_tree"],
-                            "description": "Output format: 'ascii_tree' or 'tree' (default: 'ascii_tree') returns an ASCII tree formatted like `pkb tasks`; 'json', 'nested_json', or 'json_tree' returns hierarchical JSON with brief metadata only."
-                        }
-                    }
-                }))
-                .unwrap(),
-            )
-            .with_title("Nested Tasks Tree")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "get_dependency_tree",
-                "Visualize the task dependency graph for a specific node. Upstream shows what the task depends on; downstream shows what it blocks; children lists child tasks.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string", "description": "Task ID" },
-                        "direction": { "type": "string", "enum": ["upstream", "downstream", "children"], "description": "Direction: 'upstream' (depends on, default), 'downstream' (blocks), or 'children' (child tasks in hierarchy)" },
-                        "recursive": { "type": "boolean", "description": "When direction is 'children', include all descendants, not just direct children (default: false)." },
-                        "max_depth": { "type": "integer", "description": "Maximum traversal depth in hops (default: 10)" },
-                        "format": { "type": "string", "enum": ["markdown", "json"], "description": "Output format: 'markdown' (default) or structured 'json'." }
-                    },
-                    "required": ["id"]
-                }))
-                .unwrap(),
-            )
-            .with_title("Get Dependency Tree")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "pkb_trace",
-                "Find shortest paths between two nodes in the knowledge graph. Useful for understanding how two seemingly unrelated concepts or tasks are linked.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "from": { "type": "string", "description": "Source node (ID, filename, or title)" },
-                        "to": { "type": "string", "description": "Target node (ID, filename, or title)" },
-                        "max_paths": { "type": "integer", "description": "Maximum paths to return (default: 3)" }
-                    },
-                    "required": ["from", "to"]
-                }))
-                .unwrap(),
-            )
-            .with_title("PKB Path Trace")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "batch_update",
-                "Apply frontmatter updates to multiple tasks simultaneously. Supports complex filters (by parent, subtree, tags, age, etc.) or explicit ID lists. Use _add_tags/_remove_tags to change tag lists without replacing them.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "ids": { "type": "array", "items": { "type": "string" }, "description": "Explicit task IDs (flexible resolution)" },
-                        "parent": { "type": "string", "description": "Filter: direct children of parent" },
-                        "subtree": { "type": "string", "description": "Filter: all descendants of node" },
-                        "status": { "type": "string", "description": "Filter by status" },
-                        "intent": { "type": "integer", "description": "Filter by exact intent" },
-                        "intent_gte": { "type": "integer", "description": "Filter: intent >= N" },
-                        "tags": { "type": "array", "items": { "type": "string" }, "description": "Filter: has ALL listed tags" },
-                        "type": { "type": "string", "description": "Filter by document type" },
-                        "older_than_days": { "type": "integer", "description": "Filter: created > N days ago" },
-                        "stale_days": { "type": "integer", "description": "Filter: not modified in N days" },
-                        "orphan": { "type": "boolean", "description": "Filter: no parent and no project" },
-                        "title_contains": { "type": "string", "description": "Filter: title substring (case-insensitive)" },
-                        "updates": { "type": "object", "description": "Fields to set (null to remove). Special keys: _add_tags, _remove_tags, _add_depends_on, _remove_depends_on, _add_links (omitted label defaults to `serves`), _remove_links (omitted label acts as a wildcard matching any label on that `to`/`from` endpoint). Also accepts `links`, `worth`, `deadline_class`, `intent`, `priority`." },
-                        "dry_run": { "type": "boolean", "description": "Preview only (default: true — must explicitly set false to execute)" }
-                    },
-                    "required": ["updates"]
-                }))
-                .unwrap(),
-            )
-            .with_title("Batch Update Tasks")
-            .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(true)),
-            Tool::new(
-                "detect_weight_divergence",
-                "Detect 'contributes_to' edges with high stated weight but zero interaction on the source task. Captures drift where importance is high but activity is zero.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "threshold_days": { "type": "integer", "description": "Staleness threshold in days (default: 14)" }
-                    }
-                }))
-                .unwrap(),
-            )
-            .with_title("Detect Weight Divergence")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "graph_excalidraw",
-                "Generates an Excalidraw JSON diagram for an ego neighborhood around node_id, or the union of the top-10 focus picks' ego neighborhoods when node_id is omitted. Returns valid Excalidraw V2 JSON.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "node_id": { "type": "string", "description": "Focus node ID, filename, or title (uses flexible resolution). If omitted, exports the union of the top-10 focus picks' ego neighborhoods." },
-                        "hops": { "type": "integer", "description": "Neighborhood depth in hops (1 to 5, default: 2)" }
-                    }
-                }))
-                .unwrap(),
-            )
-            .with_title("Export Graph to Excalidraw")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
+            ),
             Tool::new(
                 "export_graph",
-                "Export the knowledge/task graph as GraphViz DOT syntax (`digraph PKB { ... }`) or structured JSON for external rendering (`dot -Tsvg`, `neato`, `sfdp`), deep structural analysis, or visualization dashboards. Unlike graph_excalidraw (round-trip interactive canvas), this is a static, one-way export. Nodes carry id/title/status/type; edges cover depends_on, contributes_to, supersedes, closes, and parent-child hierarchy (blocks: frontmatter is compiled into depends_on edges, so it needs no separate edge type). Labels are escaped for safe DOT syntax.",
+                "Export the knowledge/task graph as GraphViz DOT syntax (`digraph PKB { ... }`) or structured JSON for external rendering (`dot -Tsvg`, `neato`, `sfdp`), deep structural analysis, or visualization dashboards. Nodes carry id/title/status/type; edges cover depends_on, contributes_to, supersedes, closes, and parent-child hierarchy. Labels are escaped for safe DOT syntax.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -1221,197 +1009,6 @@ impl PkbSearchServer {
             )
             .with_title("Export Graph")
             .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "diff_excalidraw",
-                "Parses an Excalidraw JSON string and returns a structured diff against live PKB. Identifies added/updated/removed nodes, edge mutations, and visual styling changes.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "canvas": { "type": "string", "description": "Excalidraw JSON string representation of the canvas" },
-                        "base": { "type": "string", "description": "Optional base snapshot JSON string for 3-way conflict detection" }
-                    },
-                    "required": ["canvas"]
-                }))
-                .unwrap(),
-            )
-            .with_title("Diff Excalidraw Canvas")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "sync_excalidraw",
-                "Applies non-destructive modifications from Excalidraw JSON back to PKB markdown files. Safely handles card additions, frontmatter updates, and edge connections.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "canvas": { "type": "string", "description": "Excalidraw JSON string representation of the canvas" },
-                        "base": { "type": "string", "description": "Optional base snapshot JSON string for 3-way diff" },
-                        "dry_run": { "type": "boolean", "description": "Preview modifications without writing to disk (default: false)" },
-                        "sync_edge_removals": { "type": "boolean", "description": "If true, removes deleted dependency edges from frontmatter depends_on (default: false)" }
-                    },
-                    "required": ["canvas"]
-                }))
-                .unwrap(),
-            )
-            .with_title("Sync Excalidraw Canvas to PKB")
-            .with_annotations(ToolAnnotations::new().read_only(false)),
-            Tool::new(
-                "list_excalidraw",
-                "List the raw .excalidraw canvas files stored in the PKB, by PKB-relative path, with size and modified time. Canvases are files, not graph nodes: they are not indexed or searchable, so use this (not search/get_document) to find them, then get_excalidraw to read one.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "dir": { "type": "string", "description": "Only list canvases under this PKB-relative directory (e.g. 'knowledge/framework')." }
-                    }
-                }))
-                .unwrap(),
-            )
-            .with_title("List Excalidraw Files")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "get_excalidraw",
-                "Read a .excalidraw canvas file from the PKB verbatim, by PKB-relative path as returned by list_excalidraw. Returns the raw Excalidraw JSON.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string", "description": "PKB-relative path ending in .excalidraw (e.g. 'knowledge/framework/academicops.excalidraw')." }
-                    },
-                    "required": ["path"]
-                }))
-                .unwrap(),
-            )
-            .with_title("Read Excalidraw File")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "write_excalidraw",
-                "Write a .excalidraw canvas file into the PKB at a PKB-relative path, creating it (and parent directories) or overwriting it. Content must be a valid Excalidraw scene; it is validated before an atomic write and is not indexed. This stores the file as-is; to push canvas edits into PKB notes use sync_excalidraw.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string", "description": "PKB-relative path ending in .excalidraw." },
-                        "content": { "type": "string", "description": "Full Excalidraw scene JSON (top-level type 'excalidraw' and an elements array)." }
-                    },
-                    "required": ["path", "content"]
-                }))
-                .unwrap(),
-            )
-            .with_title("Write Excalidraw File")
-            .with_annotations(ToolAnnotations::new().read_only(false).destructive(true)),
-            Tool::new(
-                "task_summary",
-                "Get high-level dashboard metrics: counts of 'ready' vs 'blocked' tasks, and intent breakdowns. Use for situational awareness.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "project": { "type": "string", "description": "Filter summary to a specific project slug or polecat.yaml alias (case-insensitive)" }
-                    }
-                }))
-                .unwrap(),
-            )
-            .with_title("Task Summary Statistics")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "find_duplicates",
-                "Identify potential duplicate tasks using both semantic and title similarity. Returns clusters with a suggested canonical task. Read-only.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "status": { "type": "string", "description": "Filter by status" },
-                        "mode": { "type": "string", "description": "Detection mode: title, semantic, or both (default: both)" },
-                        "title_threshold": { "type": "number", "description": "Title similarity threshold 0-1 (default: 0.7)" },
-                        "similarity_threshold": { "type": "number", "description": "Semantic similarity threshold 0-1 (default: 0.85)" },
-                        "limit": { "type": "integer", "description": "Max duplicate clusters to return (default: 100). `total_clusters`/`total_duplicates` in the response still report the true totals." }
-                    }
-                }))
-                .unwrap(),
-            )
-            .with_title("Find Duplicate Tasks")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "batch_merge",
-                "Merge multiple duplicate tasks or knowledge nodes into a single canonical task. Deletes merged duplicates outright, leaving no cancelled stub; records the merge as `supersedes: [sources]` on the canonical. Unions tags and depends_on onto the canonical, reparents children and redirects all inbound references (parent/depends_on/soft_depends_on/blocks/soft_blocks/supersedes/closes/links). Source bodies are NOT carried across — write the consolidated body on the canonical yourself. A rejected merge (e.g. dependency cycle) writes nothing. Idempotent.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "canonical": { "type": "string", "description": "ID of the node to keep (alias: canonical_id)" },
-                        "canonical_id": { "type": "string", "description": "Alias for canonical: ID of the node to keep" },
-                        "merge_ids": { "type": "array", "items": { "type": "string" }, "description": "IDs of duplicates/source nodes to merge into canonical and delete (alias: source_ids)" },
-                        "source_ids": { "type": "array", "items": { "type": "string" }, "description": "Alias for merge_ids: IDs of duplicate/source nodes to merge into canonical and delete" },
-                        "dry_run": { "type": "boolean", "description": "Preview only (default: true — must explicitly set false to execute)" }
-                    },
-                    "required": ["canonical", "merge_ids"]
-                }))
-                .unwrap(),
-            )
-            .with_title("Batch Merge Tasks")
-            .with_annotations(ToolAnnotations::new().read_only(false).destructive(true).idempotent(true)),
-            Tool::new(
-                "batch_create_epics",
-                "Group flat tasks into new epic containers. Use to organize a scattered list of tasks into coherent, parented groups.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "parent": { "type": "string", "description": "Parent for all new epics" },
-                        "epics": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "title": { "type": "string", "description": "Epic title (required)" },
-                                    "id": { "type": "string", "description": "Optional custom epic ID (auto-generated if omitted)" },
-                                    "intent": { "type": "integer", "description": "Intent band 0-4 (P0 Critical .. P4 Backlog). Default when unset: P4 (Backlog)." },
-                                    "task_ids": { "type": "array", "items": { "type": "string" }, "description": "Existing task IDs to reparent under this new epic (required; unresolvable IDs are reported as errors, not fatal)" },
-                                    "depends_on": { "type": "array", "items": { "type": "string" }, "description": "IDs the epic itself depends on" },
-                                    "body": { "type": "string", "description": "Markdown body for the epic. Refer to other PKB files by wikilink (`[[id]]`) or PKB-root-relative path; a machine-specific path such as `~/brain/...` or `/home/user/brain/...` is rejected with error_type `machine_specific_path`." }
-                                },
-                                "required": ["title", "task_ids"]
-                            },
-                            "description": "Array of epic definitions with title and task_ids to reparent"
-                        },
-                        "dry_run": { "type": "boolean", "description": "Preview changes without writing (default: false)" }
-                    },
-                    "required": ["epics"]
-                }))
-                .unwrap(),
-            )
-            .with_title("Batch Create Epics")
-            .with_annotations(ToolAnnotations::new().read_only(false)),
-            Tool::new(
-                "get_stats",
-                "Show MCP tool usage telemetry — call counts and response bytes per tool.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {}
-                }))
-                .unwrap(),
-            )
-            .with_title("Tool Usage Stats")
-            .with_annotations(ToolAnnotations::new().read_only(true)),
-            Tool::new(
-                "refresh_graph",
-                "Synchronously rebuild the in-memory graph index from disk without re-embedding.",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {}
-                }))
-                .unwrap(),
-            )
-            .with_title("Refresh Graph Index")
-            .with_annotations(ToolAnnotations::new().read_only(false)),
-            Tool::new(
-                "repair_index_orphans",
-                "Detect or purge orphaned semantic-index entries whose files no longer exist on disk (dry_run=true default).",
-                serde_json::from_value::<JsonObject>(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "dry_run": {
-                            "type": "boolean",
-                            "default": true
-                        }
-                    }
-                }))
-                .unwrap(),
-            )
-            .with_title("Repair Orphaned Index Entries")
-            .with_annotations(ToolAnnotations::new().read_only(false))
         ];
         for tool in &mut tools {
             Arc::make_mut(&mut tool.input_schema)
@@ -1419,6 +1016,10 @@ impl PkbSearchServer {
         }
         Self::attach_output_schemas(&mut tools);
         tools
+    }
+
+    pub fn get_retired_tools() -> Vec<Tool> {
+        Vec::new()
     }
 
     pub fn get_all_tools() -> Vec<Tool> {
@@ -1429,26 +1030,6 @@ impl PkbSearchServer {
 
     pub fn output_schema_for_tool(name: &str) -> serde_json::Value {
         match name {
-            "get_consolidation_cluster" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "seed_id": { "type": "string" },
-                    "nodes": { "type": "array", "items": { "type": "object" } }
-                }
-            }),
-            "apply_consolidation_batch" | "batch_update" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "operation": { "type": "string" },
-                    "dry_run": { "type": "boolean" },
-                    "total_matched": { "type": "integer" },
-                    "total_modified": { "type": "integer" },
-                    "total_skipped": { "type": "integer" },
-                    "total_failed": { "type": "integer" },
-                    "actions": { "type": "array", "items": { "type": "object" } },
-                    "errors": { "type": "array", "items": { "type": "string" } }
-                }
-            }),
             "search" => {
                 let search_hit_obj = serde_json::json!({
                     "type": "object",
@@ -1574,18 +1155,6 @@ impl PkbSearchServer {
                         }
                     },
                     "timed_out": { "type": "array", "items": { "type": "string" } }
-                }
-            }),
-            "top_n_by_metric" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "metric": { "type": "string" },
-                    "count": { "type": "integer" },
-                    "nodes": { "type": "array", "items": { "type": "object" } },
-                    "id": { "type": "string" },
-                    "pagerank": { "type": "number" },
-                    "betweenness": { "type": "number" },
-                    "degree": { "type": "integer" }
                 }
             }),
             "create_task" => serde_json::json!({
@@ -1716,7 +1285,7 @@ impl PkbSearchServer {
                     "lint_warnings": lint_warnings_schema()
                 }
             }),
-            "edit_body" | "edit" => serde_json::json!({
+            "edit_body" => serde_json::json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": "string" },
@@ -1787,24 +1356,9 @@ impl PkbSearchServer {
                     "type": { "type": "string" },
                     "title": { "type": "string" },
                     "status": { "type": "string" },
-                    "accepted": { "type": "boolean" },
-                    "http_status": { "type": "integer" },
                     "modified": { "type": "string" },
                     "message": { "type": "string" },
                     "created_id": { "type": "string" },
-                    "verdict_id": { "type": ["string", "null"] },
-                    "neighborhood": { "type": "object", "description": "Omitted when there is nothing to report." }
-                }
-            }),
-            "complete_task" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "ok": { "type": "boolean" },
-                    "id": { "type": "string" },
-                    "title": { "type": "string" },
-                    "status": { "type": "string" },
-                    "modified": { "type": "string" },
-                    "message": { "type": "string" },
                     "neighborhood": { "type": "object", "description": "Omitted when there is nothing to report." }
                 }
             }),
@@ -1836,23 +1390,15 @@ impl PkbSearchServer {
                                 "blocked": { "type": "boolean" },
                                 "is_context": { "type": "boolean" },
                                 "tags": { "type": "array", "items": { "type": "string" } },
+                                "verdict_id": { "type": ["string", "null"] },
+                                "handled_at": { "type": ["string", "null"] },
+                                "handled_by": { "type": ["string", "null"] },
                                 "children": { "type": "array", "items": { "type": "object" } }
                             }
                         }
                     },
                     "tree": { "type": "string" },
                     "timed_out": { "type": "array", "items": { "type": "string" } }
-                }
-            }),
-            "nested_tasks" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "total": { "type": "integer" },
-                    "showing": { "type": "integer" },
-                    "projects": { "type": "object" },
-                    "tasks": { "type": "array", "items": { "type": "object" } },
-                    "items": { "type": "array", "items": { "type": "object" } },
-                    "tree": { "type": "string" }
                 }
             }),
             "get_task" => {
@@ -1948,45 +1494,6 @@ impl PkbSearchServer {
                     "message": { "type": "string" }
                 }
             }),
-            "get_dependency_tree" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string" },
-                    "direction": { "type": "string" },
-                    "depth": { "type": "integer" },
-                    "nodes": { "type": "array", "items": { "type": "object" } },
-                    "edges": { "type": "array", "items": { "type": "object" } },
-                    "tree": { "type": "object" }
-                }
-            }),
-            "pkb_trace" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "from": { "type": "string" },
-                    "to": { "type": "string" },
-                    "paths": { "type": "array", "items": { "type": "object" } },
-                    "found": { "type": "boolean" }
-                }
-            }),
-            "detect_weight_divergence" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "divergences": { "type": "array", "items": { "type": "object" } },
-                    "count": { "type": "integer" },
-                    "threshold_days": { "type": "integer" }
-                }
-            }),
-            "graph_excalidraw" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "type": { "type": "string" },
-                    "version": { "type": "integer" },
-                    "source": { "type": "string" },
-                    "elements": { "type": "array", "items": { "type": "object" } },
-                    "appState": { "type": "object" },
-                    "files": { "type": "object" }
-                }
-            }),
             "export_graph" => serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -2008,96 +1515,6 @@ impl PkbSearchServer {
                     "blocked": { "type": "array", "items": { "type": "string" } },
                     "roots": { "type": "array", "items": { "type": "string" } },
                     "cliff": { "type": "array", "items": { "type": "string" } }
-                }
-            }),
-            "diff_excalidraw" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "added": { "type": "array", "items": { "type": "object" } },
-                    "updated": { "type": "array", "items": { "type": "object" } },
-                    "removed": { "type": "array", "items": { "type": "object" } },
-                    "edge_mutations": { "type": "array", "items": { "type": "object" } },
-                    "conflicts": { "type": "array", "items": { "type": "object" } }
-                }
-            }),
-            "sync_excalidraw" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "dry_run": { "type": "boolean" },
-                    "applied": { "type": "array", "items": { "type": "object" } },
-                    "errors": { "type": "array", "items": { "type": "string" } },
-                    "message": { "type": "string" }
-                }
-            }),
-            "list_excalidraw" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "canvases": { "type": "array", "items": { "type": "object" } },
-                    "count": { "type": "integer" },
-                    "items": { "type": "array", "items": { "type": "object" } },
-                    "total": { "type": "integer" }
-                }
-            }),
-            "get_excalidraw" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "scene": { "type": "object" },
-                    "elements": { "type": "array", "items": { "type": "object" } },
-                    "appState": { "type": "object" }
-                }
-            }),
-            "write_excalidraw" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "bytes_written": { "type": "integer" },
-                    "message": { "type": "string" }
-                }
-            }),
-            "task_summary" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "ready": { "type": "integer" },
-                    "blocked": { "type": "integer" },
-                    "total": { "type": "integer" },
-                    "intent_breakdown": { "type": "object" },
-                    "project": { "type": "string" }
-                }
-            }),
-            "find_duplicates" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "total_clusters": { "type": "integer" },
-                    "total_duplicates": { "type": "integer" },
-                    "clusters": { "type": "array", "items": { "type": "object" } }
-                }
-            }),
-            "batch_merge" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "canonical": { "type": "string" },
-                    "merged_ids": { "type": "array", "items": { "type": "string" } },
-                    "dry_run": { "type": "boolean" },
-                    "actions": { "type": "array", "items": { "type": "object" } },
-                    "errors": { "type": "array", "items": { "type": "string" } },
-                    "message": { "type": "string" }
-                }
-            }),
-            "batch_create_epics" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "created_epics": { "type": "array", "items": { "type": "object" } },
-                    "dry_run": { "type": "boolean" },
-                    "message": { "type": "string" }
-                }
-            }),
-            "get_stats" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "tools": { "type": "object" },
-                    "total_calls": { "type": "integer" },
-                    "total_response_bytes": { "type": "integer" }
                 }
             }),
             "status" => serde_json::json!({
@@ -2154,51 +1571,6 @@ impl PkbSearchServer {
                             "stale_document_paths": { "type": "array", "items": { "type": "string" } }
                         }
                     }
-                }
-            }),
-            "refresh_graph" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "nodes_loaded": { "type": "integer" },
-                    "elapsed_ms": { "type": "number" },
-                    "message": { "type": "string" },
-                    "is_fresh": { "type": "boolean" }
-                }
-            }),
-            "repair_index_orphans" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "dry_run": { "type": "boolean" },
-                    "orphans_found": { "type": "integer" },
-                    "orphans_purged": { "type": "integer" },
-                    "orphaned_ids": { "type": "array", "items": { "type": "string" } }
-                }
-            }),
-            "task_search" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "total": { "type": "integer" },
-                    "showing": { "type": "integer" },
-                    "items": { "type": "array", "items": { "type": "object" } },
-                    "tasks": { "type": "array", "items": { "type": "object" } }
-                }
-            }),
-            "list_memories" | "retrieve_memory" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "total": { "type": "integer" },
-                    "showing": { "type": "integer" },
-                    "items": { "type": "array", "items": { "type": "object" } },
-                    "memories": { "type": "array", "items": { "type": "object" } }
-                }
-            }),
-            "search_by_tag" => serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "total": { "type": "integer" },
-                    "showing": { "type": "integer" },
-                    "items": { "type": "array", "items": { "type": "object" } },
-                    "documents": { "type": "array", "items": { "type": "object" } }
                 }
             }),
             "resolve" => serde_json::json!({
@@ -2346,24 +1718,16 @@ mod annotation_tests {
                 let has_hint = annotations
                     .map(|a| a.read_only_hint.is_some() || a.destructive_hint.is_some())
                     .unwrap_or(false);
-                // Some tools like 'append', 'complete_task', 'release_task' are writes but NOT destructive nor read-only.
+                // Some tools like 'append', 'release_task' are writes but NOT destructive nor read-only.
                 // The requirement says "read-only OR destructive OR neither explicitly".
                 // I'll check that if it's NOT one of those known write tools, it should probably have a hint.
                 let is_known_write = [
                     "append",
-                    "add_observations",
-                    "delete_observations",
                     "claim_task",
-                    "complete_task",
                     "release_task",
                     "update_task",
                     "update_body",
                     "edit_body",
-                    "edit",
-                    "batch_update",
-                    "batch_reparent",
-                    "batch_merge",
-                    "batch_reclassify",
                 ]
                 .contains(&&*tool.name);
 

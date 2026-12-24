@@ -10,11 +10,11 @@ use std::sync::Arc;
 
 #[test]
 fn test_export_graph_tool_is_registered_read_only_with_expected_params() {
-    let tools = PkbSearchServer::get_all_tools();
+    let tools = PkbSearchServer::get_published_tools();
     let tool = tools
         .iter()
         .find(|t| t.name.as_ref() == "export_graph")
-        .expect("export_graph tool must be registered");
+        .expect("export_graph tool must be published");
 
     assert!(
         tool.annotations

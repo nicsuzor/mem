@@ -25,7 +25,7 @@ Two things `mem` does **not** do, so you don't go looking for them:
 | Diff | [`diff.rs`](diff.rs) | 3-way reconciliation of base snapshot, live graph and edited canvas → `GraphDiff` ([L84-L93](diff.rs#L84-L93)) |
 | Merge | [`merge.rs`](merge.rs) | Writes a `GraphDiff` to markdown ([L515-L750](merge.rs#L515-L750)); merges live graph into an existing canvas ([L164](merge.rs#L164)); cycle detection ([L41-L107](merge.rs#L41-L107)) |
 | Entry points | [`mod.rs`](mod.rs) | `parse_canvas` ([L94-L118](mod.rs#L94-L118)), `parse_base_snapshot`, `diff_canvas`, `sync_canvas`, `merge_canvas_with_live` |
-| MCP handlers | [`../mcp_server/handlers_batch.rs`](../mcp_server/handlers_batch.rs) | `handle_graph_excalidraw` (L397), `handle_diff_excalidraw` (L455), `handle_sync_excalidraw` (L503); schemas in `get_retired_tools()` in [`schemas.rs`](../mcp_server/schemas.rs) (retired tools) |
+| MCP handlers | *(removed)* | Graph canvas editing runs via the CLI (`pkb excalidraw`); read-only graph export is published as the `export_graph` MCP tool |
 | CLI | [`../cli.rs`](../cli.rs) | `ExcalidrawCommands` ([L653-L697](../cli.rs#L653-L697)), `handle_excalidraw_command` ([L3837-L3977](../cli.rs#L3837-L3977)), `pkb graph --format excalidraw` ([L2549-L2560](../cli.rs#L2549-L2560)) |
 | Companion binary | [`../bin/pkb_excalidraw.rs`](../bin/pkb_excalidraw.rs) | The `pkb-excalidraw` CLI (declared in [`Cargo.toml`](../../Cargo.toml) as a second `[[bin]]`) |
 

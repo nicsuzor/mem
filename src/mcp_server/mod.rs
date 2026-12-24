@@ -5,10 +5,8 @@
 
 pub mod handlers_batch;
 pub mod handlers_document;
-pub mod handlers_excalidraw;
 pub mod handlers_hydrate;
 pub mod handlers_literal;
-pub mod handlers_prompt;
 pub mod handlers_resolve;
 pub mod handlers_search;
 pub mod handlers_task;
@@ -30,7 +28,6 @@ mod tests;
 mod tier_rebuild_tests;
 
 use crate::embeddings::Embedder;
-use crate::facts::FactsProvider;
 use crate::graph_store::GraphStore;
 use crate::vectordb::VectorStore;
 use parking_lot::{Mutex, RwLock};
@@ -518,9 +515,6 @@ pub(crate) struct RebuildStats {
     pub loaded_nodes: usize,
 }
 
-pub(crate) const DRY_RUN_WARNING: &str =
-    "DRY RUN — no files modified. Pass dry_run=false to execute.\n\n";
-
 impl PkbSearchServer {
     pub fn new(
         store: Arc<RwLock<VectorStore>>,
@@ -799,20 +793,12 @@ impl PkbSearchServer {
         self.handle_create_task(args)
     }
     #[doc(hidden)]
-    pub fn bench_complete_task(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
-        self.handle_complete_task(args)
-    }
-    #[doc(hidden)]
     pub fn bench_decompose_task(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         self.handle_decompose_task(args)
     }
     #[doc(hidden)]
     pub fn bench_list_tasks(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         self.handle_list_tasks(args)
-    }
-    #[doc(hidden)]
-    pub fn bench_nested_tasks(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
-        self.handle_nested_tasks(args)
     }
     #[doc(hidden)]
     pub fn bench_get_task(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
@@ -937,7 +923,7 @@ impl PkbSearchServer {
     /// scan + parse + similarity-edge build runs against the snapshot with
     /// no store lock held — concurrent writers can proceed during the
     /// rebuild instead of blocking behind it.
-    pub(crate) fn rebuild_graph(&self) -> (usize, usize, usize) {
+    pub fn rebuild_graph(&self) -> (usize, usize, usize) {
         let tracer = opentelemetry::global::tracer("mem");
         use opentelemetry::trace::Tracer;
         let span = tracer.start("rebuild_graph");
@@ -2485,130 +2471,6 @@ impl PkbSearchServer {
         }
     }
 
-    /// Re-embed a batch of files into the vector store and rebuild the graph
-    /// once at the end. Used by batch ops so search doesn't return stale
-    /// frontmatter (title/status/tags/…) after a multi-doc mutation.
-    ///
-    /// Concurrency: `prepare_upsert` runs in parallel via rayon **outside**
-    /// the store write lock. A single brief write lock is then taken to
-    /// install all prepared entries, followed by one coalesced `save_store`.
-    /// `removed_paths` are dropped from the store under the same write lock.
-    /// The graph is rebuilt once.
-    ///
-    /// If the cross-process index lock is held by a reindex, this skips the
-    /// in-memory work entirely; the on-disk markdown files are already
-    /// written and the reindex will pick them up. (PR4 will add a deferred
-    /// queue so the live server self-heals after the reindex completes.)
-    pub(crate) fn finalize_batch(
-        &self,
-        modified_paths: &[std::path::PathBuf],
-        removed_paths: &[std::path::PathBuf],
-    ) {
-        if modified_paths.is_empty() && removed_paths.is_empty() {
-            // Still rebuild graph in case callers rely on it post-mutation.
-            self.rebuild_graph();
-            return;
-        }
-
-        if !self.index_lock_available() {
-            tracing::debug!(
-                "Index locked by another process — skipping in-memory finalize for batch ({} modified, {} removed)",
-                modified_paths.len(),
-                removed_paths.len()
-            );
-            // Graph still needs rebuilding from disk so in-memory state
-            // reflects the structural changes.
-            self.rebuild_graph();
-            return;
-        }
-
-        let _t_finalize = std::time::Instant::now();
-
-        let graph = self.graph.read();
-
-        // Parse + prepare in parallel (no lock). Everything that parses is
-        // indexed — there are no type/sync exclusions.
-        let results: Vec<(String, Vec<String>, crate::vectordb::PreparedUpsert)> = modified_paths
-            .par_iter()
-            .filter_map(|abs_path| {
-                let doc = crate::pkb::parse_file_relative(abs_path, &self.pkb_root)?;
-                let doc_id = doc.id();
-                let aliases = doc.extract_aliases();
-
-                let existing = self.acquire_store_read().get_entry(&doc_id).cloned();
-                match crate::vectordb::VectorStore::prepare_upsert(
-                    &doc,
-                    &self.embedder,
-                    existing.as_ref(),
-                ) {
-                    Ok(p) => Some((doc_id, aliases, p)),
-                    Err(e) => {
-                        tracing::warn!(
-                            "finalize_batch: prepare_upsert failed for {}: {e}",
-                            abs_path.display()
-                        );
-                        None
-                    }
-                }
-            })
-            .collect();
-
-        // Single brief write lock for the whole batch.
-        {
-            let mut store = self.acquire_store_write();
-            let wal_p = self.wal_path();
-            for (doc_id, aliases, p) in &results {
-                let wal_res = match p {
-                    crate::vectordb::PreparedUpsert::MetadataOnly(patch) => {
-                        crate::vectordb::VectorStore::append_wal_record(
-                            &wal_p,
-                            &crate::vectordb::WalRecord::MetadataOnly(patch.clone()),
-                        )
-                    }
-                    crate::vectordb::PreparedUpsert::Full(entry) => {
-                        crate::vectordb::VectorStore::append_wal_record(
-                            &wal_p,
-                            &crate::vectordb::WalRecord::Upsert(entry.clone()),
-                        )
-                    }
-                };
-                if let Err(e) = wal_res {
-                    tracing::error!("finalize_batch: Failed to append to WAL: {e}");
-                }
-                store.set_doc_aliases_map_only(doc_id, aliases.clone());
-                store.apply_prepared(p.clone());
-            }
-            for abs_path in removed_paths {
-                let rel = abs_path.strip_prefix(&self.pkb_root).unwrap_or(abs_path);
-                let node_id = graph.nodes().find(|n| n.path == rel).map(|n| n.id.clone());
-                let id = node_id.unwrap_or_else(|| crate::pkb::fallback_id(rel));
-                if let Err(e) = crate::vectordb::VectorStore::append_wal_record(
-                    &wal_p,
-                    &crate::vectordb::WalRecord::Remove(id.clone()),
-                ) {
-                    tracing::error!("finalize_batch: Failed to append remove to WAL: {e}");
-                }
-                store.remove(&id);
-            }
-        }
-
-        // Release the graph read guard before rebuild_graph() takes the
-        // write lock — holding both self-deadlocks the calling thread.
-        drop(graph);
-
-        tracing::debug!(
-            target: "perf::batch_finalize",
-            n_modified = modified_paths.len(),
-            n_removed = removed_paths.len(),
-            elapsed_ms = _t_finalize.elapsed().as_secs_f64() * 1000.0,
-            "finalize_batch complete"
-        );
-
-        // One coalesced save and one graph rebuild for the whole batch.
-        self.save_store();
-        self.rebuild_graph();
-    }
-
     /// Remove a document from the vector store if the index is not locked.
     pub(crate) fn try_remove_document(&self, id: &str, abs_path: Option<&Path>) {
         self.maybe_drain_deferred();
@@ -2684,62 +2546,24 @@ impl PkbSearchServer {
             "hydrate" => self.handle_hydrate(args),
             "get_document" => self.handle_get_document(args),
             "list_documents" => self.handle_list_documents(args),
-            "task_search" => self.handle_task_search(args),
-            "get_network_metrics" => self.handle_get_network_metrics(args),
-            "top_n_by_metric" => self.handle_top_n_by_metric(args),
             "create_task" => self.handle_create_task(args),
             "claim_task" => self.handle_claim_task(args),
-            "create_memory" => self.handle_create_memory(args),
             "create" => self.handle_create_document(args),
             "append" => self.handle_append_to_document(args),
             "locate" => self.handle_locate(args),
             "upsert_section" => self.handle_upsert_section(args),
-            "add_observations" => self.handle_add_observations(args),
-            "delete_observations" => self.handle_delete_observations(args),
             "update_body" => self.handle_update_body(args),
-            "edit_body" | "edit" => self.handle_edit_body(args),
+            "edit_body" => self.handle_edit_body(args),
             "delete" => self.handle_delete_document(args),
             "convert_document" => self.handle_convert_document(args),
-            "complete_task" => self.handle_complete_task(args),
             "release_task" => self.handle_release_task(args),
             "list_tasks" => self.handle_list_tasks(args),
-            "nested_tasks" => self.handle_nested_tasks(args),
             "get_task" => self.handle_get_task(args),
             "get_task_status" => self.handle_get_task_status(args),
             "update_task" => self.handle_update_task(args),
-            "retrieve_memory" => self.handle_retrieve_memory(args),
-            "detect_weight_divergence" => self.handle_detect_weight_divergence(args),
-            "search_by_tag" => self.handle_search_by_tag(args),
-            "list_memories" => self.handle_list_memories(args),
             "decompose_task" => self.handle_decompose_task(args),
-            "get_dependency_tree" => self.handle_get_dependency_tree(args),
-            "get_task_children" => self.handle_get_task_children(args),
-            "pkb_trace" => self.handle_pkb_trace(args),
-            "pkb_orphans" => self.handle_pkb_orphans(args),
-            "get_semantic_neighbors" => self.handle_get_semantic_neighbors(args),
-            "batch_update" => self.handle_batch_update(args),
-            "batch_reparent" => self.handle_batch_reparent(args),
-            "batch_archive" => self.handle_batch_archive(args),
-            "graph_stats" => self.handle_graph_stats(args),
-            "graph_excalidraw" => self.handle_graph_excalidraw(args),
             "export_graph" => self.handle_export_graph(args),
-            "diff_excalidraw" => self.handle_diff_excalidraw(args),
-            "sync_excalidraw" => self.handle_sync_excalidraw(args),
-            "list_excalidraw" => self.handle_list_excalidraw(args),
-            "get_excalidraw" => self.handle_get_excalidraw(args),
-            "write_excalidraw" => self.handle_write_excalidraw(args),
-            "task_summary" => self.handle_task_summary(args),
-            "find_duplicates" => self.handle_find_duplicates(args),
-            "batch_merge" => self.handle_batch_merge(args),
-            "merge_node" => self.handle_merge_node(args),
-            "batch_create_epics" => self.handle_batch_create_epics(args),
-            "batch_reclassify" => self.handle_batch_reclassify(args),
-            "get_stats" => self.handle_get_stats(args),
             "status" => self.handle_status(args),
-            "refresh_graph" => self.handle_refresh_graph(args),
-            "repair_index_orphans" => self.handle_repair_index_orphans(args),
-            "get_consolidation_cluster" => self.handle_get_consolidation_cluster(args),
-            "apply_consolidation_batch" => self.handle_apply_consolidation_batch(args),
             "feed" => self.handle_feed(args),
             _ => Err(McpError {
                 code: ErrorCode::METHOD_NOT_FOUND,
@@ -3345,15 +3169,13 @@ impl PkbSearchServer {
         result
     }
 
-    /// Canonicalize a project alias against `polecat.yaml` when present.
+    /// Normalize a project slug (trim + ASCII lowercase).
     pub(crate) fn canonicalize_project_opt(&self, raw: Option<&str>) -> Option<String> {
         let trimmed = raw?.trim();
         if trimmed.is_empty() {
             return None;
         }
-        crate::polecat_config::resolve_project(&self.pkb_root, trimmed)
-            .ok()
-            .or_else(|| Some(trimmed.to_string()))
+        Some(trimmed.to_ascii_lowercase())
     }
 
     /// Resolve a node's effective project slug in `g`, walking `parent` links if needed.
@@ -3989,26 +3811,6 @@ impl ServerHandler for PkbSearchServer {
         std::future::ready(Ok(self.list_tools_result()))
     }
 
-    fn list_prompts(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
-    ) -> impl std::future::Future<Output = Result<ListPromptsResult, McpError>> + Send + '_ {
-        std::future::ready(self.handle_list_prompts())
-    }
-
-    fn get_prompt(
-        &self,
-        request: GetPromptRequestParams,
-        _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
-    ) -> impl std::future::Future<Output = Result<rmcp::model::GetPromptResponse, McpError>> + Send + '_
-    {
-        std::future::ready(
-            self.handle_get_prompt(request)
-                .map(rmcp::model::GetPromptResponse::from),
-        )
-    }
-
     fn list_resources(
         &self,
         _request: Option<PaginatedRequestParams>,
@@ -4035,7 +3837,6 @@ impl ServerHandler for PkbSearchServer {
         rmcp::model::ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()
-                .enable_prompts()
                 .enable_resources()
                 .build(),
         )
@@ -4044,8 +3845,6 @@ impl ServerHandler for PkbSearchServer {
         .with_instructions(instructions_generated::INSTRUCTIONS_MD)
     }
 }
-
-impl FactsProvider for PkbSearchServer {}
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DispatchCallerContext {
@@ -4779,27 +4578,6 @@ mod index_integrity_and_health_tests {
             "Rejected duplicate create must not write file to disk"
         );
 
-        let err_mem = server
-            .handle_create_memory(&serde_json::json!({
-                "title": "Dup Memory",
-                "slug": "dup-mem",
-                "id": "dup-explicit-1",
-                "body": "Memory body."
-            }))
-            .expect_err("duplicate explicit id in create_memory must fail");
-        assert_eq!(err_mem.code, ErrorCode::INVALID_PARAMS);
-        assert!(
-            err_mem
-                .message
-                .contains("notes/dup-explicit-1_first_note.md")
-                && err_mem
-                    .message
-                    .contains("memories/dup-explicit-1_dup_mem.md"),
-            "Error must name both paths, got: {}",
-            err_mem.message
-        );
-        assert!(!root.join("memories/dup-explicit-1_dup_mem.md").exists());
-
         let err_task = server
             .handle_create_task(&serde_json::json!({
                 "title": "Dup Task",
@@ -5188,7 +4966,6 @@ mod part_b_concurrency_and_freshness_tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir_all(root.join("tasks")).unwrap();
-        std::fs::write(root.join("polecat.yaml"), "projects:\n  proj-test: {}\n").unwrap();
         std::fs::write(
             root.join("tasks/init.md"),
             "---\nid: init-task\ntitle: Init\ntype: task\nstatus: ready\nproject: proj-test\n---\nBody\n",
@@ -5264,7 +5041,6 @@ mod part_b_concurrency_and_freshness_tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::create_dir_all(root.join("tasks")).unwrap();
-        std::fs::write(root.join("polecat.yaml"), "projects:\n  proj-test: {}\n").unwrap();
         std::fs::write(
             root.join("tasks/parent.md"),
             "---\nid: parent-task\ntitle: Parent Task\ntype: task\nstatus: in_progress\nproject: proj-test\n---\nParent body\n",

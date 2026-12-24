@@ -18,7 +18,6 @@ pub mod embeddings;
 pub mod eval;
 pub mod event_feed;
 pub mod excalidraw;
-pub mod facts;
 pub mod flow;
 pub mod flow_migration;
 pub mod graph;
@@ -32,7 +31,6 @@ pub mod migrations;
 pub mod model_manifest;
 pub mod path_lint;
 pub mod pkb;
-pub mod polecat_config;
 pub mod ranking;
 pub mod remote;
 pub mod rerank;
@@ -42,7 +40,6 @@ pub mod task_index;
 pub mod telemetry;
 pub mod udiff;
 pub mod vectordb;
-pub mod verifier;
 
 #[cfg(test)]
 mod edge_label_schema_tests;

@@ -23,7 +23,7 @@ Every document has one of eight canonical node types (`VALID_NODE_TYPES` in `src
 | `index` | Map-of-content router traversed first by `locate()` | Knowledge tier; `<= 8,000` B body limit (`INDEX_MAX_BYTES`) |
 | `knowledge` | Synthesised evergreen factual notes (canonical truth) | Knowledge tier; `<= 8,000` B body limit (`KNOWLEDGE_MAX_BYTES`); updated via `upsert_section` / `edit_body` |
 | `work` | Authored long-form artifacts (`manuscript`, `grant`, `review`, `case`, `spec`, `audit-report`, `paper`) with optional `genre` | Uncapped size. Automatic consolidation and merging leave `work` notes alone: they are never merged into another note, and links inside them are not rewritten when other notes merge, so authored writing is not rewritten by tidying. Ordinary edits are unaffected. Decided by type alone. |
-| `workflow` | Reusable operational workflows instantiated into dated `task` copies via `claim_task` | Knowledge tier; uncapped size. Filed as `<snake_case id>.md` in `workflows/` or `<project>/workflows/`. Never directly worked or completed. Automatic consolidation and merging leave `workflow` notes alone: they are never merged into another note, and links inside them are not rewritten when other notes merge. Ordinary edits are unaffected. |
+| `workflow` | Reusable operational workflows; read one with `get_document` and create a `task` from it with `create_task` | Knowledge tier; uncapped size. Filed as `<snake_case id>.md` in `workflows/` or `<project>/workflows/`. Never directly worked or completed. Automatic consolidation and merging leave `workflow` notes alone: they are never merged into another note, and links inside them are not rewritten when other notes merge. Ordinary edits are unaffected. |
 | `contact` | Structured person/organization records (`name`, `kind`, `email`, `org`, `role`, `phone`, `url`, `handle`, `orcid`) | Knowledge tier |
 | `task` | Actionable work containers and deliverables (`ACTIONABLE_TYPES = ["task"]`) | Optional `parent` (root-level containers or parented leaves); actionable task statuses |
 | `target` | Out-of-tree strategic destination / outcome (`STRATEGIC_TARGET_TYPES = ["target"]`) | Never a structural parent, never parented; carries open-ended finite `worth` |
@@ -39,7 +39,7 @@ Older frontmatter `type` values are mapped to a canonical type when the file is 
 
 Legacy `type: template` and `type: work` with `genre: template` both normalize to `workflow` on load.
 
-`project` is a routing slug (`project: <slug>`, checked against the configured project registry), not a node type. As a `type` value it maps to `task`.
+`project` is a routing slug (`project: <slug>`, validated for syntax only), not a node type. As a `type` value it maps to `task`.
 
 ## Targets and tasks
 
