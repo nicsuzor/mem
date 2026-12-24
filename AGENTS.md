@@ -1,11 +1,11 @@
 # mem — Agent Instructions
 
-Semantic search plus a knowledge graph over markdown files with YAML frontmatter, served by one Rust binary (`pkb` CLI and `pkb mcp` server).
+Semantic search plus a knowledge graph over markdown files with YAML frontmatter, served by `pkb` (CLI, MCP server, and LSP server). Component of the [academicOps](https://github.com/nicsuzor/academicOps) framework — see `README.md` for how it works and `specs/pkb-server-spec.md` for scope boundaries.
 
 ## Read Only What You Need
 
 - **Specs (SSoT)**: Read `specs/` before changing behaviour. Specs state approved current state only — update the spec in the same PR as the code change, with no dated logs or change memos beside it.
-  - Tools, release verification, HTTP routes, environment: `specs/pkb-server-spec.md`
+  - Tools, release behaviour, HTTP routes, environment, scope boundaries: `specs/pkb-server-spec.md`
   - Node types, routing, size limits: `specs/pkb-type-taxonomy.md`
   - Status values and transitions: `references/TAXONOMY.md`
   - Parameter and output schemas: `src/mcp_server/schemas.rs`

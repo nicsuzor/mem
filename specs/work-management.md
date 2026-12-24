@@ -58,4 +58,4 @@ Pass body content as the `body` parameter of `create_task`, not as a frontmatter
 
 ## Storage
 
-Tasks are markdown files with YAML frontmatter under `<pkb_root>/tasks/`, with project subdirectories. The graph index is built from disk at startup.
+Tasks are markdown files with YAML frontmatter; file routing is specified in [`specs/pkb-server-spec.md`](pkb-server-spec.md#writes). The graph index is built from disk at startup.

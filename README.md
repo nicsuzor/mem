@@ -4,6 +4,8 @@ mem turns a folder of Markdown notes into a searchable personal knowledge base w
 
 It installs one program, `pkb`, which is both a command-line tool and a server for the Model Context Protocol (MCP), the standard way AI assistants call external tools. Search runs on your own machine using a local embedding model, and by default nothing leaves your disk.
 
+mem is the knowledge-base and task-graph server component of the [academicOps](https://github.com/nicsuzor/academicOps) framework: it owns markdown indexing, search, graph computation, and PKB CRUD over CLI and MCP, while agent workflows, judgment, and external domain integrations stay outside `mem` (see [`specs/pkb-server-spec.md`](specs/pkb-server-spec.md#scope-boundaries)).
+
 ## Install and run
 
 ```bash
@@ -69,7 +71,6 @@ flowchart LR
     index[("Search index and link graph")]
     model["Local embedding model"]
     feed[("Event log in SQLite")]
-    checker["Optional claim-checking service"]
 
     assistant --> stdio
     assistant --> mcp
@@ -82,7 +83,6 @@ flowchart LR
     tools --> index
     tools --> model
     tools --> feed
-    tools -.->|"when a task is marked done"| checker
     events --> feed
 ```
 
@@ -148,7 +148,7 @@ cargo test --workspace --no-fail-fast
 cargo build --release          # or: make build
 ```
 
-Pull requests go to `main`; see [CONTRIBUTING.md](CONTRIBUTING.md). The `editors/` folder holds editor integrations: `editors/vscode/` (for VS Code and VS Code-based IDEs such as Antigravity IDE) and `editors/claude/` (the Claude Code LSP plugin, installable with `claude plugin marketplace add nicsuzor/mem && claude plugin install mem-lsp@mem`). Design documents live in `specs/`.
+Pull requests go to `main`; see [CONTRIBUTING.md](CONTRIBUTING.md). The `editors/` folder holds editor integrations: `editors/vscode/` (for VS Code and VS Code-based IDEs such as Antigravity IDE) and `editors/claude/` (the Claude Code LSP plugin, installable with `claude plugin marketplace add nicsuzor/mem && claude plugin install mem-lsp@mem`). Specifications live in `specs/`; see [`.agents/INDEX.md`](.agents/INDEX.md) for the full documentation map and [`AGENTS.md`](AGENTS.md) for agent working rules.
 
 ## Acknowledgments
 
