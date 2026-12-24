@@ -344,6 +344,36 @@ fn test_work_uncapped_genre_consolidation_exclusion_and_contact_fields() {
         "automatic consolidation must refuse work notes"
     );
 
+    // Automatic consolidation also leaves workflow notes alone
+    server
+        .dispatch_tool_sync(
+            "create",
+            &json!({
+                "id": "wf-consol-guard",
+                "title": "Consolidation Guard Workflow",
+                "slug": "consol-guard",
+                "type": "workflow",
+                "body": "Reusable workflow steps."
+            }),
+        )
+        .expect("workflow node must create cleanly");
+    let mut wf_upd_map = HashMap::new();
+    wf_upd_map.insert("body".to_string(), json!("Rewritten by auto-curator."));
+    let mut wf_updates = HashMap::new();
+    wf_updates.insert("wf-consol-guard".to_string(), wf_upd_map);
+    let wf_consol_res = server.dispatch_tool_sync(
+        "apply_consolidation_batch",
+        &json!({
+            "seed_id": "wf-consol-guard",
+            "updates": wf_updates,
+            "dry_run": false,
+        }),
+    );
+    assert!(
+        wf_consol_res.is_err(),
+        "automatic consolidation must refuse workflow notes"
+    );
+
     // 2. Contact primitive accepts structured person/org fields without unknown-key warnings
     server
         .dispatch_tool_sync(

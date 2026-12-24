@@ -1814,11 +1814,11 @@ pub fn infer_work_genre(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Returns `true` for authored `work` notes, which automatic consolidation and
-/// merging leave alone so the author's own writing is never rewritten by tidying.
+/// Returns `true` for authored `work` and `workflow` notes, which automatic consolidation and
+/// merging leave alone so authored writing and reusable workflows are never rewritten by tidying.
 /// Ordinary edits are unaffected.
 pub fn is_excluded_from_consolidation(node_type: Option<&str>) -> bool {
-    matches!(node_type, Some("work"))
+    matches!(node_type, Some("work" | "workflow"))
 }
 
 /// Parse a string array from a JSON frontmatter value.

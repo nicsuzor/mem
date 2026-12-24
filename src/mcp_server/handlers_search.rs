@@ -749,6 +749,9 @@ impl PkbSearchServer {
             if !include_superseded && node.is_superseded() {
                 return false;
             }
+            if !crate::vectordb::matches_type_filter(node.node_type.as_deref(), effective_doc_type) {
+                return false;
+            }
             if actionable_only {
                 let node_type = node.node_type.as_deref().unwrap_or("untyped");
                 let is_actionable = crate::graph::TASK_TYPES.contains(&node_type)
@@ -776,7 +779,10 @@ impl PkbSearchServer {
                 &self.pkb_root,
                 since,
                 before,
-                effective_doc_type,
+                // Filter against fresh GraphStore node_type inside pre_pool_gate so
+                // pre-existing index entries with stale doc_type (e.g. "work" for
+                // workflows) are not dropped before the gate runs.
+                None,
                 Some(&self.reranker),
                 Some(&pre_pool_gate),
                 &*graph,
@@ -805,10 +811,9 @@ impl PkbSearchServer {
                     .as_ref()
                     .map(|n| n.id.as_str())
                     .unwrap_or(r.id.as_str());
-                let effective_type = r
-                    .doc_type
-                    .as_deref()
-                    .or_else(|| node.and_then(|n| n.node_type.as_deref()));
+                let effective_type = node
+                    .and_then(|n| n.node_type.as_deref())
+                    .or(r.doc_type.as_deref());
                 let modified = r
                     .modified
                     .as_deref()
@@ -885,12 +890,11 @@ impl PkbSearchServer {
             scored,
             effective_doc_type,
             |(r, _, _, _, _)| {
-                r.doc_type.as_deref().or_else(|| {
-                    graph
-                        .get_node(&r.id)
-                        .or_else(|| graph.resolve(&r.id))
-                        .and_then(|n| n.node_type.as_deref())
-                })
+                graph
+                    .get_node(&r.id)
+                    .or_else(|| graph.resolve(&r.id))
+                    .and_then(|n| n.node_type.as_deref())
+                    .or(r.doc_type.as_deref())
             },
             |(_, score, _, _, _)| *score,
         );
@@ -1000,14 +1004,13 @@ impl PkbSearchServer {
             let json_results: Vec<serde_json::Value> = scored
                 .iter()
                 .map(|(r, score, recency_decay, read_boost, salience_score)| {
-                    let node = graph.get_node(&r.id);
+                    let node = graph.get_node(&r.id).or_else(|| graph.resolve(&r.id));
                     let display_id = node
                         .map(|n| n.task_id.as_deref().unwrap_or(&n.id))
                         .unwrap_or(&r.id);
-                    let node_type = r
-                        .doc_type
-                        .as_deref()
-                        .or_else(|| node.and_then(|n| n.node_type.as_deref()))
+                    let node_type = node
+                        .and_then(|n| n.node_type.as_deref())
+                        .or(r.doc_type.as_deref())
                         .unwrap_or("untyped");
                     let status = node.and_then(|n| n.status.clone());
                     let project = node.and_then(|n| n.project.clone());
@@ -1100,14 +1103,13 @@ impl PkbSearchServer {
 
         for (i, (r, score, recency_decay, read_boost, salience_score)) in scored.iter().enumerate()
         {
-            let node = graph.get_node(&r.id);
+            let node = graph.get_node(&r.id).or_else(|| graph.resolve(&r.id));
             let display_id = node
                 .map(|n| n.task_id.as_deref().unwrap_or(&n.id))
                 .unwrap_or(&r.id);
-            let node_type = r
-                .doc_type
-                .as_deref()
-                .or_else(|| node.and_then(|n| n.node_type.as_deref()))
+            let node_type = node
+                .and_then(|n| n.node_type.as_deref())
+                .or(r.doc_type.as_deref())
                 .unwrap_or("untyped");
             let is_task = crate::graph::TASK_TYPES.contains(&node_type);
 
@@ -1531,7 +1533,7 @@ impl PkbSearchServer {
             (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize).min(MAX_RESULTS);
 
         let store = self.acquire_store_read();
-        let all = store.list_documents(None, type_filter, None, &self.pkb_root);
+        let all = store.list_documents(None, None, None, &self.pkb_root);
         drop(store);
 
         let graph = self.graph.read();
@@ -1541,8 +1543,13 @@ impl PkbSearchServer {
                 tags.iter()
                     .all(|tag| r.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
             })
-            // Withhold unresolvable / orphaned index entries
-            .filter(|r| r.path.is_file() && graph.resolve(&r.id).is_some())
+            // Withhold unresolvable / orphaned index entries and filter on fresh graph type
+            .filter(|r| {
+                r.path.is_file()
+                    && graph.resolve(&r.id).is_some_and(|n| {
+                        crate::vectordb::matches_type_filter(n.node_type.as_deref(), type_filter)
+                    })
+            })
             .collect();
         matching.truncate(limit);
 
@@ -1563,8 +1570,12 @@ impl PkbSearchServer {
         let mut output = format!("**{total} documents with tags [{}]**\n\n", tags.join(", "));
 
         for r in &matching {
+            let fresh_type = graph
+                .resolve(&r.id)
+                .and_then(|n| n.node_type.as_deref())
+                .or(r.doc_type.as_deref());
             output.push_str(&format!("- **{}**", r.title));
-            if let Some(ref dt) = r.doc_type {
+            if let Some(dt) = fresh_type {
                 output.push_str(&format!(" [{dt}]"));
             }
             output.push_str(&format!(" ({})", r.tags.join(", ")));

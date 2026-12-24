@@ -9342,19 +9342,24 @@ pub struct MergeNodeSummary {
     pub modified_paths: Vec<PathBuf>,
 }
 
-fn frontmatter_excluded_from_consolidation(
+fn frontmatter_normalized_type(
     fm: &serde_json::Map<String, serde_json::Value>,
-) -> bool {
+) -> Option<&'static str> {
     let genre = fm
         .get("genre")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let norm_type = fm
-        .get("type")
+    fm.get("type")
         .and_then(|v| v.as_str())
-        .map(|t| crate::graph::normalize_node_type_with_genre(t, genre));
-    crate::graph::is_excluded_from_consolidation(norm_type)
+        .map(|t| crate::graph::normalize_node_type_with_genre(t, genre))
+}
+
+#[allow(dead_code)]
+fn frontmatter_excluded_from_consolidation(
+    fm: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    crate::graph::is_excluded_from_consolidation(frontmatter_normalized_type(fm))
 }
 
 /// Merge one or more source nodes into a canonical node.
@@ -9428,13 +9433,18 @@ pub fn merge_node(
             None => continue,
         };
 
-        let file_is_work = frontmatter_excluded_from_consolidation(fm);
+        let file_norm_type = frontmatter_normalized_type(fm);
+        let file_excluded = crate::graph::is_excluded_from_consolidation(file_norm_type);
 
         // Track source file paths for later archiving
         if let Some(file_id) = fm.get("id").and_then(|v| v.as_str()) {
             if source_set.contains(file_id) {
-                if file_is_work {
-                    anyhow::bail!("Cannot merge authored 'work' source node '{}'", file_id);
+                if file_excluded {
+                    anyhow::bail!(
+                        "Cannot merge authored '{}' source node '{}'",
+                        file_norm_type.unwrap_or("work"),
+                        file_id
+                    );
                 }
                 source_paths.insert(file_id.to_string(), file_path.clone());
                 // Don't update reference fields in source files —
@@ -9486,8 +9496,8 @@ pub fn merge_node(
             }
         }
 
-        // Redirect wikilinks (skip `work` documents so authored writing is untouched)
-        if !file_is_work {
+        // Redirect wikilinks (skip `work` and `workflow` documents so authored writing and workflows are untouched)
+        if !file_excluded {
             for source_id in source_ids {
                 let wiki_plain = format!("[[{}]]", source_id);
                 let wiki_plain_new = format!("[[{}]]", canonical_id);
@@ -10621,6 +10631,89 @@ mod additional_tests {
                 .unwrap()
                 .contains("[[canon-1]]"),
             "a retired immutable key must not block link rewriting"
+        );
+    }
+
+    #[test]
+    fn merge_node_rejects_workflow_source_and_skips_workflow_wikilinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("tasks")).unwrap();
+        std::fs::create_dir_all(root.join("workflows")).unwrap();
+
+        std::fs::write(
+            root.join("tasks/canon-1.md"),
+            "---\nid: canon-1\ntitle: Canonical\ntype: task\nstatus: ready\n---\n\nBody.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tasks/src-task.md"),
+            "---\nid: src-task\ntitle: Source Task\ntype: task\nstatus: ready\n---\n\nBody.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("workflows/src-wf.md"),
+            "---\nid: src-wf\ntitle: Reusable Workflow\ntype: workflow\n---\n\nSteps.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("workflows/src-legacy-wf.md"),
+            "---\nid: src-legacy-wf\ntitle: Legacy Workflow\ntype: work\ngenre: template\n---\n\nSteps.\n",
+        )
+        .unwrap();
+
+        let task_ref = root.join("tasks/ref-task.md");
+        std::fs::write(
+            &task_ref,
+            "---\nid: ref-task\ntitle: Task Referrer\ntype: task\nstatus: ready\n---\n\nSee [[src-task]], [[src-wf]], and [[src-legacy-wf]].\n",
+        )
+        .unwrap();
+        let wf_ref = root.join("workflows/ref-wf.md");
+        let wf_ref_orig =
+            "---\nid: ref-wf\ntitle: Workflow Referrer\ntype: workflow\n---\n\nUses [[src-task]] and [[src-task|Source]].\n";
+        std::fs::write(&wf_ref, wf_ref_orig).unwrap();
+
+        // Reject merging a canonical `workflow` source node and leave task_ref untouched
+        let err_wf = merge_node(root, &["src-wf".to_string()], "canon-1", false).unwrap_err();
+        assert!(
+            err_wf.to_string().contains("authored 'workflow'"),
+            "unexpected error for workflow source: {err_wf}"
+        );
+        assert!(
+            std::fs::read_to_string(&task_ref)
+                .unwrap()
+                .contains("[[src-wf]]"),
+            "failed merge must not mutate referrer files"
+        );
+
+        // Reject merging a legacy `type: work, genre: template` source node
+        let err_legacy =
+            merge_node(root, &["src-legacy-wf".to_string()], "canon-1", false).unwrap_err();
+        assert!(
+            err_legacy.to_string().contains("authored 'workflow'"),
+            "unexpected error for legacy workflow source: {err_legacy}"
+        );
+        assert!(
+            std::fs::read_to_string(&task_ref)
+                .unwrap()
+                .contains("[[src-legacy-wf]]"),
+            "failed merge must not mutate referrer files"
+        );
+
+        // Merging a normal task redirects wikilinks in mutable files while leaving workflow files untouched
+        let summary = merge_node(root, &["src-task".to_string()], "canon-1", false).unwrap();
+        assert_eq!(summary.files_updated, 1);
+        assert_eq!(summary.refs_redirected, 1);
+        assert!(
+            std::fs::read_to_string(&task_ref)
+                .unwrap()
+                .contains("[[canon-1]]"),
+            "mutable referrer wikilink must redirect"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&wf_ref).unwrap(),
+            wf_ref_orig,
+            "workflow file wikilinks must not be rewritten"
         );
     }
 }

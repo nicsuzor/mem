@@ -58,13 +58,18 @@ use std::sync::Arc;
 /// Everything under the PKB root (except excluded root repo docs
 /// `AGENTS.md`, `GEMINI.md`, and `README.md`) is indexed — there are no
 /// document-type or `sync:` frontmatter exclusions. A document is stale
-/// (needs re-indexing) iff it is new to the store or its content hash has
-/// changed. The staleness *count* (`check_index_staleness`) and both reindex
-/// *work-list* builders (`index_pkb` here and in `cli.rs`) all route their
-/// decision through this one predicate, so the reported stale count and the set
-/// of docs reindex actually touches can never disagree.
+/// (needs re-indexing) iff it is new to the store, its content hash has
+/// changed, or its normalized `doc_type` changed (which triggers a
+/// metadata-only refresh without re-embedding). The staleness *count*
+/// (`check_index_staleness`) and both reindex *work-list* builders
+/// (`index_pkb` here and in `cli.rs`) all route their decision through this
+/// one predicate, so the reported stale count and the set of docs reindex
+/// actually touches can never disagree.
 pub fn document_needs_reindex(store: &vectordb::VectorStore, doc: &pkb::PkbDocument) -> bool {
     store.needs_update(&doc.id(), &doc.file_hash)
+        || store
+            .get_entry(&doc.id())
+            .is_some_and(|e| e.doc_type != doc.doc_type)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
