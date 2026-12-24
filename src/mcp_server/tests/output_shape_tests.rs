@@ -698,10 +698,11 @@ fn test_ac2_detail_bogus_rejected_with_valid_values() {
     assert!(
         msg.contains("chunk")
             && msg.contains("snippet")
-            && msg.contains("full")
+            && msg.contains("summary")
             && msg.contains("metadata")
-            && msg.contains("ids"),
-        "search error message must list valid values, got: {msg}"
+            && msg.contains("ids")
+            && !msg.contains("full"),
+        "search error message must list valid values without 'full', got: {msg}"
     );
 
     // 2. get_document with bogus detail (single read)
@@ -972,7 +973,7 @@ fn test_ac5_schema_descriptions_document_detail_levels() {
         .and_then(|v| v.as_str())
         .unwrap_or_default();
     let search_combined = format!("{search_desc} {search_detail_desc}");
-    for level in ["chunk", "snippet", "summary", "full", "metadata", "ids"] {
+    for level in ["chunk", "snippet", "summary", "metadata", "ids"] {
         assert!(
             search_combined.contains(level),
             "search schema must document detail level '{level}'"
@@ -1301,10 +1302,24 @@ fn test_hub_bounded_reads_item_max_bytes_parent_filter_and_list_doc_fields() {
         assert_eq!(page1["has_more"], json!(true));
         assert_eq!(page1["next_offset"], json!(20));
 
-        // 4. list_documents supports parent filter plus description/alias/aliases and rejects unknown fields
+        // 4. list_documents defaults to limit=50, supports parent filter plus description/alias/aliases, and rejects unknown fields
+        let docs_page1 = server
+            .handle_list_documents(&json!({
+                "parent": "hub-parent",
+                "fields": ["id"]
+            }))
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(docs_page1["total"], json!(106));
+        assert_eq!(docs_page1["showing"], json!(50));
+        assert_eq!(docs_page1["has_more"], json!(true));
+        assert_eq!(docs_page1["next_offset"], json!(50));
+
         let docs_json = server
             .handle_list_documents(&json!({
                 "parent": "hub-parent",
+                "type": "knowledge",
                 "fields": ["id", "description", "alias", "aliases"]
             }))
             .unwrap()
@@ -1324,6 +1339,7 @@ fn test_hub_bounded_reads_item_max_bytes_parent_filter_and_list_doc_fields() {
         let docs_md = server
             .handle_list_documents(&json!({
                 "parent": "hub-parent",
+                "type": "knowledge",
                 "format": "markdown",
                 "fields": ["id", "title", "description", "alias"]
             }))

@@ -4,7 +4,7 @@ use serde_json::Value as JsonValue;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use super::{PkbSearchServer, MAX_RESULTS};
+use super::{PkbSearchServer, GET_BATCH_MAX_IDS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT};
 
 fn type_guard_matches(node_type: &str, guard: &str) -> bool {
     !node_type.is_empty()
@@ -25,7 +25,6 @@ pub(crate) const GET_DOCUMENT_FIELDS: &[&str] = &[
     "body_bytes",
     "children",
     "children_count",
-    "contact",
     "contributed_by",
     "contributed_by_count",
     "frontmatter",
@@ -33,6 +32,7 @@ pub(crate) const GET_DOCUMENT_FIELDS: &[&str] = &[
     "id",
     "links_in",
     "links_in_count",
+    "next_body_offset",
     "parse_warnings",
     "salience",
     "soft_blocks",
@@ -131,6 +131,7 @@ impl PkbSearchServer {
         super::parse_and_validate_fields_param(args, "get_document", GET_DOCUMENT_FIELDS)?;
 
         if let Some(id_array) = args.get("ids").and_then(|v| v.as_array()) {
+            Self::check_batch_ids_cap("get_document", id_array.len(), GET_BATCH_MAX_IDS)?;
             let mut items = Vec::new();
             let mut not_found = Vec::new();
             let mut timed_out = Vec::new();
@@ -210,7 +211,7 @@ impl PkbSearchServer {
         }
 
         // Try ID/flexible resolution first (covers IDs, filename stems, titles, permalinks)
-        let (path, label, node_id, node_type, node_genre, node_contact) = {
+        let (path, label, node_id, node_type, node_genre) = {
             let graph = self.graph.read();
             if let Some(node) = graph.resolve(query) {
                 let abs_path = self.abs_path_for_node(node, Some(&graph))?;
@@ -220,7 +221,6 @@ impl PkbSearchServer {
                     node.id.clone(),
                     node.node_type.clone(),
                     node.genre.clone(),
-                    node.contact.clone(),
                 )
             } else {
                 return Err(McpError {
@@ -283,10 +283,8 @@ impl PkbSearchServer {
             }
         }
 
-        let max_bytes = args
-            .get("max_bytes")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as usize);
+        let (explicit_max_bytes, effective_max_bytes, body_offset) =
+            Self::parse_read_paging_args(args)?;
         let metadata_only = args
             .get("metadata_only")
             .and_then(|v| v.as_bool())
@@ -326,6 +324,9 @@ impl PkbSearchServer {
             .as_ref()
             .and_then(|d| d.deserialize::<JsonValue>().ok())
             .unwrap_or(JsonValue::Object(serde_json::Map::new()));
+        if let Some(map) = frontmatter.as_object_mut() {
+            super::helpers::strip_contact_pii_frontmatter(map);
+        }
         if metadata_only {
             Self::prune_null_and_empty_preserving_arrays(&mut frontmatter);
         } else {
@@ -333,14 +334,17 @@ impl PkbSearchServer {
         }
 
         let body = parsed.content.trim().to_string();
-        let (truncated_body, truncated, total_bytes) = if detail == Some("summary") {
-            let limit = max_bytes.unwrap_or(300).min(300);
-            let (exc, was_cut) = Self::excerpt_body(&body, limit);
-            let total = body.len();
-            (exc, was_cut, total)
-        } else {
-            Self::truncate_body_with_info(body, max_bytes)
-        };
+        let (truncated_body, truncated, total_bytes, next_body_offset) =
+            if detail == Some("summary") {
+                let limit = explicit_max_bytes.unwrap_or(300).min(300);
+                let (exc, was_cut) = Self::excerpt_body(&body, limit);
+                let total = body.len();
+                (exc, was_cut, total, None)
+            } else {
+                let (slice, was_cut, total, next_off) =
+                    Self::slice_body_page(&body, body_offset, effective_max_bytes);
+                (slice.to_string(), was_cut, total, next_off)
+            };
 
         let salience_score = self
             .salience_store
@@ -361,8 +365,8 @@ impl PkbSearchServer {
         if let Some(ref g) = node_genre {
             structured["genre"] = serde_json::json!(g);
         }
-        if let Some(ref cf) = node_contact {
-            structured["contact"] = serde_json::json!(cf);
+        if let Some(next_off) = next_body_offset.filter(|_| !metadata_only) {
+            structured["next_body_offset"] = serde_json::json!(next_off);
         }
 
         {
@@ -461,8 +465,16 @@ impl PkbSearchServer {
         }
 
         if let Some(ref filter) = fields_filter {
+            let keep_truncation_meta = !metadata_only && truncated && filter.contains("body");
             if let Some(map) = structured.as_object_mut() {
-                map.retain(|k, _| filter.contains(k));
+                map.retain(|k, _| {
+                    filter.contains(k)
+                        || (keep_truncation_meta
+                            && matches!(
+                                k.as_str(),
+                                "truncated" | "body_bytes" | "next_body_offset"
+                            ))
+                });
             }
         }
 
@@ -475,13 +487,7 @@ impl PkbSearchServer {
         {
             structured["frontmatter"] = frontmatter.clone();
         }
-        Self::enforce_item_max_bytes(
-            &mut structured,
-            max_bytes,
-            fields_filter
-                .as_ref()
-                .is_none_or(|f| f.contains("truncated")),
-        );
+        Self::enforce_item_max_bytes(&mut structured, explicit_max_bytes, effective_max_bytes);
 
         if format.eq_ignore_ascii_case("json") {
             let json_str = serde_json::to_string(&structured).unwrap_or_default();
@@ -489,7 +495,25 @@ impl PkbSearchServer {
         }
 
         if format.eq_ignore_ascii_case("body") {
-            return Ok(Self::structured_result(truncated_body, structured));
+            let text_out = if truncated {
+                if detail == Some("summary") {
+                    format!(
+                        "{truncated_body}\n\n…[truncated: summary excerpt of {total_bytes} bytes — omit detail='summary' to read the full body]"
+                    )
+                } else {
+                    let shown_start = body.floor_char_boundary(body_offset.min(total_bytes));
+                    let shown_end = shown_start + truncated_body.len();
+                    let next_hint = next_body_offset
+                        .map(|off| format!(" — pass body_offset={off} to read the next page"))
+                        .unwrap_or_default();
+                    format!(
+                        "{truncated_body}\n\n…[truncated: showing bytes {shown_start}..{shown_end} of {total_bytes} (max_bytes={effective_max_bytes}){next_hint}]"
+                    )
+                }
+            } else {
+                truncated_body
+            };
+            return Ok(Self::structured_result(text_out, structured));
         }
 
         if metadata_only {
@@ -509,15 +533,41 @@ impl PkbSearchServer {
             ));
         }
 
-        let (truncated_content, _, _) = if detail == Some("summary") {
-            let limit = max_bytes.unwrap_or(300).min(300);
-            let (exc, was_cut) = Self::excerpt_body(&content, limit);
-            (exc, was_cut, content.len())
+        let rendered_content = if detail == Some("summary") {
+            let limit = explicit_max_bytes.unwrap_or(300).min(300);
+            let (exc, _) = Self::excerpt_body(&body, limit);
+            exc
         } else {
-            Self::truncate_body_with_info(content, max_bytes)
+            let rendered_body = if truncated {
+                let shown_start = body.floor_char_boundary(body_offset.min(total_bytes));
+                let shown_end = shown_start + truncated_body.len();
+                let next_hint = next_body_offset
+                    .map(|off| format!(" — pass body_offset={off} to read the next page"))
+                    .unwrap_or_default();
+                format!(
+                    "{truncated_body}\n\n…[truncated: showing bytes {shown_start}..{shown_end} of {total_bytes} (max_bytes={effective_max_bytes}){next_hint}]"
+                )
+            } else {
+                truncated_body
+            };
+            if body_offset == 0 {
+                if let Some(fm) = structured.get("frontmatter") {
+                    let fm_yaml = serde_yaml::to_string(fm).unwrap_or_default();
+                    let fm_trimmed = fm_yaml.trim();
+                    if !fm_trimmed.is_empty() && fm_trimmed != "{}" {
+                        format!("---\n{fm_trimmed}\n---\n\n{rendered_body}")
+                    } else {
+                        rendered_body
+                    }
+                } else {
+                    rendered_body
+                }
+            } else {
+                rendered_body
+            }
         };
         Ok(Self::structured_result(
-            format!("## {}\n\n{}", label, truncated_content),
+            format!("## {}\n\n{}", label, rendered_content),
             structured,
         ))
     }
@@ -712,13 +762,13 @@ impl PkbSearchServer {
             ));
         }
 
-        // Default is "all matching" but always capped at MAX_RESULTS so a giant
-        // PKB can't blow up a client's context in one response — use `offset`
-        // to page through the rest.
+        // Default page size is LIST_DEFAULT_LIMIT (50), capped at LIST_MAX_LIMIT (100);
+        // use `offset` to page through the rest.
+        let effective_limit = limit.unwrap_or(LIST_DEFAULT_LIMIT).min(LIST_MAX_LIMIT);
         let page: Vec<_> = results
             .into_iter()
             .skip(offset)
-            .take(limit.unwrap_or(total).min(MAX_RESULTS))
+            .take(effective_limit)
             .collect();
 
         let build_doc_obj =
@@ -1097,22 +1147,7 @@ impl PkbSearchServer {
                 .and_then(|v| v.as_str())
                 .map(String::from),
             genre: args.get("genre").and_then(|v| v.as_str()).map(String::from),
-            name: args.get("name").and_then(|v| v.as_str()).map(String::from),
-            kind: args.get("kind").and_then(|v| v.as_str()).map(String::from),
-            email: args.get("email").and_then(|v| v.as_str()).map(String::from),
-            org: args
-                .get("org")
-                .or_else(|| args.get("organization"))
-                .and_then(|v| v.as_str())
-                .map(String::from),
             role: args.get("role").and_then(|v| v.as_str()).map(String::from),
-            phone: args.get("phone").and_then(|v| v.as_str()).map(String::from),
-            url: args.get("url").and_then(|v| v.as_str()).map(String::from),
-            handle: args
-                .get("handle")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            orcid: args.get("orcid").and_then(|v| v.as_str()).map(String::from),
         };
 
         // Hierarchy validation: task and target can be root-level.
@@ -1230,8 +1265,7 @@ impl PkbSearchServer {
                     .or_else(|| self.canonicalize_project_opt(doc_project.as_deref()));
                 let r = g
                     .get_node(&doc_id)
-                    .and_then(|n| n.contact.as_ref())
-                    .and_then(|c| c.role.clone())
+                    .and_then(|n| n.role.clone())
                     .filter(|s| !s.trim().is_empty())
                     .or(doc_role);
                 (proj, r)

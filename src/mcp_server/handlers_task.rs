@@ -5,7 +5,7 @@ use serde_json::Value as JsonValue;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use super::{PkbSearchServer, MAX_RESULTS};
+use super::{PkbSearchServer, GET_BATCH_MAX_IDS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT};
 
 /// Parse and validate the `status` filter parameter for `list_tasks`.
 /// Supports:
@@ -157,6 +157,7 @@ pub(crate) const GET_TASK_FIELDS: &[&str] = &[
     "links_in_count",
     "links_out",
     "lint_warnings",
+    "next_body_offset",
     "parent",
     "parse_warnings",
     "project",
@@ -745,8 +746,7 @@ impl PkbSearchServer {
                 .or_else(|| self.canonicalize_project_opt(project.as_deref()));
             let r = g
                 .get_node(&task_id)
-                .and_then(|n| n.contact.as_ref())
-                .and_then(|c| c.role.clone())
+                .and_then(|n| n.role.clone())
                 .filter(|s| !s.trim().is_empty())
                 .or(role);
             (proj, r)
@@ -826,6 +826,7 @@ impl PkbSearchServer {
         super::parse_and_validate_fields_param(args, "get_task", GET_TASK_FIELDS)?;
 
         if let Some(id_array) = args.get("ids").and_then(|v| v.as_array()) {
+            Self::check_batch_ids_cap("get_task", id_array.len(), GET_BATCH_MAX_IDS)?;
             let mut items = Vec::new();
             let mut not_found = Vec::new();
             let mut timed_out = Vec::new();
@@ -1038,6 +1039,7 @@ impl PkbSearchServer {
             .unwrap_or(JsonValue::Object(serde_json::Map::new()));
 
         if let Some(obj) = frontmatter.as_object_mut() {
+            super::helpers::strip_contact_pii_frontmatter(obj);
             if !obj.contains_key("project") {
                 if let Some(ref proj) = node.project {
                     obj.insert("project".to_string(), serde_json::json!(proj));
@@ -1126,10 +1128,8 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let detail = args.get("detail").and_then(|v| v.as_str());
-        let max_bytes = args
-            .get("max_bytes")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as usize);
+        let (explicit_max_bytes, effective_max_bytes, body_offset) =
+            Self::parse_read_paging_args(args)?;
         let include_routes = args
             .get("include_routes")
             .and_then(|v| v.as_bool())
@@ -1165,13 +1165,15 @@ impl PkbSearchServer {
             body
         };
 
-        let (body, truncated, total_bytes) = if detail == Some("summary") {
-            let limit = max_bytes.unwrap_or(300).min(300);
+        let (body, truncated, total_bytes, next_body_offset) = if detail == Some("summary") {
+            let limit = explicit_max_bytes.unwrap_or(300).min(300);
             let (exc, was_cut) = Self::excerpt_body(&body, limit);
             let total = body.len();
-            (exc, was_cut, total)
+            (exc, was_cut, total, None)
         } else {
-            Self::truncate_body_with_info(body, max_bytes)
+            let (slice, was_cut, total, next_off) =
+                Self::slice_body_page(&body, body_offset, effective_max_bytes);
+            (slice.to_string(), was_cut, total, next_off)
         };
 
         // Compute deadline metadata
@@ -1311,6 +1313,9 @@ impl PkbSearchServer {
             "body_bytes": total_bytes,
             "salience": self.salience_store.write().record_access(&node.id, crate::salience::AccessType::McpRetrieval),
         });
+        if let Some(next_off) = next_body_offset.filter(|_| !metadata_only) {
+            result["next_body_offset"] = serde_json::json!(next_off);
+        }
         if wants_field("links_in_count") {
             result["links_in_count"] = serde_json::json!(links_in_all.len());
         }
@@ -1410,19 +1415,21 @@ impl PkbSearchServer {
         }
 
         if let Some(ref filter) = fields_filter {
+            let keep_truncation_meta = !metadata_only && truncated && filter.contains("body");
             if let Some(map) = result.as_object_mut() {
-                map.retain(|k, _| filter.contains(k));
+                map.retain(|k, _| {
+                    filter.contains(k)
+                        || (keep_truncation_meta
+                            && matches!(
+                                k.as_str(),
+                                "truncated" | "body_bytes" | "next_body_offset"
+                            ))
+                });
             }
         }
 
         Self::prune_null_and_empty(&mut result);
-        Self::enforce_item_max_bytes(
-            &mut result,
-            max_bytes,
-            fields_filter
-                .as_ref()
-                .is_none_or(|f| f.contains("truncated")),
-        );
+        Self::enforce_item_max_bytes(&mut result, explicit_max_bytes, effective_max_bytes);
 
         let json = serde_json::to_string(&result).unwrap_or_default();
         Ok(Self::structured_result(json, result))
@@ -1679,8 +1686,11 @@ impl PkbSearchServer {
             })
             .unwrap_or_default();
         let has_superseded_by = args.get("has_superseded_by").and_then(|v| v.as_bool());
-        let limit =
-            (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize).min(MAX_RESULTS);
+        let limit = (args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(LIST_DEFAULT_LIMIT as u64) as usize)
+            .min(LIST_MAX_LIMIT);
         let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let date_filter = crate::date_filter::DateFilter::from_args(args)?;
         let released_since =
@@ -2013,11 +2023,15 @@ impl PkbSearchServer {
 
         let total = tasks.len();
         let tasks: Vec<_> = tasks.into_iter().skip(offset).take(limit).collect();
-        let has_more = offset + tasks.len() < total;
-        let next_offset = if has_more {
-            serde_json::json!(offset + tasks.len())
+        let has_more = offset.saturating_add(tasks.len()) < total;
+        let next_offset_opt: Option<usize> = if has_more {
+            Some(offset.saturating_add(tasks.len()))
         } else {
-            serde_json::Value::Null
+            None
+        };
+        let next_offset = match next_offset_opt {
+            Some(next) => serde_json::json!(next),
+            None => serde_json::Value::Null,
         };
 
         if is_nested_json {
@@ -2210,11 +2224,11 @@ impl PkbSearchServer {
         }
         let tasks = active_tasks;
         let showing = tasks.len();
-        let has_more = offset + showing < total;
-        let next_offset = if has_more {
-            serde_json::json!(offset + showing)
-        } else {
-            serde_json::Value::Null
+        let has_more = offset.saturating_add(showing) < total;
+        let next_offset_opt: Option<usize> = has_more.then(|| offset.saturating_add(showing));
+        let next_offset = match next_offset_opt {
+            Some(next) => serde_json::json!(next),
+            None => serde_json::Value::Null,
         };
 
         let task_rows: Vec<serde_json::Value> = tasks
@@ -2267,7 +2281,7 @@ impl PkbSearchServer {
             })
             .collect();
 
-        let output = if let Some(ref filter) = fields_filter {
+        let mut output = if let Some(ref filter) = fields_filter {
             let mut cols: Vec<&str> = LIST_TASKS_FIELDS
                 .iter()
                 .copied()
@@ -2555,6 +2569,11 @@ impl PkbSearchServer {
                 out
             }
         };
+        if let Some(next) = next_offset_opt {
+            output.push_str(&format!(
+                "\n_More results available — pass offset={next} to read the next page._\n"
+            ));
+        }
 
         let mut payload = serde_json::json!({
             "total": total,

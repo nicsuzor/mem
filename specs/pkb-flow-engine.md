@@ -77,7 +77,7 @@ links:
 - A recognised word maps to its number.
 - An unrecognised word, or a quantum or probability outside `0.0..=1.0` (including NaN and infinity), yields a `ParseWarning` and the field is read as unstated: quantum takes the default, probability takes 1.00. The parser never invents a number.
 - A label outside the set yields a `ParseWarning` and the entry is dropped.
-- Write tools (`create_task`, `update_task`, `create`, `batch_update`) reject an entry the parser would warn about, so tools never write a value the parser would drop.
+- Write tools (`create_task`, `update_task`, `create`) reject an entry the parser would warn about, so tools never write a value the parser would drop.
 
 **R6. `parent: P`** is read as `{to: P, label: part_of}` at quantum 0.0. An explicit `part_of` entry with no quantum also takes 0.0.
 
@@ -92,7 +92,7 @@ links:
 
 When a node has both a mapped old key and a `links` entry for the same pair and label, the `links` entry wins, with a `ParseWarning`.
 
-**R8. Not edges of the flow:** wikilinks, `supersedes`, `closes` and similarity edges. They stay as they are for search, `pkb_trace` and display. Reason: reading wikilinks as edges would put a large part of the graph into one loop and give untriaged notes phantom worth.
+**R8. Not edges of the flow:** wikilinks, `supersedes`, `closes` and similarity edges. They stay as they are for search, `export_graph` and display. Reason: reading wikilinks as edges would put a large part of the graph into one loop and give untriaged notes phantom worth.
 
 ### 2.2. Target worth
 
@@ -159,7 +159,7 @@ The one-sentence explanation is built from the strongest route to each target: "
 
 **R19. Ordering and ready/blocked/roots** are in `ranking.md` §2–§3 (`display_cmp`). The ordering is one comparator for every surface; the server has no other ranking. The do-next draw policy (`flow-rule.md` §6) is not used by any tool today.
 
-**R21. Never summed.** No tool, CLI command or export emits a sum, mean or total of `gain`, `loss_averted` or `decision_value` across two or more nodes. Reason: parallel prerequisites each carry the full worth of what they unblock, so a sum double-counts. Group views such as `nested_tasks` and `task_summary` show counts and the share of children done.
+**R21. Never summed.** No tool, CLI command or export emits a sum, mean or total of `gain`, `loss_averted` or `decision_value` across two or more nodes. Reason: parallel prerequisites each carry the full worth of what they unblock, so a sum double-counts. Group views such as `list_tasks` with `nested: true` show counts and the share of children done.
 
 **R22. Benefit per effort.** Display may show `gain / effort_days` and `loss_averted / effort_days` side by side. They are display fields, never stored inputs. `list_tasks` offers sorting by them as a non-default `sort` value.
 
@@ -187,16 +187,10 @@ When `flow_status ≠ ok` the three figures are `null` and a `loop: [ids]` key i
 Parameters are in `src/mcp_server/schemas.rs`; this says what each returns.
 
 - **`get_task`** (and `claim_task`, which returns it): `flow`; `links_out` and `links_in` with every §2.1 field plus `strength`; `display: {ready, blocked, on_cliff, cliff_enters_on, deadline_class, days_until_due}`; and, when `include_routes` is true (default false), `routes: {target: [{strength, path, labels}]}`, `routes_truncated` and `explanation`.
-- **`list_tasks`:** per row `id`, `title`, `status`, `gain`, `loss_averted`, `decision_value`, `flow_status`, `ready`, `blocked`, `on_cliff`, `due`, `deadline_class`, `effort`, ordered by `display_cmp`. Filters `gain_gte`, `loss_averted_gte`; `sort` takes `default`, `gain`, `loss_averted`, `decision_value`, `gain_per_effort`, `loss_averted_per_effort`, `due`, `id`.
-- **`nested_tasks`:** each node carries `gain`, `loss_averted`, `decision_value`, `blocked`; parents show the share of children done, never a sum; siblings are in `display_cmp` order.
-- **`task_search` (markdown):** Gain / Loss averted per hit; order stays semantic. **`search`** is unchanged: its `confidence` nudge is a search score, not ranking.
-- **`get_dependency_tree`:** each node adds `gain`, `loss_averted`; edges are read from `needs` links (and mapped `depends_on`).
-- **`task_summary`:** counts only (ready, blocked, on the cliff lane, carrying worth, at zero, with `flow_status ≠ ok`); never sums worth.
-- **`top_n_by_metric`:** `metric` adds `gain`, `loss_averted`, `decision_value`, and keeps `pagerank`, `betweenness`, `degree`. **`get_network_metrics`:** pagerank, betweenness, degrees.
-- **`detect_weight_divergence`:** edges whose `quantum × probability` is at least 0.75 with an idle source, showing quantum, probability and strength separately.
+- **`list_tasks`:** per row `id`, `title`, `status`, `gain`, `loss_averted`, `decision_value`, `flow_status`, `ready`, `blocked`, `on_cliff`, `due`, `deadline_class`, `effort`, ordered by `display_cmp`. Filters `gain_gte`, `loss_averted_gte`; `sort` takes `default`, `gain`, `loss_averted`, `decision_value`, `gain_per_effort`, `loss_averted_per_effort`, `due`, `id`. With `nested: true`, parents show the share of children done (never a sum) and siblings stay in `display_cmp` order.
+- **`search`:** unchanged — its `confidence` nudge is a search score, not ranking.
 - **`export_graph` (json):** per node `flow` (no routes), `display`, `display_rank` (1..N under `display_cmp` over the exported set), `uncertainty` and `target_ancestors`; top-level `cliff: [ids]`; edges carry the §2.1 fields.
-- **`graph_stats`:** adds priced and unpriced target counts, nodes carrying worth, loops, saturated loops and unsettled components.
-- **`create_task`, `update_task`, `create`, `batch_update`:** accept `links`, `worth`, `deadline_class`, with the rejection rule in R5; the old `contributes_to` / `depends_on` / `soft_depends_on` inputs stay, mapped by R7.
+- **`create_task`, `update_task`, `create`:** accept `links`, `worth`, `deadline_class`, with the rejection rule in R5; the old `contributes_to` / `depends_on` / `soft_depends_on` inputs stay, mapped by R7.
 
 ### 6.2. CLI
 

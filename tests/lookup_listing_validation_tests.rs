@@ -553,12 +553,22 @@ fn test_literal_search_honours_all_filters_and_formats() {
         server
             .dispatch_tool_sync(
                 "search",
-                &json!({"query": "needle_token", "mode": "literal", "detail": "full", "max_bytes": 19, "type": "knowledge", "format": "json"}),
+                &json!({"query": "needle_token", "mode": "literal", "detail": "snippet", "max_bytes": 19, "type": "knowledge", "format": "json"}),
             )
             .unwrap(),
     );
     assert_eq!(full_trunc["results"][0]["truncated"], true);
-    assert!(full_trunc["results"][0]["body"].as_str().unwrap().len() <= 19);
+    assert!(full_trunc["results"][0]["snippet"].as_str().unwrap().len() <= 19);
+    assert!(full_trunc["results"][0].get("body").is_none());
+
+    // detail="full" is not a search detail level: read bodies with get_document / get_task.
+    let full_err = server
+        .dispatch_tool_sync(
+            "search",
+            &json!({"query": "needle_token", "mode": "literal", "detail": "full", "format": "json"}),
+        )
+        .expect_err("literal search must reject detail=full");
+    assert!(full_err.message.contains("get_document"));
 }
 
 #[test]

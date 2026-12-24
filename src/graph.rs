@@ -1308,9 +1308,9 @@ pub struct GraphNode {
     /// Optional genre for authored `work` nodes (e.g. `manuscript`, `grant`, `review`, `case`, `spec`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub genre: Option<String>,
-    /// Structured person/organisation fields for `type: contact` nodes.
+    /// Optional agent/task role used for task and event-feed attribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contact: Option<ContactFields>,
+    pub role: Option<String>,
     /// Open-ended finite target worth (spec pkb-flow-engine §3.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worth: Option<f64>,
@@ -1327,29 +1327,6 @@ pub struct GraphNode {
     /// Surfaced by the linter and `/maintain`; non-fatal at parse time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parse_warnings: Vec<ParseWarning>,
-}
-
-/// Structured person/organisation metadata attached to `type: contact` nodes.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ContactFields {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub email: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub org: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phone: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handle: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub orcid: Option<String>,
 }
 
 /// An assumption attached to a planning node.
@@ -3372,44 +3349,7 @@ impl GraphNode {
                 None
             }
         });
-        let contact = {
-            let contact_obj = fm
-                .as_ref()
-                .and_then(|f| f.get("contact"))
-                .and_then(|v| v.as_object());
-            let read_contact_str = |keys: &[&str]| -> Option<String> {
-                for k in keys {
-                    if let Some(s) = fm_nonempty_str(k) {
-                        return Some(s);
-                    }
-                    if let Some(s) = contact_obj
-                        .and_then(|m| m.get(*k))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        return Some(s.to_string());
-                    }
-                }
-                None
-            };
-            let cf = ContactFields {
-                name: read_contact_str(&["name"]),
-                kind: read_contact_str(&["kind"]),
-                email: read_contact_str(&["email"]),
-                org: read_contact_str(&["org", "organization", "organisation", "affiliation"]),
-                role: read_contact_str(&["role"]),
-                phone: read_contact_str(&["phone"]),
-                url: read_contact_str(&["url"]),
-                handle: read_contact_str(&["handle"]),
-                orcid: read_contact_str(&["orcid"]),
-            };
-            if cf == ContactFields::default() {
-                None
-            } else {
-                Some(cf)
-            }
-        };
+        let role = fm_nonempty_str("role");
 
         GraphNode {
             id,
@@ -3498,7 +3438,7 @@ impl GraphNode {
             links,
             links_raw,
             genre,
-            contact,
+            role,
             worth,
             deadline_class,
             flow: None,

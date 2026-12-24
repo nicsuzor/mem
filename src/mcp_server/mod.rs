@@ -43,13 +43,16 @@ use std::sync::Arc;
 
 pub(crate) const GOAL_TYPE_ENUM: &[&str] = &["committed", "aspirational", "learning"];
 
-/// Hard ceiling on any client-supplied result-count parameter (`limit`,
-/// `max_results`, `top_n`/`n`, etc). Applied on top of each tool's own
-/// default — defaults are unchanged, this only prevents a client from
-/// requesting an unbounded/huge result set that could blow out its own
-/// context window. Tools with deliberate "0/None = unlimited" semantics
-/// (e.g. `pkb_orphans`) are exempt for the unlimited case by design.
-pub(crate) const MAX_RESULTS: usize = 1000;
+/// Canonical MCP read bounds and batch caps shared across schemas and handlers.
+pub(crate) const SEARCH_MAX_LIMIT: usize = 50;
+pub(crate) const LIST_DEFAULT_LIMIT: usize = 50;
+pub(crate) const LIST_MAX_LIMIT: usize = 100;
+pub(crate) const FEED_DEFAULT_LIMIT: usize = 50;
+pub(crate) const FEED_MAX_LIMIT: usize = 100;
+pub(crate) const GET_BATCH_MAX_IDS: usize = 10;
+pub(crate) const RESOLVE_MAX_IDS: usize = 25;
+pub(crate) const DEFAULT_READ_MAX_BYTES: usize = 32_768;
+pub(crate) const MAX_READ_MAX_BYTES: usize = 32_768;
 
 /// Validate and extract required `slug` parameter from create action arguments.
 /// Must be present, non-empty, and at most 30 characters.
@@ -3232,9 +3235,8 @@ impl PkbSearchServer {
                     let node = g.get_node(id)?;
                     let project = self.resolve_node_project_in_graph(&g, id);
                     let role = node
-                        .contact
-                        .as_ref()
-                        .and_then(|c| c.role.as_deref())
+                        .role
+                        .as_deref()
                         .map(str::trim)
                         .filter(|r| !r.is_empty())
                         .map(String::from);
@@ -3323,11 +3325,11 @@ impl PkbSearchServer {
                 })?),
             };
         let limit = match args.get("limit") {
-            None | Some(JsonValue::Null) => 50,
+            None | Some(JsonValue::Null) => FEED_DEFAULT_LIMIT,
             Some(v) => v
                 .as_i64()
                 .filter(|&n| n >= 1)
-                .map(|n| (n as usize).min(500))
+                .map(|n| (n as usize).min(FEED_MAX_LIMIT))
                 .ok_or_else(|| invalid("Parameter 'limit' must be a positive integer."))?,
         };
 
@@ -4001,6 +4003,10 @@ fn validate_value_against_schema(
             let msg = if tool_name == "create_task" && path == "type" {
                 format!(
                     "Invalid task type: {val} for parameter '{path}' on tool '{tool_name}'. Allowed values: {options}."
+                )
+            } else if tool_name == "search" && path == "detail" && val.as_str() == Some("full") {
+                format!(
+                    "detail='full' has been removed from search to keep responses bounded. Use get_document or get_task by ID to read full document bodies. Allowed values: {options}."
                 )
             } else {
                 format!(

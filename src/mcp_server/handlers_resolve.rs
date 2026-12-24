@@ -343,6 +343,8 @@ where
             }
         }
     }
+    // Prompt-extracted candidates share the batch cap with explicit ids.
+    ordered_inputs.truncate(super::RESOLVE_MAX_IDS);
 
     ordered_inputs
         .into_iter()
@@ -390,6 +392,7 @@ impl PkbSearchServer {
         self.ensure_graph_fresh();
 
         let (has_ids, explicit_ids) = parse_ids_arg(args.get("ids"))?;
+        Self::check_batch_ids_cap("resolve", explicit_ids.len(), super::RESOLVE_MAX_IDS)?;
         let prompt = match args.get("prompt") {
             None | Some(JsonValue::Null) => None,
             Some(JsonValue::String(s)) => Some(s.as_str()),

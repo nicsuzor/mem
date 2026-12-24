@@ -21,7 +21,7 @@ An agent that releases a task is mid-curation: the next useful action is almost 
 
 `release_task` returns a compact **neighborhood** alongside its confirmation: the smallest slice of the local graph an agent needs to curate related tasks in the same turn. It saves the follow-up `get_task` call. `get_task` remains the surface for full relationship context; the neighborhood is a nudge, not a dump.
 
-Only `release_task` returns it (the dispatch-only `complete_task` shim calls the same function). `create_task`, `update_task` and the read tools do not.
+Only `release_task` returns it. `create_task`, `update_task` and the read tools do not.
 
 ## Response shape
 

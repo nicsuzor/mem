@@ -178,15 +178,17 @@ Before pagination, `collapse_repetitive_series` keeps at most `MAX_REPETITIVE_SE
 
 Unless the caller supplies an explicit `floor` or `min_score`, hybrid `search` applies an absolute floor and relative drop-off floor against the best non-exact hit: `DEFAULT_RERANK_SEARCH_FLOOR` (`0.30`) with `DEFAULT_RERANK_DROPOFF_RATIO` (`0.45`) in reranked mode, and `DEFAULT_FUSED_SEARCH_FLOOR` (`0.20`) with `DEFAULT_FUSED_DROPOFF_RATIO` (`0.45`) in fused mode. Both floors compare relevance before the status prior ($m_{\text{status}}$ divided back out), so records the caller opted into (archived via `tiers`, `include_superseded`) are not held to a higher bar than active ones; the prior only orders results. Exact-ID `1.000` hits bypass both floors.
 
-Hybrid `search` responses carry `total` (the size of the ranked candidate pool after the gates, not a count of matching documents), `pool_limit` (the pool cap, `fetch_limit` in §1: at least 200, and 5× `limit + offset`), `showing`, `count`, `offset`, `has_more`, `ranking`, `reranker_loaded` and `reranker_degraded`. The CLI and `task_search` truncate at `limit` instead.
+Hybrid `search` responses carry `total` (the size of the ranked candidate pool after the gates, not a count of matching documents), `pool_limit` (the pool cap, `fetch_limit` in §1: at least 200, and 5× `limit + offset`), `showing`, `count`, `offset`, `has_more`, `next_offset` (`integer | null`), `ranking`, `reranker_loaded` and `reranker_degraded`. The CLI truncates at `limit` instead.
 
 ## 9. Interface contracts
 
-CLI: `pkb search <query>`. MCP: `search`. (`task_search` is a retired shim still callable through `tools/call`.) Tool parameters are in `src/mcp_server/schemas.rs`; this section covers behaviour that is not obvious from them.
+CLI: `pkb search <query>`. MCP: `search`. Tool parameters are in `src/mcp_server/schemas.rs`; this section covers behaviour that is not obvious from them.
 
-### 9.1. Detail levels
+### 9.1. Limits, pagination, and detail levels
 
-`metadata`: `id`, `title`, `type`, `status`, `score` only. `summary`: those plus a matching `snippet`. `snippet`: a short `extract`, priors and tags. `chunk`: the full matched chunk in `extract`. `full`: the whole document in `extract`, truncated only if `max_bytes` is given (then with `truncated` and `total_bytes`). `ids`: ID strings only. In the default markdown format, `extract` appears only in `structuredContent.results[]`, not in `content[0].text`, so each extract is on the wire once.
+MCP `search` is bounded and paginated so rate and volume limits apply across requests (bulk corpus access belongs on the filesystem or git repository). `limit` defaults to `10` (hybrid) and `20` (literal) and is capped at `50` (the schema declares `minimum: 1, maximum: 50`, and schema validation rejects values outside it with `INVALID_PARAMS`). `max_bytes` is bounded to `1..=32,768` (values outside the range are rejected with `INVALID_PARAMS`). `offset` defaults to `0`, and responses return `offset`, `has_more`, and `next_offset` (`integer | null`).
+
+`detail` accepts: `ids` (ID strings only); `metadata` (`id`, `title`, `type`, `status`, `score` only); `summary` (those plus a matching `snippet`); `snippet` *(default)* (a short `extract`, priors and tags); and `chunk` (the full matched chunk in `extract`). `full` is removed: passing `detail: "full"` in either hybrid or literal mode returns `INVALID_PARAMS` directing callers to read individual documents by ID via `get_document` or `get_task`. In the default markdown format, `extract` appears only in `structuredContent.results[]`, not in `content[0].text`, so each extract is on the wire once.
 
 ### 9.2. Reranker transparency
 
@@ -211,7 +213,7 @@ These run on each candidate before the top-100 cut, so excluded documents never 
 
 ### 9.5. `resolve`
 
-Read-only. It resolves explicit `ids` and identifiers found in `prompt` (via `extract_exact_id_candidates` and `matches_doc_identity`). Each entry gets a `state`, tried in this order: `exact` (id, task_id or permalink; `ghost` for a pathless synthetic node), `alias`, `prefix` (unique ID prefix of six or more characters), `title` (whole-query title match). Other states: `deleted` (the indexed file is gone; after background orphan eviction this is remembered only in a bounded in-memory cache of 512 ids, lost on restart, after which the id reports `unknown`), `ambiguous` (several matches in the winning tier, with sorted `candidates`), `unknown`. A unique match also returns `id`, `title`, `type`, `status` and `tier`.
+Read-only. It caps both explicit batch `ids` (more than `25` returns `INVALID_PARAMS`; `maxItems: 25`) and prompt-extracted ID candidates at `25`. It resolves explicit `ids` and identifiers found in `prompt` (via `extract_exact_id_candidates` and `matches_doc_identity`). Each entry gets a `state`, tried in this order: `exact` (id, task_id or permalink; `ghost` for a pathless synthetic node), `alias`, `prefix` (unique ID prefix of six or more characters), `title` (whole-query title match). Other states: `deleted` (the indexed file is gone; after background orphan eviction this is remembered only in a bounded in-memory cache of 512 ids, lost on restart, after which the id reports `unknown`), `ambiguous` (several matches in the winning tier, with sorted `candidates`), `unknown`. A unique match also returns `id`, `title`, `type`, `status` and `tier`.
 
 ### 9.6. `hydrate`
 
@@ -224,7 +226,7 @@ Read-only. It builds a small `<pkb-context>` brief for a prompt within `budget_m
 
 ### 9.7. `locate`
 
-Read-only `locate(query, domain?)` points an agent at the canonical document before it writes a new one. It computes the query embedding before taking locks, and takes `graph.read()` before the store read lock. It follows `type: index` routers first, through outbound wikilinks outside code fences, `children`, `links` and `contributes_to` entries matching the query or `domain`, then falls back to exact ID/title lookup and hybrid search. It returns `canonical_id`, `id`, `title`, `type`, `domain`, `modified` (for compare-and-set), the document's `headings`, `routed_through` index IDs, and ranked `candidates`.
+Read-only `locate(query, domain?)` points an agent at the canonical document before it writes a new one. It computes the query embedding before taking locks, and takes `graph.read()` before the store read lock. It follows `type: index` routers first, through outbound wikilinks outside code fences, `children`, `links` and `contributes_to` entries matching the query or `domain`, then falls back to exact ID/title lookup and hybrid search. It returns `canonical_id`, `id`, `title`, `type`, `domain`, `modified` (for compare-and-set), the document's `headings`, `routed_through` index IDs, and ranked `candidates` (capped at `10`).
 
 ### 9.8. Telemetry
 
@@ -232,4 +234,4 @@ The `mcp.search` and `mcp.hydrate` spans record the full ordered result IDs, res
 
 ### 9.9. Literal search
 
-`search` with `mode: "literal"` skips embeddings, fusion and priors. `query` is matched as a case-insensitive substring (or a regex with `regex: true`; `case_sensitive: true` to match case) against each document's whole file, frontmatter included. Tier, `type`, privacy and superseded gates match hybrid search; `include_done` defaults to true. `total` is the true number of matching documents and does not depend on `limit` or `offset`. Hits are ordered title match first, then match count, then ID. Each hit has `id`, `title`, `type`, `status`, `matches`, `line` and a one-line `snippet`. Use it for exact strings, identifiers and counting; use hybrid search for meaning.
+`search` with `mode: "literal"` skips embeddings, fusion and priors. `query` is matched as a case-insensitive substring (or a regex with `regex: true`; `case_sensitive: true` to match case) against each document's whole file, frontmatter included except legacy contact PII keys, which are stripped before matching. Tier, `type`, privacy and superseded gates match hybrid search; `include_done` defaults to true. Passing `detail: "full"` returns `INVALID_PARAMS`, and `max_bytes` is bounded to `1..=32,768` (values outside the range rejected with `INVALID_PARAMS`). `limit` defaults to `20` and is capped at `50` (schema `minimum: 1, maximum: 50`; larger values rejected with `INVALID_PARAMS`), with `offset` defaulting to `0` and responses returning `offset`, `has_more`, and `next_offset` (`integer | null`). `total` is the true number of matching documents and does not depend on `limit` or `offset`. Hits are ordered title match first, then match count, then ID. Each hit has `id`, `title`, `type`, `status`, `matches`, `line` and a one-line `snippet`. Use it for exact strings, identifiers and counting; use hybrid search for meaning.

@@ -9,6 +9,34 @@ use super::PkbSearchServer;
 /// Byte cap for tool input/output recorded on OTel spans.
 pub(crate) const SPAN_VALUE_MAX_BYTES: usize = 8192;
 
+/// Legacy contact PII frontmatter keys stripped on read (keeping `"role"` intact).
+pub(crate) const CONTACT_PII_FRONTMATTER_KEYS: &[&str] = &[
+    "name",
+    "kind",
+    "email",
+    "org",
+    "organization",
+    "organisation",
+    "affiliation",
+    "phone",
+    "url",
+    "handle",
+    "orcid",
+    "contact",
+];
+
+/// Return true if `key` is a legacy contact PII frontmatter key (case-insensitive).
+pub(crate) fn is_contact_pii_frontmatter_key(key: &str) -> bool {
+    CONTACT_PII_FRONTMATTER_KEYS
+        .iter()
+        .any(|pii| key.eq_ignore_ascii_case(pii))
+}
+
+/// Remove legacy contact PII keys from a parsed JSON frontmatter object (case-insensitive).
+pub(crate) fn strip_contact_pii_frontmatter(fm: &mut serde_json::Map<String, JsonValue>) {
+    fm.retain(|k, _| !is_contact_pii_frontmatter_key(k));
+}
+
 impl PkbSearchServer {
     /// Reject `new_text` if it introduces a machine-specific path to a PKB
     /// file (see `crate::path_lint`). `existing_text` is the body as it is
@@ -123,6 +151,88 @@ impl PkbSearchServer {
         Ok(self.abs_path(&node.path))
     }
 
+    /// Parse optional `max_bytes` (positive int, clamped to `MAX_READ_MAX_BYTES`).
+    pub(crate) fn parse_max_bytes_arg(args: &JsonValue) -> Result<Option<usize>, McpError> {
+        match args.get("max_bytes") {
+            None | Some(JsonValue::Null) => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .filter(|&n| n >= 1)
+                .map(|n| Some((n as usize).min(super::MAX_READ_MAX_BYTES)))
+                .ok_or_else(|| McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from("Parameter 'max_bytes' must be a positive integer."),
+                    data: None,
+                }),
+        }
+    }
+
+    /// Parse optional `max_bytes` (positive int, clamped to `MAX_READ_MAX_BYTES`)
+    /// and `body_offset` (non-negative int, default 0) for paged node reads.
+    /// Returns `(explicit_max_bytes, effective_max_bytes, body_offset)`.
+    pub(crate) fn parse_read_paging_args(
+        args: &JsonValue,
+    ) -> Result<(Option<usize>, usize, usize), McpError> {
+        let explicit_max_bytes = Self::parse_max_bytes_arg(args)?;
+        let effective_max_bytes = explicit_max_bytes.unwrap_or(super::DEFAULT_READ_MAX_BYTES);
+        let body_offset = match args.get("body_offset") {
+            None | Some(JsonValue::Null) => 0,
+            Some(v) => v.as_u64().ok_or_else(|| McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from("Parameter 'body_offset' must be a non-negative integer."),
+                data: None,
+            })? as usize,
+        };
+        Ok((explicit_max_bytes, effective_max_bytes, body_offset))
+    }
+
+    /// Reject batch `ids` arrays that exceed a tool's published `maxItems` cap.
+    pub(crate) fn check_batch_ids_cap(
+        tool_name: &str,
+        count: usize,
+        max_ids: usize,
+    ) -> Result<(), McpError> {
+        if count > max_ids {
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "{tool_name} accepts at most {max_ids} ids per call (got {count}). Split into smaller batches."
+                )),
+                data: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Return a UTF-8-safe byte page of `body` starting at `body_offset` and
+    /// spanning at most `max_bytes` bytes (advancing by one char only if a single
+    /// UTF-8 scalar value at `start` exceeds `max_bytes`, guaranteeing forward progress).
+    /// Returns `(slice, truncated, total_bytes, next_body_offset)`.
+    pub(crate) fn slice_body_page(
+        body: &str,
+        body_offset: usize,
+        max_bytes: usize,
+    ) -> (&str, bool, usize, Option<usize>) {
+        let total = body.len();
+        let start = body.floor_char_boundary(body_offset.min(total));
+        let rest = &body[start..];
+        if rest.len() <= max_bytes {
+            return (rest, false, total, None);
+        }
+        let mut end_rel = rest.floor_char_boundary(max_bytes);
+        if end_rel == 0 {
+            end_rel = rest.chars().next().map_or(0, char::len_utf8);
+        }
+        let next_offset = start + end_rel;
+        let has_more = next_offset < total;
+        (
+            &rest[..end_rel],
+            has_more,
+            total,
+            has_more.then_some(next_offset),
+        )
+    }
+
     pub(crate) fn truncate_body_with_info(
         body: String,
         max_bytes: Option<usize>,
@@ -141,59 +251,110 @@ impl PkbSearchServer {
         }
     }
 
-    /// Enforce `max_bytes` across the entire serialized JSON item (not just `body`).
-    /// When oversized non-body arrays push the serialized response past `max_bytes`,
-    /// deterministically drops them while preserving exact `*_count` integers, sets
-    /// `truncated: true`, and appends a compact navigation hint to `body` if present.
+    /// Enforce `max_bytes` on non-body serialized fields separately from `body`
+    /// (which is already bounded by `slice_body_page`).
+    ///
+    /// - When `explicit_max_bytes` is `None`, only the combined serialized size
+    ///   of present unbounded fan-in / route arrays (`DEFAULT_FAN_IN_SHED_KEYS`)
+    ///   is checked against `effective_max_bytes`; oversized keys are shed
+    ///   largest-first while preserving compact `frontmatter` and `body`.
+    /// - When `explicit_max_bytes` is `Some(max)`, the serialized size of all
+    ///   non-`body` fields is checked against `max`; keys are shed largest-first
+    ///   within priority tiers: (1) fan-in / route arrays, (2) other link/list
+    ///   arrays, (3) `frontmatter`.
+    ///
+    /// Leaves `body` unmodified so `body_offset` paging concatenates losslessly,
+    /// and sets `truncated: true` whenever any key is shed.
     pub(crate) fn enforce_item_max_bytes(
         obj: &mut JsonValue,
-        max_bytes: Option<usize>,
-        wants_truncated_flag: bool,
+        explicit_max_bytes: Option<usize>,
+        effective_max_bytes: usize,
     ) {
-        const HINT: &str =
-            "\n\n…[truncated to max_bytes; use fields or list_tasks(parent=...) for fan-in]";
-        let Some(max) = max_bytes else {
-            return;
-        };
-        let serialized_len = |v: &JsonValue| serde_json::to_string(v).map(|s| s.len()).unwrap_or(0);
-        if serialized_len(obj) <= max {
-            return;
-        }
-        let Some(map) = obj.as_object_mut() else {
-            return;
-        };
-        let mut shed_any = false;
-        for key in [
+        const DEFAULT_FAN_IN_SHED_KEYS: &[&str] = &[
             "links_in",
             "children",
             "subtasks",
             "blocks",
             "soft_blocks",
             "contributed_by",
-            "links_out",
             "routes",
+        ];
+        const OTHER_LINK_SHED_KEYS: &[&str] = &[
+            "links_out",
             "depends_on",
             "closes",
             "goals",
             "contributes_to",
-            "frontmatter",
-        ] {
-            if serialized_len(&JsonValue::Object(map.clone())) <= max {
-                break;
-            }
-            if map.remove(key).is_some() {
-                shed_any = true;
+        ];
+        const FRONTMATTER_SHED_KEYS: &[&str] = &["frontmatter"];
+
+        let Some(map) = obj.as_object_mut() else {
+            return;
+        };
+        let value_len = |v: &JsonValue| serde_json::to_string(v).map(|s| s.len()).unwrap_or(0);
+        let obj_len = |entry_sum: usize, count: usize| -> usize {
+            2 + entry_sum + count.saturating_sub(1)
+        };
+        let entry_len = |k: &str, v_len: usize| k.len() + 3 + v_len;
+
+        let (max, tiers): (usize, &[&[&str]]) = match explicit_max_bytes {
+            Some(m) => (
+                m,
+                &[
+                    DEFAULT_FAN_IN_SHED_KEYS,
+                    OTHER_LINK_SHED_KEYS,
+                    FRONTMATTER_SHED_KEYS,
+                ],
+            ),
+            None => (effective_max_bytes, &[DEFAULT_FAN_IN_SHED_KEYS]),
+        };
+
+        let mut entry_sum = 0usize;
+        let mut entry_count = 0usize;
+        let mut key_lens: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (k, v) in map.iter() {
+            let include = match explicit_max_bytes {
+                Some(_) => k != "body",
+                None => DEFAULT_FAN_IN_SHED_KEYS.contains(&k.as_str()),
+            };
+            if include {
+                let vl = value_len(v);
+                entry_sum += entry_len(k, vl);
+                entry_count += 1;
+                key_lens.insert(k.clone(), vl);
             }
         }
-        if shed_any {
-            if wants_truncated_flag || map.contains_key("truncated") {
-                map.insert("truncated".to_string(), JsonValue::Bool(true));
+
+        if obj_len(entry_sum, entry_count) <= max {
+            return;
+        }
+
+        let mut shed_any = false;
+        for tier in tiers {
+            if obj_len(entry_sum, entry_count) <= max {
+                break;
             }
-            if let Some(JsonValue::String(ref mut body)) = map.get_mut("body") {
-                if !body.contains("list_tasks(parent=") {
-                    body.push_str(HINT);
+            let mut candidates: Vec<(usize, usize, &str)> = tier
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, &k)| key_lens.get(k).map(|&vl| (vl, idx, k)))
+                .collect();
+            candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            for (vl, _, key) in candidates {
+                if obj_len(entry_sum, entry_count) <= max {
+                    break;
+                }
+                if map.remove(key).is_some() {
+                    entry_sum = entry_sum.saturating_sub(entry_len(key, vl));
+                    entry_count = entry_count.saturating_sub(1);
+                    shed_any = true;
                 }
             }
+        }
+
+        if shed_any {
+            map.insert("truncated".to_string(), JsonValue::Bool(true));
         }
     }
 

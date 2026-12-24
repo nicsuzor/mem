@@ -2,9 +2,8 @@ use rmcp::model::*;
 use rmcp::ErrorData as McpError;
 use serde_json::Value as JsonValue;
 use std::borrow::Cow;
-use std::path::PathBuf;
 
-use super::{PkbSearchServer, MAX_RESULTS};
+use super::{PkbSearchServer, DEFAULT_READ_MAX_BYTES, MAX_READ_MAX_BYTES, SEARCH_MAX_LIMIT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct TierMask {
@@ -137,82 +136,32 @@ impl PkbSearchServer {
     fn resolve_hit_extract<'a>(
         &self,
         r: &'a crate::vectordb::SearchResult,
-        node: Option<&crate::graph::GraphNode>,
         detail: &str,
         max_bytes: Option<usize>,
     ) -> (Cow<'a, str>, bool, usize) {
+        let effective_max = max_bytes
+            .map(|v| v.min(MAX_READ_MAX_BYTES))
+            .unwrap_or(DEFAULT_READ_MAX_BYTES);
         match detail.to_ascii_lowercase().as_str() {
             "metadata" | "ids" => (Cow::Borrowed(""), false, 0),
             "snippet" | "summary" => {
                 let total = r.snippet.len();
-                match max_bytes {
-                    Some(cap) if total > cap => {
-                        let (txt, trunc, tot) =
-                            Self::truncate_body_with_info(r.snippet.clone(), Some(cap));
-                        (Cow::Owned(txt), trunc, tot)
-                    }
-                    _ => (Cow::Borrowed(&r.snippet), false, total),
-                }
-            }
-            "full" => {
-                // Read full document from disk (uncapped unless explicit max_bytes is given)
-                let abs_path = node
-                    .and_then(|n| self.abs_path_for_node(n, None).ok())
-                    .unwrap_or_else(|| {
-                        if r.path.as_os_str().is_empty() {
-                            PathBuf::new()
-                        } else {
-                            r.path.clone()
-                        }
-                    });
-                if !abs_path.as_os_str().is_empty() {
-                    match std::fs::read_to_string(&abs_path) {
-                        Ok(content) => {
-                            let total = content.len();
-                            match max_bytes {
-                                Some(cap) if total > cap => {
-                                    let (txt, trunc, tot) =
-                                        Self::truncate_body_with_info(content, Some(cap));
-                                    (Cow::Owned(txt), trunc, tot)
-                                }
-                                _ => (Cow::Owned(content), false, total),
-                            }
-                        }
-                        Err(_) => {
-                            let total = r.chunk_text.len();
-                            match max_bytes {
-                                Some(cap) if total > cap => {
-                                    let (txt, trunc, tot) = Self::truncate_body_with_info(
-                                        r.chunk_text.clone(),
-                                        Some(cap),
-                                    );
-                                    (Cow::Owned(txt), trunc, tot)
-                                }
-                                _ => (Cow::Borrowed(&r.chunk_text), false, total),
-                            }
-                        }
-                    }
+                if total > effective_max {
+                    let (txt, trunc, tot) =
+                        Self::truncate_body_with_info(r.snippet.clone(), Some(effective_max));
+                    (Cow::Owned(txt), trunc, tot)
                 } else {
-                    let total = r.chunk_text.len();
-                    match max_bytes {
-                        Some(cap) if total > cap => {
-                            let (txt, trunc, tot) =
-                                Self::truncate_body_with_info(r.chunk_text.clone(), Some(cap));
-                            (Cow::Owned(txt), trunc, tot)
-                        }
-                        _ => (Cow::Borrowed(&r.chunk_text), false, total),
-                    }
+                    (Cow::Borrowed(&r.snippet), false, total)
                 }
             }
             _ => {
                 let total = r.chunk_text.len();
-                match max_bytes {
-                    Some(cap) if total > cap => {
-                        let (txt, trunc, tot) =
-                            Self::truncate_body_with_info(r.chunk_text.clone(), Some(cap));
-                        (Cow::Owned(txt), trunc, tot)
-                    }
-                    _ => (Cow::Borrowed(&r.chunk_text), false, total),
+                if total > effective_max {
+                    let (txt, trunc, tot) =
+                        Self::truncate_body_with_info(r.chunk_text.clone(), Some(effective_max));
+                    (Cow::Owned(txt), trunc, tot)
+                } else {
+                    (Cow::Borrowed(&r.chunk_text), false, total)
                 }
             }
         }
@@ -227,6 +176,44 @@ impl PkbSearchServer {
 
 
     pub(crate) fn handle_pkb_search(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
+        let detail = args
+            .get("detail")
+            .and_then(|v| v.as_str())
+            .unwrap_or("snippet");
+        const VALID_SEARCH_DETAILS: &[&str] = &["chunk", "snippet", "summary", "metadata", "ids"];
+        if let Some(raw_detail) = args.get("detail") {
+            if let Some(d) = raw_detail.as_str() {
+                let d_lower = d.to_ascii_lowercase();
+                if d_lower == "full" {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(
+                            "detail='full' has been removed from search to keep responses bounded. Use get_document or get_task by ID to read full document bodies.",
+                        ),
+                        data: None,
+                    });
+                }
+                if !VALID_SEARCH_DETAILS.contains(&d_lower.as_str()) {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(format!(
+                            "Invalid detail '{d}'. Valid values: chunk, snippet, summary, metadata, ids"
+                        )),
+                        data: None,
+                    });
+                }
+            } else {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(
+                        "Invalid detail. Valid values: chunk, snippet, summary, metadata, ids",
+                    ),
+                    data: None,
+                });
+            }
+        }
+        let max_bytes = Self::parse_max_bytes_arg(args)?;
+
         match args.get("mode").and_then(|v| v.as_str()) {
             None | Some("hybrid") => {}
             Some("literal") => return self.handle_literal_search(args),
@@ -252,38 +239,11 @@ impl PkbSearchServer {
                 data: None,
             })?;
 
-        let limit =
-            (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize).min(MAX_RESULTS);
+        let limit = (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize)
+            .min(SEARCH_MAX_LIMIT);
         let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
         let boost_id = args.get("boost_id").and_then(|v| v.as_str());
-        let detail = args
-            .get("detail")
-            .and_then(|v| v.as_str())
-            .unwrap_or("snippet");
-        const VALID_SEARCH_DETAILS: &[&str] =
-            &["chunk", "snippet", "summary", "full", "metadata", "ids"];
-        if let Some(raw_detail) = args.get("detail") {
-            if let Some(d) = raw_detail.as_str() {
-                if !VALID_SEARCH_DETAILS.contains(&d.to_ascii_lowercase().as_str()) {
-                    return Err(McpError {
-                        code: ErrorCode::INVALID_PARAMS,
-                        message: Cow::from(format!(
-                            "Invalid detail '{d}'. Valid values: chunk, snippet, summary, full, metadata, ids"
-                        )),
-                        data: None,
-                    });
-                }
-            } else {
-                return Err(McpError {
-                    code: ErrorCode::INVALID_PARAMS,
-                    message: Cow::from(
-                        "Invalid detail. Valid values: chunk, snippet, summary, full, metadata, ids",
-                    ),
-                    data: None,
-                });
-            }
-        }
         let ids_only = args
             .get("ids_only")
             .and_then(|v| v.as_bool())
@@ -298,10 +258,6 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .or_else(|| args.get("include_closed").and_then(|v| v.as_bool()))
             .unwrap_or(false);
-        let max_bytes: Option<usize> = args
-            .get("max_bytes")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as usize);
         let format = super::validate_format_param(args, &["markdown", "json"], "markdown")?;
 
         let _date_filter = crate::date_filter::DateFilter::from_args(args)?;
@@ -451,16 +407,16 @@ impl PkbSearchServer {
             ..Default::default()
         };
 
-        let fetch_limit = (crate::ranking::POOL_SIZE_DENSE + crate::ranking::POOL_SIZE_LEX).max(
-            if effective_doc_type.is_some()
-                || effective_genre.is_some()
-                || actionable_only
-            {
-                limit.saturating_add(offset) * 10
-            } else {
-                limit.saturating_add(offset) * 5
-            },
-        );
+        let pool_floor = crate::ranking::POOL_SIZE_DENSE + crate::ranking::POOL_SIZE_LEX;
+        let fetch_limit = pool_floor
+            .max(
+                if effective_doc_type.is_some() || effective_genre.is_some() || actionable_only {
+                    limit.saturating_add(offset).saturating_mul(10)
+                } else {
+                    limit.saturating_add(offset).saturating_mul(5)
+                },
+            )
+            .min(store.len().max(pool_floor));
         let pkb_root: &std::path::Path = &self.pkb_root;
         let pre_pool_gate = |cand: &crate::vectordb::GateCandidate| -> bool {
             // Re-check fresh GraphStore state so stale VectorStore entries (e.g. newly
@@ -630,7 +586,12 @@ impl PkbSearchServer {
 
         let total = scored.len();
         let scored: Vec<_> = scored.into_iter().skip(offset).take(limit).collect();
-        let has_more = offset + scored.len() < total;
+        let has_more = offset.saturating_add(scored.len()) < total;
+        let next_offset: Option<usize> = if has_more {
+            Some(offset.saturating_add(scored.len()))
+        } else {
+            None
+        };
 
         let record_telemetry = |ids: Vec<String>, abstained: bool| {
             crate::otel::call_metrics::CallMetrics::record_search_telemetry(
@@ -660,6 +621,7 @@ impl PkbSearchServer {
                 "count": 0,
                 "offset": offset,
                 "has_more": false,
+                "next_offset": serde_json::Value::Null,
                 "results": [],
                 "ranking": ranking_label,
                 "reranker_loaded": reranker_loaded,
@@ -689,6 +651,7 @@ impl PkbSearchServer {
                 "count": id_list.len(),
                 "offset": offset,
                 "has_more": has_more,
+                "next_offset": next_offset,
                 "ids": id_list.clone(),
                 "results": id_list,
                 "ranking": ranking_label,
@@ -714,6 +677,11 @@ impl PkbSearchServer {
             );
             for id in &id_list {
                 output.push_str(&format!("- `{}`\n", id));
+            }
+            if let Some(next) = next_offset {
+                output.push_str(&format!(
+                    "\n_More results available — pass offset={next} to read the next page._\n"
+                ));
             }
             return Ok(Self::structured_result(output, payload));
         }
@@ -759,13 +727,14 @@ impl PkbSearchServer {
 
                     if detail.eq_ignore_ascii_case("summary") {
                         let hit_status = status.or_else(|| r.status.clone());
+                        let (snip, _, _) = self.resolve_hit_extract(r, detail, max_bytes);
                         let mut obj = serde_json::json!({
                             "id": display_id,
                             "title": r.title,
                             "type": node_type,
                             "status": hit_status,
                             "score": score,
-                            "snippet": r.snippet,
+                            "snippet": snip.as_ref(),
                         });
                         Self::attach_epistemic_cues(&mut obj, &graph, node);
                         return obj;
@@ -789,9 +758,9 @@ impl PkbSearchServer {
                     }
                     if !detail.eq_ignore_ascii_case("metadata") {
                         let (ext, trunc, total_bytes) =
-                            self.resolve_hit_extract(r, node, detail, max_bytes);
+                            self.resolve_hit_extract(r, detail, max_bytes);
                         obj["extract"] = serde_json::json!(ext.as_ref());
-                        if max_bytes.is_some() {
+                        if max_bytes.is_some() || trunc {
                             obj["truncated"] = serde_json::json!(trunc);
                             obj["total_bytes"] = serde_json::json!(total_bytes);
                         }
@@ -809,6 +778,7 @@ impl PkbSearchServer {
                 "count": json_results.len(),
                 "offset": offset,
                 "has_more": has_more,
+                "next_offset": next_offset,
                 "results": json_results,
                 "ranking": ranking_label,
                 "reranker_loaded": reranker_loaded,
@@ -896,6 +866,11 @@ impl PkbSearchServer {
             }
             output.push('\n');
         }
+        if let Some(next) = next_offset {
+            output.push_str(&format!(
+                "\n_More results available — pass offset={next} to read the next page._\n"
+            ));
+        }
 
         let mut payload = serde_json::json!({
             "query": query,
@@ -905,6 +880,7 @@ impl PkbSearchServer {
             "count": scored.len(),
             "offset": offset,
             "has_more": has_more,
+            "next_offset": next_offset,
             "ranking": ranking_label,
             "reranker_loaded": reranker_loaded,
             "reranker_degraded": reranker_degraded,
@@ -931,18 +907,19 @@ impl PkbSearchServer {
                     Self::attach_epistemic_cues(&mut obj, &graph, node);
                     obj
                 } else if detail.eq_ignore_ascii_case("summary") {
+                    let (snip, _, _) = self.resolve_hit_extract(r, detail, max_bytes);
                     let mut obj = serde_json::json!({
                         "id": display_id,
                         "title": r.title,
                         "type": node_type,
                         "status": hit_status,
                         "score": score,
-                        "snippet": r.snippet,
+                        "snippet": snip.as_ref(),
                     });
                     Self::attach_epistemic_cues(&mut obj, &graph, node);
                     obj
                 } else {
-                    let (extract, trunc, total_bytes) = self.resolve_hit_extract(r, node, detail, max_bytes);
+                    let (extract, trunc, total_bytes) = self.resolve_hit_extract(r, detail, max_bytes);
                     let project = node.and_then(|n| n.project.clone());
                     let mut obj = serde_json::json!({
                         "id": display_id,
@@ -955,7 +932,7 @@ impl PkbSearchServer {
                         "salience": salience,
                         "extract": extract.as_ref(),
                     });
-                    if max_bytes.is_some() {
+                    if max_bytes.is_some() || trunc {
                         obj["truncated"] = serde_json::json!(trunc);
                         obj["total_bytes"] = serde_json::json!(total_bytes);
                     }
@@ -1223,7 +1200,7 @@ mod search_status_projection_tests {
     use crate::graph_store::GraphStore;
     use crate::vectordb::VectorStore;
     use parking_lot::RwLock;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     fn build_seeded_server(pkb_root: &Path) -> PkbSearchServer {

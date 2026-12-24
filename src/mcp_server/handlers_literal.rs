@@ -1,9 +1,10 @@
 //! Literal (exact substring / regex) search: `search` with `mode: "literal"`.
 //!
-//! No embeddings, no fusion, no ranking priors. Every document whose raw file
-//! text (frontmatter + body) contains the query is a hit, and `total` is the
-//! true number of matching documents. Tier, privacy, superseded, `type`,
-//! `genre`, date, `actionable_only`, and `include_done` gates match hybrid search.
+//! No embeddings, no fusion, no ranking priors. Every document whose file
+//! text (frontmatter with legacy contact PII keys stripped, plus body) contains
+//! the query is a hit, and `total` is the true number of matching documents.
+//! Tier, privacy, superseded, `type`, `genre`, date, `actionable_only`, and
+//! `include_done` gates match hybrid search.
 
 use rmcp::model::*;
 use rmcp::ErrorData as McpError;
@@ -11,10 +12,10 @@ use serde_json::Value as JsonValue;
 use std::borrow::Cow;
 
 use super::handlers_search::parse_search_tier_mask;
-use super::{PkbSearchServer, MAX_RESULTS};
+use super::{PkbSearchServer, SEARCH_MAX_LIMIT};
 
 const SNIPPET_CHARS: usize = 160;
-const VALID_DETAILS: &[&str] = &["chunk", "snippet", "summary", "full", "metadata", "ids"];
+const VALID_DETAILS: &[&str] = &["chunk", "snippet", "summary", "metadata", "ids"];
 
 fn invalid(msg: String) -> McpError {
     McpError {
@@ -56,6 +57,64 @@ fn snippet_around(line: &str, start: usize, end: usize) -> String {
     s
 }
 
+/// Yield `(1-based line_no, line)` while skipping YAML frontmatter entries
+/// whose top-level key is a legacy contact PII key (preserving original line numbers).
+fn searchable_lines(text: &str) -> Vec<(usize, &str)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let has_fm_open = lines
+        .first()
+        .is_some_and(|l| l.strip_prefix('\u{feff}').unwrap_or(l).trim_end() == "---");
+    let fm_end = if has_fm_open {
+        lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, l)| matches!(l.trim_end(), "---" | "..."))
+            .map(|(idx, _)| idx)
+    } else {
+        None
+    };
+
+    let Some(fm_end) = fm_end else {
+        return lines
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| (i + 1, l))
+            .collect();
+    };
+
+    let mut out = Vec::with_capacity(lines.len());
+    out.push((1, lines[0]));
+    let mut skipping_pii_key = false;
+    for (i, line) in lines.iter().enumerate().take(fm_end).skip(1) {
+        if line.is_empty()
+            || line.starts_with(' ')
+            || line.starts_with('\t')
+            || line.starts_with('-')
+        {
+            if !skipping_pii_key {
+                out.push((i + 1, *line));
+            }
+        } else if line.starts_with('#') {
+            skipping_pii_key = false;
+            out.push((i + 1, *line));
+        } else if let Some((raw_key, _)) = line.split_once(':') {
+            let key = raw_key.trim().trim_matches(|c| c == '"' || c == '\'');
+            skipping_pii_key = super::helpers::is_contact_pii_frontmatter_key(key);
+            if !skipping_pii_key {
+                out.push((i + 1, *line));
+            }
+        } else {
+            skipping_pii_key = false;
+            out.push((i + 1, *line));
+        }
+    }
+    for (i, line) in lines.iter().enumerate().skip(fm_end) {
+        out.push((i + 1, *line));
+    }
+    out
+}
+
 struct LiteralHit {
     title_hit: bool,
     count: usize,
@@ -67,7 +126,6 @@ struct LiteralHit {
     modified: String,
     line_no: usize,
     snippet: String,
-    raw_text: String,
 }
 
 impl PkbSearchServer {
@@ -81,8 +139,8 @@ impl PkbSearchServer {
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .ok_or_else(|| invalid("Missing required parameter: query".into()))?;
-        let limit =
-            (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize).min(MAX_RESULTS);
+        let limit = (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize)
+            .min(SEARCH_MAX_LIMIT);
         let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let as_regex = args.get("regex").and_then(|v| v.as_bool()).unwrap_or(false);
         let case_sensitive = args
@@ -99,6 +157,11 @@ impl PkbSearchServer {
                         VALID_DETAILS.join(", ")
                     )));
                 };
+                if s.eq_ignore_ascii_case("full") {
+                    return Err(invalid(
+                        "detail='full' has been removed from search to keep responses bounded. Use get_document or get_task by ID to read full document bodies.".into(),
+                    ));
+                }
                 if !VALID_DETAILS.iter().any(|d| d.eq_ignore_ascii_case(s)) {
                     return Err(invalid(format!(
                         "Invalid value '{s}' for parameter 'detail'. Allowed values: {}.",
@@ -254,11 +317,11 @@ impl PkbSearchServer {
             }
             let mut count = 0usize;
             let mut first: Option<(usize, String)> = None;
-            for (i, line) in text.lines().enumerate() {
+            for (line_no, line) in searchable_lines(&text) {
                 for m in re.find_iter(line) {
                     count += 1;
                     if first.is_none() {
-                        first = Some((i + 1, snippet_around(line, m.start(), m.end())));
+                        first = Some((line_no, snippet_around(line, m.start(), m.end())));
                     }
                 }
             }
@@ -278,7 +341,6 @@ impl PkbSearchServer {
                 modified: effective_mod,
                 line_no,
                 snippet: snip,
-                raw_text: text,
             });
         }
         drop(graph);
@@ -293,12 +355,15 @@ impl PkbSearchServer {
 
         let total = hits.len();
         let page: Vec<LiteralHit> = hits.into_iter().skip(offset).take(limit).collect();
-        let has_more = offset + page.len() < total;
-        let next_offset = if has_more {
-            serde_json::json!(offset + page.len())
+        let has_more = offset.saturating_add(page.len()) < total;
+        let next_offset: Option<usize> = if has_more {
+            Some(offset.saturating_add(page.len()))
         } else {
-            serde_json::Value::Null
+            None
         };
+        let paging_footer = next_offset.map(|next| {
+            format!("\n_More results available — pass offset={next} to read the next page._\n")
+        });
 
         if ids_only {
             let id_list: Vec<String> = page.iter().map(|h| h.id.clone()).collect();
@@ -325,11 +390,13 @@ impl PkbSearchServer {
             for id in &id_list {
                 text.push_str(&format!("- `{id}`\n"));
             }
+            if let Some(ref footer) = paging_footer {
+                text.push_str(footer);
+            }
             return Ok(Self::structured_result(text, payload));
         }
 
         let is_metadata = detail.eq_ignore_ascii_case("metadata");
-        let is_full = detail.eq_ignore_ascii_case("full");
         let results: Vec<JsonValue> = page
             .iter()
             .map(|h| {
@@ -354,18 +421,7 @@ impl PkbSearchServer {
                 if !h.modified.is_empty() {
                     o["modified"] = serde_json::json!(h.modified);
                 }
-                if is_full {
-                    let body = crate::document_crud::extract_body_content(&h.raw_text);
-                    let (body_out, trunc, total_bytes) = truncate_utf8_bytes(body, max_bytes);
-                    let (snip_out, _, _) = truncate_utf8_bytes(&h.snippet, max_bytes);
-                    o["snippet"] = serde_json::json!(snip_out.as_ref());
-                    o["extract"] = serde_json::json!(body_out.as_ref());
-                    o["body"] = serde_json::json!(body_out.as_ref());
-                    if max_bytes.is_some() || trunc {
-                        o["truncated"] = serde_json::json!(trunc);
-                        o["total_bytes"] = serde_json::json!(total_bytes);
-                    }
-                } else if !is_metadata {
+                if !is_metadata {
                     let (snip_out, trunc, total_bytes) =
                         truncate_utf8_bytes(&h.snippet, max_bytes);
                     o["snippet"] = serde_json::json!(snip_out.as_ref());
@@ -405,17 +461,6 @@ impl PkbSearchServer {
                     "- `{}` {} ({}× , L{})\n",
                     h.id, h.title, h.count, h.line_no
                 ));
-            } else if is_full {
-                let body_str = obj["body"].as_str().unwrap_or("");
-                let trunc_note = if obj["truncated"].as_bool() == Some(true) {
-                    " [truncated]"
-                } else {
-                    ""
-                };
-                text.push_str(&format!(
-                    "### `{}` {} ({}× , L{}){trunc_note}\n\n{}\n\n",
-                    h.id, h.title, h.count, h.line_no, body_str
-                ));
             } else {
                 let snip_str = obj["snippet"].as_str().unwrap_or(&h.snippet);
                 text.push_str(&format!(
@@ -423,6 +468,9 @@ impl PkbSearchServer {
                     h.id, h.title, h.count, h.line_no
                 ));
             }
+        }
+        if let Some(ref footer) = paging_footer {
+            text.push_str(footer);
         }
         Ok(Self::structured_result(text, payload))
     }

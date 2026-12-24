@@ -4,7 +4,7 @@ use serde_json::Value as JsonValue;
 use std::borrow::Cow;
 use std::sync::atomic::Ordering;
 
-use super::PkbSearchServer;
+use super::{PkbSearchServer, LIST_MAX_LIMIT};
 
 impl PkbSearchServer {
     pub fn handle_export_graph(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
@@ -164,8 +164,17 @@ impl PkbSearchServer {
             "stale_documents": stale_docs,
         });
         if let Some(paths) = stale_paths {
-            last_reindex_json["stale_documents"] = serde_json::json!(&paths);
-            freshness_json["stale_document_paths"] = serde_json::json!(paths);
+            let stale_paths_total = paths.len();
+            let stale_paths_truncated = stale_paths_total > LIST_MAX_LIMIT;
+            let capped: Vec<String> = paths.into_iter().take(LIST_MAX_LIMIT).collect();
+            last_reindex_json["stale_documents"] = serde_json::json!(&capped);
+            freshness_json["stale_document_paths"] = serde_json::json!(&capped);
+            if stale_paths_truncated {
+                last_reindex_json["stale_paths_total"] = serde_json::json!(stale_paths_total);
+                last_reindex_json["stale_paths_truncated"] = serde_json::json!(true);
+                freshness_json["stale_paths_total"] = serde_json::json!(stale_paths_total);
+                freshness_json["stale_paths_truncated"] = serde_json::json!(true);
+            }
         }
 
         let (active_waiters, last_successful_embed_age_ms, max_mutex_hold_ms) =

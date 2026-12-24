@@ -253,11 +253,11 @@ fn test_search_default_format_extract_and_single_wire_copy_over_mcp_stdio() {
 
     let responses = stdio_session_raw(&pkb_root, &db_path, &requests);
 
-    // AC1 & AC2 for detail: snippet, chunk, full
+    // AC1 & AC2 for detail: snippet, chunk; detail: full rejected over MCP stdio
     let mut snippet_extract_len = 0usize;
-    let mut full_extract_len = 0usize;
+    let mut chunk_extract_len = 0usize;
 
-    for (req_id, detail) in [(2, "snippet"), (3, "chunk"), (4, "full")] {
+    for (req_id, detail) in [(2, "snippet"), (3, "chunk")] {
         let (raw_line, resp) = find_response(&responses, req_id);
         let result = resp
             .get("result")
@@ -316,6 +316,7 @@ fn test_search_default_format_extract_and_single_wire_copy_over_mcp_stdio() {
                 "detail=snippet must truncate before late marker: {first_extract}"
             );
         } else if detail == "chunk" {
+            chunk_extract_len = first_extract.len();
             assert!(
                 first_extract.contains(LATE_MARKER),
                 "detail=chunk should include late marker in full chunk: {first_extract}"
@@ -325,23 +326,36 @@ fn test_search_default_format_extract_and_single_wire_copy_over_mcp_stdio() {
                 1,
                 "detail=chunk late marker must appear once on the wire"
             );
-        } else if detail == "full" {
-            full_extract_len = first_extract.len();
-            assert!(
-                first_extract.contains(LATE_MARKER),
-                "detail=full must include late marker: {first_extract}"
-            );
-            assert_eq!(
-                raw_line.matches(LATE_MARKER).count(),
-                1,
-                "detail=full late marker must appear once on the wire"
-            );
         }
     }
 
     assert!(
-        full_extract_len > snippet_extract_len,
-        "detail=full extract ({full_extract_len}) must exceed detail=snippet extract ({snippet_extract_len})"
+        chunk_extract_len > snippet_extract_len,
+        "detail=chunk extract ({chunk_extract_len}) must exceed detail=snippet extract ({snippet_extract_len})"
+    );
+
+    // detail: full must be rejected over MCP stdio (execute_tool_call maps INVALID_PARAMS
+    // to CallToolResult with isError: true) pointing callers to get_document / get_task.
+    let (_, full_resp) = find_response(&responses, 4);
+    let full_result = full_resp
+        .get("result")
+        .unwrap_or_else(|| panic!("detail=full must return tool error result: {full_resp}"));
+    assert_eq!(
+        full_result.get("isError").and_then(|v| v.as_bool()),
+        Some(true),
+        "detail=full must set isError=true, got: {full_resp}"
+    );
+    let err_msg = full_result
+        .get("content")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("text"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    assert!(
+        err_msg.contains("get_document") && err_msg.contains("get_task"),
+        "detail=full error must direct callers to get_document / get_task, got: {full_resp}"
     );
 
     // AC1 for detail: metadata, detail: ids, ids_only: true — zero extract field on hits
