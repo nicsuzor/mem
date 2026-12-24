@@ -387,7 +387,7 @@ pub const KNOWLEDGE_MAX_BYTES: usize = 8_000;
 /// - `status == "archived"` (case-insensitive) or raw type `"archive"` -> `CorpusTier::Archive`.
 /// - Canonical `type: log` (including normalized `daily`, `meeting`, `session-log`, `transcript`, `verbatim-log`)
 ///   -> `CorpusTier::Log`.
-/// - Otherwise (`index`, `knowledge`, `work`, `contact`, `task`, `target`) -> `CorpusTier::Knowledge`.
+/// - Otherwise (`index`, `knowledge`, `work`, `workflow`, `contact`, `task`, `target`) -> `CorpusTier::Knowledge`.
 pub fn derive_tier(doc_type: Option<&str>, status: Option<&str>) -> CorpusTier {
     if status.is_some_and(|s| s.trim().eq_ignore_ascii_case("archived")) {
         return CorpusTier::Archive;
@@ -1743,21 +1743,22 @@ pub fn is_strategic_target(node_type: Option<&str>) -> bool {
     matches!(node_type, Some(t) if STRATEGIC_TARGET_TYPES.contains(&t))
 }
 
-/// All 7 canonical primitive node types.
+/// All 8 canonical primitive node types.
 ///
 /// Legacy frontmatter types collapse deterministically at load time via [`normalize_node_type`].
 pub const VALID_NODE_TYPES: &[&str] = &[
     "index",
     "knowledge",
     "work",
+    "workflow",
     "contact",
     "task",
     "target",
     "log",
 ];
 
-/// Map a canonical primitive or recognized legacy/alias frontmatter type to one of the 7
-/// mechanical primitives (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`).
+/// Map a canonical primitive or recognized legacy/alias frontmatter type to one of the 8
+/// mechanical primitives (`index`, `knowledge`, `work`, `workflow`, `contact`, `task`, `target`, `log`).
 ///
 /// Returns `None` for unrecognized type names.
 pub fn try_normalize_node_type(raw: &str) -> Option<&'static str> {
@@ -1766,8 +1767,9 @@ pub fn try_normalize_node_type(raw: &str) -> Option<&'static str> {
         "knowledge" | "note" | "notes" | "memory" | "insight" | "observation" | "exploration"
         | "reference" | "article" | "reading-guide" | "talk" | "prototype" => Some("knowledge"),
         "work" | "document" | "review" | "review-notes" | "peer-review" | "case" | "spec"
-        | "design" | "audit-report" | "audit" | "template" | "instructions" | "role" | "agent"
-        | "bundle" | "manuscript" | "grant" | "paper" => Some("work"),
+        | "design" | "audit-report" | "audit" | "instructions" | "role" | "agent" | "bundle"
+        | "manuscript" | "grant" | "paper" => Some("work"),
+        "workflow" | "template" => Some("workflow"),
         "contact" | "person" | "org" | "organization" | "organisation" => Some("contact"),
         "task" | "pr" | "learn" | "epic" | "bug" | "feature" | "action" | "subproject"
         | "milestone" | "project" | "subtask" => Some("task"),
@@ -1779,12 +1781,23 @@ pub fn try_normalize_node_type(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Deterministically normalize any frontmatter `type` string into one of the 7 canonical
+/// Deterministically normalize any frontmatter `type` string into one of the 8 canonical
 /// mechanical primitives, defaulting unrecognized strings to `"work"` (uncapped, and
 /// left out of automatic consolidation) so legacy corpus files never fail load or
 /// falsely hit size caps.
 pub fn normalize_node_type(raw: &str) -> &'static str {
     try_normalize_node_type(raw).unwrap_or("work")
+}
+
+/// Normalize a frontmatter `(type, genre)` pair to one of the 8 canonical primitives.
+/// Legacy `type: work` with `genre: template` normalizes to `"workflow"`.
+pub fn normalize_node_type_with_genre(raw: &str, genre: Option<&str>) -> &'static str {
+    let canonical = normalize_node_type(raw);
+    if canonical == "work" && genre.is_some_and(|g| g.trim().eq_ignore_ascii_case("template")) {
+        "workflow"
+    } else {
+        canonical
+    }
 }
 
 /// Infer an optional `genre` when a legacy type collapses into `"work"`.
@@ -1794,7 +1807,6 @@ pub fn infer_work_genre(raw: &str) -> Option<&'static str> {
         "case" => Some("case"),
         "spec" | "design" => Some("spec"),
         "audit-report" | "audit" => Some("audit-report"),
-        "template" => Some("template"),
         "manuscript" => Some("manuscript"),
         "grant" => Some("grant"),
         "paper" => Some("paper"),
@@ -2238,13 +2250,19 @@ impl GraphNode {
 
         let mut parse_warnings: Vec<ParseWarning> = Vec::new();
 
-        // Raw frontmatter type before clean-break 7-primitive normalization.
+        // Raw frontmatter type before clean-break 8-primitive normalization.
         let raw_node_type = fm
             .as_ref()
             .and_then(|f| f.get("type").and_then(|v| v.as_str()).map(String::from));
+        let raw_genre = fm.as_ref().and_then(|f| {
+            f.get("genre")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
         let node_type = match raw_node_type.as_deref() {
             Some(t) => {
-                let canonical = normalize_node_type(t);
+                let canonical = normalize_node_type_with_genre(t, raw_genre);
                 if try_normalize_node_type(t).is_none() {
                     parse_warnings.push(ParseWarning {
                         field: "type".to_string(),
@@ -4008,6 +4026,7 @@ Just prose and notes.
         );
         assert_eq!(derive_tier(Some("daily"), None), CorpusTier::Log);
         assert_eq!(derive_tier(Some("template"), None), CorpusTier::Knowledge);
+        assert_eq!(derive_tier(Some("workflow"), None), CorpusTier::Knowledge);
         assert_eq!(derive_tier(None, None), CorpusTier::Knowledge);
 
         assert_eq!(derive_tier(Some("log"), None), CorpusTier::Log);

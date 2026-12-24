@@ -103,8 +103,9 @@ pub struct DocumentFields {
     pub worth: Option<serde_json::Value>,
     pub deadline_class: Option<String>,
     /// Project slug, canonicalised against polecat.yaml and written to
-    /// frontmatter. For workflow templates (`type: work, genre: template`) it
-    /// also sets the default directory (`<project>/workflows`).
+    /// frontmatter. For workflows (`type: workflow`, or legacy `type: template` /
+    /// `type: work, genre: template`) it also sets the default directory
+    /// (`<project>/workflows`).
     pub project: Option<String>,
     /// Override subdirectory placement (e.g. "notes", "projects")
     pub dir: Option<String>,
@@ -211,6 +212,7 @@ fn type_prefix(doc_type: &str) -> &str {
         "knowledge" => "kb",
         "index" => "idx",
         "work" => "work",
+        "workflow" => "wf",
         "contact" => "cont",
         "log" => "log",
         "insight" => "ins",
@@ -220,8 +222,9 @@ fn type_prefix(doc_type: &str) -> &str {
 }
 
 fn is_workflow_template(doc_type: &str, genre: Option<&str>) -> bool {
-    doc_type == TEMPLATE_TYPE
-        || (doc_type == "work"
+    doc_type.eq_ignore_ascii_case(WORKFLOW_TYPE)
+        || doc_type.eq_ignore_ascii_case(TEMPLATE_TYPE)
+        || (doc_type.eq_ignore_ascii_case("work")
             && genre
                 .map(|g| g.trim().eq_ignore_ascii_case(TEMPLATE_TYPE))
                 .unwrap_or(false))
@@ -4601,14 +4604,18 @@ pub fn default_subdir_for_type(doc_type: &str) -> &'static str {
         "log" | "session-log" | "transcript" | "verbatim-log" | "meeting" => "logs",
         "daily" => "daily",
         "work" | "review" | "case" | "spec" | "audit-report" => "works",
+        "workflow" | "template" => "workflows",
         _ => "notes",
     }
 }
 
-/// Document type for workflows.
+/// Canonical document type for workflows.
+pub const WORKFLOW_TYPE: &str = "workflow";
+
+/// Legacy document type alias for workflows.
 pub const TEMPLATE_TYPE: &str = "template";
 
-/// Default directory for a workflow (`type: template`): `<project>/workflows`
+/// Default directory for a workflow (`type: workflow`): `<project>/workflows`
 /// when project-scoped, else `workflows` (PKB tier).
 pub fn template_subdir(project: Option<&str>) -> Result<String> {
     match project.map(str::trim).filter(|p| !p.is_empty()) {
@@ -4622,7 +4629,7 @@ pub fn template_subdir(project: Option<&str>) -> Result<String> {
     }
 }
 
-/// Filename for a workflow (`type: template`): the ID in snake_case, with no
+/// Filename for a workflow (`type: workflow`): the ID in snake_case, with no
 /// title slug — `wf-email-sweep` -> `wf_email_sweep.md`.
 pub fn template_filename(id: &str) -> Result<String> {
     let stem = title_to_snake_case(id);
@@ -4660,12 +4667,13 @@ pub struct ConvertResult {
 
 /// Convert an existing document in place: replace its frontmatter `type`,
 /// optionally update `title`, then move and rename the same file to
-/// `<dir>/<id>_<title_or_slug>.md` (`<dir>/<snake_case id>.md` for `type: template`).
+/// `<dir>/<id>_<title_or_slug>.md` (`<dir>/<snake_case id>.md` for `type: workflow`).
 /// The ID is kept — it is written into frontmatter before the rename, so a
 /// document whose ID was only its filename stem keeps that ID afterwards.
 ///
 /// - `dir` defaults to [`default_subdir_for_type`] for `new_type`; for
-///   `template` it is [`template_subdir`] of the document's `project`.
+///   `workflow` (or legacy `template` / `work` with `genre: template`) it is
+///   [`template_subdir`] of the document's `project`.
 /// - Converting to a task type (`TASK_TYPES`) requires a valid task status:
 ///   `status` if given, else the existing status, else `inbox`. An existing
 ///   status that is not a valid task status is rejected unless `status`
@@ -4770,11 +4778,7 @@ fn convert_document_inner(
         status.map(String::from).or(old_status.clone())
     };
 
-    let is_template = effective_type == TEMPLATE_TYPE
-        || (effective_type == "work"
-            && fm_str("genre")
-                .as_deref()
-                .is_some_and(|g| g.trim().eq_ignore_ascii_case(TEMPLATE_TYPE)));
+    let is_template = is_workflow_template(&effective_type, fm_str("genre").as_deref());
     let subdir = match dir {
         Some(d) => d.to_string(),
         None if is_template => template_subdir(fm_str("project").as_deref())?,
@@ -9341,10 +9345,15 @@ pub struct MergeNodeSummary {
 fn frontmatter_excluded_from_consolidation(
     fm: &serde_json::Map<String, serde_json::Value>,
 ) -> bool {
+    let genre = fm
+        .get("genre")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let norm_type = fm
         .get("type")
         .and_then(|v| v.as_str())
-        .map(crate::graph::normalize_node_type);
+        .map(|t| crate::graph::normalize_node_type_with_genre(t, genre));
     crate::graph::is_excluded_from_consolidation(norm_type)
 }
 

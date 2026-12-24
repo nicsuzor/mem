@@ -138,13 +138,13 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let doc_type = args.get("type").and_then(|v| v.as_str());
-        let (effective_doc_type, implied_genre) =
-            super::handlers_document::resolve_type_and_genre_filter(doc_type);
         let explicit_genre = args
             .get("genre")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let (effective_doc_type, effective_genre) =
+            super::handlers_document::resolve_type_and_genre_filter(doc_type, explicit_genre);
         let tiers = parse_search_tier_mask(args, effective_doc_type)?;
 
         let pattern = if as_regex {
@@ -205,8 +205,7 @@ impl PkbSearchServer {
             }
             if !super::handlers_document::matches_genre_filter(
                 n.genre.as_deref(),
-                implied_genre,
-                explicit_genre,
+                effective_genre,
             ) {
                 continue;
             }

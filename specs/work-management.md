@@ -15,7 +15,7 @@ Tasks are how the PKB tracks multi-session work, dependencies and strategic work
 | Tool | Purpose |
 | --- | --- |
 | `create_task` | Create a task or target |
-| `claim_task` | Claim a task (`in_progress`), or instantiate a workflow template |
+| `claim_task` | Claim a task (`in_progress`), or instantiate a workflow (`type: workflow`) |
 | `get_task` | Task details and relationship context |
 | `update_task` | Non-terminal field changes (tags, assignee, body, intent) |
 | `release_task` | Hand back or close a task, with a required summary |
@@ -34,7 +34,7 @@ Every task has an `assignee`: `user` only for the user's own work (something onl
 
 `claim_task(id)` moves a task to `in_progress` for the claimant.
 
-Called on a `type: work, genre: template` node, it instead creates a datestamped instance with `status: in_progress` and leaves the template untouched. Templates are pre-planned work with known acceptance criteria, so instances skip the `inbox → ready` gate. The instance copies the template's title (datestamped), tags, priority, project, parent, consequence, `contributes_to`, `depends_on`, `soft_depends_on`, `goal_type`, stakeholder and assignee where present, and records `template_id`. `severity` (`0`–`4`, `SEV0`–`SEV4`) belongs only to `type: target` and sits outside flow maths, so it is never copied onto `type: task` instances (a task's contribution to a target's severity is carried by the edge weight to the target).
+Called on a `type: workflow` node (or legacy `type: template` / `type: work, genre: template`), it instead creates a datestamped instance with `status: in_progress` and leaves the workflow untouched. Workflows are pre-planned work with known acceptance criteria, so instances skip the `inbox → ready` gate. The instance copies the workflow's title (datestamped), tags, priority, project, parent, consequence, `contributes_to`, `depends_on`, `soft_depends_on`, `goal_type`, stakeholder and assignee where present, and records `template_id`. `severity` (`0`–`4`, `SEV0`–`SEV4`) belongs only to `type: target` and sits outside flow maths, so it is never copied onto `type: task` instances (a task's contribution to a target's severity is carried by the edge weight to the target).
 
 ### Releasing
 

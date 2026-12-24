@@ -194,7 +194,7 @@ Every response envelope states what ran. When the reranker ran: `ranking: "reran
 
 ### 9.3. Type filters
 
-A `type` filter expands a family keyword to its member types. The families are the constants `NOTE_FAMILY`, `TASK_FAMILY`, `WORK_FAMILY`, `LOG_FAMILY`, `TARGET_FAMILY` and `CONTACT_FAMILY` in `src/vectordb.rs`; they follow the legacy-name mapping in `specs/pkb-type-taxonomy.md`, but the code constants are the authority (`NOTE_FAMILY` currently omits `article`, `reading-guide` and `talk`, which the type normaliser maps to `knowledge`). Keywords: `note`/`notes`/`knowledge`, `task`/`tasks`/`actionable`, `work`/`works`/`document`, `log`/`logs`, `target`/`targets`/`goal`/`goals`, `contact`/`contacts`.
+A `type` filter expands a family keyword to its member types. The families are the constants `NOTE_FAMILY`, `TASK_FAMILY`, `WORK_FAMILY`, `WORKFLOW_FAMILY`, `LOG_FAMILY`, `TARGET_FAMILY` and `CONTACT_FAMILY` in `src/vectordb.rs`; they follow the legacy-name mapping in `specs/pkb-type-taxonomy.md`, but the code constants are the authority (`NOTE_FAMILY` currently omits `article`, `reading-guide` and `talk`, which the type normaliser maps to `knowledge`). Keywords: `note`/`notes`/`knowledge`, `task`/`tasks`/`actionable`, `work`/`works`/`document`, `workflow`/`workflows`/`template`/`templates`, `log`/`logs`, `target`/`targets`/`goal`/`goals`, `contact`/`contacts`.
 
 - `=note` matches only the literal stored type, with no expansion.
 - `!=note` excludes only that literal type.

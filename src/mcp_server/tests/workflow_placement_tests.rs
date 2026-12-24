@@ -1,7 +1,7 @@
-//! Workflows (`type: template`) are filed as `<snake_case id>.md` — the id
-//! only, no title — in `workflows/` (no project) or `<project>/workflows/`
-//! (project-scoped), by both `create` and `convert_document`. An explicit
-//! `dir` still overrides the default directory.
+//! Workflows (`type: workflow`, plus legacy `type: template` / `type: work, genre: template`)
+//! are filed as `<snake_case id>.md` — the id only, no title — in `workflows/`
+//! (no project) or `<project>/workflows/` (project-scoped), by both `create`
+//! and `convert_document`. An explicit `dir` still overrides the default directory.
 
 use super::*;
 
@@ -39,7 +39,7 @@ fn json_of(res: &CallToolResult) -> serde_json::Value {
 }
 
 #[test]
-fn create_template_without_project_lands_in_workflows_by_snake_id() {
+fn create_workflow_without_project_lands_in_workflows_by_snake_id() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let server = make_server(root);
@@ -48,8 +48,7 @@ fn create_template_without_project_lands_in_workflows_by_snake_id() {
         .handle_create_document(&json!({
             "title": "Email sweep",
             "slug": "email-sweep",
-            "type": "work",
-            "genre": "template",
+            "type": "workflow",
             "id": "wf-email-sweep",
         }))
         .unwrap();
@@ -61,6 +60,31 @@ fn create_template_without_project_lands_in_workflows_by_snake_id() {
         fm["id"], "wf-email-sweep",
         "frontmatter id is kept verbatim"
     );
+    assert_eq!(fm["type"], "workflow");
+    assert!(fm.get("genre").is_none());
+    assert!(fm.get("project").is_none());
+}
+
+#[test]
+fn create_legacy_work_template_still_lands_in_workflows_by_snake_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let server = make_server(root);
+
+    server
+        .handle_create_document(&json!({
+            "title": "Legacy sweep",
+            "slug": "legacy-sweep",
+            "type": "work",
+            "genre": "template",
+            "id": "wf-legacy-sweep",
+        }))
+        .unwrap();
+
+    let path = root.join("workflows/wf_legacy_sweep.md");
+    assert!(path.exists(), "expected {}", path.display());
+    let fm = frontmatter(&path);
+    assert_eq!(fm["id"], "wf-legacy-sweep");
     assert_eq!(fm["type"], "work");
     assert_eq!(fm["genre"], "template");
     assert!(fm.get("project").is_none());
@@ -76,8 +100,7 @@ fn create_template_with_project_lands_in_project_workflows() {
         .handle_create_document(&json!({
             "title": "Dev task",
             "slug": "dev-task",
-            "type": "work",
-            "genre": "template",
+            "type": "workflow",
             "id": "wf-dev-task",
             "project": "aops",
         }))
@@ -87,6 +110,7 @@ fn create_template_with_project_lands_in_project_workflows() {
     assert!(path.exists(), "expected {}", path.display());
     let fm = frontmatter(&path);
     assert_eq!(fm["id"], "wf-dev-task");
+    assert_eq!(fm["type"], "workflow");
     assert_eq!(fm["project"], "aops");
 }
 
@@ -100,8 +124,7 @@ fn create_template_canonicalises_project_alias() {
         .handle_create_document(&json!({
             "title": "Alpha flow",
             "slug": "alpha-flow",
-            "type": "work",
-            "genre": "template",
+            "type": "workflow",
             "id": "wf-alpha-flow",
             "project": "ProjectAlpha",
         }))
@@ -121,8 +144,7 @@ fn create_template_rejects_unregistered_project() {
     let res = server.handle_create_document(&json!({
         "title": "Ghost",
         "slug": "ghost",
-        "type": "work",
-        "genre": "template",
+        "type": "workflow",
         "id": "wf-ghost",
         "project": "no-such-project",
     }));
@@ -140,8 +162,7 @@ fn create_template_explicit_dir_overrides_default() {
         .handle_create_document(&json!({
             "title": "Elsewhere",
             "slug": "elsewhere",
-            "type": "work",
-            "genre": "template",
+            "type": "workflow",
             "id": "wf-elsewhere",
             "project": "aops",
             "dir": "custom/place",
@@ -217,7 +238,27 @@ fn write_note(root: &Path, rel: &str, extra: &str) -> PathBuf {
 }
 
 #[test]
-fn convert_to_template_without_project_lands_in_workflows() {
+fn convert_to_workflow_without_project_lands_in_workflows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let old = write_note(root, "notes/wf-weekly-review_weekly_review.md", "");
+    let server = make_server(root);
+
+    let out = json_of(
+        &server
+            .handle_convert_document(&json!({ "id": "wf-weekly-review", "type": "workflow" }))
+            .unwrap(),
+    );
+    assert_eq!(out["path"], "workflows/wf_weekly_review.md");
+    assert!(!old.exists());
+    let fm = frontmatter(&root.join("workflows/wf_weekly_review.md"));
+    assert_eq!(fm["id"], "wf-weekly-review");
+    assert_eq!(fm["type"], "workflow");
+    assert!(fm.get("genre").is_none());
+}
+
+#[test]
+fn convert_legacy_work_template_without_project_lands_in_workflows() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let old = write_note(
@@ -247,13 +288,13 @@ fn convert_to_template_uses_existing_project() {
     write_note(
         root,
         "notes/wf-weekly-review_weekly_review.md",
-        "project: mem\ngenre: template\n",
+        "project: mem\n",
     );
     let server = make_server(root);
 
     let out = json_of(
         &server
-            .handle_convert_document(&json!({ "id": "wf-weekly-review", "type": "work" }))
+            .handle_convert_document(&json!({ "id": "wf-weekly-review", "type": "workflow" }))
             .unwrap(),
     );
     assert_eq!(out["path"], "mem/workflows/wf_weekly_review.md");
@@ -267,7 +308,7 @@ fn convert_to_template_explicit_dir_overrides_default() {
     write_note(
         root,
         "notes/wf-weekly-review_weekly_review.md",
-        "project: mem\ngenre: template\n",
+        "project: mem\n",
     );
     let server = make_server(root);
 
@@ -275,7 +316,7 @@ fn convert_to_template_explicit_dir_overrides_default() {
         &server
             .handle_convert_document(&json!({
                 "id": "wf-weekly-review",
-                "type": "work",
+                "type": "workflow",
                 "dir": "elsewhere",
             }))
             .unwrap(),

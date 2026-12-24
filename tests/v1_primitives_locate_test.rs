@@ -1,4 +1,4 @@
-//! Regression test suite for the clean-break 7-primitive schema, load-time normalizer,
+//! Regression test suite for the clean-break 8-primitive schema, load-time normalizer,
 //! open-ended finite `worth`, `locate()`, `upsert_section()`, and `log`-only `append`.
 
 use mem::embeddings::Embedder;
@@ -74,11 +74,12 @@ fn structured(res: CallToolResult) -> serde_json::Value {
 }
 
 #[test]
-fn test_seven_canonical_primitives_only() {
+fn test_eight_canonical_primitives_only() {
     let expected: BTreeSet<&str> = [
         "index",
         "knowledge",
         "work",
+        "workflow",
         "contact",
         "task",
         "target",
@@ -89,9 +90,9 @@ fn test_seven_canonical_primitives_only() {
     let actual: BTreeSet<&str> = VALID_NODE_TYPES.iter().copied().collect();
     assert_eq!(
         actual, expected,
-        "VALID_NODE_TYPES must be strictly the 7 canonical primitives"
+        "VALID_NODE_TYPES must be strictly the 8 canonical primitives"
     );
-    assert_eq!(VALID_NODE_TYPES.len(), 7);
+    assert_eq!(VALID_NODE_TYPES.len(), 8);
 
     for t in &expected {
         assert!(
@@ -159,7 +160,8 @@ fn test_load_time_normalizer_maps_all_legacy_types_deterministically() {
         ("case", "work"),
         ("spec", "work"),
         ("audit-report", "work"),
-        ("template", "work"),
+        ("workflow", "workflow"),
+        ("template", "workflow"),
         ("contact", "contact"),
         ("task", "task"),
         ("pr", "task"),
@@ -210,9 +212,35 @@ fn test_load_time_normalizer_maps_all_legacy_types_deterministically() {
         );
     }
 
+    let legacy_work_tmpl = root.join("doc_work_genre_template.md");
+    std::fs::write(
+        &legacy_work_tmpl,
+        "---\nid: doc-work-tmpl\ntitle: Legacy Work Template\ntype: work\ngenre: template\n---\n\nBody text.\n",
+    )
+    .unwrap();
+    let doc = parse_file_relative(&legacy_work_tmpl, root).expect("document parses");
+    assert_eq!(
+        doc.doc_type.as_deref(),
+        Some("workflow"),
+        "PkbDocument::doc_type for type: work + genre: template must normalize to 'workflow'"
+    );
+    let node = GraphNode::from_pkb_document(&doc);
+    assert_eq!(
+        node.node_type.as_deref(),
+        Some("workflow"),
+        "GraphNode::node_type for type: work + genre: template must normalize to 'workflow'"
+    );
+    assert_eq!(node.raw_node_type.as_deref(), Some("work"));
+    assert!(
+        node.parse_warnings.is_empty(),
+        "type: work + genre: template should emit no parse warning: {:?}",
+        node.parse_warnings
+    );
+
     assert_eq!(derive_tier(Some("log"), None), CorpusTier::Log);
     assert_eq!(derive_tier(Some("knowledge"), None), CorpusTier::Knowledge);
     assert_eq!(derive_tier(Some("work"), None), CorpusTier::Knowledge);
+    assert_eq!(derive_tier(Some("workflow"), None), CorpusTier::Knowledge);
     assert_eq!(derive_tier(Some("index"), None), CorpusTier::Knowledge);
     assert_eq!(
         derive_tier(Some("knowledge"), Some("archived")),

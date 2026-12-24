@@ -592,13 +592,13 @@ impl PkbSearchServer {
         let reranker_loaded = self.reranker.is_model_loaded();
 
         let doc_type = args.get("type").and_then(|v| v.as_str());
-        let (effective_doc_type, implied_genre) =
-            super::handlers_document::resolve_type_and_genre_filter(doc_type);
         let explicit_genre = args
             .get("genre")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let (effective_doc_type, effective_genre) =
+            super::handlers_document::resolve_type_and_genre_filter(doc_type, explicit_genre);
         let allowed_tiers = parse_search_tier_mask(args, effective_doc_type)?;
         let include_superseded = args
             .get("include_superseded")
@@ -724,8 +724,7 @@ impl PkbSearchServer {
 
         let fetch_limit = (crate::ranking::POOL_SIZE_DENSE + crate::ranking::POOL_SIZE_LEX).max(
             if effective_doc_type.is_some()
-                || implied_genre.is_some()
-                || explicit_genre.is_some()
+                || effective_genre.is_some()
                 || actionable_only
             {
                 limit.saturating_add(offset) * 10
@@ -761,11 +760,10 @@ impl PkbSearchServer {
                     return false;
                 }
             }
-            !(implied_genre.is_some() || explicit_genre.is_some())
+            effective_genre.is_none()
                 || super::handlers_document::matches_genre_filter(
                     node.genre.as_deref(),
-                    implied_genre,
-                    explicit_genre,
+                    effective_genre,
                 )
         };
 

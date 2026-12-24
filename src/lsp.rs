@@ -66,7 +66,7 @@ pub fn type_codicon(node_type: &str) -> &'static str {
         "memory" => "$(history)",
         "project" | "epic" => "$(project)",
         "pr" => "$(git-pull-request)",
-        "spec" | "template" => "$(file-code)",
+        "spec" | "template" | "workflow" => "$(file-code)",
         _ => "$(symbol-misc)",
     }
 }
@@ -907,6 +907,7 @@ impl LspServer {
                             "info" | "reference" => (4, 32),
                             _ => (6, 128),
                         },
+                        "workflow" => (6, 128),
                         _ => match raw_type {
                             "subtask" | "epic" | "project" => match status {
                                 Some("ready") => (0, 1 | 16),

@@ -44,40 +44,43 @@ pub(crate) const GET_DOCUMENT_FIELDS: &[&str] = &[
     "type",
 ];
 
-pub(super) fn resolve_type_and_genre_filter(
-    doc_type: Option<&str>,
-) -> (Option<&str>, Option<&'static str>) {
-    let Some(raw) = doc_type else {
-        return (None, None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains(',') || trimmed.starts_with('!') {
-        return (doc_type, None);
-    }
-    let exact = trimmed.strip_prefix('=').unwrap_or(trimmed).trim();
-    if exact.eq_ignore_ascii_case("template") || exact.eq_ignore_ascii_case("workflow") {
-        (Some("work"), Some("template"))
+pub(super) fn resolve_type_and_genre_filter<'a>(
+    doc_type: Option<&'a str>,
+    explicit_genre: Option<&'a str>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    let explicit_is_template = explicit_genre.is_some_and(|g| g.eq_ignore_ascii_case("template"));
+    if let Some(raw) = doc_type {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !trimmed.contains(',') && !trimmed.starts_with('!') {
+            let exact = trimmed.strip_prefix('=').unwrap_or(trimmed).trim();
+            if exact.eq_ignore_ascii_case("template") || exact.eq_ignore_ascii_case("workflow") {
+                let genre = if explicit_is_template {
+                    None
+                } else {
+                    explicit_genre
+                };
+                return (Some("workflow"), genre);
+            }
+            if exact.eq_ignore_ascii_case("work") && explicit_is_template {
+                return (Some("workflow"), None);
+            }
+        }
+        (doc_type, explicit_genre)
+    } else if explicit_is_template {
+        (Some("workflow"), None)
     } else {
-        (doc_type, None)
+        (None, explicit_genre)
     }
 }
 
 pub(super) fn matches_genre_filter(
     node_genre: Option<&str>,
-    implied_genre: Option<&'static str>,
-    explicit_genre: Option<&str>,
+    effective_genre: Option<&str>,
 ) -> bool {
-    if let Some(req) = implied_genre {
-        if !node_genre.is_some_and(|g| g.eq_ignore_ascii_case(req)) {
-            return false;
-        }
+    match effective_genre {
+        Some(req) => node_genre.is_some_and(|g| g.eq_ignore_ascii_case(req)),
+        None => true,
     }
-    if let Some(req) = explicit_genre {
-        if !node_genre.is_some_and(|g| g.eq_ignore_ascii_case(req)) {
-            return false;
-        }
-    }
-    true
 }
 
 pub(crate) const LIST_DOCUMENTS_FIELDS: &[&str] = &[
@@ -542,12 +545,13 @@ impl PkbSearchServer {
             }
         });
         let doc_type = args.get("type").and_then(|v| v.as_str());
-        let (effective_doc_type, implied_genre) = resolve_type_and_genre_filter(doc_type);
         let explicit_genre = args
             .get("genre")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let (effective_doc_type, effective_genre) =
+            resolve_type_and_genre_filter(doc_type, explicit_genre);
         let raw_project = args
             .get("project")
             .and_then(|v| v.as_str())
@@ -636,7 +640,7 @@ impl PkbSearchServer {
                 if !crate::vectordb::matches_type_filter(display_type, effective_doc_type) {
                     return None;
                 }
-                if !matches_genre_filter(node.genre.as_deref(), implied_genre, explicit_genre) {
+                if !matches_genre_filter(node.genre.as_deref(), effective_genre) {
                     return None;
                 }
                 if let Some(ref want_proj) = resolved_project {

@@ -46,7 +46,7 @@ fn test_create_document_rejects_non_task_child_of_task() {
     seed_pkb(dir.path());
     let server = make_server(dir.path());
 
-    for doc_type in ["index", "knowledge", "work", "contact", "log"] {
+    for doc_type in ["index", "knowledge", "work", "workflow", "contact", "log"] {
         let err = server
             .handle_create_document(&json!({
                 "title": format!("Child {doc_type}"),
