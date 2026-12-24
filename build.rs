@@ -184,11 +184,7 @@ fn parse_frontmatter<'a>(content: &'a str, path: &Path) -> (String, String, &'a 
     (name, description, body)
 }
 
-fn required_frontmatter_string(
-    mapping: &serde_yaml::Mapping,
-    field: &str,
-    path: &Path,
-) -> String {
+fn required_frontmatter_string(mapping: &serde_yaml::Mapping, field: &str, path: &Path) -> String {
     let Some(val) = mapping.get(serde_yaml::Value::String(field.to_string())) else {
         panic!(
             "{}: YAML frontmatter missing required field '{field}'",

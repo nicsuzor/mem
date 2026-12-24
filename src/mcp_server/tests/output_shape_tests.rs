@@ -1156,7 +1156,10 @@ fn test_get_task_and_get_document_metadata_and_summary_omit_heavy_links() {
         full_task.get("links_in").is_none(),
         "default detail=full must omit links_in"
     );
-    assert_eq!(full_task.get("links_in_count").and_then(|v| v.as_u64()), Some(15));
+    assert_eq!(
+        full_task.get("links_in_count").and_then(|v| v.as_u64()),
+        Some(15)
+    );
     let fan_in_task = server
         .handle_get_task(&json!({"id": "hub-task", "detail": "full", "include_fan_in": true}))
         .unwrap()
@@ -1207,7 +1210,10 @@ fn test_get_task_and_get_document_metadata_and_summary_omit_heavy_links() {
         full_doc.get("links_in").is_none(),
         "default detail=full get_document must omit links_in"
     );
-    assert_eq!(full_doc.get("links_in_count").and_then(|v| v.as_u64()), Some(15));
+    assert_eq!(
+        full_doc.get("links_in_count").and_then(|v| v.as_u64()),
+        Some(15)
+    );
     let fan_in_doc = server
         .handle_get_document(&json!({"id": "hub-doc", "detail": "full", "include_fan_in": true}))
         .unwrap()
@@ -1280,7 +1286,9 @@ fn test_hub_bounded_reads_item_max_bytes_parent_filter_and_list_doc_fields() {
         assert_eq!(expanded["children"].as_array().unwrap().len(), 106);
 
         let capped = server
-            .handle_get_task(&json!({"id": "hub-parent", "include_fan_in": true, "max_bytes": 1200}))
+            .handle_get_task(
+                &json!({"id": "hub-parent", "include_fan_in": true, "max_bytes": 1200}),
+            )
             .unwrap()
             .structured_content
             .unwrap();
@@ -1293,7 +1301,9 @@ fn test_hub_bounded_reads_item_max_bytes_parent_filter_and_list_doc_fields() {
 
         // 3. list_tasks(parent=...) paginates cleanly
         let page1 = server
-            .handle_list_tasks(&json!({"parent": "hub-parent", "limit": 20, "offset": 0, "format": "json"}))
+            .handle_list_tasks(
+                &json!({"parent": "hub-parent", "limit": 20, "offset": 0, "format": "json"}),
+            )
             .unwrap()
             .structured_content
             .unwrap();

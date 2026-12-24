@@ -1978,9 +1978,7 @@ impl PkbSearchServer {
             if let Some((id, stored_doc_type, _stored_hash, is_empty_embeddings)) =
                 known_docs.get(&rel_path_buf)
             {
-                let type_matches_graph = graph_types
-                    .get(id)
-                    .is_none_or(|gt| gt == stored_doc_type);
+                let type_matches_graph = graph_types.get(id).is_none_or(|gt| gt == stored_doc_type);
                 if !*is_empty_embeddings
                     && type_matches_graph
                     && cached_stamps.get(&rel_path_buf) == Some(&current_stamp)
@@ -3412,10 +3410,10 @@ impl PkbSearchServer {
                 .emit(crate::event_feed::NewEvent {
                     event_type: "comment.posted".to_string(),
                     project: comment_project,
-                    role,
+                    role: role.clone(),
                     actor: self.current_actor_opt(),
-                    task_id,
-                    doc_id,
+                    task_id: task_id.clone(),
+                    doc_id: doc_id.clone(),
                     verdict_id: None,
                     artifacts: Vec::new(),
                     summary: crate::event_feed::truncate_summary(trimmed),
@@ -3431,7 +3429,14 @@ impl PkbSearchServer {
 
         let page = self
             .event_feed
-            .query_page(project.as_deref(), since_seq, limit)
+            .query_page_filtered(
+                project.as_deref(),
+                task_id.as_deref(),
+                doc_id.as_deref(),
+                role.as_deref(),
+                since_seq,
+                limit,
+            )
             .map_err(|e| McpError {
                 code: ErrorCode::INTERNAL_ERROR,
                 message: Cow::from(format!("Failed to query event feed: {e}")),
@@ -3545,58 +3550,57 @@ async fn mcp_protocol_middleware(
     }
     let req_proto = req.headers().get("mcp-protocol-version").cloned();
     let mut should_inspect_response_proto = false;
-    let req =
-        if req_proto.is_none() && req.method() == Method::POST && req.uri().path() == "/mcp" {
-            let (parts, body) = req.into_parts();
-            match axum::body::to_bytes(body, 4 * 1024 * 1024).await {
-                Ok(bytes) => {
-                    if let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                        let method = json_val.get("method").and_then(|v| v.as_str());
-                        should_inspect_response_proto =
-                            matches!(method, Some("initialize") | Some("server/discover"));
-                        let has_id = json_val.get("id").is_some_and(|v| !v.is_null());
-                        let has_meta_proto = json_val
-                            .get("params")
-                            .and_then(|p| p.get("_meta"))
-                            .and_then(|m| m.get("io.modelcontextprotocol/protocolVersion"))
-                            .and_then(|v| v.as_str())
-                            .is_some();
-                        if has_id
-                            && !has_meta_proto
-                            && method.is_some_and(|m| m != "initialize" && m != "server/discover")
-                        {
-                            let err_body = serde_json::json!({
-                                "jsonrpc": "2.0",
-                                "id": json_val
-                                    .get("id")
-                                    .cloned()
-                                    .unwrap_or(serde_json::Value::Null),
-                                "error": {
-                                    "code": -32602,
-                                    "message": "Invalid params: request without MCP-Protocol-Version header requires io.modelcontextprotocol/protocolVersion in params._meta"
-                                }
-                            });
-                            return Response::builder()
-                                .status(StatusCode::BAD_REQUEST)
-                                .header(header::CONTENT_TYPE, "application/json")
-                                .body(axum::body::Body::from(
-                                    serde_json::to_vec(&err_body).unwrap_or_default(),
-                                ))
-                                .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
-                        }
+    let req = if req_proto.is_none() && req.method() == Method::POST && req.uri().path() == "/mcp" {
+        let (parts, body) = req.into_parts();
+        match axum::body::to_bytes(body, 4 * 1024 * 1024).await {
+            Ok(bytes) => {
+                if let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    let method = json_val.get("method").and_then(|v| v.as_str());
+                    should_inspect_response_proto =
+                        matches!(method, Some("initialize") | Some("server/discover"));
+                    let has_id = json_val.get("id").is_some_and(|v| !v.is_null());
+                    let has_meta_proto = json_val
+                        .get("params")
+                        .and_then(|p| p.get("_meta"))
+                        .and_then(|m| m.get("io.modelcontextprotocol/protocolVersion"))
+                        .and_then(|v| v.as_str())
+                        .is_some();
+                    if has_id
+                        && !has_meta_proto
+                        && method.is_some_and(|m| m != "initialize" && m != "server/discover")
+                    {
+                        let err_body = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": json_val
+                                .get("id")
+                                .cloned()
+                                .unwrap_or(serde_json::Value::Null),
+                            "error": {
+                                "code": -32602,
+                                "message": "Invalid params: request without MCP-Protocol-Version header requires io.modelcontextprotocol/protocolVersion in params._meta"
+                            }
+                        });
+                        return Response::builder()
+                            .status(StatusCode::BAD_REQUEST)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(axum::body::Body::from(
+                                serde_json::to_vec(&err_body).unwrap_or_default(),
+                            ))
+                            .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
                     }
-                    axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))
                 }
-                Err(_) => {
-                    return Response::builder()
-                        .status(StatusCode::PAYLOAD_TOO_LARGE)
-                        .body(axum::body::Body::from("Payload Too Large"))
-                        .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
-                }
+                axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))
             }
-        } else {
-            req
-        };
+            Err(_) => {
+                return Response::builder()
+                    .status(StatusCode::PAYLOAD_TOO_LARGE)
+                    .body(axum::body::Body::from("Payload Too Large"))
+                    .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
+            }
+        }
+    } else {
+        req
+    };
     let mut resp = next.run(req).await;
     let proto_header = HeaderName::from_static("mcp-protocol-version");
     let content_len_too_large = resp
@@ -5286,9 +5290,8 @@ mod part_b_concurrency_and_freshness_tests {
             Some(2500)
         );
         assert_eq!(
-            server.hydrate_outer_budget_ms(
-                &serde_json::json!({"prompt": "hi", "budget_ms": 99_999})
-            ),
+            server
+                .hydrate_outer_budget_ms(&serde_json::json!({"prompt": "hi", "budget_ms": 99_999})),
             Some(5000)
         );
         assert_eq!(
@@ -5300,9 +5303,8 @@ mod part_b_concurrency_and_freshness_tests {
             None
         );
         assert_eq!(
-            server.hydrate_outer_budget_ms(
-                &serde_json::json!({"prompt": "hi", "budget_ms": "bad"})
-            ),
+            server
+                .hydrate_outer_budget_ms(&serde_json::json!({"prompt": "hi", "budget_ms": "bad"})),
             None
         );
     }

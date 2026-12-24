@@ -82,11 +82,7 @@ fn update_task_leaves_unmentioned_unrecognised_keys_alone() {
         root.join(&graph.resolve(&id).expect("task in graph").path)
     };
     let content = std::fs::read_to_string(&path).unwrap();
-    let seeded = content.replacen(
-        "---\n",
-        "---\ncustom_unrecognised_key: custom_value_1\n",
-        1,
-    );
+    let seeded = content.replacen("---\n", "---\ncustom_unrecognised_key: custom_value_1\n", 1);
     std::fs::write(&path, seeded).unwrap();
     server.rebuild_graph();
 

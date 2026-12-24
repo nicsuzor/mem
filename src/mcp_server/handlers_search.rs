@@ -174,7 +174,6 @@ impl PkbSearchServer {
         }
     }
 
-
     pub(crate) fn handle_pkb_search(&self, args: &JsonValue) -> Result<CallToolResult, McpError> {
         let detail = args
             .get("detail")
@@ -434,7 +433,8 @@ impl PkbSearchServer {
             if !include_superseded && node.is_superseded() {
                 return false;
             }
-            if !crate::vectordb::matches_type_filter(node.node_type.as_deref(), effective_doc_type) {
+            if !crate::vectordb::matches_type_filter(node.node_type.as_deref(), effective_doc_type)
+            {
                 return false;
             }
             if actionable_only {
@@ -950,7 +950,6 @@ impl PkbSearchServer {
         self.attach_reranker_reason(&mut payload, reranker_loaded);
         Ok(Self::structured_result(output, payload))
     }
-
 }
 
 #[cfg(test)]
@@ -1002,8 +1001,7 @@ mod title_match_ranking_tests {
     #[test]
     fn title_match_boost_is_zero_when_either_side_has_no_content_words() {
         // Only stopwords on the query side after filtering.
-        let boost =
-            crate::ranking::title_match_boost("the a of", "Write Reference For Sam Rivera");
+        let boost = crate::ranking::title_match_boost("the a of", "Write Reference For Sam Rivera");
         assert_eq!(boost, 0.0);
     }
 
@@ -2644,10 +2642,11 @@ mod search_status_projection_tests {
             .embedder
             .encode_query("stale archival canary token")
             .unwrap();
-        server
-            .store
-            .write()
-            .insert_precomputed(&active_doc, vec![active_doc.body.clone()], vec![emb]);
+        server.store.write().insert_precomputed(
+            &active_doc,
+            vec![active_doc.body.clone()],
+            vec![emb],
+        );
 
         std::fs::write(
             &path,
@@ -2677,7 +2676,10 @@ mod search_status_projection_tests {
     fn test_search_actionable_only_gates_pre_pool() {
         let dir = tempfile::tempdir().expect("tempdir");
         let server = build_seeded_server(dir.path());
-        let emb = server.embedder.encode_query("prepool target alpha").unwrap();
+        let emb = server
+            .embedder
+            .encode_query("prepool target alpha")
+            .unwrap();
         for i in 0..5 {
             let p = server.pkb_root.join(format!("notes/noise-{i}.md"));
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -2687,10 +2689,11 @@ mod search_status_projection_tests {
             )
             .unwrap();
             let doc = crate::pkb::parse_file(&p).unwrap();
-            server
-                .store
-                .write()
-                .insert_precomputed(&doc, vec![doc.body.clone()], vec![emb.clone()]);
+            server.store.write().insert_precomputed(
+                &doc,
+                vec![doc.body.clone()],
+                vec![emb.clone()],
+            );
             server
                 .graph
                 .write()

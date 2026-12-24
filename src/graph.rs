@@ -1417,8 +1417,8 @@ pub fn create_id_verbatim(prefix: &str) -> String {
 pub fn resolve_status_alias(status: &str) -> &str {
     match status {
         // Passthrough — canonical values
-        "inbox" | "ready" | "queued" | "in_progress" | "review" | "done" | "paused"
-        | "someday" | "cancelled" | "partial" | "failed" => status,
+        "inbox" | "ready" | "queued" | "in_progress" | "review" | "done" | "paused" | "someday"
+        | "cancelled" | "partial" | "failed" => status,
 
         // Legacy "active" = in-flight / claimed work. The old
         // taxonomy collapsed ready/queued/in_progress into one "active" label, but
@@ -2266,9 +2266,9 @@ impl GraphNode {
                 .and_then(|v| v.as_str())
                 .map(|s| resolve_status_alias(s).to_string())
         });
-        let status_superseded = fm.as_ref().is_some_and(|f| {
-            is_superseded_status(f.get("status").and_then(|v| v.as_str()))
-        });
+        let status_superseded = fm
+            .as_ref()
+            .is_some_and(|f| is_superseded_status(f.get("status").and_then(|v| v.as_str())));
         let intent = fm.as_ref().and_then(|f| {
             f.get("intent")
                 .or_else(|| f.get("priority"))

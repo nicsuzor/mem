@@ -682,10 +682,7 @@ fn test_stdio_tool_call() {
 
 #[test]
 fn test_stdio_prompts_disabled_returns_method_not_found() {
-    let responses = stdio_session(&[
-        discover_request(1),
-        prompts_list_request(2),
-    ]);
+    let responses = stdio_session(&[discover_request(1), prompts_list_request(2)]);
 
     let list_response = responses
         .iter()
@@ -1384,11 +1381,7 @@ fn test_http_concurrent_stateless_calls() {
                 let result = http_call_tool(
                     port,
                     2 + i,
-                    if i == 0 {
-                        "status"
-                    } else {
-                        "list_tasks"
-                    },
+                    if i == 0 { "status" } else { "list_tasks" },
                     json!({ "session_id": format!("concurrent-sess-{i}") }),
                 );
                 (i, result)

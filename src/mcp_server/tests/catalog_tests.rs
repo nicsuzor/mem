@@ -125,7 +125,13 @@ fn test_no_retired_tools_remain_and_export_graph_is_published() {
 
     let tmp = tempfile::tempdir().unwrap();
     let server = make_test_server(tmp.path());
-    for removed in ["task_summary", "nested_tasks", "get_stats", "refresh_graph", "find_duplicates"] {
+    for removed in [
+        "task_summary",
+        "nested_tasks",
+        "get_stats",
+        "refresh_graph",
+        "find_duplicates",
+    ] {
         let err = server
             .dispatch_tool_sync(removed, &serde_json::json!({}))
             .expect_err("removed tool must fail dispatch");

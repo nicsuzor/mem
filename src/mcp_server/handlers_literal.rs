@@ -266,10 +266,8 @@ impl PkbSearchServer {
             if !crate::vectordb::matches_type_filter(n.node_type.as_deref(), effective_doc_type) {
                 continue;
             }
-            if !super::handlers_document::matches_genre_filter(
-                n.genre.as_deref(),
-                effective_genre,
-            ) {
+            if !super::handlers_document::matches_genre_filter(n.genre.as_deref(), effective_genre)
+            {
                 continue;
             }
             let effective_mod = n
@@ -302,13 +300,11 @@ impl PkbSearchServer {
                 let raw_superseded = text.strip_prefix("---").is_some_and(|rest| {
                     let fm_end = rest.find("\n---").unwrap_or(0);
                     rest[..fm_end].lines().any(|line| {
-                        line.trim()
-                            .strip_prefix("status:")
-                            .is_some_and(|val| {
-                                val.trim()
-                                    .trim_matches(|c| c == '"' || c == '\'')
-                                    .eq_ignore_ascii_case("superseded")
-                            })
+                        line.trim().strip_prefix("status:").is_some_and(|val| {
+                            val.trim()
+                                .trim_matches(|c| c == '"' || c == '\'')
+                                .eq_ignore_ascii_case("superseded")
+                        })
                     })
                 });
                 if raw_superseded {
@@ -422,8 +418,7 @@ impl PkbSearchServer {
                     o["modified"] = serde_json::json!(h.modified);
                 }
                 if !is_metadata {
-                    let (snip_out, trunc, total_bytes) =
-                        truncate_utf8_bytes(&h.snippet, max_bytes);
+                    let (snip_out, trunc, total_bytes) = truncate_utf8_bytes(&h.snippet, max_bytes);
                     o["snippet"] = serde_json::json!(snip_out.as_ref());
                     if max_bytes.is_some() || trunc {
                         o["truncated"] = serde_json::json!(trunc);

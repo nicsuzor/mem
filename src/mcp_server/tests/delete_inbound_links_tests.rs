@@ -110,9 +110,9 @@ fn test_batch_delete_excludes_linkers_deleted_in_same_batch() {
         .as_array()
         .expect("lint_warnings must surface broken links on surviving linker");
     assert!(
-        warnings
-            .iter()
-            .any(|w| w["id"] == json!("note-c") && w["rule"].as_str().unwrap_or("").contains("link")),
+        warnings.iter().any(
+            |w| w["id"] == json!("note-c") && w["rule"].as_str().unwrap_or("").contains("link")
+        ),
         "expected broken link warning on note-c, got: {warnings:?}"
     );
 }
@@ -125,7 +125,11 @@ fn test_delete_reports_other_lint_violations_on_surviving_linker() {
 
     write_note(root, "note-target", "Target Note", "# Target");
     let linker_content = "---\nid: note-bad-linker\ntitle: Bad Linker\ntype: knowledge\ndepends_on:\n  - missing-dep-9999\n---\n# Linker\nSee [[note-target]].\n";
-    std::fs::write(root.join("notes").join("note-bad-linker.md"), linker_content).unwrap();
+    std::fs::write(
+        root.join("notes").join("note-bad-linker.md"),
+        linker_content,
+    )
+    .unwrap();
     server.rebuild_graph();
 
     let res = server

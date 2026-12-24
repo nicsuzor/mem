@@ -722,9 +722,11 @@ mod tests {
         // (simulating an existing index created before the exclusion).
         for name in ["AGENTS.md", "GEMINI.md", "README.md"] {
             let doc = pkb::parse_file_relative(&pkb_root.join(name), pkb_root).unwrap();
-            store
-                .write()
-                .insert_precomputed(&doc, vec![doc.body.clone()], vec![vec![0.1; EMBEDDING_DIM]]);
+            store.write().insert_precomputed(
+                &doc,
+                vec![doc.body.clone()],
+                vec![vec![0.1; EMBEDDING_DIM]],
+            );
         }
         assert_eq!(store.read().len(), 3);
 
@@ -734,7 +736,9 @@ mod tests {
         assert_eq!(report_before.stale_count, 2, "report: {report_before:?}");
         for excluded in ["AGENTS.md", "GEMINI.md", "README.md"] {
             assert!(
-                !report_before.stale_documents.contains(&excluded.to_string()),
+                !report_before
+                    .stale_documents
+                    .contains(&excluded.to_string()),
                 "staleness report must exclude root {excluded}: {report_before:?}"
             );
         }

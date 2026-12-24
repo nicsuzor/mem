@@ -346,14 +346,11 @@ fn test_list_documents_template_workflow_genre_and_project_filters() {
     let tmp = tempfile::tempdir().unwrap();
     let server = seed_template_filter_corpus(tmp.path());
 
-    let expected_templates: std::collections::BTreeSet<String> = [
-        "tmpl-legacy-beta",
-        "tmpl-work-alpha",
-        "wf-canonical-gamma",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
+    let expected_templates: std::collections::BTreeSet<String> =
+        ["tmpl-legacy-beta", "tmpl-work-alpha", "wf-canonical-gamma"]
+            .into_iter()
+            .map(String::from)
+            .collect();
     let expected_all_work: std::collections::BTreeSet<String> =
         ["review-beta", "spec-alpha", "work-plain"]
             .into_iter()
@@ -426,7 +423,10 @@ fn test_list_documents_template_workflow_genre_and_project_filters() {
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(keys, ["id", "project", "title", "type"].into_iter().collect());
+        assert_eq!(
+            keys,
+            ["id", "project", "title", "type"].into_iter().collect()
+        );
     }
 
     let beta_only = json_of(
@@ -439,7 +439,11 @@ fn test_list_documents_template_workflow_genre_and_project_filters() {
             .unwrap(),
     );
     let beta_docs = beta_only["documents"].as_array().unwrap();
-    assert_eq!(beta_docs.len(), 1, "expected only beta template: {beta_docs:?}");
+    assert_eq!(
+        beta_docs.len(),
+        1,
+        "expected only beta template: {beta_docs:?}"
+    );
     assert_eq!(beta_docs[0]["id"], "tmpl-legacy-beta");
     assert_eq!(beta_docs[0]["project"], "proj-beta");
     assert_eq!(beta_docs[0]["type"], "workflow");
@@ -467,14 +471,11 @@ fn test_search_template_workflow_and_genre_filters() {
     let tmp = tempfile::tempdir().unwrap();
     let server = seed_template_filter_corpus(tmp.path());
 
-    let expected_templates: std::collections::BTreeSet<String> = [
-        "tmpl-legacy-beta",
-        "tmpl-work-alpha",
-        "wf-canonical-gamma",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
+    let expected_templates: std::collections::BTreeSet<String> =
+        ["tmpl-legacy-beta", "tmpl-work-alpha", "wf-canonical-gamma"]
+            .into_iter()
+            .map(String::from)
+            .collect();
     let expected_all_work: std::collections::BTreeSet<String> =
         ["review-beta", "spec-alpha", "work-plain"]
             .into_iter()
@@ -531,8 +532,8 @@ fn test_search_template_workflow_and_genre_filters() {
         assert_eq!(conflict["total"], 0, "expected zero results for {args}");
     }
 
-    let props_search = crate::mcp_server::schemas::published_tool_property_set("search")
-        .expect("search props");
+    let props_search =
+        crate::mcp_server::schemas::published_tool_property_set("search").expect("search props");
     assert!(props_search.contains("genre"));
 }
 
@@ -581,14 +582,11 @@ fn test_search_workflow_finds_pre_upgrade_indexed_workflows_and_reconciles_metad
         store.set_stamps(stamps);
     }
 
-    let expected_workflows: std::collections::BTreeSet<String> = [
-        "tmpl-legacy-beta",
-        "tmpl-work-alpha",
-        "wf-canonical-gamma",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
+    let expected_workflows: std::collections::BTreeSet<String> =
+        ["tmpl-legacy-beta", "tmpl-work-alpha", "wf-canonical-gamma"]
+            .into_iter()
+            .map(String::from)
+            .collect();
     let expected_work: std::collections::BTreeSet<String> =
         ["review-beta", "spec-alpha", "work-plain"]
             .into_iter()
@@ -650,7 +648,10 @@ fn test_search_workflow_finds_pre_upgrade_indexed_workflows_and_reconciles_metad
 
     // Reconciliation refreshes the stored metadata without editing files or dropping docs.
     let (queued, evicted) = server.reconcile_vector_store();
-    assert_eq!(evicted, 0, "reconcile must not evict valid workflow entries");
+    assert_eq!(
+        evicted, 0,
+        "reconcile must not evict valid workflow entries"
+    );
     assert!(
         queued >= 2,
         "reconcile must queue stale-typed workflows for metadata refresh, got {queued}"

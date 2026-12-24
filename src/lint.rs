@@ -6107,7 +6107,10 @@ Real broken link that must be reported:
 
         let wf_res = lint_file_scoped(&wf_path, FixScope::Tier, None, None, None);
         assert!(
-            !wf_res.diagnostics.iter().any(|d| d.rule == "fm-unknown-type"),
+            !wf_res
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == "fm-unknown-type"),
             "type: workflow must not trigger fm-unknown-type: {:?}",
             wf_res.diagnostics
         );
@@ -6370,7 +6373,8 @@ Real broken link that must be reported:
 
         let (results, summary) = lint_directory(root, false, true);
         assert_eq!(
-            summary.files_checked, 2,
+            summary.files_checked,
+            2,
             "lint_directory must check only note.md and subdir/README.md, got: {:?}",
             results.iter().map(|r| &r.path).collect::<Vec<_>>()
         );

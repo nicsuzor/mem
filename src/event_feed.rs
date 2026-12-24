@@ -243,6 +243,19 @@ impl EventFeed {
         since_seq: Option<i64>,
         limit: usize,
     ) -> Result<FeedPage> {
+        self.query_page_filtered(project, None, None, None, since_seq, limit)
+    }
+
+    /// Like [`Self::query_page`] but also filters on exact `task_id`, `doc_id` and `role`.
+    pub fn query_page_filtered(
+        &self,
+        project: Option<&str>,
+        task_id: Option<&str>,
+        doc_id: Option<&str>,
+        role: Option<&str>,
+        since_seq: Option<i64>,
+        limit: usize,
+    ) -> Result<FeedPage> {
         let conn = self.conn.lock();
         let latest_seq = Self::latest_seq_conn(&conn)?;
         if limit == 0 {
@@ -251,7 +264,17 @@ impl EventFeed {
                 latest_seq,
             });
         }
-        let events = Self::query_conn(&conn, project, since_seq, Some(limit))?;
+        let events = Self::query_conn(
+            &conn,
+            &[
+                ("project", project),
+                ("task_id", task_id),
+                ("doc_id", doc_id),
+                ("role", role),
+            ],
+            since_seq,
+            Some(limit),
+        )?;
         Ok(FeedPage { events, latest_seq })
     }
 
@@ -272,7 +295,7 @@ impl EventFeed {
 
     fn query_all_since(&self, project: Option<&str>, since_seq: i64) -> Result<Vec<EventRecord>> {
         let conn = self.conn.lock();
-        Self::query_conn(&conn, project, Some(since_seq), None)
+        Self::query_conn(&conn, &[("project", project)], Some(since_seq), None)
     }
 
     fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventRecord> {
@@ -295,69 +318,44 @@ impl EventFeed {
 
     fn query_conn(
         conn: &Connection,
-        project: Option<&str>,
+        filters: &[(&str, Option<&str>)],
         since_seq: Option<i64>,
         limit: Option<usize>,
     ) -> Result<Vec<EventRecord>> {
-        let project = project.map(str::trim).filter(|s| !s.is_empty());
-        let (sql, reverse) = match (since_seq, project, limit) {
-            (Some(_), Some(_), Some(_)) => (
-                "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
-                 FROM events WHERE seq > ?1 AND project = ?2 ORDER BY seq ASC LIMIT ?3",
-                false,
-            ),
-            (Some(_), Some(_), None) => (
-                "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
-                 FROM events WHERE seq > ?1 AND project = ?2 ORDER BY seq ASC",
-                false,
-            ),
-            (Some(_), None, Some(_)) => (
-                "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
-                 FROM events WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2",
-                false,
-            ),
-            (Some(_), None, None) => (
-                "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
-                 FROM events WHERE seq > ?1 ORDER BY seq ASC",
-                false,
-            ),
-            (None, Some(_), Some(_)) => (
-                "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
-                 FROM events WHERE project = ?1 ORDER BY seq DESC LIMIT ?2",
-                true,
-            ),
-            (None, None, Some(_)) => (
-                "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
-                 FROM events ORDER BY seq DESC LIMIT ?1",
-                true,
-            ),
-            (None, Some(_), None) => (
-                "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
-                 FROM events WHERE project = ?1 ORDER BY seq ASC",
-                false,
-            ),
-            (None, None, None) => (
-                "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary
-                 FROM events ORDER BY seq ASC",
-                false,
-            ),
-        };
+        let mut clauses: Vec<String> = Vec::new();
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(since) = since_seq {
+            values.push(since.into());
+            clauses.push(format!("seq > ?{}", values.len()));
+        }
+        for (col, val) in filters {
+            if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
+                values.push(v.to_string().into());
+                // `col` is always a fixed literal from this module, never user input.
+                clauses.push(format!("{col} = ?{}", values.len()));
+            }
+        }
+        let mut sql = String::from(
+            "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary FROM events",
+        );
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        // Without since_seq and with a limit, take the newest rows then restore order.
+        let reverse = since_seq.is_none() && limit.is_some();
+        sql.push_str(if reverse {
+            " ORDER BY seq DESC"
+        } else {
+            " ORDER BY seq ASC"
+        });
+        if let Some(lim) = limit {
+            values.push((lim as i64).into());
+            sql.push_str(&format!(" LIMIT ?{}", values.len()));
+        }
 
-        let mut stmt = conn.prepare(sql)?;
-        let rows = match (since_seq, project, limit) {
-            (Some(since), Some(p), Some(lim)) => {
-                stmt.query_map(params![since, p, lim as i64], Self::map_row)?
-            }
-            (Some(since), Some(p), None) => stmt.query_map(params![since, p], Self::map_row)?,
-            (Some(since), None, Some(lim)) => {
-                stmt.query_map(params![since, lim as i64], Self::map_row)?
-            }
-            (Some(since), None, None) => stmt.query_map(params![since], Self::map_row)?,
-            (None, Some(p), Some(lim)) => stmt.query_map(params![p, lim as i64], Self::map_row)?,
-            (None, None, Some(lim)) => stmt.query_map(params![lim as i64], Self::map_row)?,
-            (None, Some(p), None) => stmt.query_map(params![p], Self::map_row)?,
-            (None, None, None) => stmt.query_map([], Self::map_row)?,
-        };
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), Self::map_row)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -492,6 +490,45 @@ mod tests {
             .seq;
         assert!(seq2 > seq1);
         assert_eq!(feed2.latest_seq().unwrap(), seq2);
+    }
+
+    #[test]
+    fn test_query_page_filtered_by_task_id_doc_id_role() {
+        let feed = EventFeed::open_in_memory().unwrap();
+        for (i, t) in ["t-a", "t-b", "t-a", "t-c"].iter().enumerate() {
+            feed.emit(NewEvent {
+                event_type: "comment.posted".into(),
+                project: Some("p".into()),
+                task_id: Some((*t).into()),
+                doc_id: (i == 2).then(|| "d-1".to_string()),
+                role: (i == 0).then(|| "r-1".to_string()),
+                summary: format!("e{i}"),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let seqs = |p: FeedPage| p.events.iter().map(|e| e.seq).collect::<Vec<_>>();
+        let a = feed
+            .query_page_filtered(None, Some("t-a"), None, None, None, 10)
+            .unwrap();
+        assert_eq!(a.latest_seq, 4);
+        assert_eq!(seqs(a), vec![1, 3]);
+        let a1 = feed
+            .query_page_filtered(None, Some("t-a"), None, None, None, 1)
+            .unwrap();
+        assert_eq!(seqs(a1), vec![3]);
+        let a_since = feed
+            .query_page_filtered(None, Some("t-a"), None, None, Some(1), 10)
+            .unwrap();
+        assert_eq!(seqs(a_since), vec![3]);
+        let d = feed
+            .query_page_filtered(None, None, Some("d-1"), None, None, 10)
+            .unwrap();
+        assert_eq!(seqs(d), vec![3]);
+        let r = feed
+            .query_page_filtered(Some("p"), None, None, Some("r-1"), None, 10)
+            .unwrap();
+        assert_eq!(seqs(r), vec![1]);
     }
 
     #[test]

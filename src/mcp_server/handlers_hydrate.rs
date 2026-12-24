@@ -697,8 +697,7 @@ impl PkbSearchServer {
                 data: None,
             })?;
         let reranker_degraded = outcome.reranker_degraded;
-        let degraded =
-            degraded || reranker_degraded || (reranker_active && outcome.rerank_halved);
+        let degraded = degraded || reranker_degraded || (reranker_active && outcome.rerank_halved);
         let ranking_label = if reranker_degraded || rerank_ref.is_none() {
             "fused"
         } else {
@@ -934,8 +933,7 @@ impl PkbSearchServer {
             let Some(node) = graph.get_node(&r.id).or_else(|| graph.resolve(&r.id)) else {
                 continue;
             };
-            if seen_ids.contains(&node.id)
-                || !node_passes_hydrate_policy(node, &self.pkb_root, now)
+            if seen_ids.contains(&node.id) || !node_passes_hydrate_policy(node, &self.pkb_root, now)
             {
                 continue;
             }

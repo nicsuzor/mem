@@ -210,7 +210,9 @@ fn test_list_tasks_indexes_and_returns_completion_feed_fields_and_created() {
         )
         .expect("list_tasks markdown release feed must succeed");
     let md_text = response_text(&md_res);
-    assert!(md_text.contains("| # | ID | Status | Released At | Handled | PR / Branch | Summary / Reason | Title |"));
+    assert!(md_text.contains(
+        "| # | ID | Status | Released At | Handled | PR / Branch | Summary / Reason | Title |"
+    ));
 
     let structured = md_res
         .structured_content
