@@ -556,7 +556,7 @@ fn call_tool_with_headers(
             let text = r
                 .into_string()
                 .context("failed to read PKB server response")
-                .map_err(&scrub)?;
+                .map_err(scrub)?;
             let is_html = content_type.to_ascii_lowercase().contains("html")
                 || text.trim_start().starts_with('<');
             if is_html {
