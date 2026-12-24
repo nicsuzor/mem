@@ -245,10 +245,6 @@ pub fn merge_live_into_canvas(
                         pkb.tags = ln.tags.clone();
                     }
                 }
-                if is_red_ring(ln.stakeholder.is_some(), ln.status.as_deref()) {
-                    existing_card.stroke_color = "#e03131".to_string();
-                    existing_card.stroke_width = 2.5;
-                }
             }
 
             elements_out.push(existing_card);
@@ -320,7 +316,6 @@ pub fn merge_live_into_canvas(
             card_elem_map.insert(nid.clone(), card_id.clone());
 
             let color_style = node_color_style(ln.status.as_deref(), ln.node_type.as_deref());
-            let red_ring = is_red_ring(ln.stakeholder.is_some(), ln.status.as_deref());
 
             let mut card_elem = ExcalidrawElement::default();
             card_elem.id = card_id.clone();
@@ -334,13 +329,8 @@ pub fn merge_live_into_canvas(
             card_elem.width = card_w;
             card_elem.height = card_h;
             card_elem.background_color = color_style.bg_color.to_string();
-            if red_ring {
-                card_elem.stroke_color = "#e03131".to_string();
-                card_elem.stroke_width = 2.5;
-            } else {
-                card_elem.stroke_color = color_style.stroke_color.to_string();
-                card_elem.stroke_width = 1.5;
-            }
+            card_elem.stroke_color = color_style.stroke_color.to_string();
+            card_elem.stroke_width = 1.5;
             card_elem.stroke_style = color_style.stroke_style.to_string();
             card_elem.fill_style = color_style.fill_style.to_string();
             card_elem.opacity = color_style.opacity as f64;

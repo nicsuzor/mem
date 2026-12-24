@@ -153,8 +153,8 @@ async fn test_item6_centralized_stripping_and_legacy_session_deprecation() {
                 .as_ref()
                 .and_then(|fm| fm.get("session_id"))
                 .and_then(|v| v.as_str()),
-            Some("sess-obj-claim"),
-            "claim_task must still receive extracted session_id from _session"
+            None,
+            "claim_task must not stamp session_id into frontmatter"
         );
     }
 
@@ -208,8 +208,8 @@ async fn test_item6_centralized_stripping_and_legacy_session_deprecation() {
                 .as_ref()
                 .and_then(|fm| fm.get("session_id"))
                 .and_then(|v| v.as_str()),
-            Some("legacy-sess-99"),
-            "claim_task must still receive legacy session_id during deprecation period"
+            None,
+            "claim_task must not stamp session_id into frontmatter"
         );
     }
     {
@@ -263,8 +263,8 @@ async fn test_item6_centralized_stripping_and_legacy_session_deprecation() {
                 .as_ref()
                 .and_then(|fm| fm.get("session_id"))
                 .and_then(|v| v.as_str()),
-            Some("sess-release-03"),
-            "release_task must receive extracted session_id from _session"
+            None,
+            "release_task must not stamp session_id"
         );
     }
 }
@@ -274,19 +274,19 @@ async fn test_item6_unknown_parameter_rejection_across_all_20_published_tools() 
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
 
-    // list_tasks(parent=...) must reject with INVALID_PARAMS
+    // list_tasks must reject unknown parameters with INVALID_PARAMS
     let list_err = server
-        .dispatch_tool_sync("list_tasks", &json!({"parent": "proj-test"}))
-        .expect_err("list_tasks(parent=...) must reject unknown parameter");
+        .dispatch_tool_sync("list_tasks", &json!({"bogus_param": "proj-test"}))
+        .expect_err("list_tasks(bogus_param=...) must reject unknown parameter");
     assert_eq!(list_err.code, ErrorCode::INVALID_PARAMS);
     assert!(
-        list_err.message.contains("parent"),
-        "error message must name unknown param 'parent': {}",
+        list_err.message.contains("bogus_param"),
+        "error message must name unknown param 'bogus_param': {}",
         list_err.message
     );
 
     let list_exec = server
-        .execute_tool_call("list_tasks", &json!({"parent": "proj-test"}), None, None)
+        .execute_tool_call("list_tasks", &json!({"bogus_param": "proj-test"}), None, None)
         .await
         .expect("execute_tool_call converts INVALID_PARAMS to error CallToolResult");
     assert_eq!(list_exec.is_error, Some(true));
@@ -321,7 +321,7 @@ async fn test_item6_structured_mcp_error_data_preserved_in_call_tool_result() {
             &json!({
                 "title": "Machine Path Note",
                 "slug": "machine-path-note",
-                "type": "note",
+                "type": "knowledge",
                 "body": "See ~/brain/knowledge/secret.md for details."
             }),
             None,
@@ -646,50 +646,326 @@ fn test_item8_annotations_titles_and_completion_evidence_deduplication() {
         "update_body destructiveHint must be true"
     );
 
-    // Deduplicate identical appended ## Completion Evidence blocks
+    // update_task(done) leaves the body alone; evidence goes to the feed only.
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
-    let evidence = "Verified 42 tests pass cleanly.";
-    let pr_url = "https://github.com/org/repo/pull/123";
-
+    let path = |server: &PkbSearchServer| {
+        let graph = server.graph.read();
+        graph
+            .get_node("task-beta")
+            .unwrap()
+            .canonical_abs_path
+            .clone()
+            .unwrap()
+    };
+    let before = std::fs::read_to_string(path(&server)).unwrap();
+    let before_body = crate::document_crud::extract_body_content(&before).to_string();
     server
         .dispatch_tool_sync(
             "update_task",
-            &json!({
-                "id": "task-beta",
-                "status": "done",
-                "completion_evidence": evidence,
-                "pr_url": pr_url
-            }),
+            &json!({"id": "task-beta", "status": "done", "completion_evidence": "Verified 42 tests pass cleanly."}),
         )
         .unwrap();
-    server
-        .dispatch_tool_sync(
-            "update_task",
-            &json!({
-                "id": "task-beta",
-                "status": "done",
-                "completion_evidence": evidence,
-                "pr_url": pr_url
-            }),
-        )
-        .unwrap();
+    let after = std::fs::read_to_string(path(&server)).unwrap();
+    assert_eq!(
+        crate::document_crud::extract_body_content(&after),
+        before_body,
+        "done must not append to the task body:\n{after}"
+    );
+}
 
-    let body = {
+#[test]
+fn test_release_and_retired_fields_leave_task_clean() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+    let file = |server: &PkbSearchServer| {
         let graph = server.graph.read();
         let p = graph
             .get_node("task-beta")
             .unwrap()
             .canonical_abs_path
-            .as_deref()
+            .clone()
             .unwrap();
         std::fs::read_to_string(p).unwrap()
     };
-    let count = body.matches("## Completion Evidence").count();
+    let before = file(&server);
+    let before_body = crate::document_crud::extract_body_content(&before).to_string();
+
+    // A retired field is rejected, naming the field and the guide.
+    for field in [
+        "pr_url",
+        "branch",
+        "origin_agent",
+        "blocker",
+        "soft_depends_on",
+        "anything",
+    ] {
+        let err = server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": "task-beta", "updates": {field: "x"}}),
+            )
+            .expect_err("retired field must be rejected");
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains(field) && msg.contains("pkb://guides/task-graph"),
+            "{field}: {msg}"
+        );
+    }
+
+    // severity is target-only (0..=4) and rejected on tasks and other non-targets.
+    for bad_sev in [json!(0), json!(2), json!(4)] {
+        let err = server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": "task-beta", "updates": {"severity": bad_sev}}),
+            )
+            .expect_err("update_task on type: task must reject severity");
+        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+    }
+
+    // Non-target create_task rejects origin_agent and severity loudly.
+    assert!(server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Bad origin task",
+                "slug": "bad-origin-task",
+                "origin_agent": "planner"
+            }),
+        )
+        .is_err());
+    assert!(server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Bad sev task",
+                "slug": "bad-sev-task",
+                "severity": 2
+            }),
+        )
+        .is_err());
+
+    // Non-target create (knowledge) rejects severity loudly.
+    let err_non_target = server
+        .dispatch_tool_sync(
+            "create",
+            &json!({
+                "title": "Bad sev note",
+                "slug": "bad-sev-note",
+                "type": "knowledge",
+                "severity": 1
+            }),
+        )
+        .expect_err("create on non-target must reject severity");
+    assert_eq!(err_non_target.code, ErrorCode::INVALID_PARAMS);
+
+    // type: target accepts severity 0..=4 on create_task and update_task, and rejects out-of-range.
+    let created_target = server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Contract target",
+                "slug": "contract-target",
+                "type": "target",
+                "severity": 4
+            }),
+        )
+        .expect("severity 0..=4 must be accepted on target create_task");
+    let created_sc = created_target
+        .structured_content
+        .expect("create_task structured_content");
+    let target_id = created_sc["id"].as_str().unwrap().to_string();
+    assert_eq!(created_sc["frontmatter"]["severity"].as_i64(), Some(4));
+
+    for sev in [0, 1, 2, 3, 4] {
+        server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": &target_id, "updates": {"severity": sev}}),
+            )
+            .unwrap_or_else(|e| panic!("target update_task must accept severity {sev}: {e:?}"));
+    }
+    for bad in [json!(-1), json!(5), json!("high")] {
+        let err = server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": &target_id, "updates": {"severity": bad}}),
+            )
+            .expect_err("target update_task must reject invalid severity");
+        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+        let err_create = server
+            .dispatch_tool_sync(
+                "create_task",
+                &json!({
+                    "title": "Invalid target sev",
+                    "slug": "invalid-target-sev",
+                    "type": "target",
+                    "severity": bad
+                }),
+            )
+            .expect_err("target create_task must reject invalid severity");
+        assert_eq!(err_create.code, ErrorCode::INVALID_PARAMS);
+    }
+    for bad in [json!(-1), json!(5), json!("high")] {
+        let err_create_doc = server
+            .dispatch_tool_sync(
+                "create",
+                &json!({
+                    "title": "Invalid target doc sev",
+                    "slug": "invalid-target-doc-sev",
+                    "type": "target",
+                    "severity": bad
+                }),
+            )
+            .expect_err("target create must reject invalid severity");
+        assert_eq!(err_create_doc.code, ErrorCode::INVALID_PARAMS);
+    }
+    let created_target_doc = server
+        .dispatch_tool_sync(
+            "create",
+            &json!({
+                "title": "Valid target doc",
+                "slug": "valid-target-doc",
+                "type": "target",
+                "severity": 0
+            }),
+        )
+        .expect("target create must accept severity 0");
+    let target_doc_id = created_target_doc
+        .structured_content
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let fetched_target_doc = server
+        .dispatch_tool_sync("get_task", &json!({ "id": &target_doc_id }))
+        .expect("get_task must return created target doc");
     assert_eq!(
-        count, 1,
-        "identical completion_evidence block must be deduplicated, found {count} occurrences in:\n{body}"
+        fetched_target_doc.structured_content.unwrap()["frontmatter"]["severity"].as_i64(),
+        Some(0)
     );
+
+    // release_task changes status only: no body append, no run metadata.
+    server
+        .dispatch_tool_sync(
+            "release_task",
+            &json!({
+                "id": "task-beta",
+                "status": "review",
+                "summary": "Groundwork done.",
+                "reason": "needs a decision",
+                "pr_url": "https://example.com/pr/1",
+                "branch": "feature/x"
+            }),
+        )
+        .unwrap();
+    let after = file(&server);
+    assert_eq!(
+        crate::document_crud::extract_body_content(&after),
+        before_body,
+        "release must not append to the body:\n{after}"
+    );
+    for junk in [
+        "pr_url",
+        "branch:",
+        "reason:",
+        "session_id",
+        "release_summary",
+        "blocker",
+    ] {
+        assert!(!after.contains(junk), "release stamped {junk}:\n{after}");
+    }
+    assert!(after.contains("status: review"), "{after}");
+}
+
+#[test]
+fn test_stored_display_fields_are_writable() {
+    // `consequence` and `waiting_since` are stored fields the maths never reads
+    // (specs/pkb-rules.md); clients such as the dashboard read and write them,
+    // so the task tools must accept them.
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+    let fields = [
+        ("consequence", "Grant deadline slips"),
+        ("waiting_since", "2026-12-01"),
+    ];
+    for (field, value) in fields {
+        server
+            .dispatch_tool_sync(
+                "update_task",
+                &json!({"id": "task-beta", "updates": {field: value}}),
+            )
+            .unwrap_or_else(|e| panic!("update_task must accept {field}: {e:?}"));
+    }
+    let created = server
+        .dispatch_tool_sync(
+            "create_task",
+            &json!({
+                "title": "Stored fields task",
+                "slug": "stored-fields",
+                "parent": "task-alpha",
+                "consequence": "Grant deadline slips",
+                "waiting_since": "2026-12-01"
+            }),
+        )
+        .expect("create_task must accept consequence and waiting_since");
+    let new_id = created.structured_content.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let graph = server.graph.read();
+    for id in ["task-beta", new_id.as_str()] {
+        let p = graph
+            .get_node(id)
+            .unwrap()
+            .canonical_abs_path
+            .clone()
+            .unwrap();
+        let content = std::fs::read_to_string(p).unwrap();
+        for (field, value) in fields {
+            assert!(
+                content.contains(field) && content.contains(value),
+                "{id} missing {field}:\n{content}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_served_guides_readable_by_id_and_workflows_not_intercepted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+    for id in ["pkb://guides/task-graph", "guides/task-graph"] {
+        let res = server
+            .dispatch_tool_sync("get_document", &json!({"id": id}))
+            .unwrap();
+        let v = res.structured_content.unwrap();
+        assert_eq!(v["id"], "pkb://guides/task-graph");
+        assert!(v["body"].as_str().unwrap().contains("task graph"));
+        assert!(v.get("genre").is_none());
+    }
+    let search_guide = server
+        .dispatch_tool_sync("get_document", &json!({"id": "pkb://guides/search"}))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(search_guide["id"], "pkb://guides/search");
+    assert!(search_guide["body"]
+        .as_str()
+        .unwrap()
+        .contains("Searching and hydrating PKB records"));
+    for wf_id in ["workflows/curation", "pkb://workflows/curation"] {
+        let res = server
+            .dispatch_tool_sync("resolve", &json!({"ids": [wf_id]}))
+            .unwrap();
+        let v = res.structured_content.unwrap();
+        assert_eq!(v["resolved_ids"], json!([]));
+        assert_eq!(v["entries"][0]["state"], "unknown");
+        assert!(server
+            .dispatch_tool_sync("get_document", &json!({"id": wf_id}))
+            .is_err());
+    }
 }
 
 #[test]
@@ -1047,43 +1323,42 @@ fn test_get_info_enables_resources_and_serves_byte_static_instructions() {
 
     for expected_uri in [
         "pkb://guides/capture",
+        "pkb://guides/search",
         "pkb://guides/task-graph",
         "pkb://guides/templates",
-        "pkb://workflows/curation",
-        "pkb://workflows/topic-consolidation",
-        "pkb://workflows/task-consolidation",
-        "pkb://workflows/unlearn-idea",
     ] {
         assert!(
             instr.contains(expected_uri),
             "instructions must reference {expected_uri}"
         );
     }
+    assert!(
+        !instr.contains("pkb://workflows/"),
+        "instructions must not reference removed pkb://workflows/ URIs"
+    );
 }
 
 #[test]
-fn test_list_resources_returns_all_eight_instruction_uris() {
+fn test_list_resources_returns_all_instruction_uris() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
 
     let res = server
         .handle_list_resources()
         .expect("handle_list_resources must succeed");
+    assert_eq!(res.ttl_ms, Some(300_000));
     let uris: Vec<&str> = res.resources.iter().map(|r| r.uri.as_str()).collect();
 
     let expected = vec![
         "pkb://guides/capture",
+        "pkb://guides/search",
         "pkb://guides/task-graph",
         "pkb://guides/templates",
         "pkb://instructions",
-        "pkb://workflows/curation",
-        "pkb://workflows/task-consolidation",
-        "pkb://workflows/topic-consolidation",
-        "pkb://workflows/unlearn-idea",
     ];
     assert_eq!(
         uris, expected,
-        "resources/list must return sorted 8 pkb:// URIs"
+        "resources/list must return sorted pkb:// URIs"
     );
 
     for r in &res.resources {
@@ -1117,10 +1392,12 @@ fn test_read_resource_valid_and_unknown_uris() {
     let server = make_part_c_server(tmp.path());
 
     let list_res = server.handle_list_resources().unwrap();
+    assert_eq!(server.list_tools_result().ttl_ms, Some(300_000));
     for resource in &list_res.resources {
         let read_res = server
             .handle_read_resource(&resource.uri)
             .unwrap_or_else(|e| panic!("read_resource({}) failed: {e:?}", resource.uri));
+        assert_eq!(read_res.ttl_ms, Some(300_000));
         assert_eq!(read_res.contents.len(), 1);
         match &read_res.contents[0] {
             rmcp::model::ResourceContents::TextResourceContents {
@@ -1156,6 +1433,117 @@ fn test_read_resource_valid_and_unknown_uris() {
         .handle_read_resource("https://example.com/instructions.md")
         .expect_err("foreign URI scheme must fail");
     assert_eq!(err_scheme.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_read_resource_emits_server_span_for_valid_and_unknown_uris() {
+    let _lock = OTEL_TEST_MUTEX.lock().await;
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    opentelemetry::global::set_tracer_provider(provider.clone());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let server = make_part_c_server(tmp.path());
+
+    let req = http::Request::builder()
+        .header(
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        .header("x-session-id", "hdr-session-res")
+        .header("x-client-name", "hdr-client")
+        .body(())
+        .unwrap();
+    let (parts, _) = req.into_parts();
+    let meta_json = json!({
+        "session_id": "meta-session-res",
+        "io.modelcontextprotocol/clientInfo": { "name": "test-client", "version": "1.2.3" }
+    });
+    let meta = rmcp::model::RequestMetaObject(rmcp::model::MetaObject(
+        meta_json.as_object().unwrap().clone(),
+    ));
+
+    let ok_res = server
+        .execute_read_resource("pkb://guides/templates", Some(&parts), Some(&meta))
+        .expect("valid resource URI must succeed");
+    assert_eq!(ok_res.contents.len(), 1);
+
+    let err = server
+        .execute_read_resource("pkb://guides/does-not-exist", Some(&parts), None)
+        .expect_err("unknown resource URI must fail");
+    assert_eq!(err.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
+
+    let _ = provider.force_flush();
+    let spans = exporter.spans.lock().unwrap().clone();
+    let read_spans: Vec<_> = spans
+        .iter()
+        .filter(|s| s.name == "mcp.read_resource")
+        .collect();
+    assert_eq!(
+        read_spans.len(),
+        2,
+        "expected 2 mcp.read_resource spans, got {read_spans:?}"
+    );
+
+    let attrs_of = |span: &opentelemetry_sdk::trace::SpanData| -> std::collections::HashMap<String, String> {
+        span.attributes
+            .iter()
+            .map(|kv| (kv.key.as_str().to_string(), kv.value.as_str().into_owned()))
+            .collect()
+    };
+
+    let ok_span = read_spans
+        .iter()
+        .find(|s| attrs_of(s).get("mcp.resource.uri").map(String::as_str) == Some("pkb://guides/templates"))
+        .expect("span for pkb://guides/templates");
+    assert_eq!(ok_span.span_kind, opentelemetry::trace::SpanKind::Server);
+    assert_eq!(ok_span.status, opentelemetry::trace::Status::Ok);
+    assert_eq!(
+        ok_span.span_context.trace_id().to_string(),
+        "4bf92f3577b34da6a3ce929d0e0e4736"
+    );
+    let ok_attrs = attrs_of(ok_span);
+    assert_eq!(
+        ok_attrs.get("mcp.method.name").map(String::as_str),
+        Some("resources/read")
+    );
+    assert_eq!(
+        ok_attrs.get("session.id").map(String::as_str),
+        Some("meta-session-res")
+    );
+    assert_eq!(
+        ok_attrs.get("mcp.client.name").map(String::as_str),
+        Some("test-client")
+    );
+    assert!(ok_attrs.contains_key("mcp.response_bytes"));
+
+    let err_span = read_spans
+        .iter()
+        .find(|s| {
+            attrs_of(s).get("mcp.resource.uri").map(String::as_str)
+                == Some("pkb://guides/does-not-exist")
+        })
+        .expect("span for unknown URI");
+    assert_eq!(err_span.span_kind, opentelemetry::trace::SpanKind::Server);
+    assert!(matches!(
+        err_span.status,
+        opentelemetry::trace::Status::Error { .. }
+    ));
+    let err_attrs = attrs_of(err_span);
+    assert_eq!(
+        err_attrs.get("mcp.method.name").map(String::as_str),
+        Some("resources/read")
+    );
+    assert_eq!(
+        err_attrs.get("session.id").map(String::as_str),
+        Some("hdr-session-res")
+    );
+    assert_eq!(
+        err_attrs.get("mcp.client.name").map(String::as_str),
+        Some("hdr-client")
+    );
 }
 
 #[test]
@@ -1286,151 +1674,79 @@ fn test_feed_omitted_since_seq_newest_window_explicit_catchup_and_latest_seq() {
 }
 
 #[test]
-fn test_target_only_severity_and_retired_origin_agent() {
+fn test_get_task_and_get_document_draft_2020_12_output_schema_with_warnings_and_fan_in() {
     let tmp = tempfile::tempdir().unwrap();
-    let server = make_part_c_server(tmp.path());
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("tasks")).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
 
-    // update_task rejects retired origin_agent and rejects severity on type: task.
-    let err_orig = server
-        .dispatch_tool_sync(
-            "update_task",
-            &json!({"id": "task-beta", "updates": {"origin_agent": "planner"}}),
-        )
-        .expect_err("update_task must reject origin_agent");
-    assert_eq!(err_orig.code, ErrorCode::INVALID_PARAMS);
+    // Ready task with NO project triggers a real `parse_warnings` object `{field, message}`!
+    std::fs::write(
+        root.join("tasks/warn-task.md"),
+        "---\nid: warn-task\ntitle: Warn Task\ntype: task\nstatus: ready\n---\n\nBody.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tasks/child-task.md"),
+        "---\nid: child-task\ntitle: Child Task\ntype: task\nstatus: ready\nparent: warn-task\n---\n\nSee [[warn-task]] and [[warn-doc]].\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/warn-doc.md"),
+        "---\nid: warn-doc\ntitle: Warn Doc\ntype: knowledge\nstatus: ready\n---\n\nDoc body.\n",
+    )
+    .unwrap();
 
-    for bad_sev in [json!(0), json!(2), json!(4)] {
-        let err = server
-            .dispatch_tool_sync(
-                "update_task",
-                &json!({"id": "task-beta", "updates": {"severity": bad_sev}}),
-            )
-            .expect_err("update_task on type: task must reject severity");
-        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
-    }
-
-    // Non-target create_task rejects origin_agent and severity loudly.
-    assert!(server
-        .dispatch_tool_sync(
-            "create_task",
-            &json!({
-                "title": "Bad origin task",
-                "slug": "bad-origin-task",
-                "origin_agent": "planner"
-            }),
-        )
-        .is_err());
-    assert!(server
-        .dispatch_tool_sync(
-            "create_task",
-            &json!({
-                "title": "Bad sev task",
-                "slug": "bad-sev-task",
-                "severity": 2
-            }),
-        )
-        .is_err());
-
-    // Non-target create (knowledge) rejects severity loudly.
-    let err_non_target = server
-        .dispatch_tool_sync(
-            "create",
-            &json!({
-                "title": "Bad sev note",
-                "slug": "bad-sev-note",
-                "type": "knowledge",
-                "severity": 1
-            }),
-        )
-        .expect_err("create on non-target must reject severity");
-    assert_eq!(err_non_target.code, ErrorCode::INVALID_PARAMS);
-
-    // type: target accepts severity 0..=4 on create_task and update_task, and rejects out-of-range.
-    let created_target = server
-        .dispatch_tool_sync(
-            "create_task",
-            &json!({
-                "title": "Contract target",
-                "slug": "contract-target",
-                "type": "target",
-                "severity": 4
-            }),
-        )
-        .expect("severity 0..=4 must be accepted on target create_task");
-    let target_id = created_target.structured_content.unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    for sev in [0, 1, 2, 3, 4] {
-        server
-            .dispatch_tool_sync(
-                "update_task",
-                &json!({"id": &target_id, "updates": {"severity": sev}}),
-            )
-            .unwrap_or_else(|e| panic!("target update_task must accept severity {sev}: {e:?}"));
-    }
-    for bad in [json!(-1), json!(5), json!("high")] {
-        assert_eq!(
-            server
-                .dispatch_tool_sync(
-                    "update_task",
-                    &json!({"id": &target_id, "updates": {"severity": bad}}),
-                )
-                .expect_err("target update_task must reject invalid severity")
-                .code,
-            ErrorCode::INVALID_PARAMS
-        );
-        assert_eq!(
-            server
-                .dispatch_tool_sync(
-                    "create_task",
-                    &json!({
-                        "title": "Invalid target sev",
-                        "slug": "invalid-target-sev",
-                        "type": "target",
-                        "severity": bad
-                    }),
-                )
-                .expect_err("target create_task must reject invalid severity")
-                .code,
-            ErrorCode::INVALID_PARAMS
-        );
-        assert_eq!(
-            server
-                .dispatch_tool_sync(
-                    "create",
-                    &json!({
-                        "title": "Invalid target doc sev",
-                        "slug": "invalid-target-doc-sev",
-                        "type": "target",
-                        "severity": bad
-                    }),
-                )
-                .expect_err("target create must reject invalid severity")
-                .code,
-            ErrorCode::INVALID_PARAMS
-        );
-    }
-    let created_target_doc = server
-        .dispatch_tool_sync(
-            "create",
-            &json!({
-                "title": "Valid target doc",
-                "slug": "valid-target-doc",
-                "type": "target",
-                "severity": 0
-            }),
-        )
-        .expect("target create must accept severity 0");
-    let target_doc_id = created_target_doc.structured_content.unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let fetched = server
-        .dispatch_tool_sync("get_task", &json!({ "id": &target_doc_id }))
-        .expect("get_task must return created target doc");
-    assert_eq!(
-        fetched.structured_content.unwrap()["frontmatter"]["severity"].as_i64(),
-        Some(0)
+    let docs: Vec<PkbDocument> = crate::pkb::scan_directory(root)
+        .into_iter()
+        .filter_map(|p| crate::pkb::parse_file_relative(&p, root))
+        .collect();
+    let graph = GraphStore::build(&docs, root);
+    let store = VectorStore::new(3);
+    let server = PkbSearchServer::new(
+        Arc::new(RwLock::new(store)),
+        Arc::new(Embedder::new_dummy()),
+        root.to_path_buf(),
+        root.join("db"),
+        Arc::new(RwLock::new(graph)),
     );
+
+    let tools = PkbSearchServer::get_published_tools();
+    let validate = |tool_name: &str, payload: &serde_json::Value| {
+        let tool = tools
+            .iter()
+            .find(|t| t.name == tool_name)
+            .unwrap_or_else(|| panic!("missing tool {tool_name}"));
+        let schema = serde_json::to_value(tool.output_schema.as_ref().unwrap().as_ref()).unwrap();
+        let validator = jsonschema::draft202012::new(&schema).unwrap();
+        let errs: Vec<String> = validator.iter_errors(payload).map(|e| e.to_string()).collect();
+        assert!(
+            errs.is_empty(),
+            "{tool_name} output failed Draft 2020-12 schema: {errs:?}\npayload: {payload}"
+        );
+    };
+
+    let task_default = server
+        .handle_get_task(&json!({ "id": "warn-task", "include_routes": true }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(!task_default["parse_warnings"].as_array().unwrap().is_empty());
+    validate("get_task", &task_default);
+
+    let task_fan_in = server
+        .handle_get_task(&json!({ "id": "warn-task", "include_routes": true, "include_fan_in": true }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(!task_fan_in["children"].as_array().unwrap().is_empty());
+    validate("get_task", &task_fan_in);
+
+    let doc_fan_in = server
+        .handle_get_document(&json!({ "id": "warn-doc", "format": "json", "include_fan_in": true }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert!(!doc_fan_in["links_in"].as_array().unwrap().is_empty());
+    validate("get_document", &doc_fan_in);
 }

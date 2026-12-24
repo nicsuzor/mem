@@ -19,21 +19,83 @@ fn type_guard_matches(node_type: &str, guard: &str) -> bool {
 }
 
 pub(crate) const GET_DOCUMENT_FIELDS: &[&str] = &[
+    "blocks",
+    "blocks_count",
     "body",
     "body_bytes",
+    "children",
+    "children_count",
     "contact",
+    "contributed_by",
+    "contributed_by_count",
     "frontmatter",
     "genre",
     "id",
     "links_in",
+    "links_in_count",
+    "parse_warnings",
     "salience",
+    "soft_blocks",
+    "soft_blocks_count",
+    "subtasks",
+    "subtasks_count",
     "title",
     "truncated",
     "type",
 ];
 
+pub(super) fn resolve_type_and_genre_filter<'a>(
+    doc_type: Option<&'a str>,
+    explicit_genre: Option<&'a str>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    let explicit_is_template = explicit_genre.is_some_and(|g| g.eq_ignore_ascii_case("template"));
+    if let Some(raw) = doc_type {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !trimmed.contains(',') && !trimmed.starts_with('!') {
+            let exact = trimmed.strip_prefix('=').unwrap_or(trimmed).trim();
+            if exact.eq_ignore_ascii_case("template") || exact.eq_ignore_ascii_case("workflow") {
+                let genre = if explicit_is_template {
+                    None
+                } else {
+                    explicit_genre
+                };
+                return (Some("workflow"), genre);
+            }
+            if exact.eq_ignore_ascii_case("work") && explicit_is_template {
+                return (Some("workflow"), None);
+            }
+        }
+        (doc_type, explicit_genre)
+    } else if explicit_is_template {
+        (Some("workflow"), None)
+    } else {
+        (None, explicit_genre)
+    }
+}
+
+pub(super) fn matches_genre_filter(
+    node_genre: Option<&str>,
+    effective_genre: Option<&str>,
+) -> bool {
+    match effective_genre {
+        Some(req) => node_genre.is_some_and(|g| g.eq_ignore_ascii_case(req)),
+        None => true,
+    }
+}
+
 pub(crate) const LIST_DOCUMENTS_FIELDS: &[&str] = &[
-    "id", "modified", "parent", "project", "status", "tags", "title", "type",
+    "alias",
+    "aliases",
+    "description",
+    "genre",
+    "id",
+    "modified",
+    "parent",
+    "project",
+    "status",
+    "tags",
+    "title",
+    "type",
 ];
 
 impl PkbSearchServer {
@@ -136,6 +198,17 @@ impl PkbSearchServer {
                 data: None,
             })?;
 
+        if let Some(res) = super::served_resource(query) {
+            let doc = serde_json::json!({
+                "id": res.uri,
+                "title": res.name,
+                "type": "work",
+                "body": res.content,
+            });
+            let text = serde_json::to_string(&doc).unwrap_or_default();
+            return Ok(Self::structured_result(text, doc));
+        }
+
         // Try ID/flexible resolution first (covers IDs, filename stems, titles, permalinks)
         let (path, label, node_id, node_type, node_genre, node_contact) = {
             let graph = self.graph.read();
@@ -219,11 +292,18 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
             || detail == Some("metadata");
+        let include_fan_in = args
+            .get("include_fan_in")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let is_lean_detail = metadata_only || detail == Some("summary");
-        let wants_links_in = !is_lean_detail
-            || fields_filter
-                .as_ref()
-                .is_some_and(|f| f.contains("links_in"));
+        let wants_count = |k: &str| -> bool {
+            !is_lean_detail || fields_filter.as_ref().is_some_and(|f| f.contains(k))
+        };
+        let wants_fan_in = |k: &str| -> bool {
+            (include_fan_in && !is_lean_detail)
+                || fields_filter.as_ref().is_some_and(|f| f.contains(k))
+        };
         let default_fmt = if args.get("fields").is_some() || args.get("budget_ms").is_some() {
             "json"
         } else {
@@ -285,12 +365,95 @@ impl PkbSearchServer {
             structured["contact"] = serde_json::json!(cf);
         }
 
-        if wants_links_in {
-            let links_in = {
-                let graph = self.graph.read();
-                graph.links_in(&node_id)
+        {
+            let graph = self.graph.read();
+            let links_in_vec = graph.links_in(&node_id);
+            let node_opt = graph.resolve(&node_id);
+            let resolve_ref = |rid: &str| -> serde_json::Value {
+                if let Some(n) = graph.resolve(rid) {
+                    serde_json::json!({
+                        "id": n.id,
+                        "title": n.label,
+                        "status": n.status,
+                    })
+                } else {
+                    serde_json::json!({ "id": rid })
+                }
             };
-            structured["links_in"] = serde_json::json!(links_in);
+            let children_ids: &[String] = node_opt.map(|n| n.children.as_slice()).unwrap_or(&[]);
+            let subtasks_ids: &[String] = node_opt.map(|n| n.subtasks.as_slice()).unwrap_or(&[]);
+            let blocks_ids: &[String] = node_opt.map(|n| n.blocks.as_slice()).unwrap_or(&[]);
+            let soft_blocks_ids: &[String] =
+                node_opt.map(|n| n.soft_blocks.as_slice()).unwrap_or(&[]);
+            let contributed_by_ids: &[String] =
+                node_opt.map(|n| n.contributed_by.as_slice()).unwrap_or(&[]);
+
+            if wants_count("links_in_count") {
+                structured["links_in_count"] = serde_json::json!(links_in_vec.len());
+            }
+            if wants_count("children_count") {
+                structured["children_count"] = serde_json::json!(children_ids.len());
+            }
+            if wants_count("subtasks_count") {
+                structured["subtasks_count"] = serde_json::json!(subtasks_ids.len());
+            }
+            if wants_count("blocks_count") {
+                structured["blocks_count"] = serde_json::json!(blocks_ids.len());
+            }
+            if wants_count("soft_blocks_count") {
+                structured["soft_blocks_count"] = serde_json::json!(soft_blocks_ids.len());
+            }
+            if wants_count("contributed_by_count") {
+                structured["contributed_by_count"] = serde_json::json!(contributed_by_ids.len());
+            }
+            if wants_fan_in("links_in") {
+                structured["links_in"] = serde_json::json!(links_in_vec);
+            }
+            if wants_fan_in("children") {
+                structured["children"] = serde_json::json!(children_ids
+                    .iter()
+                    .map(|c| {
+                        if let Some(n) = graph.resolve(c) {
+                            serde_json::json!({
+                                "id": n.id,
+                                "title": n.label,
+                                "status": n.status,
+                                "assignee": n.assignee,
+                            })
+                        } else {
+                            serde_json::json!({ "id": c })
+                        }
+                    })
+                    .collect::<Vec<_>>());
+            }
+            if wants_fan_in("subtasks") {
+                structured["subtasks"] = serde_json::json!(subtasks_ids
+                    .iter()
+                    .map(|sid| resolve_ref(sid))
+                    .collect::<Vec<_>>());
+            }
+            if wants_fan_in("blocks") {
+                structured["blocks"] = serde_json::json!(blocks_ids
+                    .iter()
+                    .map(|b| resolve_ref(b))
+                    .collect::<Vec<_>>());
+            }
+            if wants_fan_in("soft_blocks") {
+                structured["soft_blocks"] = serde_json::json!(soft_blocks_ids
+                    .iter()
+                    .map(|b| resolve_ref(b))
+                    .collect::<Vec<_>>());
+            }
+            if wants_fan_in("contributed_by") {
+                structured["contributed_by"] = serde_json::json!(contributed_by_ids);
+            }
+            if wants_count("parse_warnings") {
+                if let Some(node) = node_opt {
+                    if !node.parse_warnings.is_empty() {
+                        structured["parse_warnings"] = serde_json::json!(node.parse_warnings);
+                    }
+                }
+            }
         }
 
         if !metadata_only {
@@ -312,6 +475,13 @@ impl PkbSearchServer {
         {
             structured["frontmatter"] = frontmatter.clone();
         }
+        Self::enforce_item_max_bytes(
+            &mut structured,
+            max_bytes,
+            fields_filter
+                .as_ref()
+                .is_none_or(|f| f.contains("truncated")),
+        );
 
         if format.eq_ignore_ascii_case("json") {
             let json_str = serde_json::to_string(&structured).unwrap_or_default();
@@ -356,6 +526,7 @@ impl PkbSearchServer {
         &self,
         args: &JsonValue,
     ) -> Result<CallToolResult, McpError> {
+        self.ensure_graph_fresh();
         let tag = args.get("tag").and_then(|v| v.as_str());
         let tags_vec: Option<Vec<String>> = args.get("tags").and_then(|v| {
             if let Some(arr) = v.as_array() {
@@ -374,6 +545,24 @@ impl PkbSearchServer {
             }
         });
         let doc_type = args.get("type").and_then(|v| v.as_str());
+        let explicit_genre = args
+            .get("genre")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (effective_doc_type, effective_genre) =
+            resolve_type_and_genre_filter(doc_type, explicit_genre);
+        let raw_project = args
+            .get("project")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let resolved_project = self.canonicalize_project_opt(raw_project);
+        let parent_filter = args
+            .get("parent")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let status = args.get("status").and_then(|v| v.as_str());
         let title_contains = args.get("title_contains").and_then(|v| v.as_str());
         let date_filter =
@@ -396,35 +585,18 @@ impl PkbSearchServer {
             .map(|v| v as usize);
         let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
-        let store = self.store.read();
-        let mut results = store.list_documents(tag, doc_type, status, &self.pkb_root);
-        drop(store);
-
         let graph = self.graph.read();
-        results.retain(|r| r.path.is_file() && graph.resolve(&r.id).is_some());
+        let resolved_parent_id = parent_filter
+            .map(|p| graph.resolve(p).map(|n| n.id.clone()).unwrap_or_else(|| p.to_string()));
+        let tc_lower = title_contains.map(|tc| tc.to_lowercase());
 
-        if let Some(ref req_tags) = tags_vec {
-            results.retain(|r| {
-                req_tags
-                    .iter()
-                    .all(|want| r.tags.iter().any(|have| have.eq_ignore_ascii_case(want)))
-            });
-        }
-
-        if let Some(tc) = title_contains {
-            let tc_lower = tc.to_lowercase();
-            results.retain(|r| r.title.to_lowercase().contains(&tc_lower));
-        }
-
-        let get_effective_mod = |r_id: &str, r_path: &Path| -> String {
-            if let Some(fm_mod) = graph
-                .resolve(r_id)
-                .and_then(|n| n.modified.clone())
-                .filter(|s| !s.trim().is_empty())
-            {
-                return fm_mod;
+        let get_effective_mod = |node: &crate::graph::GraphNode, abs_path: &Path| -> String {
+            if let Some(ref fm_mod) = node.modified {
+                if !fm_mod.trim().is_empty() {
+                    return fm_mod.clone();
+                }
             }
-            if let Ok(m) = std::fs::metadata(r_path) {
+            if let Ok(m) = std::fs::metadata(abs_path) {
                 if let Ok(sys_time) = m.modified() {
                     let dt: chrono::DateTime<chrono::Utc> = sys_time.into();
                     return dt.to_rfc3339();
@@ -433,12 +605,94 @@ impl PkbSearchServer {
             chrono::Utc::now().to_rfc3339()
         };
 
-        if date_filter.is_active() {
-            results.retain(|r| {
-                let mod_time = get_effective_mod(&r.id, &r.path);
-                date_filter.matches(Some(&mod_time))
-            });
-        }
+        let mut results: Vec<(&crate::graph::GraphNode, PathBuf)> = graph
+            .nodes_map()
+            .values()
+            .filter_map(|node| {
+                if node.path.as_os_str().is_empty() {
+                    return None;
+                }
+                let abs_path = if node.path.is_absolute() {
+                    node.path.clone()
+                } else {
+                    self.pkb_root.join(&node.path)
+                };
+                if !abs_path.is_file() {
+                    return None;
+                }
+                if let Some(t) = tag {
+                    if !node.tags.iter().any(|have| have.eq_ignore_ascii_case(t)) {
+                        return None;
+                    }
+                }
+                if let Some(ref req_tags) = tags_vec {
+                    if !req_tags
+                        .iter()
+                        .all(|want| node.tags.iter().any(|have| have.eq_ignore_ascii_case(want)))
+                    {
+                        return None;
+                    }
+                }
+                let display_type = node
+                    .raw_node_type
+                    .as_ref()
+                    .and(node.node_type.as_deref());
+                if !crate::vectordb::matches_type_filter(display_type, effective_doc_type) {
+                    return None;
+                }
+                if !matches_genre_filter(node.genre.as_deref(), effective_genre) {
+                    return None;
+                }
+                if let Some(ref want_proj) = resolved_project {
+                    let raw = raw_project.unwrap_or(want_proj.as_str());
+                    if !node
+                        .project
+                        .as_deref()
+                        .is_some_and(|p| p.eq_ignore_ascii_case(want_proj) || p.eq_ignore_ascii_case(raw))
+                    {
+                        return None;
+                    }
+                }
+                if let Some(ref want_par) = resolved_parent_id {
+                    let raw_par = parent_filter.unwrap_or(want_par.as_str());
+                    let matched = node
+                        .parent
+                        .as_deref()
+                        .is_some_and(|p| {
+                            p.eq_ignore_ascii_case(want_par) || p.eq_ignore_ascii_case(raw_par)
+                        })
+                        || node.parent_raw.as_deref().is_some_and(|p| {
+                            p.eq_ignore_ascii_case(want_par) || p.eq_ignore_ascii_case(raw_par)
+                        });
+                    if !matched {
+                        return None;
+                    }
+                }
+                if let Some(st) = status {
+                    if !node
+                        .status
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(st))
+                    {
+                        return None;
+                    }
+                }
+                if let Some(ref needle) = tc_lower {
+                    if !node.label.to_lowercase().contains(needle) {
+                        return None;
+                    }
+                }
+                if date_filter.is_active() {
+                    let mod_time = get_effective_mod(node, &abs_path);
+                    if !date_filter.matches(Some(&mod_time)) {
+                        return None;
+                    }
+                }
+                Some((node, abs_path))
+            })
+            .collect();
+
+        results.sort_by(|a, b| a.0.label.cmp(&b.0.label).then_with(|| a.0.id.cmp(&b.0.id)));
 
         let total = results.len();
 
@@ -466,13 +720,73 @@ impl PkbSearchServer {
             .skip(offset)
             .take(limit.unwrap_or(total).min(MAX_RESULTS))
             .collect();
-        let showing = page.len();
-        let has_more = offset + showing < total;
-        let next_offset = if has_more {
-            serde_json::json!(offset + showing)
-        } else {
-            serde_json::Value::Null
-        };
+
+        let build_doc_obj =
+            |node: &crate::graph::GraphNode, abs_path: &Path| -> serde_json::Value {
+                let effective_mod = get_effective_mod(node, abs_path);
+                let display_type = node
+                    .raw_node_type
+                    .as_ref()
+                    .and(node.node_type.as_deref());
+                let mut obj = serde_json::json!({
+                    "id": node.id,
+                    "title": node.label,
+                    "type": display_type,
+                    "tags": node.tags,
+                    "modified": effective_mod,
+                });
+                if let Some(ref st) = node.status {
+                    obj["status"] = serde_json::json!(st);
+                }
+                if let Some(ref filter) = fields_filter {
+                    if filter.contains("genre") {
+                        if let Some(ref genre) = node.genre {
+                            obj["genre"] = serde_json::json!(genre);
+                        }
+                    }
+                    if filter.contains("project") {
+                        if let Some(ref proj) = node.project {
+                            obj["project"] = serde_json::json!(proj);
+                        }
+                    }
+                    if filter.contains("parent") {
+                        if let Some(ref par) = node.parent {
+                            obj["parent"] = serde_json::json!(par);
+                        }
+                    }
+                    if filter.contains("description") {
+                        if let Some(ref desc) = node.description {
+                            obj["description"] = serde_json::json!(desc);
+                        }
+                    }
+                    if filter.contains("alias") || filter.contains("aliases") {
+                        let mut exact: std::collections::HashSet<String> =
+                            std::collections::HashSet::new();
+                        exact.insert(node.id.to_lowercase());
+                        if let Some(ref tid) = node.task_id {
+                            exact.insert(tid.to_lowercase());
+                        }
+                        if let Some(ref pl) = node.permalink {
+                            exact.insert(pl.to_lowercase());
+                        }
+                        let aliases: Vec<&String> = node
+                            .permalinks
+                            .iter()
+                            .filter(|p| !exact.contains(*p))
+                            .collect();
+                        if filter.contains("alias") {
+                            obj["alias"] = serde_json::json!(aliases);
+                        }
+                        if filter.contains("aliases") {
+                            obj["aliases"] = serde_json::json!(aliases);
+                        }
+                    }
+                    if let Some(map) = obj.as_object_mut() {
+                        map.retain(|k, _| filter.contains(k));
+                    }
+                }
+                obj
+            };
 
         let budget_ms = args.get("budget_ms").and_then(|v| v.as_u64());
         let start_time = std::time::Instant::now();
@@ -480,50 +794,30 @@ impl PkbSearchServer {
 
         if format.eq_ignore_ascii_case("json") {
             let mut docs: Vec<serde_json::Value> = Vec::new();
-            for (idx, r) in page.iter().enumerate() {
+            for (idx, (node, abs_path)) in page.iter().enumerate() {
                 if let Some(b) = budget_ms {
                     if start_time.elapsed().as_millis() as u64 >= b {
-                        for rem in &page[idx..] {
-                            timed_out.push(rem.id.clone());
+                        for (rem_node, _) in &page[idx..] {
+                            timed_out.push(rem_node.id.clone());
                         }
                         break;
                     }
                 }
-                let effective_mod = get_effective_mod(&r.id, &r.path);
-                let mut obj = serde_json::json!({
-                    "id": r.id,
-                    "title": r.title,
-                    "type": r.doc_type,
-                    "tags": r.tags,
-                    "modified": effective_mod,
-                });
-                if let Some(ref st) = r.status {
-                    obj["status"] = serde_json::json!(st);
-                }
-                if let Some(ref filter) = fields_filter {
-                    if let Some(node) = graph.resolve(&r.id) {
-                        if filter.contains("project") {
-                            if let Some(ref proj) = node.project {
-                                obj["project"] = serde_json::json!(proj);
-                            }
-                        }
-                        if filter.contains("parent") {
-                            if let Some(ref par) = node.parent {
-                                obj["parent"] = serde_json::json!(par);
-                            }
-                        }
-                    }
-                    if let Some(map) = obj.as_object_mut() {
-                        map.retain(|k, _| filter.contains(k));
-                    }
-                }
-                docs.push(obj);
+                docs.push(build_doc_obj(node, abs_path));
             }
             drop(graph);
 
+            let showing = docs.len();
+            let has_more = offset + showing < total;
+            let next_offset = if has_more {
+                serde_json::json!(offset + showing)
+            } else {
+                serde_json::Value::Null
+            };
+
             let mut payload = serde_json::json!({
                 "total": total,
-                "showing": docs.len(),
+                "showing": showing,
                 "offset": offset,
                 "has_more": has_more,
                 "next_offset": next_offset,
@@ -536,68 +830,83 @@ impl PkbSearchServer {
             return Ok(Self::structured_result(json_str, payload));
         }
 
-        let mut output =
-            format!("**{total} documents found** (showing {showing}, offset {offset})\n\n");
-
+        let mut lines = String::new();
         let mut rendered_items = Vec::new();
-        for (idx, r) in page.iter().enumerate() {
+        for (idx, (node, abs_path)) in page.iter().enumerate() {
             if let Some(b) = budget_ms {
                 if start_time.elapsed().as_millis() as u64 >= b {
-                    for rem in &page[idx..] {
-                        timed_out.push(rem.id.clone());
+                    for (rem_node, _) in &page[idx..] {
+                        timed_out.push(rem_node.id.clone());
                     }
                     break;
                 }
             }
-            let id = &r.id;
-            output.push_str(&format!("- **{}**", r.title));
-            if let Some(ref dt) = r.doc_type {
-                output.push_str(&format!(" [{dt}]"));
-            }
-            if !r.tags.is_empty() {
-                output.push_str(&format!(" ({})", r.tags.join(", ")));
-            }
-            output.push_str(&format!(" — `{id}`"));
-            if let Some(ref st) = r.status {
-                output.push_str(&format!(" [{st}]"));
-            }
-            output.push('\n');
-
-            let effective_mod = get_effective_mod(&r.id, &r.path);
-            let mut obj = serde_json::json!({
-                "id": r.id,
-                "title": r.title,
-                "type": r.doc_type,
-                "tags": r.tags,
-                "modified": effective_mod,
-            });
-            if let Some(ref st) = r.status {
-                obj["status"] = serde_json::json!(st);
-            }
+            let obj = build_doc_obj(node, abs_path);
             if let Some(ref filter) = fields_filter {
-                if let Some(node) = graph.resolve(&r.id) {
-                    if filter.contains("project") {
-                        if let Some(ref proj) = node.project {
-                            obj["project"] = serde_json::json!(proj);
-                        }
+                let mut parts: Vec<String> = Vec::new();
+                for key in [
+                    "id",
+                    "title",
+                    "type",
+                    "status",
+                    "genre",
+                    "project",
+                    "parent",
+                    "tags",
+                    "modified",
+                    "description",
+                    "alias",
+                    "aliases",
+                ] {
+                    if !filter.contains(key) {
+                        continue;
                     }
-                    if filter.contains("parent") {
-                        if let Some(ref par) = node.parent {
-                            obj["parent"] = serde_json::json!(par);
-                        }
+                    if let Some(v) = obj.get(key) {
+                        let formatted = match v {
+                            serde_json::Value::String(s) => s.clone(),
+                            serde_json::Value::Array(arr) => arr
+                                .iter()
+                                .filter_map(|x| x.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            serde_json::Value::Null => "-".to_string(),
+                            other => other.to_string(),
+                        };
+                        parts.push(format!("{key}={formatted}"));
                     }
                 }
-                if let Some(map) = obj.as_object_mut() {
-                    map.retain(|k, _| filter.contains(k));
+                lines.push_str(&format!("- {}\n", parts.join(" | ")));
+            } else {
+                lines.push_str(&format!("- **{}**", node.label));
+                if let Some(dt) = node.raw_node_type.as_ref().and(node.node_type.as_deref()) {
+                    lines.push_str(&format!(" [{dt}]"));
                 }
+                if !node.tags.is_empty() {
+                    lines.push_str(&format!(" ({})", node.tags.join(", ")));
+                }
+                lines.push_str(&format!(" — `{}`", node.id));
+                if let Some(ref st) = node.status {
+                    lines.push_str(&format!(" [{st}]"));
+                }
+                lines.push('\n');
             }
             rendered_items.push(obj);
         }
         drop(graph);
 
+        let showing = rendered_items.len();
+        let has_more = offset + showing < total;
+        let next_offset = if has_more {
+            serde_json::json!(offset + showing)
+        } else {
+            serde_json::Value::Null
+        };
+        let output =
+            format!("**{total} documents found** (showing {showing}, offset {offset})\n\n{lines}");
+
         let mut payload = serde_json::json!({
             "total": total,
-            "showing": rendered_items.len(),
+            "showing": showing,
             "offset": offset,
             "has_more": has_more,
             "next_offset": next_offset,
@@ -948,6 +1257,8 @@ impl PkbSearchServer {
         }
 
         let type_title = Self::capitalize_first(doc_type);
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(doc_id.clone(), path.clone())]);
         let mut msg = format!("{type_title} created: `{filename}` (`{doc_id}`)");
         if !warnings.is_empty() {
             msg.push_str("\n\nHierarchy warnings:\n");
@@ -955,6 +1266,7 @@ impl PkbSearchServer {
                 msg.push_str(&format!("- {}\n", w));
             }
         }
+        msg.push_str(&Self::format_lint_warnings_sentence(&lint_warnings));
 
         let mut payload = serde_json::json!({
             "id": doc_id,
@@ -965,6 +1277,7 @@ impl PkbSearchServer {
         if !warnings.is_empty() {
             payload["warnings"] = serde_json::json!(warnings);
         }
+        Self::attach_lint_warnings_to_payload(&mut payload, &lint_warnings);
 
         Ok(Self::structured_result(msg, payload))
     }
@@ -1145,17 +1458,21 @@ impl PkbSearchServer {
         let section_msg = section
             .map(|s| format!(" under ## {s}"))
             .unwrap_or_default();
-        let msg = format!(
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(canonical_id.clone(), abs_path.clone())]);
+        let mut msg = format!(
             "Appended to {node_type}: {} (`{}`){section_msg}\nmodified: {}",
             label, id, new_modified
         );
-        let summary = serde_json::json!({
+        msg.push_str(&Self::format_lint_warnings_sentence(&lint_warnings));
+        let mut summary = serde_json::json!({
             "id": id,
             "title": label,
             "type": node_type,
             "modified": new_modified,
             "message": msg,
         });
+        Self::attach_lint_warnings_to_payload(&mut summary, &lint_warnings);
         Ok(Self::structured_result(msg, summary))
     }
 
@@ -1256,8 +1573,11 @@ impl PkbSearchServer {
         );
 
         let type_title = Self::capitalize_first(&node_type);
-        let msg = format!("{type_title} body updated: `{id}`");
-        let response_payload = serde_json::json!({
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(canonical_id.clone(), abs_path.clone())]);
+        let mut msg = format!("{type_title} body updated: `{id}`");
+        msg.push_str(&Self::format_lint_warnings_sentence(&lint_warnings));
+        let mut response_payload = serde_json::json!({
             "ok": true,
             "id": id,
             "title": label,
@@ -1269,6 +1589,7 @@ impl PkbSearchServer {
             "modified": result.modified,
             "diff": result.diff
         });
+        Self::attach_lint_warnings_to_payload(&mut response_payload, &lint_warnings);
         let response_text = serde_json::to_string(&response_payload).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Failed to serialize response: {e}")),
@@ -1408,8 +1729,14 @@ impl PkbSearchServer {
         }
 
         let type_title = Self::capitalize_first(&node_type);
-        let msg = format!("{type_title} edited: `{id}`");
-        let response_payload = serde_json::json!({
+        let lint_warnings = if dry_run {
+            Vec::new()
+        } else {
+            self.collect_post_mutation_lint_warnings(&[(canonical_id.clone(), abs_path.clone())])
+        };
+        let mut msg = format!("{type_title} edited: `{id}`");
+        msg.push_str(&Self::format_lint_warnings_sentence(&lint_warnings));
+        let mut response_payload = serde_json::json!({
             "ok": true,
             "id": id,
             "title": label,
@@ -1423,6 +1750,7 @@ impl PkbSearchServer {
             "modified": result.modified,
             "diff": result.diff
         });
+        Self::attach_lint_warnings_to_payload(&mut response_payload, &lint_warnings);
         let response_text = serde_json::to_string(&response_payload).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!("Failed to serialize response: {e}")),
@@ -1453,6 +1781,7 @@ impl PkbSearchServer {
             let mut deleted_events: Vec<(String, Option<String>, String)> = Vec::new();
             let mut deleted_set: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
+            let mut batch_linkers: Vec<String> = Vec::new();
 
             for id in ids {
                 let graph = self.graph.read();
@@ -1500,6 +1829,7 @@ impl PkbSearchServer {
                 let node_id = node.id.clone();
                 let node_project = self.resolve_node_project_in_graph(&graph, &node_id);
                 let node_label = node.label.clone();
+                let linkers = inbound_linker_ids(&graph, &node_id);
                 drop(graph);
 
                 if let Err(e) = crate::document_crud::delete_document(&abs_path) {
@@ -1513,6 +1843,11 @@ impl PkbSearchServer {
                 }
 
                 deleted_set.insert(node_id.clone());
+                for linker in linkers {
+                    if !batch_linkers.contains(&linker) {
+                        batch_linkers.push(linker);
+                    }
+                }
                 deleted_node_ids.push(node_id.clone());
                 deleted_events.push((node_id.clone(), node_project, node_label));
                 self.try_remove_document(&node_id, Some(&abs_path));
@@ -1534,12 +1869,27 @@ impl PkbSearchServer {
                 );
             }
 
-            let payload = serde_json::json!({
+            batch_linkers.retain(|l| !deleted_set.contains(l));
+            let still_linked_from = {
+                let graph = self.graph.read();
+                linkers_with_titles(&graph, &batch_linkers)
+            };
+            let lint_targets = self.resolve_lint_targets(&batch_linkers);
+            let lint_warnings = self.collect_post_mutation_lint_warnings(&lint_targets);
+            let mut payload = serde_json::json!({
                 "deleted_count": deleted_count,
                 "failed_count": failed_count,
                 "results": results,
             });
-            let text = format!("Deleted {deleted_count} document(s), {failed_count} failed.");
+            let mut text = format!("Deleted {deleted_count} document(s), {failed_count} failed.");
+            if !batch_linkers.is_empty() {
+                text.push_str(&still_linked_sentence(&batch_linkers, "them"));
+                payload["still_linked_from"] = serde_json::json!(still_linked_from);
+            }
+            text.push_str(&Self::attach_lint_warnings_to_payload(
+                &mut payload,
+                &lint_warnings,
+            ));
             return Ok(Self::structured_result(text, payload));
         }
 
@@ -1580,6 +1930,8 @@ impl PkbSearchServer {
         let node_id = node.id.clone();
         let node_type = node.node_type.as_deref().unwrap_or("document").to_string();
         let node_project = self.resolve_node_project_in_graph(&graph, &node_id);
+        let linkers = inbound_linker_ids(&graph, &node_id);
+        let still_linked_from = linkers_with_titles(&graph, &linkers);
         drop(graph); // release read lock before write operations
 
         let t_total = std::time::Instant::now();
@@ -1610,13 +1962,26 @@ impl PkbSearchServer {
             format!("Deleted {node_type} {node_id}: {label}"),
         );
 
-        let msg = format!("Deleted {node_type}: {} (`{}`)", label, node_id);
-        let payload = serde_json::json!({
+        let lint_targets = self.resolve_lint_targets(&linkers);
+        let lint_warnings = self.collect_post_mutation_lint_warnings(&lint_targets);
+        let mut msg = format!("Deleted {node_type}: {} (`{}`)", label, node_id);
+        if !linkers.is_empty() {
+            msg.push_str(&still_linked_sentence(&linkers, "it"));
+        }
+        let mut payload = serde_json::json!({
             "id": node_id,
             "type": node_type,
             "deleted": true,
             "message": msg,
         });
+        if !linkers.is_empty() {
+            payload["still_linked_from"] = serde_json::json!(still_linked_from);
+        }
+        let warn_suffix = Self::attach_lint_warnings_to_payload(&mut payload, &lint_warnings);
+        if !warn_suffix.is_empty() {
+            msg.push_str(&warn_suffix);
+            payload["message"] = serde_json::json!(msg);
+        }
         Ok(Self::structured_result(msg, payload))
     }
 
@@ -1730,7 +2095,9 @@ impl PkbSearchServer {
                 .to_string_lossy()
                 .into_owned()
         };
-        let payload = serde_json::json!({
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(result.id.clone(), result.new_path.clone())]);
+        let mut payload = serde_json::json!({
             "ok": true,
             "id": result.id,
             "title": result.title,
@@ -1742,6 +2109,7 @@ impl PkbSearchServer {
             "retyped": result.retyped,
             "moved": result.moved,
         });
+        Self::attach_lint_warnings_to_payload(&mut payload, &lint_warnings);
         Ok(Self::structured_result(payload.to_string(), payload))
     }
 
@@ -1833,11 +2201,14 @@ impl PkbSearchServer {
                 res.heading
             ),
         );
-        let msg = format!(
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(canonical_id.clone(), abs_path.clone())]);
+        let mut msg = format!(
             "{verb} section `## {}` in {node_type}: {} (`{canonical_id}`)\nmodified: {} ({} B)",
             res.heading, label, res.modified, res.body_bytes
         );
-        let payload = serde_json::json!({
+        msg.push_str(&Self::format_lint_warnings_sentence(&lint_warnings));
+        let mut payload = serde_json::json!({
             "ok": true,
             "id": canonical_id,
             "type": node_type,
@@ -1847,6 +2218,7 @@ impl PkbSearchServer {
             "modified": res.modified,
             "message": msg,
         });
+        Self::attach_lint_warnings_to_payload(&mut payload, &lint_warnings);
         Ok(Self::structured_result(msg, payload))
     }
 
@@ -1867,13 +2239,30 @@ impl PkbSearchServer {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let domain_canonical = self.canonicalize_project_opt(domain);
 
+        const STOPWORDS: &[&str] = &[
+            "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "in", "into",
+            "is", "it", "of", "on", "or", "that", "the", "this", "to", "what", "when", "where",
+            "which", "who", "why", "with", "do", "does", "did", "can", "could", "should", "would",
+            "about", "have", "has", "had", "not", "no", "my", "our", "your", "their",
+        ];
         let query_lower = query.to_ascii_lowercase();
-        let tokens: Vec<String> = query_lower
+        let all_tokens: Vec<String> = query_lower
             .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
             .filter(|t| t.len() >= 2)
             .map(String::from)
             .collect();
+        let meaningful_tokens: Vec<String> = all_tokens
+            .iter()
+            .filter(|t| !STOPWORDS.contains(&t.as_str()))
+            .cloned()
+            .collect();
+        let tokens: Vec<String> = if meaningful_tokens.is_empty() {
+            all_tokens
+        } else {
+            meaningful_tokens
+        };
 
         // Precompute query embedding outside `graph` / `store` locks so ONNX
         // inference never runs while holding any read lock.
@@ -2028,10 +2417,7 @@ impl PkbSearchServer {
             })
         };
 
-        let matches_domain = |node: &crate::graph::GraphNode| -> bool {
-            let Some(dom) = domain else {
-                return true;
-            };
+        let matches_single_domain = |node: &crate::graph::GraphNode, dom: &str| -> bool {
             let dom_l = dom.to_ascii_lowercase();
             if node
                 .project
@@ -2058,6 +2444,15 @@ impl PkbSearchServer {
                     .id
                     .to_ascii_lowercase()
                     .starts_with(&format!("{dom_l}-"))
+        };
+        let matches_domain = |node: &crate::graph::GraphNode| -> bool {
+            let Some(dom) = domain else {
+                return true;
+            };
+            matches_single_domain(node, dom)
+                || domain_canonical
+                    .as_deref()
+                    .is_some_and(|canon| matches_single_domain(node, canon))
         };
 
         let keyword_match_score = |text: &str| -> f64 {
@@ -2098,16 +2493,12 @@ impl PkbSearchServer {
         index_nodes.sort_by(|a, b| a.id.cmp(&b.id));
 
         for root_idx in index_nodes {
-            let root_matches_dom = domain.is_some() && matches_domain(root_idx);
-            let mut stack: Vec<(String, Vec<String>, bool)> = vec![(
-                root_idx.id.clone(),
-                vec![root_idx.id.clone()],
-                root_matches_dom,
-            )];
+            let mut stack: Vec<(String, Vec<String>)> =
+                vec![(root_idx.id.clone(), vec![root_idx.id.clone()])];
             let mut visited_routers: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
 
-            while let Some((router_id, chain, chain_matches_dom)) = stack.pop() {
+            while let Some((router_id, chain)) = stack.pop() {
                 if !visited_routers.insert(router_id.clone()) || chain.len() > 3 {
                     continue;
                 }
@@ -2167,20 +2558,16 @@ impl PkbSearchServer {
                     }
                     let target_matches_dom = matches_domain(target);
                     if target.node_type.as_deref() == Some("index") {
+                        if domain.is_some() && !target_matches_dom && target.project.is_some() {
+                            continue;
+                        }
                         let mut next_chain = chain.clone();
                         next_chain.push(target.id.clone());
-                        stack.push((
-                            target.id.clone(),
-                            next_chain,
-                            chain_matches_dom || target_matches_dom,
-                        ));
+                        stack.push((target.id.clone(), next_chain));
                         continue;
                     }
 
-                    if domain.is_some()
-                        && !target_matches_dom
-                        && !(chain_matches_dom && target.project.is_none())
-                    {
+                    if domain.is_some() && !target_matches_dom {
                         continue;
                     }
                     let Some(target_abs) = abs_for(target) else {
@@ -2199,12 +2586,7 @@ impl PkbSearchServer {
                         target_headings.join(" "),
                         target_body
                     );
-                    let ctx_score = keyword_match_score(&format!(
-                        "{} {} {}",
-                        router_node.label,
-                        router_node.tags.join(" "),
-                        line_ctx
-                    ));
+                    let ctx_score = keyword_match_score(&line_ctx);
                     let target_score = keyword_match_score(&target_text);
                     let id_exact = target.id.eq_ignore_ascii_case(query);
                     if !id_exact && ctx_score == 0.0 && target_score == 0.0 {
@@ -2307,8 +2689,15 @@ impl PkbSearchServer {
                                 headings.join(" "),
                                 hit_body
                             ));
-                            if kw == 0.0 && hit.score < 0.6 {
-                                continue;
+                            if kw == 0.0 && hit.matched_terms == 0 {
+                                if self.embedder.is_dummy() {
+                                    continue;
+                                }
+                                let raw_cos =
+                                    store.max_cosine_for_id(&node.id, q_emb).unwrap_or(0.0);
+                                if raw_cos < 0.72 {
+                                    continue;
+                                }
                             }
                             cand_map.insert(
                                 node.id.clone(),
@@ -2384,6 +2773,7 @@ impl PkbSearchServer {
             "modified": top_modified,
             "headings": top_headings,
             "routed_through": top_routed,
+            "abstained": candidates.is_empty(),
             "candidates": cand_json,
         });
 
@@ -2413,4 +2803,46 @@ impl PkbSearchServer {
 
         Ok(Self::structured_result(msg, payload))
     }
+}
+
+/// IDs of the records that link to `node_id` (wikilinks, `depends_on`, `parent`,
+/// typed links), de-duplicated in `links_in` order, excluding the node itself.
+fn inbound_linker_ids(graph: &crate::graph_store::GraphStore, node_id: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for link in graph.links_in(node_id) {
+        if let Some(from) = link.from {
+            if from != node_id && !ids.contains(&from) {
+                ids.push(from);
+            }
+        }
+    }
+    ids
+}
+
+fn linkers_with_titles(
+    graph: &crate::graph_store::GraphStore,
+    ids: &[String],
+) -> Vec<serde_json::Value> {
+    ids.iter()
+        .map(|id| {
+            let title = graph
+                .resolve(id)
+                .map(|n| n.label.clone())
+                .unwrap_or_default();
+            serde_json::json!({ "id": id, "title": title })
+        })
+        .collect()
+}
+
+fn still_linked_sentence(ids: &[String], pronoun: &str) -> String {
+    format!(
+        " {} {} to {pronoun}: {}. Repoint or remove each link now.",
+        ids.len(),
+        if ids.len() == 1 {
+            "record still links"
+        } else {
+            "records still link"
+        },
+        ids.join(", ")
+    )
 }

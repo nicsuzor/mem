@@ -64,12 +64,7 @@ fn generate_instructions() {
             .strip_suffix(".md")
             .expect("collected files must end with .md");
 
-        let stem = Path::new(&rel_path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(rel_no_ext);
-
-        let (name, description, body) = extract_metadata_and_body(&content, stem);
+        let (name, description, body) = parse_frontmatter(&content, &abs_path);
 
         let uri = if rel_path == "instructions.md" {
             instructions_md = Some(body.to_string());
@@ -122,7 +117,11 @@ fn generate_instructions() {
 fn collect_markdown_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("Failed to read {}: {e}", dir.display()))
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|e| panic!("Failed to read entry in {}: {e}", dir.display()))
+                .path()
+        })
         .collect();
     entries.sort();
 
@@ -141,65 +140,15 @@ fn collect_markdown_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBu
     }
 }
 
-fn extract_metadata_and_body<'a>(
-    content: &'a str,
-    fallback_stem: &str,
-) -> (String, String, &'a str) {
-    let (fm_name, fm_desc, has_frontmatter, raw_body) = parse_frontmatter(content);
-    let served_body = if has_frontmatter {
-        raw_body.trim_start_matches(['\r', '\n'])
-    } else {
-        content
-    };
-
-    let mut heading_name: Option<String> = None;
-    let mut first_para_line: Option<String> = None;
-
-    for raw_line in served_body.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            if first_para_line.is_some() {
-                break;
-            }
-            continue;
-        }
-        if let Some(stripped) = line.strip_prefix("# ") {
-            if heading_name.is_none() {
-                let h = stripped.trim();
-                if !h.is_empty() {
-                    heading_name = Some(h.to_string());
-                }
-            }
-            continue;
-        }
-        if line.starts_with('#') {
-            continue;
-        }
-        if first_para_line.is_none() {
-            first_para_line = Some(line.to_string());
-            break;
-        }
-    }
-
-    let name = fm_name
-        .filter(|s| !s.is_empty())
-        .or(heading_name)
-        .unwrap_or_else(|| fallback_stem.to_string());
-
-    let description = fm_desc
-        .filter(|s| !s.is_empty())
-        .or_else(|| first_para_line.map(|line| first_sentence(&line)))
-        .unwrap_or_default();
-
-    (name, description, served_body)
-}
-
-fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>, bool, &str) {
+fn parse_frontmatter<'a>(content: &'a str, path: &Path) -> (String, String, &'a str) {
     let Some(rest) = content
         .strip_prefix("---\n")
         .or_else(|| content.strip_prefix("---\r\n"))
     else {
-        return (None, None, false, content);
+        panic!(
+            "{}: missing required YAML frontmatter opening '---'",
+            path.display()
+        );
     };
 
     let mut fm_end = None;
@@ -214,49 +163,50 @@ fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>, bool, &s
     }
 
     let Some((yaml_end, body_start)) = fm_end else {
-        return (None, None, false, content);
+        panic!(
+            "{}: missing closing '---' for YAML frontmatter",
+            path.display()
+        );
     };
 
     let yaml = &rest[..yaml_end];
-    let body = &rest[body_start..];
-    let mut name = None;
-    let mut description = None;
+    let body = rest[body_start..].trim_start_matches(['\r', '\n']);
 
-    for line in yaml.lines() {
-        let trimmed = line.trim();
-        if let Some((k, v)) = trimmed.split_once(':') {
-            let key = k.trim();
-            let val = unquote(v.trim());
-            match key {
-                "name" if !val.is_empty() => name = Some(val),
-                "description" if !val.is_empty() => description = Some(val),
-                _ => {}
-            }
-        }
-    }
+    let doc: serde_yaml::Value = serde_yaml::from_str(yaml)
+        .unwrap_or_else(|e| panic!("{}: invalid YAML frontmatter: {e}", path.display()));
+    let mapping = doc
+        .as_mapping()
+        .unwrap_or_else(|| panic!("{}: YAML frontmatter must be a mapping", path.display()));
 
-    (name, description, true, body)
+    let name = required_frontmatter_string(mapping, "name", path);
+    let description = required_frontmatter_string(mapping, "description", path);
+
+    (name, description, body)
 }
 
-fn unquote(s: &str) -> String {
-    if (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
-        || (s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2)
-    {
-        s[1..s.len() - 1].to_string()
-    } else {
-        s.to_string()
+fn required_frontmatter_string(
+    mapping: &serde_yaml::Mapping,
+    field: &str,
+    path: &Path,
+) -> String {
+    let Some(val) = mapping.get(serde_yaml::Value::String(field.to_string())) else {
+        panic!(
+            "{}: YAML frontmatter missing required field '{field}'",
+            path.display()
+        );
+    };
+    let Some(s) = val.as_str() else {
+        panic!(
+            "{}: YAML frontmatter field '{field}' must be a string",
+            path.display()
+        );
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        panic!(
+            "{}: YAML frontmatter field '{field}' must be non-empty",
+            path.display()
+        );
     }
-}
-
-fn first_sentence(line: &str) -> String {
-    let bytes = line.as_bytes();
-    for (idx, ch) in line.char_indices() {
-        if matches!(ch, '.' | '!' | '?') {
-            let next_idx = idx + ch.len_utf8();
-            if next_idx == bytes.len() || bytes[next_idx].is_ascii_whitespace() {
-                return line[..next_idx].trim().to_string();
-            }
-        }
-    }
-    line.trim().to_string()
+    trimmed.to_string()
 }

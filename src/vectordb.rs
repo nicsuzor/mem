@@ -509,7 +509,6 @@ pub const WORK_FAMILY: &[&str] = &[
     "design",
     "audit-report",
     "audit",
-    "template",
     "instructions",
     "role",
     "agent",
@@ -518,6 +517,9 @@ pub const WORK_FAMILY: &[&str] = &[
     "grant",
     "paper",
 ];
+
+/// Workflow primitive & legacy template alias expanding under `workflow` / `template`.
+pub const WORKFLOW_FAMILY: &[&str] = &["workflow", "template"];
 
 /// Log primitive & legacy chronological types expanding under `log`.
 pub const LOG_FAMILY: &[&str] = &[
@@ -548,6 +550,7 @@ pub fn expand_type_family(token: &str) -> Vec<&'static str> {
         "note" | "notes" | "knowledge" => NOTE_FAMILY.to_vec(),
         "task" | "tasks" | "actionable" => TASK_FAMILY.to_vec(),
         "work" | "works" | "document" => WORK_FAMILY.to_vec(),
+        "workflow" | "workflows" | "template" | "templates" => WORKFLOW_FAMILY.to_vec(),
         "target" | "targets" | "goal" | "goals" => TARGET_FAMILY.to_vec(),
         "log" | "logs" => LOG_FAMILY.to_vec(),
         "contact" | "contacts" => CONTACT_FAMILY.to_vec(),
@@ -559,7 +562,7 @@ pub fn expand_type_family(token: &str) -> Vec<&'static str> {
 ///
 /// Supports:
 /// - Single type: e.g. `"task"`, `"knowledge"`, `"work"`, `"log"`
-/// - Taxonomic family expansion: `"note"` / `"knowledge"`, `"task"`, `"work"`, `"target"`, `"log"`, `"contact"`
+/// - Taxonomic family expansion: `"note"` / `"knowledge"`, `"task"`, `"work"`, `"workflow"`, `"target"`, `"log"`, `"contact"`
 /// - Legacy positive filter compatibility: e.g. `"daily"` matches normalized `"log"` or `"daily"`
 /// - Exact match syntax: `"=note"` restricts strictly to literal type `note` without family expansion
 /// - Exact negation syntax: `"!=note"` / `"!note"`
@@ -897,16 +900,21 @@ impl VectorStore {
         *self.db_path.write() = Some(path);
     }
 
-    pub fn save_stamps(&self) {
-        if let Some(db_path) = self.db_path.read().as_ref() {
-            let stamps_file = stamps_path(db_path);
-            let stamps_map = self.stamps.read();
-            if let Ok(data) = bincode::serialize(&*stamps_map) {
-                let tmp_stamps = db_path.with_extension("stamps.tmp");
-                if std::fs::write(&tmp_stamps, &data).is_ok() {
-                    let _ = std::fs::rename(&tmp_stamps, &stamps_file);
-                }
+    pub fn save_stamps_to_path(db_path: &Path, stamps_map: &HashMap<PathBuf, FileStamp>) {
+        let stamps_file = stamps_path(db_path);
+        if let Ok(data) = bincode::serialize(stamps_map) {
+            let tmp_stamps = db_path.with_extension("stamps.tmp");
+            if std::fs::write(&tmp_stamps, &data).is_ok() {
+                let _ = std::fs::rename(&tmp_stamps, &stamps_file);
             }
+        }
+    }
+
+    pub fn save_stamps(&self) {
+        let db_path = self.db_path.read().clone();
+        if let Some(db_path) = db_path {
+            let stamps_snapshot = self.stamps.read().clone();
+            Self::save_stamps_to_path(&db_path, &stamps_snapshot);
         }
     }
 
@@ -1348,10 +1356,13 @@ impl VectorStore {
         self.documents.is_empty()
     }
 
-    /// Check if a document needs re-indexing (metadata OR body change)
+    /// Check if a document needs re-indexing (metadata OR body change OR empty embeddings)
     pub fn needs_update(&self, id: &str, file_hash: &str) -> bool {
         match self.documents.get(id) {
             Some(entry) => {
+                if entry.chunk_embeddings.is_empty() {
+                    return true;
+                }
                 // Prefer file_hash if present
                 if let Some(stored_file) = &entry.file_hash {
                     if !stored_file.is_empty() {
@@ -1407,15 +1418,16 @@ impl VectorStore {
         }
     }
 
-    /// True if the existing entry's body hash matches the doc's body hash —
-    /// i.e. no re-embed is needed. False if either hash is missing or
-    /// differs, or if no entry exists.
+    /// True if the existing entry's body hash matches the doc's body hash and it
+    /// has non-empty embeddings — i.e. no re-embed is needed. False if either
+    /// hash is missing or differs, embeddings are empty, or no entry exists.
     pub fn body_matches(doc: &PkbDocument, existing: Option<&DocumentEntry>) -> bool {
         let incoming = doc.body_hash();
         match existing {
             Some(e) => {
-                e.content_hash.as_deref() == Some(&incoming)
-                    || e.body_hash.as_deref() == Some(&incoming)
+                !e.chunk_embeddings.is_empty()
+                    && (e.content_hash.as_deref() == Some(&incoming)
+                        || e.body_hash.as_deref() == Some(&incoming))
             }
             None => false,
         }
@@ -1464,14 +1476,15 @@ impl VectorStore {
         // chunk_texts/body_chunks. Just patch the metadata fields on the
         // existing entry.
         if let Some(existing) = existing {
-            let body_match = existing
-                .content_hash
-                .as_deref()
-                .is_some_and(|h| h == incoming_body_hash)
-                || existing
-                    .body_hash
+            let body_match = !existing.chunk_embeddings.is_empty()
+                && (existing
+                    .content_hash
                     .as_deref()
-                    .is_some_and(|h| h == incoming_body_hash);
+                    .is_some_and(|h| h == incoming_body_hash)
+                    || existing
+                        .body_hash
+                        .as_deref()
+                        .is_some_and(|h| h == incoming_body_hash));
             if body_match {
                 let (id, confidence, date) = Self::extract_frontmatter_fields(doc);
                 let canonical_id = id.unwrap_or_else(|| doc.id());
@@ -2574,17 +2587,35 @@ impl VectorStore {
     /// Uses `is_file()` rather than `exists()` so a path that now resolves
     /// to a directory (a name collision, not merely "gone") is also flagged
     /// — either way there is nothing for a by-id read to open.
+    pub(crate) fn is_orphaned_path(
+        entry_path: &Path,
+        pkb_root: &Path,
+        canon_root: Option<&Path>,
+    ) -> bool {
+        let abs = if entry_path.is_absolute() {
+            entry_path.to_path_buf()
+        } else {
+            pkb_root.join(entry_path)
+        };
+        if !abs.is_file() {
+            return true;
+        }
+        let rel = if entry_path.is_absolute() {
+            entry_path
+                .strip_prefix(pkb_root)
+                .ok()
+                .or_else(|| canon_root.and_then(|cr| entry_path.strip_prefix(cr).ok()))
+        } else {
+            Some(entry_path)
+        };
+        rel.is_some_and(crate::pkb::is_excluded_root_file)
+    }
+
     pub fn find_orphaned_entries(&self, pkb_root: &Path) -> Vec<OrphanedIndexEntry> {
+        let canon_root = std::fs::canonicalize(pkb_root).ok();
         self.documents
             .values()
-            .filter(|entry| {
-                let abs = if entry.path.is_absolute() {
-                    entry.path.clone()
-                } else {
-                    pkb_root.join(&entry.path)
-                };
-                !abs.is_file()
-            })
+            .filter(|entry| Self::is_orphaned_path(&entry.path, pkb_root, canon_root.as_deref()))
             .map(|entry| OrphanedIndexEntry {
                 id: entry.id.clone(),
                 title: entry.title.clone(),
@@ -2592,6 +2623,27 @@ impl VectorStore {
                 path: entry.path.to_string_lossy().into_owned(),
             })
             .collect()
+    }
+
+    /// Maximum cosine similarity between `query_embedding` and any stored chunk
+    /// embedding for `id`. Returns `None` if `id` is absent or has no embeddings.
+    pub fn max_cosine_for_id(&self, id: &str, query_embedding: &[f32]) -> Option<f32> {
+        let entry = self.documents.get(id)?;
+        if entry.chunk_embeddings.is_empty() || query_embedding.is_empty() {
+            return None;
+        }
+        let mut best: Option<f32> = None;
+        for chunk in entry.chunk_embeddings_f32() {
+            if chunk.len() != query_embedding.len() {
+                continue;
+            }
+            let sim = crate::distance::cosine_similarity(&chunk, query_embedding);
+            best = Some(match best {
+                Some(prev) => prev.max(sim),
+                None => sim,
+            });
+        }
+        best
     }
 
     /// Count documents whose `chunk_embeddings` is empty.
@@ -2982,6 +3034,12 @@ mod tests {
         assert!(matches_type_filter(Some("task"), Some("note,task")));
         assert!(matches_type_filter(Some("epic"), Some("note,task")));
         assert!(!matches_type_filter(Some("template"), Some("note,task")));
+
+        assert!(matches_type_filter(Some("workflow"), Some("workflow")));
+        assert!(matches_type_filter(Some("workflow"), Some("template")));
+        assert!(!matches_type_filter(Some("workflow"), Some("work")));
+        assert!(!matches_type_filter(Some("work"), Some("workflow")));
+        assert!(!matches_type_filter(Some("workflow"), Some("!workflow")));
 
         assert!(matches_type_filter(Some("note"), Some("note,!memory")));
         assert!(matches_type_filter(Some("knowledge"), Some("note,!memory")));
@@ -5020,6 +5078,66 @@ mod tests {
         assert!(
             hits.iter().any(|h| h.id == "canonical_target"),
             "Inbound wikilink anchor text must match canonical_target via BM25; got {hits:?}"
+        );
+    }
+
+    #[test]
+    fn test_find_orphaned_entries_flags_root_repo_docs_even_when_present_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("subdir")).unwrap();
+        std::fs::write(root.join("AGENTS.md"), "# Agents\n").unwrap();
+        std::fs::write(root.join("GEMINI.md"), "# Gemini\n").unwrap();
+        std::fs::write(root.join("README.md"), "# Readme\n").unwrap();
+        std::fs::write(root.join("note.md"), "---\nid: live-note\n---\nLive\n").unwrap();
+        std::fs::write(
+            root.join("subdir/README.md"),
+            "---\nid: sub-readme\n---\nNested\n",
+        )
+        .unwrap();
+
+        let mut store = VectorStore::new(3);
+        let mk_doc = |rel: &str, id: &str| PkbDocument {
+            path: PathBuf::from(rel),
+            title: id.to_string(),
+            doc_type: Some("note".to_string()),
+            status: None,
+            tags: vec![],
+            body: "body".to_string(),
+            consolidated: None,
+            consolidated_at: None,
+            modified: None,
+            content_hash: "ch".to_string(),
+            file_hash: "fh".to_string(),
+            frontmatter: Some(serde_json::json!({ "id": id, "title": id, "type": "note" })),
+        };
+        for (rel, id) in [
+            ("AGENTS.md", "AGENTS"),
+            ("GEMINI.md", "GEMINI"),
+            ("README.md", "README"),
+            ("note.md", "live-note"),
+            ("subdir/README.md", "sub-readme"),
+        ] {
+            let doc = mk_doc(rel, id);
+            store.insert_precomputed(&doc, vec!["body".to_string()], vec![vec![0.1, 0.2, 0.3]]);
+        }
+
+        let orphans = store.find_orphaned_entries(root);
+        let orphan_ids: std::collections::HashSet<&str> =
+            orphans.iter().map(|o| o.id.as_str()).collect();
+        for excluded_id in ["AGENTS", "GEMINI", "README"] {
+            assert!(
+                orphan_ids.contains(excluded_id),
+                "pre-existing root repo doc '{excluded_id}' must be flagged orphaned even if file exists on disk: {orphan_ids:?}"
+            );
+        }
+        assert!(
+            !orphan_ids.contains("live-note"),
+            "normal note must not be flagged orphaned: {orphan_ids:?}"
+        );
+        assert!(
+            !orphan_ids.contains("sub-readme"),
+            "nested subdir/README.md must not be flagged orphaned: {orphan_ids:?}"
         );
     }
 }

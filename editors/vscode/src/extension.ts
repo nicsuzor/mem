@@ -19,6 +19,9 @@ let outputChannel: vscode.LogOutputChannel | undefined;
 let traceOutputChannel: vscode.LogOutputChannel | undefined;
 let statusBarItem: vscode.StatusBarItem | undefined;
 let previewIndex: PkbPreviewIndex | undefined;
+let activeReloadPromise: Promise<PkbPreviewIndex> | undefined;
+let activeCleanup: (() => void) | undefined;
+let activationGeneration = 0;
 let currentPkbRoot: string = '.';
 let currentExecutable: string = 'pkb';
 let currentExtVersion: string = '0.1.3';
@@ -512,16 +515,63 @@ function stripYamlQuotes(val: string): string {
   return val;
 }
 
+const INDEX_BATCH_SIZE = 64;
+
 /**
- * Synchronous in-memory index of PKB Markdown nodes for Markdown Preview rendering.
+ * Return true when `fsPath` is a `.md` file inside `pkbRoot` with no ignored directory segments.
+ */
+export function isPathInPkbRoot(fsPath: string, pkbRoot: string): boolean {
+  if (!fsPath || !pkbRoot) {
+    return false;
+  }
+  const resolvedRoot = path.resolve(pkbRoot);
+  const resolvedTarget = path.resolve(fsPath);
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+    return false;
+  }
+  if (!rel.toLowerCase().endsWith('.md')) {
+    return false;
+  }
+  const segments = rel.split(path.sep);
+  for (let i = 0; i < segments.length - 1; i++) {
+    if (IGNORED_DIRS.has(segments[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function canonicalAbsPath(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function normalizeLookupTarget(target: string): string {
+  return target
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/|\/)+/, '')
+    .replace(/\/+$/, '');
+}
+
+/**
+ * In-memory index of PKB Markdown nodes for Markdown Preview rendering.
  */
 export class PkbPreviewIndex {
   public pkbRoot: string;
   private nodes: PkbPreviewNode[] = [];
   private byId = new Map<string, PkbPreviewNode>();
   private byLowerKey = new Map<string, PkbPreviewNode>();
+  private byLowerSuffix = new Map<string, PkbPreviewNode>();
+  private byLowerSuffixNoExt = new Map<string, PkbPreviewNode>();
   private byAbsPath = new Map<string, PkbPreviewNode>();
   private bareIds = new Set<string>();
+  private loadGeneration = 0;
+  private mutationChain: Promise<void> = Promise.resolve();
 
   constructor(pkbRoot?: string) {
     this.pkbRoot = pkbRoot || '.';
@@ -538,18 +588,110 @@ export class PkbPreviewIndex {
     return this.nodes;
   }
 
-  public loadFromDirectory(pkbRoot: string): number {
-    this.pkbRoot = pkbRoot;
+  public cancelPendingLoads(): void {
+    this.loadGeneration++;
+  }
+
+  private enqueueMutation<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.mutationChain.then(fn, fn);
+    this.mutationChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private clearAll(): void {
     this.nodes = [];
     this.byId.clear();
     this.byLowerKey.clear();
+    this.byLowerSuffix.clear();
+    this.byLowerSuffixNoExt.clear();
     this.byAbsPath.clear();
     this.bareIds.clear();
+  }
+
+  private replaceAllNodes(pkbRoot: string, nextNodes: PkbPreviewNode[]): void {
+    this.pkbRoot = pkbRoot;
+    this.clearAll();
+    for (const node of nextNodes) {
+      this.indexNode(node);
+    }
+    this.computeGraphRelationships();
+  }
+
+  private addFirstWin(map: Map<string, PkbPreviewNode>, key: string, node: PkbPreviewNode): void {
+    if (key && !map.has(key)) {
+      map.set(key, node);
+    }
+  }
+
+  private handleMissingRoot(pkbRoot: string): void {
+    this.pkbRoot = pkbRoot;
+    this.clearAll();
+    logWarn(`PKB preview index skipped: pkbRoot does not exist on disk: ${pkbRoot}`);
+  }
+
+  private async readAndParseFilesAsync(
+    filePaths: readonly string[],
+    pkbRoot: string,
+    isStale: () => boolean,
+    treatMissingAsRemoval: boolean
+  ): Promise<{ parsed: Map<string, PkbPreviewNode>; missing: Set<string>; aborted: boolean }> {
+    const parsed = new Map<string, PkbPreviewNode>();
+    const missing = new Set<string>();
+
+    for (let i = 0; i < filePaths.length; i += INDEX_BATCH_SIZE) {
+      if (isStale()) {
+        return { parsed, missing, aborted: true };
+      }
+      const batch = filePaths.slice(i, i + INDEX_BATCH_SIZE);
+      const results = await Promise.all(
+        batch.map(async (fullPath) => {
+          const absKey = canonicalAbsPath(fullPath);
+          try {
+            const text = await fs.promises.readFile(fullPath, 'utf8');
+            return { absKey, node: parseMarkdownNode(text, fullPath, pkbRoot) };
+          } catch (err: any) {
+            if (
+              treatMissingAsRemoval &&
+              (err?.code === 'ENOENT' || err?.code === 'EISDIR' || err?.code === 'ENOTDIR')
+            ) {
+              return { absKey, missing: true as const };
+            }
+            logWarn(`Failed indexing markdown file ${fullPath}: ${err instanceof Error ? err.message : String(err)}`);
+            return undefined;
+          }
+        })
+      );
+      for (const item of results) {
+        if (!item) {
+          continue;
+        }
+        if ('missing' in item) {
+          missing.add(item.absKey);
+        } else {
+          parsed.set(item.absKey, item.node);
+        }
+      }
+      if (i + INDEX_BATCH_SIZE < filePaths.length) {
+        await yieldToEventLoop();
+      }
+    }
+
+    return { parsed, missing, aborted: isStale() };
+  }
+
+  public loadFromDirectory(pkbRoot: string): number {
+    this.loadGeneration++;
 
     if (!pkbRoot || !fs.existsSync(pkbRoot)) {
-      logWarn(`PKB preview index skipped: pkbRoot does not exist on disk: ${pkbRoot}`);
+      this.handleMissingRoot(pkbRoot);
       return 0;
     }
+
+    this.pkbRoot = pkbRoot;
+    this.clearAll();
 
     const scanDir = (dir: string) => {
       let entries: fs.Dirent[];
@@ -566,7 +708,7 @@ export class PkbPreviewIndex {
             continue;
           }
           scanDir(path.join(dir, entry.name));
-        } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
           const fullPath = path.join(dir, entry.name);
           try {
             const text = fs.readFileSync(fullPath, 'utf8');
@@ -591,6 +733,166 @@ export class PkbPreviewIndex {
     return this.nodes.length;
   }
 
+  public loadFromDirectoryAsync(pkbRoot: string): Promise<void> {
+    const gen = ++this.loadGeneration;
+    const isStale = () => gen !== this.loadGeneration;
+
+    return this.enqueueMutation(async () => {
+      if (isStale()) {
+        return;
+      }
+
+      let isDir = false;
+      try {
+        const stat = pkbRoot ? await fs.promises.stat(pkbRoot) : undefined;
+        isDir = Boolean(stat && stat.isDirectory());
+      } catch {
+        isDir = false;
+      }
+      if (!isDir) {
+        if (!isStale()) {
+          this.handleMissingRoot(pkbRoot);
+        }
+        return;
+      }
+
+      const mdFiles: string[] = [];
+      const scanDirAsync = async (dir: string): Promise<void> => {
+        if (isStale()) {
+          return;
+        }
+        let entries: fs.Dirent[];
+        try {
+          entries = await fs.promises.readdir(dir, { withFileTypes: true });
+        } catch (err) {
+          logWarn(`Failed reading directory during PKB scan (${dir}): ${err instanceof Error ? err.message : String(err)}`);
+          return;
+        }
+
+        for (const entry of entries) {
+          if (entry.isDirectory()) {
+            if (IGNORED_DIRS.has(entry.name)) {
+              continue;
+            }
+            await scanDirAsync(path.join(dir, entry.name));
+          } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+            mdFiles.push(path.join(dir, entry.name));
+          }
+        }
+      };
+
+      await scanDirAsync(pkbRoot);
+      const { parsed, aborted } = await this.readAndParseFilesAsync(mdFiles, pkbRoot, isStale, false);
+      if (aborted) {
+        return;
+      }
+
+      this.replaceAllNodes(pkbRoot, Array.from(parsed.values()));
+
+      if (this.nodes.length === 0) {
+        logWarn(`PKB preview index found 0 markdown nodes in pkbRoot: ${pkbRoot}`);
+      } else {
+        logInfo(`PKB preview index loaded ${this.nodes.length} nodes from ${pkbRoot}`);
+      }
+    });
+  }
+
+  public applyFileUpdatesAsync(
+    changedPaths: Iterable<string>,
+    deletedPaths: Iterable<string>
+  ): Promise<boolean> {
+    const startGen = this.loadGeneration;
+    const isStale = () => startGen !== this.loadGeneration;
+
+    return this.enqueueMutation(async () => {
+      if (isStale()) {
+        return false;
+      }
+
+      const toRemove = new Set<string>();
+      for (const p of deletedPaths) {
+        if (p) {
+          toRemove.add(canonicalAbsPath(p));
+        }
+      }
+
+      const toRead: string[] = [];
+      const seenChanged = new Set<string>();
+      for (const p of changedPaths) {
+        if (!p) {
+          continue;
+        }
+        const absKey = canonicalAbsPath(p);
+        if (seenChanged.has(absKey) || toRemove.has(absKey)) {
+          continue;
+        }
+        seenChanged.add(absKey);
+        if (isPathInPkbRoot(p, this.pkbRoot)) {
+          toRead.push(path.resolve(p));
+        } else if (this.byAbsPath.has(absKey)) {
+          toRemove.add(absKey);
+        }
+      }
+
+      const { parsed: upserted, missing, aborted } = await this.readAndParseFilesAsync(
+        toRead,
+        this.pkbRoot,
+        isStale,
+        true
+      );
+      if (aborted) {
+        return false;
+      }
+
+      for (const absKey of missing) {
+        toRemove.add(absKey);
+      }
+
+      if (upserted.size === 0 && toRemove.size === 0) {
+        return false;
+      }
+
+      let addedCount = 0;
+      let updatedCount = 0;
+      let removedCount = 0;
+      const nextNodes: PkbPreviewNode[] = [];
+      const replacedKeys = new Set<string>();
+
+      for (const existing of this.nodes) {
+        const absKey = canonicalAbsPath(existing.absPath);
+        if (toRemove.has(absKey)) {
+          removedCount++;
+          continue;
+        }
+        const replacement = upserted.get(absKey);
+        if (replacement) {
+          nextNodes.push(replacement);
+          replacedKeys.add(absKey);
+          updatedCount++;
+        } else {
+          nextNodes.push(existing);
+        }
+      }
+
+      for (const [absKey, node] of upserted.entries()) {
+        if (!replacedKeys.has(absKey)) {
+          nextNodes.push(node);
+          addedCount++;
+        }
+      }
+
+      if (addedCount === 0 && updatedCount === 0 && removedCount === 0) {
+        return false;
+      }
+
+      this.replaceAllNodes(this.pkbRoot, nextNodes);
+      logDebug(
+        `PKB preview index incremental update: +${addedCount} ~${updatedCount} -${removedCount} (total ${this.nodes.length} nodes)`
+      );
+      return true;
+    });
+  }
+
   public computeGraphRelationships(): void {
     for (const node of this.nodes) {
       node.backlinkCount = 0;
@@ -598,7 +900,6 @@ export class PkbPreviewIndex {
       node.subtasks = [];
     }
 
-    const wikiRe = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
     for (const node of this.nodes) {
       if (node.parent) {
         const pnode = this.resolve(node.parent);
@@ -629,9 +930,9 @@ export class PkbPreviewIndex {
 
   public indexNode(node: PkbPreviewNode): void {
     this.nodes.push(node);
-    this.byAbsPath.set(path.resolve(node.absPath), node);
+    this.byAbsPath.set(canonicalAbsPath(node.absPath), node);
 
-    const stem = path.basename(node.absPath, '.md');
+    const stem = path.basename(node.absPath).replace(/\.md$/i, '');
     const relNoExt = node.relPath.replace(/\.md$/i, '');
 
     this.byId.set(node.id, node);
@@ -662,15 +963,28 @@ export class PkbPreviewIndex {
     this.byId.set(relNoExt, node);
     this.byLowerKey.set(node.relPath.toLowerCase(), node);
     this.byLowerKey.set(relNoExt.toLowerCase(), node);
+
+    // Index all relative path suffixes (lowercased, first-wins) in separate exact/no-ext maps
+    const lowerRel = normalizeLookupTarget(node.relPath).toLowerCase();
+    const lowerRelNoExt = lowerRel.replace(/\.md$/i, '');
+    this.addFirstWin(this.byLowerSuffix, lowerRel, node);
+    this.addFirstWin(this.byLowerSuffixNoExt, lowerRelNoExt, node);
+    let slashIdx = lowerRel.indexOf('/');
+    while (slashIdx !== -1) {
+      this.addFirstWin(this.byLowerSuffix, lowerRel.slice(slashIdx + 1), node);
+      this.addFirstWin(this.byLowerSuffixNoExt, lowerRelNoExt.slice(slashIdx + 1), node);
+      slashIdx = lowerRel.indexOf('/', slashIdx + 1);
+    }
   }
 
   public hasPath(filePath: string): boolean {
-    const resolved = path.resolve(filePath);
-    if (this.byAbsPath.has(resolved)) {
+    const absKey = canonicalAbsPath(filePath);
+    if (this.byAbsPath.has(absKey)) {
       return true;
     }
     const rootResolved = path.resolve(this.pkbRoot);
-    return resolved.startsWith(rootResolved + path.sep);
+    const rel = path.relative(rootResolved, path.resolve(filePath));
+    return Boolean(rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
   }
 
   public getAllNodes(): readonly PkbPreviewNode[] {
@@ -678,7 +992,7 @@ export class PkbPreviewIndex {
   }
 
   public resolveByPath(filePath: string): PkbPreviewNode | undefined {
-    return this.byAbsPath.get(path.resolve(filePath));
+    return this.byAbsPath.get(canonicalAbsPath(filePath));
   }
 
   public resolve(rawTarget: string): PkbPreviewNode | undefined {
@@ -712,7 +1026,7 @@ export class PkbPreviewIndex {
     if (hashIdx !== -1) {
       clean = clean.slice(0, hashIdx).trim();
     }
-    clean = clean.replace(/^\.\//, '');
+    clean = normalizeLookupTarget(clean);
     if (!clean) {
       return undefined;
     }
@@ -728,23 +1042,13 @@ export class PkbPreviewIndex {
       return exact;
     }
 
-    // Check suffix match on relative paths (e.g. "tasks/task-123.md" or "task-123.md")
+    // O(1) suffix lookup on relative paths (e.g. "tasks/task-123.md" or "task-123.md")
     const lowerClean = clean.toLowerCase();
     const lowerNoExt = noExt.toLowerCase();
-    for (const node of this.nodes) {
-      const relLower = node.relPath.toLowerCase();
-      const relNoExtLower = relLower.replace(/\.md$/i, '');
-      if (
-        relLower === lowerClean ||
-        relNoExtLower === lowerNoExt ||
-        relLower.endsWith('/' + lowerClean) ||
-        relNoExtLower.endsWith('/' + lowerNoExt)
-      ) {
-        return node;
-      }
-    }
-
-    return undefined;
+    return (
+      this.byLowerSuffix.get(lowerClean) ||
+      this.byLowerSuffixNoExt.get(lowerNoExt)
+    );
   }
 
   public resolveBareId(token: string): PkbPreviewNode | undefined {
@@ -768,12 +1072,44 @@ export class PkbPreviewIndex {
 export function reloadIndex(pkbRoot?: string): PkbPreviewIndex {
   const rootToUse = pkbRoot || currentPkbRoot || '.';
   currentPkbRoot = rootToUse;
+  activeReloadPromise = undefined;
   if (!previewIndex) {
     previewIndex = new PkbPreviewIndex(rootToUse);
   } else {
     previewIndex.loadFromDirectory(rootToUse);
   }
   return previewIndex;
+}
+
+export function reloadIndexAsync(pkbRoot?: string): Promise<PkbPreviewIndex> {
+  const rootToUse = pkbRoot || currentPkbRoot || '.';
+  currentPkbRoot = rootToUse;
+  if (!previewIndex) {
+    previewIndex = new PkbPreviewIndex();
+    previewIndex.pkbRoot = rootToUse;
+  }
+  const targetIndex = previewIndex;
+  const promise = targetIndex.loadFromDirectoryAsync(rootToUse).then(
+    () => targetIndex,
+    (err) => {
+      logError('Failed async PKB preview index reload', err);
+      return targetIndex;
+    }
+  );
+  activeReloadPromise = promise;
+  void promise.finally(() => {
+    if (activeReloadPromise === promise) {
+      activeReloadPromise = undefined;
+    }
+  });
+  return promise;
+}
+
+async function waitForInitialIndex(): Promise<PkbPreviewIndex> {
+  if (activeReloadPromise) {
+    await activeReloadPromise;
+  }
+  return getPreviewIndex();
 }
 
 export function getPreviewIndex(): PkbPreviewIndex {
@@ -1530,7 +1866,7 @@ export async function updateTaskStatus(
     let previousStatus: string | undefined;
 
     // 1. Try resolving via previewIndex
-    const index = getPreviewIndex();
+    const index = await waitForInitialIndex();
     const node = index.resolve(taskIdOrPath) || index.resolveBareId(taskIdOrPath);
     if (node) {
       resolvedPath = node.absPath;
@@ -1575,8 +1911,17 @@ export async function updateTaskStatus(
       }
     }
 
-    // Refresh preview index immediately
-    reloadIndex(currentPkbRoot);
+    // Refresh preview index incrementally for the updated file
+    let mutated = false;
+    if (previewIndex) {
+      mutated = await previewIndex.applyFileUpdatesAsync([resolvedPath], []);
+    } else {
+      await reloadIndexAsync(currentPkbRoot);
+      mutated = true;
+    }
+    if (mutated) {
+      updateStatusBar();
+    }
 
     logInfo(`Updated task ${taskIdOrPath} status to "${newStatus}" in ${resolvedPath}`);
     return { success: true, filePath: resolvedPath, previousStatus };
@@ -2208,6 +2553,15 @@ async function promptErrorWithLogs(message: string): Promise<void> {
 }
 
 export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: (md: any) => any } {
+  if (activeCleanup) {
+    activeCleanup();
+    activeCleanup = undefined;
+  }
+  const sessionGen = ++activationGeneration;
+  let disposed = false;
+  let watcherTimer: NodeJS.Timeout | undefined;
+  let gutterTimer: NodeJS.Timeout | undefined;
+
   currentExtVersion = getExtensionVersion(context);
   const outChannel = getOutputChannel();
   const traceChannel = getTraceOutputChannel();
@@ -2227,8 +2581,11 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
     logInfo
   );
 
-  // Initialize synchronous PKB preview index for Markdown Preview windows
-  previewIndex = reloadIndex(currentPkbRoot);
+  // Initialize PKB preview index without blocking the extension host, then populate asynchronously
+  if (!previewIndex) {
+    previewIndex = new PkbPreviewIndex();
+    previewIndex.pkbRoot = currentPkbRoot;
+  }
 
   // Status bar showing active version and status
   if (typeof vscode.window.createStatusBarItem === 'function') {
@@ -2243,28 +2600,113 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
     context.subscriptions.push(statusBarItem);
   }
 
+  const pendingChanged = new Set<string>();
+  const pendingDeleted = new Set<string>();
+  let watcherFlushInFlight = false;
+
+  const cleanupActivation = () => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    pendingChanged.clear();
+    pendingDeleted.clear();
+    if (watcherTimer) {
+      clearTimeout(watcherTimer);
+      watcherTimer = undefined;
+    }
+    if (gutterTimer) {
+      clearTimeout(gutterTimer);
+      gutterTimer = undefined;
+    }
+    statusBarItem = undefined;
+    previewIndex?.cancelPendingLoads();
+    if (activeCleanup === cleanupActivation) {
+      activeCleanup = undefined;
+    }
+  };
+  activeCleanup = cleanupActivation;
+  context.subscriptions.push({ dispose: cleanupActivation });
+
+  const flushWatcherUpdates = async () => {
+    if (disposed || watcherFlushInFlight) {
+      return;
+    }
+    watcherFlushInFlight = true;
+    try {
+      while (!disposed && (pendingChanged.size > 0 || pendingDeleted.size > 0)) {
+        while (!disposed && activeReloadPromise) {
+          await activeReloadPromise;
+        }
+        if (disposed) {
+          break;
+        }
+        const changed = Array.from(pendingChanged);
+        const deleted = Array.from(pendingDeleted);
+        pendingChanged.clear();
+        pendingDeleted.clear();
+        if (changed.length > 0 || deleted.length > 0) {
+          const updated = await getPreviewIndex().applyFileUpdatesAsync(changed, deleted);
+          if (disposed) {
+            break;
+          }
+          if (updated) {
+            updateStatusBar();
+          }
+        }
+      }
+    } finally {
+      watcherFlushInFlight = false;
+    }
+  };
+
+  const scheduleWatcherUpdate = (uri: any, kind: 'change' | 'delete') => {
+    if (disposed) {
+      return;
+    }
+    const fsPath = uri?.fsPath;
+    if (!fsPath || !isPathInPkbRoot(fsPath, currentPkbRoot)) {
+      return;
+    }
+    const resolved = path.resolve(fsPath);
+    if (kind === 'delete') {
+      pendingChanged.delete(resolved);
+      pendingDeleted.add(resolved);
+    } else {
+      pendingDeleted.delete(resolved);
+      pendingChanged.add(resolved);
+    }
+    if (watcherTimer) {
+      clearTimeout(watcherTimer);
+    }
+    watcherTimer = setTimeout(() => {
+      watcherTimer = undefined;
+      void flushWatcherUpdates();
+    }, 300);
+  };
+
   const watcher = vscode.workspace.createFileSystemWatcher('**/*.md');
   if (typeof watcher.onDidChange === 'function') {
     context.subscriptions.push(
       watcher.onDidChange((uri: any) => {
-        logDebug(`Markdown file changed: ${uri?.fsPath || ''}; refreshing preview index`);
-        reloadIndex(currentPkbRoot);
+        logDebug(`Markdown file changed: ${uri?.fsPath || ''}; queueing incremental index update`);
+        scheduleWatcherUpdate(uri, 'change');
       })
     );
   }
   if (typeof watcher.onDidCreate === 'function') {
     context.subscriptions.push(
       watcher.onDidCreate((uri: any) => {
-        logDebug(`Markdown file created: ${uri?.fsPath || ''}; refreshing preview index`);
-        reloadIndex(currentPkbRoot);
+        logDebug(`Markdown file created: ${uri?.fsPath || ''}; queueing incremental index update`);
+        scheduleWatcherUpdate(uri, 'change');
       })
     );
   }
   if (typeof watcher.onDidDelete === 'function') {
     context.subscriptions.push(
       watcher.onDidDelete((uri: any) => {
-        logDebug(`Markdown file deleted: ${uri?.fsPath || ''}; refreshing preview index`);
-        reloadIndex(currentPkbRoot);
+        logDebug(`Markdown file deleted: ${uri?.fsPath || ''}; queueing incremental index removal`);
+        scheduleWatcherUpdate(uri, 'delete');
       })
     );
   }
@@ -2404,13 +2846,14 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
   const subtreeCmd = vscode.commands.registerCommand(
     'mem.showSubtree',
     async (target?: string | vscode.Uri | any) => {
+      const idx = await waitForInitialIndex();
       let nodeId: string | undefined;
       if (typeof target === 'string') {
         nodeId = target;
       } else if (Array.isArray(target) && typeof target[0] === 'string') {
         nodeId = target[0];
       } else if (target && typeof target === 'object' && 'fsPath' in target) {
-        const found = getPreviewIndex().resolveByPath(target.fsPath);
+        const found = idx.resolveByPath(target.fsPath);
         nodeId = found?.id;
       }
 
@@ -2450,13 +2893,13 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
           { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }
         );
       } catch (err: any) {
-        treeOutput = renderSubtreeText(nodeId, getPreviewIndex());
+        treeOutput = renderSubtreeText(nodeId, idx);
       }
 
       channel.appendLine(treeOutput);
       channel.show(true);
 
-      const descendants = collectDescendants(nodeId, getPreviewIndex());
+      const descendants = collectDescendants(nodeId, idx);
       if (descendants.length > 0 && typeof vscode.window.showQuickPick === 'function') {
         const items = descendants.map((d) => ({
           label: `$(chevron-right) ${d.label}`,
@@ -2506,7 +2949,8 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
         // Also support resolving a PKB ID via previewIndex if target is not a direct path
         let resolvedTarget: string | vscode.Uri = unwrappedTarget;
         if (typeof unwrappedTarget === 'string' && !unwrappedTarget.startsWith('file://') && !fs.existsSync(unwrappedTarget)) {
-          const node = getPreviewIndex().resolve(unwrappedTarget);
+          const idx = await waitForInitialIndex();
+          const node = idx.resolve(unwrappedTarget);
           if (node) {
             resolvedTarget = node.absPath;
           }
@@ -2559,7 +3003,8 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
           const lineText = editor.document.lineAt(pos.line)?.text || '';
           const extracted = extractReferenceAtPosition(lineText, pos.character);
           if (extracted) {
-            const node = getPreviewIndex().resolve(extracted.target);
+            const idx = await waitForInitialIndex();
+            const node = idx.resolve(extracted.target);
             if (node) {
               targetUri = `file://${node.absPath}`;
             }
@@ -2595,7 +3040,10 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
     'mem.restartServer',
     async () => {
       logInfo('Restarting Mem PKB Language Server...');
-      reloadIndex(currentPkbRoot);
+      await reloadIndexAsync(currentPkbRoot);
+      if (!disposed && sessionGen === activationGeneration) {
+        updateStatusBar();
+      }
       if (client) {
         serverStatus = 'starting';
         updateStatusBar();
@@ -2690,7 +3138,7 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
   );
 
   // Helper to extract task ID from command arguments or active cursor/selection
-  const resolveTaskIdFromArgOrCursor = (target?: any): string | undefined => {
+  const resolveTaskIdFromArgOrCursor = async (target?: any): Promise<string | undefined> => {
     let unwrapped = target;
     if (Array.isArray(target) && target.length > 0) {
       unwrapped = target[0];
@@ -2699,7 +3147,8 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
       return unwrapped.trim();
     }
     if (unwrapped && typeof unwrapped === 'object' && 'fsPath' in unwrapped) {
-      const found = getPreviewIndex().resolveByPath(unwrapped.fsPath);
+      const idx = await waitForInitialIndex();
+      const found = idx.resolveByPath(unwrapped.fsPath);
       if (found) return found.id;
     }
     const editor = vscode.window.activeTextEditor;
@@ -2709,13 +3158,15 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
         const lineText = editor.document.lineAt(pos.line)?.text || '';
         const extracted = extractReferenceAtPosition(lineText, pos.character);
         if (extracted) {
-          const resolved = getPreviewIndex().resolve(extracted.target);
+          const idx = await waitForInitialIndex();
+          const resolved = idx.resolve(extracted.target);
           if (resolved) return resolved.id;
           return extracted.target;
         }
       }
       if (editor.document?.fileName) {
-        const activeNode = getPreviewIndex().resolveByPath(editor.document.fileName);
+        const idx = await waitForInitialIndex();
+        const activeNode = idx.resolveByPath(editor.document.fileName);
         if (activeNode) return activeNode.id;
       }
     }
@@ -2728,7 +3179,7 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
     actionVerb: string
   ) => {
     return vscode.commands.registerCommand(commandName, async (target?: any) => {
-      let taskId = resolveTaskIdFromArgOrCursor(target);
+      let taskId = await resolveTaskIdFromArgOrCursor(target);
       if (!taskId) {
         if (typeof vscode.window.showInputBox === 'function') {
           taskId = await vscode.window.showInputBox({
@@ -2804,6 +3255,9 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
   }
 
   const triggerGutterUpdate = async (editor?: vscode.TextEditor) => {
+    if (disposed || sessionGen !== activationGeneration) {
+      return;
+    }
     if (!editor || !editor.document || editor.document.languageId !== 'markdown') {
       return;
     }
@@ -2813,6 +3267,9 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
         const badges: any = await client.sendRequest('mem/gutterBadges', {
           textDocument: { uri },
         });
+        if (disposed || sessionGen !== activationGeneration) {
+          return;
+        }
         if (Array.isArray(badges)) {
           applyGutterBadges(editor, badges, decorationTypes);
           return;
@@ -2821,28 +3278,61 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
         logDebug(`Failed to fetch gutterBadges from LSP: ${err}`);
       }
     }
-    updateEditorGutterBadges(editor, getPreviewIndex(), decorationTypes);
+    if (!disposed && sessionGen === activationGeneration) {
+      updateEditorGutterBadges(editor, getPreviewIndex(), decorationTypes);
+    }
   };
 
+  void reloadIndexAsync(currentPkbRoot).then(() => {
+    if (disposed || sessionGen !== activationGeneration) {
+      return;
+    }
+    updateStatusBar();
+    const activeEditor = vscode.window.activeTextEditor;
+    if (activeEditor && activeEditor.document?.languageId === 'markdown') {
+      void triggerGutterUpdate(activeEditor);
+    }
+  });
+
   if (vscode.window.activeTextEditor) {
-    triggerGutterUpdate(vscode.window.activeTextEditor);
+    void triggerGutterUpdate(vscode.window.activeTextEditor);
   }
 
   if (typeof vscode.window.onDidChangeActiveTextEditor === 'function') {
     context.subscriptions.push(
       vscode.window.onDidChangeActiveTextEditor((editor) => {
-        triggerGutterUpdate(editor);
+        if (gutterTimer) {
+          clearTimeout(gutterTimer);
+          gutterTimer = undefined;
+        }
+        void triggerGutterUpdate(editor);
       })
     );
   }
   if (typeof vscode.workspace.onDidChangeTextDocument === 'function') {
     context.subscriptions.push(
       vscode.workspace.onDidChangeTextDocument((event) => {
+        if (disposed || event.document?.languageId !== 'markdown') {
+          return;
+        }
         if (
           vscode.window.activeTextEditor &&
           event.document === vscode.window.activeTextEditor.document
         ) {
-          triggerGutterUpdate(vscode.window.activeTextEditor);
+          const targetDoc = event.document;
+          if (gutterTimer) {
+            clearTimeout(gutterTimer);
+          }
+          gutterTimer = setTimeout(() => {
+            gutterTimer = undefined;
+            if (disposed || sessionGen !== activationGeneration) {
+              return;
+            }
+            const currentEditor = vscode.window.activeTextEditor;
+            if (currentEditor && currentEditor.document === targetDoc) {
+              void triggerGutterUpdate(currentEditor);
+            }
+          }, 200);
         }
       })
     );
@@ -2884,6 +3374,10 @@ export function activate(context: vscode.ExtensionContext): { extendMarkdownIt: 
 }
 
 export async function deactivate(): Promise<void> {
+  if (activeCleanup) {
+    activeCleanup();
+    activeCleanup = undefined;
+  }
   if (client) {
     await client.stop();
     client = undefined;

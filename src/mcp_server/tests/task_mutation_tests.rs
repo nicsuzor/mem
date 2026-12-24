@@ -158,9 +158,7 @@ fn test_decompose_task_rejects_severity() {
 }
 
 #[test]
-fn test_decompose_task_accepts_agent_intent() {
-    // Agent-set subtask intent is accepted under Nic's standing delegation
-    // (specs/pkb-rules.md §6.3).
+fn test_decompose_task_rejects_retired_intent_and_stakeholder() {
     let server = build_test_server();
     std::fs::create_dir_all("/tmp/test-pkb-project/tasks").unwrap();
 
@@ -184,26 +182,23 @@ fn test_decompose_task_accepts_agent_intent() {
         }
     }
 
-    let subtasks = json!([
-        { "title": "Subtask With Intent", "type": "task", "intent": 1 }
-    ]);
-
-    server
+    let intent_err = server
         .handle_decompose_task(&json!({
             "parent_id": parent_id,
-            "subtasks": subtasks
+            "subtasks": [{ "title": "Subtask With Intent", "type": "task", "intent": 1 }]
         }))
-        .expect("agent-supplied subtask intent via decompose_task should be accepted");
+        .expect_err("retired intent on decompose_task subtask must be rejected");
+    assert_eq!(intent_err.code, ErrorCode::INVALID_PARAMS);
+    assert!(intent_err.message.contains("intent"));
 
-    let graph = server.graph.read();
-    let node = graph
-        .resolve("Subtask With Intent")
-        .expect("subtask must have been created");
-    assert_eq!(
-        node.intent,
-        Some(1),
-        "subtask intent must have been written"
-    );
+    let stakeholder_err = server
+        .handle_decompose_task(&json!({
+            "parent_id": parent_id,
+            "subtasks": [{ "title": "Subtask With Stakeholder", "type": "task", "stakeholder": "reviewer" }]
+        }))
+        .expect_err("retired stakeholder on decompose_task subtask must be rejected");
+    assert_eq!(stakeholder_err.code, ErrorCode::INVALID_PARAMS);
+    assert!(stakeholder_err.message.contains("stakeholder"));
 }
 
 // ── soft session-identity display on subtasks (D1, display-only) ──
@@ -252,7 +247,9 @@ fn test_subtask_identity_visible_on_get_task_and_children() {
     // AC1: identity visible on get_task's child-task listing (decompose_task's
     // default node_type "task" lands in `children`, not the separate
     // node_type=="subtask" `subtasks` array).
-    let get_res = server.handle_get_task(&json!({"id": parent_id})).unwrap();
+    let get_res = server
+        .handle_get_task(&json!({"id": parent_id, "include_fan_in": true}))
+        .unwrap();
     let get_text = get_res
         .content
         .iter()
@@ -378,66 +375,6 @@ fn test_update_task_rejects_self_parent() {
 }
 
 // ── update_task: agent-set intent under Nic's standing delegation (specs/pkb-rules.md §6.3) ──
-
-#[test]
-fn test_update_task_accepts_agent_intent_nested() {
-    let server = build_test_server();
-    std::fs::create_dir_all("/tmp/test-pkb-project/tasks").unwrap();
-    server
-        .handle_create_task(&json!({
-            "title": "Update Intent Nested Task",
-            "slug": "update-intent-nested",
-            "type": "task",
-            "project": "proj-alpha",
-            "parent": "proj-alpha",
-        }))
-        .expect("create_task failed");
-
-    server
-        .handle_update_task(&json!({
-            "id": "Update Intent Nested Task",
-            "updates": { "intent": 1 }
-        }))
-        .expect("agent-supplied intent via update_task should be accepted");
-
-    let graph = server.graph.read();
-    let node = graph.resolve("Update Intent Nested Task").unwrap();
-    assert_eq!(
-        node.intent,
-        Some(1),
-        "intent must have been written to the graph"
-    );
-}
-
-#[test]
-fn test_update_task_accepts_agent_intent_flat() {
-    let server = build_test_server();
-    std::fs::create_dir_all("/tmp/test-pkb-project/tasks").unwrap();
-    server
-        .handle_create_task(&json!({
-            "title": "Update Intent Flat Task",
-            "slug": "update-intent-flat",
-            "type": "task",
-            "project": "proj-alpha",
-            "parent": "proj-alpha",
-        }))
-        .expect("create_task failed");
-
-    server
-        .handle_update_task(&json!({
-            "id": "Update Intent Flat Task",
-            "intent": 0
-        }))
-        .expect("agent-supplied intent via update_task (flat form) should be accepted");
-
-    let graph = server.graph.read();
-    let node = graph.resolve("Update Intent Flat Task").unwrap();
-    assert_eq!(
-        node.intent,
-        Some(0),
-        "intent must have been written to the graph"
-    );
-}
 
 #[test]
 fn test_update_task_rejects_descendant_parent() {
@@ -1627,46 +1564,6 @@ fn test_setting_merge_ready_is_rejected() {
     );
 }
 
-#[test]
-fn test_release_task_persists_reason_and_blocker_to_frontmatter() {
-    let (tmp, server) = build_disk_backed_server(&[(
-            "tasks/task-new.md",
-            "---\nid: task-new\ntitle: New task\ntype: task\nstatus: ready\ncreated: 2026-07-23T10:00:00+00:00\n---\n\n# New task\n",
-        )]);
-    server
-        .handle_release_task(&json!({
-            "id": "task-new",
-            "status": "cancelled",
-            "summary": "Cancelling.",
-            "reason": "Duplicate of task-other, filed concurrently.",
-        }))
-        .expect("release to cancelled with a reason must succeed");
-    let disk = std::fs::read_to_string(tmp.path().join("tasks/task-new.md")).unwrap();
-    assert!(
-        disk.contains("reason: Duplicate of task-other, filed concurrently."),
-        "reason must be persisted to frontmatter, not just prose evidence, got:\n{disk}"
-    );
-
-    let (tmp2, server2) = build_disk_backed_server(&[(
-            "tasks/task-blk.md",
-            "---\nid: task-blk\ntitle: Blk task\ntype: task\nstatus: ready\ncreated: 2026-07-23T10:00:00+00:00\n---\n\n# Blk task\n",
-        )]);
-    server2
-        .handle_release_task(&json!({
-            "id": "task-blk",
-            "status": "review",
-            "summary": "Blocked.",
-            "reason": "waiting on external API access",
-            "blocker": "waiting on external API access",
-        }))
-        .expect("release to review with a blocker must succeed");
-    let disk2 = std::fs::read_to_string(tmp2.path().join("tasks/task-blk.md")).unwrap();
-    assert!(
-        disk2.contains("blocker: waiting on external API access"),
-        "blocker must be persisted to frontmatter, not just prose evidence, got:\n{disk2}"
-    );
-}
-
 // ── list_tasks(status=<S>) must filter strictly on the
 // node's stored frontmatter status, never a computed set.
 
@@ -2024,7 +1921,7 @@ fn test_update_body_without_expected_modified_still_last_write_wins() {
 fn test_concurrent_field_and_body_writes_to_same_node_both_survive() {
     let (tmp, server) = build_disk_backed_server(&[(
         "tasks/task-concurrent-fb.md",
-        "---\nid: task-concurrent-fb\ntitle: Concurrent Field Body\ntype: task\nstatus: ready\nrepo: old/repo\ntags: []\n---\n\nInitial body.\n",
+        "---\nid: task-concurrent-fb\ntitle: Concurrent Field Body\ntype: task\nstatus: ready\nclassification: old/repo\ntags: []\n---\n\nInitial body.\n",
     )]);
     let path = tmp.path().join("tasks/task-concurrent-fb.md");
     let server = Arc::new(server);
@@ -2034,7 +1931,7 @@ fn test_concurrent_field_and_body_writes_to_same_node_both_survive() {
     for iter in 0..25 {
         std::fs::write(
             &path,
-            format!("---\nid: task-concurrent-fb\ntitle: Concurrent Field Body\ntype: task\nstatus: ready\nrepo: old/repo\ntags: []\n---\n\nInitial body {iter}.\n"),
+            format!("---\nid: task-concurrent-fb\ntitle: Concurrent Field Body\ntype: task\nstatus: ready\nclassification: old/repo\ntags: []\n---\n\nInitial body {iter}.\n"),
         ).unwrap();
         server.rebuild_graph();
 
@@ -2042,16 +1939,16 @@ fn test_concurrent_field_and_body_writes_to_same_node_both_survive() {
 
         let server1 = Arc::clone(&server);
         let b1 = Arc::clone(&barrier);
-        let repo_val = format!("nicsuzor/mem_{iter}");
+        let class_val = format!("nicsuzor/mem_{iter}");
         let tag_val = format!("tag_{iter}");
-        let repo_val_clone = repo_val.clone();
+        let class_val_clone = class_val.clone();
         let tag_val_clone = tag_val.clone();
         let h1 = std::thread::spawn(move || {
             b1.wait();
             server1.handle_update_task(&json!({
                 "id": "task-concurrent-fb",
                 "status": "in_progress",
-                "repo": repo_val_clone,
+                "classification": class_val_clone,
                 "tags": [tag_val_clone],
             }))
         });
@@ -2079,8 +1976,8 @@ fn test_concurrent_field_and_body_writes_to_same_node_both_survive() {
             "Field update 'status' was lost in iteration {iter}!\nActual content:\n{disk_content}"
         );
         assert!(
-            disk_content.contains(&format!("repo: nicsuzor/mem_{iter}"))
-                || disk_content.contains(&format!("repo: 'nicsuzor/mem_{iter}'")),
+            disk_content.contains(&format!("classification: nicsuzor/mem_{iter}"))
+                || disk_content.contains(&format!("classification: 'nicsuzor/mem_{iter}'")),
             "Field update 'repo' was lost in iteration {iter}!\nActual content:\n{disk_content}"
         );
         assert!(
@@ -2099,7 +1996,7 @@ fn test_concurrent_field_and_body_writes_to_same_node_both_survive() {
         let task_text = &task_res.content[0].as_text().unwrap().text;
         let task_json: serde_json::Value = serde_json::from_str(task_text).unwrap();
         assert_eq!(task_json["status"], "in_progress");
-        assert_eq!(task_json["frontmatter"]["repo"], repo_val);
+        assert_eq!(task_json["frontmatter"]["classification"], class_val);
         assert_eq!(task_json["frontmatter"]["tags"][0], tag_val);
 
         let doc_res = server
@@ -4079,27 +3976,20 @@ async fn test_release_task_validation_errors_return_invalid_params_not_internal_
 
     let task_path = tmp.path().join("tasks/task-rel-val.md");
     let child_path = tmp.path().join("tasks/child-rel.md");
-    let long_scalar = "x".repeat(501);
 
-    // 1. Oversized release_summary (> 500 chars) returns INVALID_PARAMS (-32602), not INTERNAL_ERROR (-32603)
+    // 1. An invalid status returns INVALID_PARAMS (-32602), not INTERNAL_ERROR (-32603)
     let err = server
         .handle_release_task(&json!({
             "id": "task-rel-val",
-            "status": "done",
+            "status": "blocked",
             "summary": "Completed work cleanly.",
-            "release_summary": long_scalar,
         }))
-        .expect_err("oversized release_summary must be rejected");
+        .expect_err("invalid status must be rejected");
     assert_eq!(
         err.code,
         ErrorCode::INVALID_PARAMS,
-        "oversized release_summary must return INVALID_PARAMS (-32602), got {:?}: {}",
+        "invalid status must return INVALID_PARAMS (-32602), got {:?}: {}",
         err.code,
-        err.message
-    );
-    assert!(
-        err.message.contains("release_summary"),
-        "error message must name release_summary: {}",
         err.message
     );
     let unchanged = std::fs::read_to_string(&task_path).unwrap();
@@ -4112,15 +4002,14 @@ async fn test_release_task_validation_errors_return_invalid_params_not_internal_
         "no release evidence may be appended on validation failure"
     );
 
-    // 2. Through execute_tool_call (MCP transport), oversized release_summary yields CallToolResult(isError=true), not Err(-32603)
+    // 2. Through execute_tool_call (MCP transport), an invalid status yields CallToolResult(isError=true), not Err(-32603)
     let transport_res = server
         .execute_tool_call(
             "release_task",
             &json!({
                 "id": "task-rel-val",
-                "status": "done",
+                "status": "blocked",
                 "summary": "Completed work cleanly.",
-                "release_summary": long_scalar,
             }),
             None,
             None,
@@ -4129,38 +4018,15 @@ async fn test_release_task_validation_errors_return_invalid_params_not_internal_
         .expect("SEP-1303 must surface INVALID_PARAMS as CallToolResult(isError=true), not JSON-RPC error");
     assert_eq!(transport_res.is_error, Some(true));
 
-    // 3. Oversized reason returns INVALID_PARAMS
-    let reason_err = server
-        .handle_release_task(&json!({
-            "id": "task-rel-val",
-            "status": "failed",
-            "summary": "Failed step",
-            "reason": long_scalar,
-        }))
-        .expect_err("oversized reason must be rejected");
-    assert_eq!(reason_err.code, ErrorCode::INVALID_PARAMS);
-
-    // 4. Non-string release_summary returns INVALID_PARAMS
-    let type_err = server
-        .handle_release_task(&json!({
-            "id": "task-rel-val",
-            "status": "done",
-            "summary": "Completed",
-            "release_summary": 42,
-        }))
-        .expect_err("non-string release_summary must be rejected");
-    assert_eq!(type_err.code, ErrorCode::INVALID_PARAMS);
-
-    // 5. Validation runs before recursive child close so child tasks stay ready on validation error
+    // 5. Validation runs before recursive child close
     let rec_err = server
         .handle_release_task(&json!({
             "id": "parent-rel",
-            "status": "done",
+            "status": "blocked",
             "summary": "Done",
             "recursive": true,
-            "release_summary": long_scalar,
         }))
-        .expect_err("recursive release with oversized release_summary must fail");
+        .expect_err("recursive release with invalid status must fail");
     assert_eq!(rec_err.code, ErrorCode::INVALID_PARAMS);
     let child_disk = std::fs::read_to_string(&child_path).unwrap();
     assert!(
@@ -4168,16 +4034,15 @@ async fn test_release_task_validation_errors_return_invalid_params_not_internal_
         "child task must not be closed when parent validation fails:\n{child_disk}"
     );
 
-    // 6. Long summary (> 500 chars) in body succeeds when release_summary is concise (<= 500 chars)
+    // 6. A long summary succeeds
     let long_body_summary = "y".repeat(650);
     server
         .handle_release_task(&json!({
             "id": "task-rel-val",
             "status": "done",
             "summary": long_body_summary,
-            "release_summary": "Short concise summary.",
         }))
-        .expect("long body summary with concise release_summary must succeed");
+        .expect("long summary must succeed");
 
     // 7. Genuine I/O error (missing backing file) still returns INTERNAL_ERROR (-32603)
     server
@@ -4206,43 +4071,6 @@ async fn test_release_task_validation_errors_return_invalid_params_not_internal_
         io_err.code,
         ErrorCode::INTERNAL_ERROR,
         "genuine I/O failure must still return INTERNAL_ERROR (-32603)"
-    );
-}
-
-#[test]
-fn test_adhoc_release_task_rejects_oversized_reason_or_branch_before_creating_task() {
-    let (tmp, server) = build_disk_backed_server(&[]);
-    let tasks_dir = tmp.path().join("tasks");
-    std::fs::create_dir_all(&tasks_dir).unwrap();
-    let long_scalar = "x".repeat(501);
-
-    let reason_err = server
-        .handle_release_task(&json!({
-            "project": "proj-alpha",
-            "status": "failed",
-            "summary": "Step failed",
-            "reason": long_scalar,
-        }))
-        .expect_err("ad-hoc release with oversized reason must fail");
-    assert_eq!(reason_err.code, ErrorCode::INVALID_PARAMS);
-
-    let branch_err = server
-        .handle_release_task(&json!({
-            "project": "proj-alpha",
-            "status": "done",
-            "summary": "Completed",
-            "branch": long_scalar,
-        }))
-        .expect_err("ad-hoc release with oversized branch must fail");
-    assert_eq!(branch_err.code, ErrorCode::INVALID_PARAMS);
-
-    let remaining_files: Vec<_> = std::fs::read_dir(&tasks_dir)
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect();
-    assert!(
-        remaining_files.is_empty(),
-        "failed ad-hoc validation must not create orphan task files, found: {remaining_files:?}"
     );
 }
 
@@ -4278,7 +4106,7 @@ fn test_update_task_recursive_done_rolls_back_on_post_cascade_parent_failure() {
             "status": "done",
             "completion_evidence": "All done",
             "recursive": true,
-            "branch": "x".repeat(501),
+            "classification": "x".repeat(501),
         }))
         .expect_err("post-cascade parent update failure must fail and roll back descendants");
     assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
@@ -4293,8 +4121,8 @@ fn test_update_task_recursive_done_rolls_back_on_post_cascade_parent_failure() {
         "parent must not gain Completion Evidence on rollback: {parent_raw}"
     );
     assert!(
-        !parent_raw.contains("branch:"),
-        "parent must not persist failed branch field: {parent_raw}"
+        !parent_raw.contains("classification:"),
+        "parent must not persist failed classification field: {parent_raw}"
     );
 
     for (cid, cpath) in [("child-one", &c1_path), ("child-two", &c2_path)] {
@@ -4344,8 +4172,8 @@ fn test_update_task_recursive_done_rolls_back_on_post_cascade_parent_failure() {
     }
     let parent_done = std::fs::read_to_string(&parent_path).unwrap();
     assert!(
-        parent_done.contains("## Completion Evidence"),
-        "parent must contain Completion Evidence after clean recursive update_task: {parent_done}"
+        !parent_done.contains("## Completion Evidence"),
+        "update_task must not append to the body: {parent_done}"
     );
     assert!(
         !server.graph.read().is_blocked("waiter-task"),

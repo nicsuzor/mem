@@ -24,7 +24,7 @@ ARTIFACT="${ARCH}-${PLATFORM}"
 
 # Get latest version or use specified version
 if [ -n "${VERSION:-}" ]; then
-  TAG="v${VERSION#v}"
+  TAG="${VERSION}"
 else
   echo "Fetching latest release..."
   if command -v gh >/dev/null 2>&1; then
@@ -39,10 +39,13 @@ fi
 # Check if already installed at this version
 CURRENT=""
 if command -v pkb >/dev/null 2>&1; then
-  CURRENT="$(pkb --version 2>/dev/null | awk '{print $NF}' || true)"
+  CURRENT="$(pkb --version 2>/dev/null | awk '{print $2}' || true)"
 fi
 
-TARGET="${TAG#v}"
+# Release tags are `mem-vX.Y.Z`; accept `X.Y.Z`, `vX.Y.Z` or the full tag.
+TARGET="${TAG#mem-}"
+TARGET="${TARGET#v}"
+TAG="mem-v${TARGET}"
 if [ "${CURRENT}" = "${TARGET}" ]; then
   echo "mem ${TARGET} already installed, nothing to do."
   exit 0
@@ -54,7 +57,7 @@ else
   echo "Installing mem ${TARGET}..."
 fi
 
-ARCHIVE="mem-${TAG}-${ARTIFACT}.tar.gz"
+ARCHIVE="${TAG}-${ARTIFACT}.tar.gz"
 URL="https://github.com/${REPO}/releases/download/${TAG}/${ARCHIVE}"
 
 # Download and extract to temp dir

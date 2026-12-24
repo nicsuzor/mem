@@ -4,7 +4,7 @@
 
 | Level | Binary / surface | What it touches | Knows about the PKB? |
 |-------|------------------|-----------------|----------------------|
-| **Graph canvas** (server side) | `pkb excalidraw export\|diff\|sync`, `pkb graph --format excalidraw`, MCP tools `graph_excalidraw` / `diff_excalidraw` / `sync_excalidraw` | The knowledge graph and the markdown files behind it | Yes — the whole point |
+| **Graph canvas** (server side) | `pkb excalidraw export\|diff\|sync`, `pkb graph --format excalidraw`, retired MCP tools `graph_excalidraw` / `diff_excalidraw` / `sync_excalidraw` (see below) | The knowledge graph and the markdown files behind it | Yes — the whole point |
 | **File tooling** (companion binary) | `pkb-excalidraw FILE <command>` | One `.excalidraw` or `.excalidrawlib` file on disk | No — never reads or writes the PKB |
 
 The graph canvas turns a neighbourhood of PKB nodes into a scene of cards and arrows, lets a human (or agent) edit it in any Excalidraw editor, and writes the structural edits back into frontmatter. The companion binary is a token-cheap inspector and invariant-preserving mutator for any Excalidraw file, whether or not it came from the PKB.
@@ -35,7 +35,7 @@ Longer reading: [`specs/excalidraw-tooling.md`](../../specs/excalidraw-tooling.m
 
 ## Install
 
-Both binaries ship together. The release tarball and `install.sh` install `pkb` and `pkb-excalidraw` side by side ([`install.sh:74-90`](../../install.sh#L74-L90)); the container image does the same ([`Dockerfile:38-39`](../../Dockerfile#L38-L39)).
+Both binaries ship together. The release tarball and `install.sh` install `pkb` and `pkb-excalidraw` side by side ([`install.sh:76-88`](../../install.sh#L76-L88)); the container image does the same ([`Dockerfile:38-39`](../../Dockerfile#L38-L39)).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nicsuzor/mem/main/install.sh | sh
@@ -66,7 +66,7 @@ One shape plus one container-bound text element per node ([`layout.rs:623-761`](
   The reader accepts the snake_case aliases `node_id`, `priority`, etc. ([`schema.rs:630-693`](schema.rs#L630-L693)).
 - **Bound text** — a header line `[STATUS · P{intent} · now]`, an optional markers line (`WORK`, and the node's `effort`; [L722-L759](layout.rs#L722-L759)), the title **truncated to 36 characters**, then whole `#tag` tokens fitting within **32 characters** (with `...` appended if additional tags exist, never splitting a tag token in half) ([L465-L495](layout.rs#L465-L495), [L722-L740](layout.rs#L722-L740)). Because full `title` and `tags` are preserved in `customData.pkb`, unmodified exports round-trip idempotently without writing truncated text back to frontmatter.
 - **Size** — widths S 200 / M 240 / L 300 / A 380, height 84. Anchor nodes (targets and goals) use Tier A (380). Non-anchor task cards are sized by their flow figures following E14: by the larger of `gain` and `|loss_averted|` (never their sum), with Tier L (300) for high flow ($\ge 0.60$), Tier M (240) for moderate flow ($0.30 \le v < 0.60$), and Tier S (200) for floor/low flow ($< 0.30$) and unvalued nodes or nodes without flow figures ([`schema.rs:83-127`](schema.rs#L83-L127)).
-- **Colour** — by type first (epic, target/goal, area, learn, memory/note), then by status (ready, queued/active, blocked/waiting, review/testing, done, cancelled, default inbox/draft) ([`schema.rs:196-235`](schema.rs#L196-L235)). A red `#e03131` ring marks stakeholder-flagged or in-review nodes ([`schema.rs:75-80`](schema.rs#L75-L80)).
+- **Colour** — by type first (epic, target/goal, area, learn, memory/note), then by status (ready, queued/active, blocked/waiting, review/testing, done, cancelled, default inbox/draft) ([`schema.rs:196-235`](schema.rs#L196-L235)).
 - **Not drawn** — nodes whose status is `someday`, `cancelled` or `abandoned`, and their edges ([`schema.rs:67-72`](schema.rs#L67-L72), [`layout.rs:519-530`](layout.rs#L519-L530)).
 
 ### Frames
@@ -132,7 +132,7 @@ pkb graph --format excalidraw [-o <path>] [-F|--focus <node>] [-H|--hops <n>] # 
 
 ### MCP tools
 
-Served over stdio or Streamable HTTP at `/mcp` ([`cli.rs:3431`](../cli.rs#L3431)); there is no other HTTP surface. Schemas: [`schemas.rs:587-653`](../mcp_server/schemas.rs#L587-L653).
+All six Excalidraw tools are retired: they are not in `tools/list` (`get_retired_tools()` in `schemas.rs`, and `specs/pkb-server-spec.md`), and still answer `tools/call` only so older callers keep working. New callers use the CLI above. They are served over stdio or Streamable HTTP at `/mcp` ([`cli.rs:3431`](../cli.rs#L3431)); there is no other HTTP surface. Schemas: `get_retired_tools()` in [`schemas.rs`](../mcp_server/schemas.rs).
 
 | Tool | Parameters | Read-only | Returns |
 |------|------------|-----------|---------|
@@ -150,7 +150,7 @@ Canvas files stored in the PKB are reached by PKB-relative path, not by graph id
 
 Paths must be relative, end in `.excalidraw`, and contain no `..` or hidden components. A path that a symlink carries outside the PKB root is rejected. `write_excalidraw` runs `content` through the same two gates as `parse_canvas` (see Validation gate below) and writes atomically, so a rejected write leaves the file untouched.
 
-Typical agent loop: `graph_excalidraw` → save the JSON as both `canvas.excalidraw` and `base.json` → human edits `canvas.excalidraw` → `diff_excalidraw(canvas, base)` to review → `sync_excalidraw(canvas, base, dry_run: true)` → `sync_excalidraw(canvas, base)`.
+Typical loop for an older caller still on these tools: `graph_excalidraw` → save the JSON as both `canvas.excalidraw` and `base.json` → human edits `canvas.excalidraw` → `diff_excalidraw(canvas, base)` to review → `sync_excalidraw(canvas, base, dry_run: true)` → `sync_excalidraw(canvas, base)`.
 
 ### Export semantics
 

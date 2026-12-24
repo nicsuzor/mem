@@ -60,6 +60,17 @@ impl PkbDocument {
         extract_aliases_from_frontmatter(self.frontmatter.as_ref())
     }
 
+    /// Extract optional frontmatter `description` (trimmed, non-empty).
+    pub fn extract_description(&self) -> Option<String> {
+        self.frontmatter
+            .as_ref()
+            .and_then(|fm| fm.get("description"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    }
+
     /// Build a text representation suitable for embedding.
     /// Combines title, tags, and body for semantic richness.
     pub fn embedding_text(&self) -> String {
@@ -247,10 +258,17 @@ pub fn parse_file(path: &Path) -> Option<PkbDocument> {
 
     let tags = extract_tags(&fm_data);
 
+    let genre = fm_data.as_ref().and_then(|fm| {
+        fm.get("genre")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    });
+
     let doc_type = fm_data.as_ref().and_then(|fm| {
         fm.get("type")
             .and_then(|v| v.as_str())
-            .map(|t| crate::graph::normalize_node_type(t).to_string())
+            .map(|t| crate::graph::normalize_node_type_with_genre(t, genre).to_string())
     });
 
     let status = fm_data
@@ -299,6 +317,38 @@ pub fn parse_file_relative(path: &Path, pkb_root: &Path) -> Option<PkbDocument> 
     Some(doc)
 }
 
+/// Filenames at the PKB root that are repo/agent documentation rather than
+/// knowledge-base documents, and are excluded from discovery, indexing,
+/// graph building, linting, and watching. Nested files with the same names
+/// in subdirectories are NOT excluded.
+pub const EXCLUDED_ROOT_FILES: &[&str] = &["AGENTS.md", "GEMINI.md", "README.md"];
+
+/// Return `true` iff `name` matches one of [`EXCLUDED_ROOT_FILES`].
+pub fn is_excluded_root_filename(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|s| EXCLUDED_ROOT_FILES.contains(&s))
+}
+
+/// Return `true` iff `rel_path` refers to a file directly at the PKB root
+/// matching [`EXCLUDED_ROOT_FILES`] (ignoring leading/repeated `.` `CurDir`
+/// components, while rejecting nested paths, parent traversals, or absolute paths).
+pub fn is_excluded_root_file(rel_path: &Path) -> bool {
+    let mut single_normal: Option<&std::ffi::OsStr> = None;
+    for comp in rel_path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(name) => {
+                if single_normal.is_some() {
+                    return false;
+                }
+                single_normal = Some(name);
+            }
+            _ => return false,
+        }
+    }
+    single_normal.is_some_and(is_excluded_root_filename)
+}
+
 /// Scan a directory for markdown files, respecting .gitignore and ignore rules.
 ///
 /// Deprecated: prefer [`scan_directory`]. Retained for backward compatibility.
@@ -341,7 +391,10 @@ pub fn scan_directory_with_extension(root: &Path, ext: &str) -> Vec<PathBuf> {
 
     for entry in walker.flatten() {
         let path = entry.path();
-        if path.is_file() && path.extension().is_some_and(|e| e == ext) {
+        if path.is_file()
+            && path.extension().is_some_and(|e| e == ext)
+            && !(entry.depth() == 1 && is_excluded_root_filename(entry.file_name()))
+        {
             paths.push(path.to_path_buf());
         }
     }
@@ -386,7 +439,12 @@ pub fn scan_generation(root: &Path) -> GenerationStamp {
     let mut file_count = 0;
     let mut max_mtime = std::time::SystemTime::UNIX_EPOCH;
 
-    fn walk(dir: &Path, file_count: &mut usize, max_mtime: &mut std::time::SystemTime) {
+    fn walk(
+        dir: &Path,
+        is_root: bool,
+        file_count: &mut usize,
+        max_mtime: &mut std::time::SystemTime,
+    ) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
@@ -417,8 +475,11 @@ pub fn scan_generation(root: &Path) -> GenerationStamp {
                 ) {
                     continue;
                 }
-                walk(&entry.path(), file_count, max_mtime);
+                walk(&entry.path(), false, file_count, max_mtime);
             } else if (file_type.is_file() || file_type.is_symlink()) && bytes.ends_with(b".md") {
+                if is_root && is_excluded_root_filename(&file_name) {
+                    continue;
+                }
                 *file_count += 1;
                 if let Ok(meta) = entry.metadata() {
                     if let Ok(mtime) = meta.modified() {
@@ -431,7 +492,7 @@ pub fn scan_generation(root: &Path) -> GenerationStamp {
         }
     }
 
-    walk(root, &mut file_count, &mut max_mtime);
+    walk(root, true, &mut file_count, &mut max_mtime);
     GenerationStamp {
         file_count,
         max_mtime,
@@ -641,5 +702,135 @@ mod tests {
         );
 
         assert!(extract_aliases_from_frontmatter(None).is_empty());
+    }
+
+    #[test]
+    fn scan_directory_excludes_root_repo_docs_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+
+        let root_agents = "# Root Agents\nRepo guidance.\n";
+        let root_gemini = "# Root Gemini\nRepo guidance.\n";
+        let root_readme = "# Root Readme\nRepo overview.\n";
+        std::fs::write(root.join("AGENTS.md"), root_agents).unwrap();
+        std::fs::write(root.join("GEMINI.md"), root_gemini).unwrap();
+        std::fs::write(root.join("README.md"), root_readme).unwrap();
+        std::fs::write(root.join("root-note.md"), "---\nid: root-note\n---\nBody\n").unwrap();
+
+        let sub = root.join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("nested.md"), "---\nid: nested-note\n---\nBody\n").unwrap();
+        std::fs::write(sub.join("README.md"), "---\nid: sub-readme\n---\nSub\n").unwrap();
+        std::fs::write(sub.join("AGENTS.md"), "---\nid: sub-agents\n---\nSub\n").unwrap();
+        std::fs::write(sub.join("GEMINI.md"), "---\nid: sub-gemini\n---\nSub\n").unwrap();
+
+        let rels = |paths: Vec<PathBuf>| -> HashSet<PathBuf> {
+            paths
+                .into_iter()
+                .map(|p| p.strip_prefix(root).unwrap_or(&p).to_path_buf())
+                .collect()
+        };
+
+        let scanned = rels(scan_directory(root));
+        let scanned_all = rels(scan_directory_all(root));
+        assert_eq!(scanned, scanned_all);
+
+        for excluded in ["AGENTS.md", "GEMINI.md", "README.md"] {
+            assert!(
+                !scanned.contains(Path::new(excluded)),
+                "scan_directory must exclude root {excluded}: {scanned:?}"
+            );
+        }
+        for kept in [
+            "root-note.md",
+            "subdir/nested.md",
+            "subdir/README.md",
+            "subdir/AGENTS.md",
+            "subdir/GEMINI.md",
+        ] {
+            assert!(
+                scanned.contains(Path::new(kept)),
+                "scan_directory must include {kept}: {scanned:?}"
+            );
+        }
+
+        // Files on disk must remain completely untouched
+        assert_eq!(
+            std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            root_agents
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("GEMINI.md")).unwrap(),
+            root_gemini
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("README.md")).unwrap(),
+            root_readme
+        );
+    }
+
+    #[test]
+    fn scan_generation_ignores_root_repo_docs_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+
+        let sub = root.join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(root.join("note.md"), "---\nid: n1\n---\nBody\n").unwrap();
+        std::fs::write(sub.join("README.md"), "---\nid: sub-readme\n---\nSub\n").unwrap();
+
+        let stamp_before = scan_generation(root);
+        assert_eq!(stamp_before.file_count, 2);
+
+        // Adding or modifying root AGENTS.md, GEMINI.md, README.md must not change stamp
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(root.join("AGENTS.md"), "# Agents\n").unwrap();
+        std::fs::write(root.join("GEMINI.md"), "# Gemini\n").unwrap();
+        std::fs::write(root.join("README.md"), "# Readme\n").unwrap();
+
+        let stamp_after_add = scan_generation(root);
+        assert_eq!(
+            stamp_after_add, stamp_before,
+            "adding root AGENTS.md/GEMINI.md/README.md must not change GenerationStamp"
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(root.join("README.md"), "# Updated Readme\n").unwrap();
+        let stamp_after_edit = scan_generation(root);
+        assert_eq!(
+            stamp_after_edit, stamp_before,
+            "editing root README.md must not change GenerationStamp"
+        );
+
+        // Normal .md note or nested subdir/README.md still updates GenerationStamp
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(sub.join("README.md"), "---\nid: sub-readme\n---\nChanged\n").unwrap();
+        let stamp_after_nested = scan_generation(root);
+        assert_eq!(stamp_after_nested.file_count, 2);
+        assert!(stamp_after_nested.max_mtime > stamp_before.max_mtime);
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(root.join("note2.md"), "---\nid: n2\n---\nNew\n").unwrap();
+        let stamp_after_new = scan_generation(root);
+        assert_eq!(stamp_after_new.file_count, 3);
+        assert!(stamp_after_new.max_mtime > stamp_after_nested.max_mtime);
+    }
+
+    #[test]
+    fn is_excluded_root_file_handles_relative_and_edge_paths() {
+        assert!(is_excluded_root_file(Path::new("README.md")));
+        assert!(is_excluded_root_file(Path::new("AGENTS.md")));
+        assert!(is_excluded_root_file(Path::new("GEMINI.md")));
+        assert!(is_excluded_root_file(Path::new("./README.md")));
+        assert!(is_excluded_root_file(Path::new("././AGENTS.md")));
+
+        assert!(!is_excluded_root_file(Path::new("subdir/README.md")));
+        assert!(!is_excluded_root_file(Path::new("subdir/AGENTS.md")));
+        assert!(!is_excluded_root_file(Path::new("notes.md")));
+        assert!(!is_excluded_root_file(Path::new("readme.md")));
+        assert!(!is_excluded_root_file(Path::new("/abs/README.md")));
+        assert!(!is_excluded_root_file(Path::new("../README.md")));
+        assert!(!is_excluded_root_file(Path::new("")));
+        assert!(!is_excluded_root_file(Path::new(".")));
     }
 }

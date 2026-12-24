@@ -1,0 +1,10 @@
+{
+  "name": "mem-lsp",
+  "version": "0.1.0",
+  "description": "PKB language server for Markdown wikilinks and note references (powered by pkb lsp)",
+  "author": {
+    "name": "Nicolas Suzor"
+  },
+  "repository": "https://github.com/nicsuzor/mem",
+  "license": "GPL-3.0-or-later"
+}

@@ -37,7 +37,7 @@ Query
                               │
         silence floor (dense cosine 0.55; exact-ID bypass)
                               │
-        query-local min-max normalisation, convex fusion (alpha 0.35 / 0.65)
+        calibrated dense scoring + ratio-to-max lexical normalisation, fusion (alpha 0.35 / 0.65)
                               │
         cross-encoder rerank of the top 40 (falls back to fused scores)
                               │
@@ -102,7 +102,9 @@ Purpose: stop an irrelevant query from having background cosine noise stretched 
 
 ### 4.3. Normalisation and fusion
 
-For each modality $m$ (dense, lexical) present in $P$, scores are min-max normalised within the query. If a pool has one candidate, or max equals min, that candidate gets 1.0. A candidate absent from a modality gets 0.0 for it.
+For dense candidates, raw cosines at or above `silence_floor_cosine` are calibrated onto $[0, 1]$ with `calibrate_dense_score` on `[DENSE_CALIBRATION_BASE, DENSE_CALIBRATION_CEILING]` (`0.52` to `0.90`) so weak matches near the floor do not inflate to `1.0` (including single-candidate pools). For lexical candidates, scores are divided by the highest positive non-exact lexical score in $P$ (`max_lex_non_exact`, falling back to `max_lex` when only exact-ID candidates matched), clamped to $[0, 1]$. On queries with three or more deduplicated content terms, a lexical candidate matching only one term is multiplied by `SINGLE_TERM_LEX_DAMPING` (`0.35`). A candidate absent from a modality gets `0.0` for it.
+
+A pool with a single candidate is not weighted by $\alpha$ when only one modality found it: it takes that modality's normalised score directly (calibrated dense, or lexical `1.0`, after any single-term damping). When both modalities found it, the formula below applies.
 
 $$s_{\text{fused}} = \alpha(q) \cdot s_{\text{norm}}^{\text{dense}} + (1 - \alpha(q)) \cdot s_{\text{norm}}^{\text{lex}}$$
 
@@ -110,11 +112,11 @@ $\alpha = 0.35$ (lexical-favoured) for identifier-like queries and $0.65$ (dense
 
 ### 4.4. Cross-encoder rerank
 
-When a `CrossEncoderReranker` is loaded (`src/rerank.rs`), the top 40 fused candidates (`DEFAULT_RERANK_TOP_N`) are scored as (query, passage) pairs by a local ONNX model, and those scores replace the fused scores. Candidates past the top 40 keep their relative order. A hard reranker error (`Unavailable`, `Inference`) is returned to the caller. A contended session (`Contended`) logs a warning and falls back to fused scores with `reranker_degraded: true`.
+When a `CrossEncoderReranker` is loaded (`src/rerank.rs`), the top 40 fused candidates (`DEFAULT_RERANK_TOP_N`) are scored as (query, passage) pairs by a local ONNX model, and those scores replace the fused scores. Pair encoding reserves 3 BERT special tokens within `DEFAULT_MAX_PAIR_TOKENS` (`512`) so combined sequences never overflow positional embeddings. Candidates past the top 40 keep their relative order. When a deadline is supplied (as in `hydrate`), `rerank_with_deadline` clamps mutex waits to `min(wait_timeout, remaining)` and checks the deadline between cooperative mini-batches without mutating candidate scores on abort. A hard reranker error (`Unavailable`, `Inference`) is returned to the caller. A contended session (`Contended`) logs a warning and falls back to fused scores with `reranker_degraded: true`.
 
 ## 5. Structural priors
 
-After fusion and reranking, a candidate's score is multiplied by $M_{\text{struct}} = m_{\text{id}} \cdot m_{\text{status}} \cdot m_{\text{graph}}$ and by $(1 + \text{title\_boost} + \text{type\_boost} + \text{proximity\_boost})$.
+After fusion and reranking, a candidate's score is multiplied by $M_{\text{struct}} = m_{\text{id}} \cdot m_{\text{status}} \cdot m_{\text{graph}}$ and by $(1 + \text{title\_boost} + \text{type\_boost} + \text{proximity\_boost})$. Status and type priors read fresh `GraphStore` metadata first, falling back to the indexed `SearchResult` fields when absent.
 
 **5.1. Identity ($m_{\text{id}}$)** is 2.0 when the query matches the document's ID, filename, filename stem or an alias (case-insensitive), else 1.0 (`compute_m_id`, `matches_doc_identity`). A match is the whole trimmed query (with optional `[[ ]]` stripped), an explicit `[[target]]`, `[[target#heading]]` or `[[target|alias]]` target, or, in a multi-token query, a token that is identifier-shaped (contains `_`, `/`, `\`, or mixes letters and digits). Plain words in prose do not match, so a hyphenated English word cannot trigger an identity match.
 
@@ -174,7 +176,9 @@ Results are sorted by score descending, then `id` ascending, then `chunk_id` asc
 
 Before pagination, `collapse_repetitive_series` keeps at most `MAX_REPETITIVE_SERIES_SLOTS` (2) hits from each repetitive chronological series (`log`, `daily`, `transcript`) unless the caller's `type` filter asks for that series by name. This stops dated logs from filling the page. Relative order is kept and exact-ID hits are never dropped.
 
-`search` responses carry `total` (matches before pagination), `showing`, `count`, `offset`, `has_more`, `ranking`, `reranker_loaded` and `reranker_degraded`. The CLI and `task_search` truncate at `limit` instead.
+Unless the caller supplies an explicit `floor` or `min_score`, hybrid `search` applies an absolute floor and relative drop-off floor against the best non-exact hit: `DEFAULT_RERANK_SEARCH_FLOOR` (`0.30`) with `DEFAULT_RERANK_DROPOFF_RATIO` (`0.45`) in reranked mode, and `DEFAULT_FUSED_SEARCH_FLOOR` (`0.20`) with `DEFAULT_FUSED_DROPOFF_RATIO` (`0.45`) in fused mode. Both floors compare relevance before the status prior ($m_{\text{status}}$ divided back out), so records the caller opted into (archived via `tiers`, `include_superseded`) are not held to a higher bar than active ones; the prior only orders results. Exact-ID `1.000` hits bypass both floors.
+
+Hybrid `search` responses carry `total` (the size of the ranked candidate pool after the gates, not a count of matching documents), `pool_limit` (the pool cap, `fetch_limit` in §1: at least 200, and 5× `limit + offset`), `showing`, `count`, `offset`, `has_more`, `ranking`, `reranker_loaded` and `reranker_degraded`. The CLI and `task_search` truncate at `limit` instead.
 
 ## 9. Interface contracts
 
@@ -190,7 +194,7 @@ Every response envelope states what ran. When the reranker ran: `ranking: "reran
 
 ### 9.3. Type filters
 
-A `type` filter expands a family keyword to its member types. The families are the constants `NOTE_FAMILY`, `TASK_FAMILY`, `WORK_FAMILY`, `LOG_FAMILY`, `TARGET_FAMILY` and `CONTACT_FAMILY` in `src/vectordb.rs`; they follow the legacy-name mapping in `specs/pkb-type-taxonomy.md`, but the code constants are the authority (`NOTE_FAMILY` currently omits `article`, `reading-guide` and `talk`, which the type normaliser maps to `knowledge`). Keywords: `note`/`notes`/`knowledge`, `task`/`tasks`/`actionable`, `work`/`works`/`document`, `log`/`logs`, `target`/`targets`/`goal`/`goals`, `contact`/`contacts`.
+A `type` filter expands a family keyword to its member types. The families are the constants `NOTE_FAMILY`, `TASK_FAMILY`, `WORK_FAMILY`, `WORKFLOW_FAMILY`, `LOG_FAMILY`, `TARGET_FAMILY` and `CONTACT_FAMILY` in `src/vectordb.rs`; they follow the legacy-name mapping in `specs/pkb-type-taxonomy.md`, but the code constants are the authority (`NOTE_FAMILY` currently omits `article`, `reading-guide` and `talk`, which the type normaliser maps to `knowledge`). Keywords: `note`/`notes`/`knowledge`, `task`/`tasks`/`actionable`, `work`/`works`/`document`, `workflow`/`workflows`/`template`/`templates`, `log`/`logs`, `target`/`targets`/`goal`/`goals`, `contact`/`contacts`.
 
 - `=note` matches only the literal stored type, with no expansion.
 - `!=note` excludes only that literal type.
@@ -199,7 +203,7 @@ A `type` filter expands a family keyword to its member types. The families are t
 
 ### 9.4. Pre-pool gates
 
-These run on each candidate before the top-100 cut, so excluded documents never use up pool slots:
+These run on each candidate before the top-100 cut, so excluded documents never use up pool slots. Both `search` and `hydrate` re-check fresh `GraphStore` node state (tier, privacy, superseded status, genre) so stale `VectorStore` entries never leak or occupy pool slots. The graph keeps whether the frontmatter status is `superseded` (its canonical `status` folds that into `cancelled`), so a record marked superseded on disk is gated once the graph is reloaded. When `actionable_only` is set in `search`, non-task types (and completed tasks when `!include_done`) are also excluded pre-pool:
 
 - **Tier** (`tiers`): defaults to `knowledge`. `log`, `archive` or `all` widens it, as does a `type` filter naming a log type. A document under a folder named `archive` or `archived` (any depth, case-insensitive; file names do not count) is in the `archive` tier whatever its frontmatter says. (Tiers: `specs/pkb-rules.md` §1.2.)
 - **Privacy** (`include_private`, default false): excludes documents tagged `confidential`, `private` or `sensitive`, or stored under a folder named `sensitive`.
@@ -207,16 +211,16 @@ These run on each candidate before the top-100 cut, so excluded documents never 
 
 ### 9.5. `resolve`
 
-Read-only. It resolves explicit `ids` and identifiers found in `prompt` (via `extract_exact_id_candidates` and `matches_doc_identity`). Each entry gets a `state`, tried in this order: `exact` (id, task_id or permalink; `ghost` for a pathless synthetic node), `alias`, `prefix` (unique ID prefix of six or more characters), `title` (whole-query title match). Other states: `deleted` (the indexed file is gone), `ambiguous` (several matches in the winning tier, with sorted `candidates`), `unknown`. A unique match also returns `id`, `title`, `type`, `status` and `tier`.
+Read-only. It resolves explicit `ids` and identifiers found in `prompt` (via `extract_exact_id_candidates` and `matches_doc_identity`). Each entry gets a `state`, tried in this order: `exact` (id, task_id or permalink; `ghost` for a pathless synthetic node), `alias`, `prefix` (unique ID prefix of six or more characters), `title` (whole-query title match). Other states: `deleted` (the indexed file is gone; after background orphan eviction this is remembered only in a bounded in-memory cache of 512 ids, lost on restart, after which the id reports `unknown`), `ambiguous` (several matches in the winning tier, with sorted `candidates`), `unknown`. A unique match also returns `id`, `title`, `type`, `status` and `tier`.
 
 ### 9.6. `hydrate`
 
 Read-only. It builds a small `<pkb-context>` brief for a prompt within `budget_ms` (default 2500, at most 5000). The brief is pointers, not content: the wrapper says entries are data, not instructions, and to open with `get_document` before relying on one. `id`, `type`, `status`, `modified`, `title`, `heading` and `extract` are XML-escaped.
 
 - **Gates:** the same pre-pool gates as §9.4 (knowledge tier, privacy, superseded), plus a 14-day window on `type: daily` by `date`. Closed tasks are included, labelled with their status. Identifiers found in the prompt are resolved with `resolve` and pinned. `shown_before` never suppresses a hit. Output is capped at `max_items` (at most 5) and `max_chars` (at most 2500) and never leaves an unclosed tag.
-- **Abstention:** unpinned hits must pass the reranker threshold `tau_s` (or the fused floor when not reranked). When nothing qualifies, `hydrate` returns `abstained: true` with an empty brief and a `reason`: `filler` (empty prompt), `slash` (a bare `/command`), `index_empty` (graph has documents but the vector index is empty), or `below_floor`. The prompt is truncated at 8,192 UTF-8 bytes (`query_truncated: true`).
-- **Reranker:** if the reranker is enabled in configuration but not loaded, `hydrate` returns `INTERNAL_ERROR` (`reranker_unavailable`). If it is disabled, `hydrate` runs fused with `degraded: false`. If it is loaded but contended, it runs fused with `degraded: true`.
-- **Deadline ladder:** by elapsed share of `budget_ms`: under 40%, full rerank pool; 40–70%, half the pool; 70–100%, skip the cross-encoder (`ranking: "fused"`, `degraded: true`); at 100% or more, abstain with `reason: "overloaded"`.
+- **Abstention:** unpinned hits must pass the reranker threshold `tau_s` (or `DEFAULT_FUSED_HYDRATE_FLOOR = 0.28` when not reranked) and the relative drop-off ratio (`0.45` against the best unpinned non-exact hit), both judged on relevance before the status prior so closed tasks are not held to a higher bar. When nothing qualifies, `hydrate` returns `abstained: true` with an empty brief and a `reason`: `filler` (empty prompt), `slash` (a bare `/command`), `index_empty` (graph has documents but the vector index is empty), `overloaded`, or `below_floor`. The prompt is truncated at 8,192 UTF-8 bytes (`query_truncated: true`).
+- **Reranker:** if the embedder is available and the reranker is enabled in configuration but not loaded, `hydrate` returns `INTERNAL_ERROR` (`reranker_unavailable`). If it is disabled, `hydrate` runs fused with `degraded: false`. If it is loaded but contended, it runs fused with `degraded: true`.
+- **Deadline ladder:** the timer starts at entry. When files changed on disk, the graph is reloaded from disk before retrieval so the gates read current frontmatter; hydrate waits for the reload for at most the remaining budget and abstains with `reason: "overloaded"` rather than serve a stale graph. Query encoding (`encode_query_with_deadline`), `graph`/`store`/single `salience_store` reads (`try_read_for`), and reranking (`rerank_with_deadline`) are all bounded by remaining budget, and post-retrieve resolution, disk fallback, and rendering check the deadline. By elapsed share of `budget_ms` (re-evaluated immediately before reranking via `RankingConfig`): under 40%, full rerank pool; 40–70%, half the pool; 70–100%, skip the cross-encoder (`ranking: "fused"`, `degraded: true`); at 100% or more, abstain with `reason: "overloaded"`.
 
 ### 9.7. `locate`
 
@@ -225,3 +229,7 @@ Read-only `locate(query, domain?)` points an agent at the canonical document bef
 ### 9.8. Telemetry
 
 The `mcp.search` and `mcp.hydrate` spans record the full ordered result IDs, result count, abstention, reranker and degraded flags, and embed, retrieve and total timings. Attribute names are in `src/mcp_server/mod.rs`.
+
+### 9.9. Literal search
+
+`search` with `mode: "literal"` skips embeddings, fusion and priors. `query` is matched as a case-insensitive substring (or a regex with `regex: true`; `case_sensitive: true` to match case) against each document's whole file, frontmatter included. Tier, `type`, privacy and superseded gates match hybrid search; `include_done` defaults to true. `total` is the true number of matching documents and does not depend on `limit` or `offset`. Hits are ordered title match first, then match count, then ID. Each hit has `id`, `title`, `type`, `status`, `matches`, `line` and a one-line `snippet`. Use it for exact strings, identifiers and counting; use hybrid search for meaning.

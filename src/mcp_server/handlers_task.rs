@@ -135,12 +135,15 @@ pub(crate) fn parse_status_filter(
 pub(crate) const GET_TASK_FIELDS: &[&str] = &[
     "blocked",
     "blocks",
+    "blocks_count",
     "body",
     "body_bytes",
     "children",
+    "children_count",
     "classification",
     "closes",
     "contributed_by",
+    "contributed_by_count",
     "contributes_to",
     "days_until_due",
     "depends_on",
@@ -151,15 +154,20 @@ pub(crate) const GET_TASK_FIELDS: &[&str] = &[
     "goals",
     "id",
     "links_in",
+    "links_in_count",
     "links_out",
+    "lint_warnings",
     "parent",
     "parse_warnings",
     "project",
     "routes",
     "routes_truncated",
     "salience",
+    "soft_blocks",
+    "soft_blocks_count",
     "status",
     "subtasks",
+    "subtasks_count",
     "title",
     "truncated",
 ];
@@ -172,6 +180,7 @@ pub(crate) const LIST_TASKS_FIELDS: &[&str] = &[
     "body_excerpt",
     "branch",
     "classification",
+    "complexity",
     "consequence",
     "created",
     "deadline_class",
@@ -252,13 +261,38 @@ impl PkbSearchServer {
             .map(crate::graph::normalize_node_type)
             == Some("target");
 
-        if args.get("origin_agent").is_some_and(|v| !v.is_null()) {
-            return Err(McpError {
+        if let Some(obj) = args.as_object() {
+            let extra: &[&str] = if is_target {
+                &[
+                    "slug",
+                    "task_title",
+                    "id",
+                    "filename",
+                    "dir",
+                    "session_id",
+                    "allow_missing_parent",
+                    "force",
+                    "severity",
+                ]
+            } else {
+                &[
+                    "slug",
+                    "task_title",
+                    "id",
+                    "filename",
+                    "dir",
+                    "session_id",
+                    "allow_missing_parent",
+                    "force",
+                ]
+            };
+            crate::document_crud::check_task_keys(obj.iter(), extra).map_err(|e| McpError {
                 code: ErrorCode::INVALID_PARAMS,
-                message: Cow::from("'origin_agent' has been removed and cannot be set."),
+                message: Cow::from(e),
                 data: None,
-            });
+            })?;
         }
+
         let slug = super::parse_and_validate_slug(args)?;
 
         let filename = args
@@ -423,7 +457,7 @@ impl PkbSearchServer {
                 .get("status")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            session_id: crate::mcp_server::effective_session_id(args),
+            session_id: None,
             issue_url: args
                 .get("issue_url")
                 .and_then(|v| v.as_str())
@@ -737,7 +771,7 @@ impl PkbSearchServer {
         // location), fail loudly with the file path — silently returning null
         // frontmatter (the original 2026-04-30 regression mode) hides the bug.
         let get_args = serde_json::json!({ "id": task_id });
-        let res = self.handle_get_task(&get_args).map_err(|e| McpError {
+        let mut res = self.handle_get_task(&get_args).map_err(|e| McpError {
             code: ErrorCode::INTERNAL_ERROR,
             message: Cow::from(format!(
                 "Failed: create_task node not yet visible in graph for '{task_id}': {}. The file is on disk — retry get_task in a moment.",
@@ -745,6 +779,19 @@ impl PkbSearchServer {
             )),
             data: None,
         })?;
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(task_id.clone(), path.clone())]);
+        if !lint_warnings.is_empty() {
+            let warn_suffix = Self::format_lint_warnings_sentence(&lint_warnings);
+            if let Some(ref mut sc) = res.structured_content {
+                Self::attach_lint_warnings_to_payload(sc, &lint_warnings);
+                let json = serde_json::to_string(sc).unwrap_or_default();
+                res.content = vec![ContentBlock::text(json)];
+            } else if let Some(first) = res.content.first().and_then(|c| c.as_text()) {
+                let updated = format!("{}{}", first.text, warn_suffix);
+                res.content = vec![ContentBlock::text(updated)];
+            }
+        }
         Ok(res)
     }
 
@@ -1016,6 +1063,8 @@ impl PkbSearchServer {
         let depends_on: Vec<serde_json::Value> =
             node.depends_on.iter().map(|d| resolve_ref(d)).collect();
         let blocks: Vec<serde_json::Value> = node.blocks.iter().map(|b| resolve_ref(b)).collect();
+        let soft_blocks: Vec<serde_json::Value> =
+            node.soft_blocks.iter().map(|b| resolve_ref(b)).collect();
         // Children carry the claiming session/agent identity too (D1: display-only,
         // soft — reviewer-vs-executor separation visible on reads, never enforced).
         // This covers the common decompose_task case (child node_type "task"),
@@ -1072,7 +1121,34 @@ impl PkbSearchServer {
             parse_n(a).cmp(&parse_n(b))
         });
 
-        let body = if !subtask_nodes_sorted.is_empty() {
+        let include_fan_in = args
+            .get("include_fan_in")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let detail = args.get("detail").and_then(|v| v.as_str());
+        let max_bytes = args
+            .get("max_bytes")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+        let include_routes = args
+            .get("include_routes")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let metadata_only = args
+            .get("metadata_only")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || detail == Some("metadata");
+        let is_lean_detail = metadata_only || detail == Some("summary");
+        let wants_field = |k: &str| -> bool {
+            !is_lean_detail || fields_filter.as_ref().is_some_and(|f| f.contains(k))
+        };
+        let wants_fan_in = |k: &str| -> bool {
+            (include_fan_in && !is_lean_detail)
+                || fields_filter.as_ref().is_some_and(|f| f.contains(k))
+        };
+
+        let body = if wants_fan_in("subtasks") && !subtask_nodes_sorted.is_empty() {
             let mut checklist = String::from("\n\n## Subtasks\n\n");
             for st in &subtask_nodes_sorted {
                 let done = crate::graph::is_completed(st.get("status").and_then(|s| s.as_str()));
@@ -1089,11 +1165,6 @@ impl PkbSearchServer {
             body
         };
 
-        let detail = args.get("detail").and_then(|v| v.as_str());
-        let max_bytes = args
-            .get("max_bytes")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as usize);
         let (body, truncated, total_bytes) = if detail == Some("summary") {
             let limit = max_bytes.unwrap_or(300).min(300);
             let (exc, was_cut) = Self::excerpt_body(&body, limit);
@@ -1115,19 +1186,6 @@ impl PkbSearchServer {
         if fields_filter.is_some() {
             crate::otel::call_metrics::CallMetrics::record_fields_projected(true);
         }
-        let include_routes = args
-            .get("include_routes")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let metadata_only = args
-            .get("metadata_only")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-            || detail == Some("metadata");
-        let is_lean_detail = metadata_only || detail == Some("summary");
-        let wants_field = |k: &str| -> bool {
-            !is_lean_detail || fields_filter.as_ref().is_some_and(|f| f.contains(k))
-        };
 
         let contributes_to: Vec<serde_json::Value> = if wants_field("contributes_to") {
             node.contributes_to
@@ -1237,6 +1295,7 @@ impl PkbSearchServer {
             None
         };
 
+        let links_in_all = graph.links_in(&node.id);
         let mut result = serde_json::json!({
             "id": node.task_id.as_deref().unwrap_or(&node.id),
             "title": node.label,
@@ -1244,8 +1303,6 @@ impl PkbSearchServer {
             "project": node.project,
             "classification": node.classification,
             "depends_on": depends_on,
-            "blocks": blocks,
-            "children": children,
             "parent": parent,
             "blocked": graph.is_blocked(&node.id),
             "days_until_due": days_until_due,
@@ -1254,10 +1311,37 @@ impl PkbSearchServer {
             "body_bytes": total_bytes,
             "salience": self.salience_store.write().record_access(&node.id, crate::salience::AccessType::McpRetrieval),
         });
+        if wants_field("links_in_count") {
+            result["links_in_count"] = serde_json::json!(links_in_all.len());
+        }
+        if wants_field("children_count") {
+            result["children_count"] = serde_json::json!(children.len());
+        }
+        if wants_field("subtasks_count") {
+            result["subtasks_count"] = serde_json::json!(subtask_nodes_sorted.len());
+        }
+        if wants_field("blocks_count") {
+            result["blocks_count"] = serde_json::json!(blocks.len());
+        }
+        if wants_field("soft_blocks_count") {
+            result["soft_blocks_count"] = serde_json::json!(soft_blocks.len());
+        }
+        if wants_field("contributed_by_count") {
+            result["contributed_by_count"] = serde_json::json!(node.contributed_by.len());
+        }
+        if wants_fan_in("blocks") {
+            result["blocks"] = serde_json::json!(blocks);
+        }
+        if wants_fan_in("soft_blocks") {
+            result["soft_blocks"] = serde_json::json!(soft_blocks);
+        }
+        if wants_fan_in("children") {
+            result["children"] = serde_json::json!(children);
+        }
         if wants_field("frontmatter") {
             result["frontmatter"] = frontmatter;
         }
-        if wants_field("subtasks") {
+        if wants_fan_in("subtasks") {
             result["subtasks"] = serde_json::json!(subtask_nodes_sorted);
         }
         if wants_field("closes") {
@@ -1269,7 +1353,7 @@ impl PkbSearchServer {
         if wants_field("contributes_to") {
             result["contributes_to"] = serde_json::json!(contributes_to);
         }
-        if wants_field("contributed_by") {
+        if wants_fan_in("contributed_by") {
             result["contributed_by"] = serde_json::json!(node.contributed_by);
         }
         if wants_field("parse_warnings") {
@@ -1278,8 +1362,8 @@ impl PkbSearchServer {
         if wants_field("links_out") {
             result["links_out"] = serde_json::json!(graph.links_out(&node.id));
         }
-        if wants_field("links_in") {
-            result["links_in"] = serde_json::json!(graph.links_in(&node.id));
+        if wants_fan_in("links_in") {
+            result["links_in"] = serde_json::json!(links_in_all);
         }
         if wants_field("flow") {
             result["flow"] = serde_json::json!(node_flow);
@@ -1332,6 +1416,13 @@ impl PkbSearchServer {
         }
 
         Self::prune_null_and_empty(&mut result);
+        Self::enforce_item_max_bytes(
+            &mut result,
+            max_bytes,
+            fields_filter
+                .as_ref()
+                .is_none_or(|f| f.contains("truncated")),
+        );
 
         let json = serde_json::to_string(&result).unwrap_or_default();
         Ok(Self::structured_result(json, result))
@@ -1386,6 +1477,7 @@ impl PkbSearchServer {
             "deadline_class": t.deadline_class,
             "effort": t.effort,
             "classification": t.classification,
+            "complexity": t.complexity,
             "intent": t.intent.unwrap_or(4),
             "project": t.project,
             "assignee": t.assignee,
@@ -1542,12 +1634,41 @@ impl PkbSearchServer {
         let complexity = args.get("complexity").and_then(|v| v.as_str());
         let gain_gte = args.get("gain_gte").and_then(|v| v.as_f64());
         let loss_averted_gte = args.get("loss_averted_gte").and_then(|v| v.as_f64());
-        let task_sort = args
-            .get("sort")
-            .and_then(|v| v.as_str())
-            .and_then(crate::display_rank::TaskSort::from_str_loose)
-            .unwrap_or(crate::display_rank::TaskSort::Default);
+        let task_sort = match args.get("sort").filter(|v| !v.is_null()) {
+            None => crate::display_rank::TaskSort::Default,
+            Some(v) => {
+                let Some(s) = v.as_str() else {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(
+                            "Invalid 'sort' parameter: expected string. Allowed values: default, gain, loss_averted, decision_value, gain_per_effort, loss_averted_per_effort, due, id, released_at_desc.",
+                        ),
+                        data: None,
+                    });
+                };
+                match s {
+                    "default" | "gain" | "loss_averted" | "decision_value"
+                    | "gain_per_effort" | "loss_averted_per_effort" | "due" | "id"
+                    | "released_at_desc" => crate::display_rank::TaskSort::from_str_loose(s)
+                        .unwrap_or(crate::display_rank::TaskSort::Default),
+                    other => {
+                        return Err(McpError {
+                            code: ErrorCode::INVALID_PARAMS,
+                            message: Cow::from(format!(
+                                "Invalid value '{other}' for parameter 'sort'. Allowed values: default, gain, loss_averted, decision_value, gain_per_effort, loss_averted_per_effort, due, id, released_at_desc."
+                            )),
+                            data: None,
+                        });
+                    }
+                }
+            }
+        };
         let project = args.get("project").and_then(|v| v.as_str());
+        let parent_filter = args
+            .get("parent")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let tags: Vec<String> = args
             .get("tags")
             .and_then(|v| v.as_array())
@@ -1591,22 +1712,53 @@ impl PkbSearchServer {
             .get("include_done")
             .and_then(|v| v.as_bool())
             .or_else(|| args.get("include_closed").and_then(|v| v.as_bool()));
-        let format = args.get("format").and_then(|v| v.as_str()).unwrap_or(
-            if args.get("fields").is_some() || args.get("budget_ms").is_some() {
-                "json"
-            } else {
-                "markdown"
+        let default_fmt = if args.get("fields").is_some() || args.get("budget_ms").is_some() {
+            "json"
+        } else {
+            "markdown"
+        };
+        let format = super::validate_format_param(
+            args,
+            &[
+                "markdown",
+                "json",
+                "tree",
+                "ascii_tree",
+                "nested_json",
+                "json_tree",
+            ],
+            default_fmt,
+        )?;
+        let view_is_tree = match args.get("view").filter(|v| !v.is_null()) {
+            None => false,
+            Some(v) => match v.as_str() {
+                Some("flat") => false,
+                Some("tree") => true,
+                Some(other) => {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(format!(
+                            "Invalid value '{other}' for parameter 'view'. Allowed values: flat, tree."
+                        )),
+                        data: None,
+                    });
+                }
+                None => {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(
+                            "Invalid 'view' parameter: expected string. Allowed values: flat, tree.",
+                        ),
+                        data: None,
+                    });
+                }
             },
-        );
+        };
         let nested = args
             .get("nested")
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
-            || args
-                .get("view")
-                .and_then(|v| v.as_str())
-                .map(|v| v.eq_ignore_ascii_case("tree"))
-                .unwrap_or(false);
+            || view_is_tree;
 
         let is_ascii_tree = format.eq_ignore_ascii_case("tree")
             || format.eq_ignore_ascii_case("ascii_tree")
@@ -1618,6 +1770,8 @@ impl PkbSearchServer {
         let is_nested_json = format.eq_ignore_ascii_case("nested_json")
             || format.eq_ignore_ascii_case("json_tree")
             || (nested && format.eq_ignore_ascii_case("json"));
+
+        let budget_ms = args.get("budget_ms").and_then(|v| v.as_u64());
 
         let allowed_fields = if is_nested_json {
             TREE_TASKS_JSON_FIELDS
@@ -1731,6 +1885,19 @@ impl PkbSearchServer {
                     .as_deref()
                     .map(|pr| pr.eq_ignore_ascii_case(trimmed_proj))
                     .unwrap_or(false)
+            });
+        }
+        if let Some(par_raw) = parent_filter {
+            let resolved_par = graph
+                .resolve(par_raw)
+                .map(|n| n.id.clone())
+                .unwrap_or_else(|| par_raw.to_string());
+            tasks.retain(|t| {
+                t.parent.as_deref().is_some_and(|p| {
+                    p.eq_ignore_ascii_case(&resolved_par) || p.eq_ignore_ascii_case(par_raw)
+                }) || t.parent_raw.as_deref().is_some_and(|p| {
+                    p.eq_ignore_ascii_case(&resolved_par) || p.eq_ignore_ascii_case(par_raw)
+                })
             });
         }
         if let Some(dt) = doc_type {
@@ -1856,6 +2023,29 @@ impl PkbSearchServer {
         if is_nested_json {
             let json_tasks = crate::graph_display::build_nested_task_json(&graph, &tasks);
             let mut tasks_val = serde_json::to_value(&json_tasks).unwrap_or(serde_json::json!([]));
+            fn ensure_type_field(val: &mut serde_json::Value) {
+                if let Some(map) = val.as_object_mut() {
+                    if let Some(children) = map.get_mut("children") {
+                        if let Some(arr) = children.as_array_mut() {
+                            for child in arr {
+                                ensure_type_field(child);
+                            }
+                        }
+                    }
+                    if !map.contains_key("type") {
+                        let nt = map
+                            .get("node_type")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null);
+                        map.insert("type".to_string(), nt);
+                    }
+                }
+            }
+            if let Some(arr) = tasks_val.as_array_mut() {
+                for node in arr {
+                    ensure_type_field(node);
+                }
+            }
             if let Some(ref filter) = fields_filter {
                 fn apply_fields_filter(val: &mut serde_json::Value, filter: &HashSet<String>) {
                     if let Some(map) = val.as_object_mut() {
@@ -1864,11 +2054,6 @@ impl PkbSearchServer {
                                 for child in arr {
                                     apply_fields_filter(child, filter);
                                 }
-                            }
-                        }
-                        if filter.contains("type") && !map.contains_key("type") {
-                            if let Some(nt) = map.get("node_type").cloned() {
-                                map.insert("type".to_string(), nt);
                             }
                         }
                         map.retain(|k, _| k == "children" || filter.contains(k));
@@ -1948,7 +2133,6 @@ impl PkbSearchServer {
 
         // JSON output mode
         if format.eq_ignore_ascii_case("json") {
-            let budget_ms = args.get("budget_ms").and_then(|v| v.as_u64());
             let start_time = std::time::Instant::now();
             let mut timed_out: Vec<String> = Vec::new();
 
@@ -1986,9 +2170,17 @@ impl PkbSearchServer {
                 json_tasks.push(obj);
             }
 
+            let showing = json_tasks.len();
+            let has_more = offset + showing < total;
+            let next_offset = if has_more {
+                serde_json::json!(offset + showing)
+            } else {
+                serde_json::Value::Null
+            };
+
             let mut result = serde_json::json!({
                 "total": total,
-                "showing": json_tasks.len(),
+                "showing": showing,
                 "offset": offset,
                 "has_more": has_more,
                 "next_offset": next_offset,
@@ -2001,7 +2193,122 @@ impl PkbSearchServer {
             return Ok(Self::structured_result(text, result));
         }
 
-        let output = if is_blocked {
+        let start_time = std::time::Instant::now();
+        let mut timed_out: Vec<String> = Vec::new();
+        let mut active_tasks: Vec<&crate::graph::GraphNode> = Vec::with_capacity(tasks.len());
+        for (idx, t) in tasks.iter().enumerate() {
+            if let Some(b) = budget_ms {
+                if start_time.elapsed().as_millis() as u64 >= b {
+                    for rem in &tasks[idx..] {
+                        let rem_id = rem.task_id.as_deref().unwrap_or(&rem.id);
+                        timed_out.push(rem_id.to_string());
+                    }
+                    break;
+                }
+            }
+            active_tasks.push(*t);
+        }
+        let tasks = active_tasks;
+        let showing = tasks.len();
+        let has_more = offset + showing < total;
+        let next_offset = if has_more {
+            serde_json::json!(offset + showing)
+        } else {
+            serde_json::Value::Null
+        };
+
+        let task_rows: Vec<serde_json::Value> = tasks
+            .iter()
+            .map(|t| {
+                if let Some(ref filter) = fields_filter {
+                    return self.build_list_task_json_row(
+                        &graph,
+                        t,
+                        today,
+                        buffer_days,
+                        filter.contains("relationship_summary"),
+                        filter.contains("body_excerpt"),
+                        has_superseded_by.is_some(),
+                        Some(filter),
+                    );
+                }
+                let mut row = serde_json::json!({
+                    "id": t.task_id.as_deref().unwrap_or(&t.id),
+                    "title": t.label,
+                    "status": t.status,
+                });
+                if let Some(map) = row.as_object_mut() {
+                    if let Some(ref v) = t.created {
+                        map.insert("created".to_string(), serde_json::json!(v));
+                    }
+                    if let Some(ref v) = t.released_at {
+                        map.insert("released_at".to_string(), serde_json::json!(v));
+                    }
+                    if let Some(ref v) = t.handled_at {
+                        map.insert("handled_at".to_string(), serde_json::json!(v));
+                    }
+                    if let Some(ref v) = t.handled_by {
+                        map.insert("handled_by".to_string(), serde_json::json!(v));
+                    }
+                    if let Some(ref v) = t.pr_url {
+                        map.insert("pr_url".to_string(), serde_json::json!(v));
+                    }
+                    if let Some(ref v) = t.branch {
+                        map.insert("branch".to_string(), serde_json::json!(v));
+                    }
+                    if let Some(ref v) = t.release_summary {
+                        map.insert("release_summary".to_string(), serde_json::json!(v));
+                    }
+                    if let Some(ref v) = t.reason {
+                        map.insert("reason".to_string(), serde_json::json!(v));
+                    }
+                }
+                row
+            })
+            .collect();
+
+        let output = if let Some(ref filter) = fields_filter {
+            let mut cols: Vec<&str> = LIST_TASKS_FIELDS
+                .iter()
+                .copied()
+                .filter(|f| filter.contains(*f))
+                .collect();
+            cols.sort_unstable();
+            let esc_cell = |s: &str| -> String {
+                s.replace('\r', "")
+                    .replace('\n', " ")
+                    .replace('|', "\\|")
+                    .trim()
+                    .to_string()
+            };
+            let mut out = format!("**{total} tasks** (showing {showing})\n\n");
+            out.push_str(&format!("| {} |\n", cols.join(" | ")));
+            out.push_str(&format!(
+                "|{}|\n",
+                cols.iter().map(|_| "---").collect::<Vec<_>>().join("|")
+            ));
+            for row in &task_rows {
+                let cells: Vec<String> = cols
+                    .iter()
+                    .map(|col| match row.get(*col) {
+                        None | Some(serde_json::Value::Null) => "-".to_string(),
+                        Some(serde_json::Value::String(s)) => esc_cell(s),
+                        Some(serde_json::Value::Array(arr)) => esc_cell(
+                            &arr.iter()
+                                .map(|v| match v {
+                                    serde_json::Value::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        ),
+                        Some(other) => esc_cell(&other.to_string()),
+                    })
+                    .collect();
+                out.push_str(&format!("| {} |\n", cells.join(" | ")));
+            }
+            out
+        } else if is_blocked {
             // Blocked view: heading per task with blocker details
             let mut out = format!("**{total} blocked tasks** (showing {})\n\n", tasks.len());
             for t in &tasks {
@@ -2249,59 +2556,17 @@ impl PkbSearchServer {
             }
         };
 
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "total": total,
-            "showing": tasks.len(),
+            "showing": showing,
             "offset": offset,
             "has_more": has_more,
             "next_offset": next_offset,
-            "tasks": tasks.iter().map(|t| {
-                if let Some(ref filter) = fields_filter {
-                    return self.build_list_task_json_row(
-                        &graph,
-                        t,
-                        today,
-                        buffer_days,
-                        filter.contains("relationship_summary"),
-                        filter.contains("body_excerpt"),
-                        has_superseded_by.is_some(),
-                        Some(filter),
-                    );
-                }
-                let mut row = serde_json::json!({
-                    "id": t.task_id.as_deref().unwrap_or(&t.id),
-                    "title": t.label,
-                    "status": t.status,
-                });
-                if let Some(map) = row.as_object_mut() {
-                    if let Some(ref v) = t.created {
-                        map.insert("created".to_string(), serde_json::json!(v));
-                    }
-                    if let Some(ref v) = t.released_at {
-                        map.insert("released_at".to_string(), serde_json::json!(v));
-                    }
-                    if let Some(ref v) = t.handled_at {
-                        map.insert("handled_at".to_string(), serde_json::json!(v));
-                    }
-                    if let Some(ref v) = t.handled_by {
-                        map.insert("handled_by".to_string(), serde_json::json!(v));
-                    }
-                    if let Some(ref v) = t.pr_url {
-                        map.insert("pr_url".to_string(), serde_json::json!(v));
-                    }
-                    if let Some(ref v) = t.branch {
-                        map.insert("branch".to_string(), serde_json::json!(v));
-                    }
-                    if let Some(ref v) = t.release_summary {
-                        map.insert("release_summary".to_string(), serde_json::json!(v));
-                    }
-                    if let Some(ref v) = t.reason {
-                        map.insert("reason".to_string(), serde_json::json!(v));
-                    }
-                }
-                row
-            }).collect::<Vec<_>>(),
+            "tasks": task_rows,
         });
+        if budget_ms.is_some() || !timed_out.is_empty() {
+            payload["timed_out"] = serde_json::json!(timed_out);
+        }
         Ok(Self::structured_result(output, payload))
     }
 
@@ -2449,10 +2714,17 @@ impl PkbSearchServer {
             .and_then(|v| v.as_str())
             .or(node_type.as_deref())
             .map(crate::graph::normalize_node_type);
-        if updates.contains_key("severity") {
-            let sev_obj = JsonValue::Object(updates.clone());
-            super::parse_target_severity_arg(&sev_obj, effective_type == Some("target"))?;
-        }
+        let extra_keys: &[&str] = if effective_type == Some("target") {
+            &["completion_evidence", "evidence", "severity"]
+        } else {
+            &["completion_evidence", "evidence"]
+        };
+        crate::document_crud::check_task_keys(updates.iter(), extra_keys).map_err(|e| McpError {
+            code: ErrorCode::INVALID_PARAMS,
+            message: Cow::from(e),
+            data: None,
+        })?;
+
         if updates.is_empty() {
             return Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -2753,17 +3025,9 @@ impl PkbSearchServer {
             }
         }
 
-        // Build update map, filtering out completion_evidence (stored in body, not frontmatter).
+        // Build update map, filtering out completion_evidence (a call argument, not frontmatter).
         // The "body" key is intentionally passed through: update_document() routes it to the
         // markdown body section instead of frontmatter (see FRONTMATTER_EXCLUDED_KEYS).
-        let evidence_text = updates
-            .get("completion_evidence")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let pr_url_text = updates
-            .get("pr_url")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
         let update_map = crate::document_crud::with_path_lock(&path, || {
             let doc =
                 crate::pkb::parse_file_relative(&path, &self.pkb_root).ok_or_else(|| McpError {
@@ -2838,14 +3102,6 @@ impl PkbSearchServer {
                 crate::document_crud::update_document(&path, update_map)
                     .map_err(|e| Self::write_error_to_mcp("update task", e))
             },
-            || {
-                if let Some(ref evidence) = evidence_text {
-                    if setting_done && !evidence.trim().is_empty() {
-                        Self::append_evidence(&path, evidence, pr_url_text.as_deref())?;
-                    }
-                }
-                Ok(())
-            },
         )?;
         let elapsed_write = t.elapsed();
         tracing::debug!(target: "perf::update_task", phase = "write_and_refresh", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
@@ -2890,7 +3146,10 @@ impl PkbSearchServer {
         };
 
         let new_modified = node_modified.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-        let msg = format!("{type_title} updated: `{id}`{hint}");
+        let lint_warnings =
+            self.collect_post_mutation_lint_warnings(&[(canonical_id.clone(), path.clone())]);
+        let mut msg = format!("{type_title} updated: `{id}`{hint}");
+        msg.push_str(&Self::format_lint_warnings_sentence(&lint_warnings));
         let mut summary_obj = serde_json::json!({
             "id": id,
             "type": doc_type,
@@ -2903,6 +3162,7 @@ impl PkbSearchServer {
         if let Some(s) = node_status {
             summary_obj["status"] = serde_json::json!(s);
         }
+        Self::attach_lint_warnings_to_payload(&mut summary_obj, &lint_warnings);
         Ok(Self::structured_result(msg, summary_obj))
     }
 

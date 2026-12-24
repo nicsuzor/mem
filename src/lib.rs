@@ -52,15 +52,21 @@ use std::sync::Arc;
 
 /// THE single source of truth for index freshness.
 ///
-/// Everything under the PKB root is indexed — there are no document-type or
-/// `sync:` frontmatter exclusions. A document is stale (needs re-indexing) iff
-/// it is new to the store or its content hash has changed. The staleness *count*
-/// (`check_index_staleness`) and both reindex *work-list* builders (`index_pkb`
-/// here and in `cli.rs`) all route their decision through this one predicate, so
-/// the reported stale count and the set of docs reindex actually touches can
-/// never disagree.
+/// Everything under the PKB root (except excluded root repo docs
+/// `AGENTS.md`, `GEMINI.md`, and `README.md`) is indexed — there are no
+/// document-type or `sync:` frontmatter exclusions. A document is stale
+/// (needs re-indexing) iff it is new to the store, its content hash has
+/// changed, or its normalized `doc_type` changed (which triggers a
+/// metadata-only refresh without re-embedding). The staleness *count*
+/// (`check_index_staleness`) and both reindex *work-list* builders
+/// (`index_pkb` here and in `cli.rs`) all route their decision through this
+/// one predicate, so the reported stale count and the set of docs reindex
+/// actually touches can never disagree.
 pub fn document_needs_reindex(store: &vectordb::VectorStore, doc: &pkb::PkbDocument) -> bool {
     store.needs_update(&doc.id(), &doc.file_hash)
+        || store
+            .get_entry(&doc.id())
+            .is_some_and(|e| e.doc_type != doc.doc_type)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,12 +93,16 @@ pub fn check_index_staleness_with_stats(
         let s = store.read();
         let mut docs_by_path: std::collections::HashMap<
             std::path::PathBuf,
-            (String, Option<String>),
+            (String, Option<String>, bool),
         > = std::collections::HashMap::with_capacity(s.len());
         for entry in s.documents().map(|(_, e)| e) {
             docs_by_path.insert(
                 entry.path.clone(),
-                (entry.id.clone(), entry.file_hash.clone()),
+                (
+                    entry.id.clone(),
+                    entry.file_hash.clone(),
+                    entry.chunk_embeddings.is_empty(),
+                ),
             );
         }
         let stamps = s.stamps_cloned();
@@ -117,9 +127,10 @@ pub fn check_index_staleness_with_stats(
             continue;
         };
 
-        // If the document is already in the store and its stamp matches disk, skip reading it.
-        if let Some((_id, _stored_hash)) = known_docs.get(&rel_path_buf) {
-            if cached_stamps.get(&rel_path_buf) == Some(&current_stamp) {
+        // If the document is already in the store with non-empty embeddings and
+        // its stamp matches disk, skip reading it.
+        if let Some((_id, _stored_hash, is_empty_embeddings)) = known_docs.get(&rel_path_buf) {
+            if !*is_empty_embeddings && cached_stamps.get(&rel_path_buf) == Some(&current_stamp) {
                 continue;
             }
         }
@@ -291,9 +302,9 @@ pub fn index_pkb(
         let initial_stamps = collect_file_stamps(&files, pkb_root);
         store.read().set_stamps(initial_stamps);
         store.read().save_stamps();
-        if indexed > 0 {
+        if indexed > 0 || removed > 0 {
             if let Err(e) = store.read().save(_db_path) {
-                tracing::error!("Failed to save store after metadata updates: {e}");
+                tracing::error!("Failed to save store after metadata/prune updates: {e}");
             }
         }
 
@@ -674,5 +685,117 @@ mod tests {
 
         let acquired = handle.join().unwrap();
         assert!(acquired);
+    }
+
+    #[test]
+    fn index_pkb_and_staleness_exclude_root_repo_docs_and_prune_preexisting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pkb_root = dir.path();
+        let db_path = pkb_root.join("test.db");
+
+        let agents_content = "# Agents Guide\nInstructions.\n";
+        let gemini_content = "# Gemini Guide\nInstructions.\n";
+        let readme_content = "# Project Readme\nOverview.\n";
+
+        std::fs::write(pkb_root.join("AGENTS.md"), agents_content).unwrap();
+        std::fs::write(pkb_root.join("GEMINI.md"), gemini_content).unwrap();
+        std::fs::write(pkb_root.join("README.md"), readme_content).unwrap();
+        std::fs::write(
+            pkb_root.join("note.md"),
+            "---\nid: note-1\ntitle: Normal Note\ntype: note\n---\n\nNormal body.\n",
+        )
+        .unwrap();
+
+        let sub = pkb_root.join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            sub.join("README.md"),
+            "---\nid: sub-readme\ntitle: Nested Readme\ntype: note\n---\n\nNested body.\n",
+        )
+        .unwrap();
+
+        let store = Arc::new(RwLock::new(VectorStore::new(EMBEDDING_DIM)));
+        let embedder = Embedder::new_dummy();
+
+        // Pre-seed the store with entries for root AGENTS.md, GEMINI.md, README.md
+        // (simulating an existing index created before the exclusion).
+        for name in ["AGENTS.md", "GEMINI.md", "README.md"] {
+            let doc = pkb::parse_file_relative(&pkb_root.join(name), pkb_root).unwrap();
+            store
+                .write()
+                .insert_precomputed(&doc, vec![doc.body.clone()], vec![vec![0.1; EMBEDDING_DIM]]);
+        }
+        assert_eq!(store.read().len(), 3);
+
+        // Staleness check must count only note.md and subdir/README.md (2 files, not 5)
+        let report_before = check_index_staleness_with_stats(pkb_root, &store);
+        assert_eq!(report_before.files_scanned, 2, "report: {report_before:?}");
+        assert_eq!(report_before.stale_count, 2, "report: {report_before:?}");
+        for excluded in ["AGENTS.md", "GEMINI.md", "README.md"] {
+            assert!(
+                !report_before.stale_documents.contains(&excluded.to_string()),
+                "staleness report must exclude root {excluded}: {report_before:?}"
+            );
+        }
+
+        // index_pkb indexes note.md + subdir/README.md and prunes the 3 pre-seeded root docs
+        let (indexed, removed, total) = index_pkb(pkb_root, &db_path, &store, &embedder, false);
+        assert_eq!(indexed, 2);
+        assert_eq!(removed, 3);
+        assert_eq!(total, 2);
+
+        {
+            let s = store.read();
+            let stored_paths: HashSet<std::path::PathBuf> =
+                s.documents().map(|(_, e)| e.path.clone()).collect();
+            assert!(stored_paths.contains(std::path::Path::new("note.md")));
+            assert!(stored_paths.contains(std::path::Path::new("subdir/README.md")));
+            for excluded in ["AGENTS.md", "GEMINI.md", "README.md"] {
+                assert!(
+                    !stored_paths.contains(std::path::Path::new(excluded)),
+                    "store must not contain root {excluded}: {stored_paths:?}"
+                );
+            }
+        }
+
+        let report_after = check_index_staleness_with_stats(pkb_root, &store);
+        assert_eq!(report_after.stale_count, 0);
+        assert_eq!(report_after.files_scanned, 2);
+
+        // Also verify persistence across reload when removed > 0 && indexed == 0:
+        // seed root README.md back into the store, save, re-run index_pkb (nothing new to embed),
+        // then reload from disk and verify root README.md remains pruned.
+        let readme_doc = pkb::parse_file_relative(&pkb_root.join("README.md"), pkb_root).unwrap();
+        store.write().insert_precomputed(
+            &readme_doc,
+            vec![readme_doc.body.clone()],
+            vec![vec![0.1; EMBEDDING_DIM]],
+        );
+        store.read().save(&db_path).unwrap();
+
+        let (indexed2, removed2, total2) = index_pkb(pkb_root, &db_path, &store, &embedder, false);
+        assert_eq!(indexed2, 0);
+        assert_eq!(removed2, 1);
+        assert_eq!(total2, 2);
+
+        let reloaded = vectordb::VectorStore::load_or_create(&db_path, EMBEDDING_DIM).unwrap();
+        let reloaded_paths: HashSet<std::path::PathBuf> =
+            reloaded.documents().map(|(_, e)| e.path.clone()).collect();
+        assert_eq!(reloaded_paths.len(), 2);
+        assert!(!reloaded_paths.contains(std::path::Path::new("README.md")));
+
+        // Root repo docs on disk must remain untouched
+        assert_eq!(
+            std::fs::read_to_string(pkb_root.join("AGENTS.md")).unwrap(),
+            agents_content
+        );
+        assert_eq!(
+            std::fs::read_to_string(pkb_root.join("GEMINI.md")).unwrap(),
+            gemini_content
+        );
+        assert_eq!(
+            std::fs::read_to_string(pkb_root.join("README.md")).unwrap(),
+            readme_content
+        );
     }
 }

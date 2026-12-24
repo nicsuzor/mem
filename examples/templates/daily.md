@@ -1,7 +1,7 @@
 ---
 id: daily
 title: "Daily"
-type: template
+type: workflow
 status: active
 priority: 2
 parent: <your-project-id>

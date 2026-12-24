@@ -1,0 +1,10 @@
+{
+  "mem": {
+    "command": "pkb",
+    "args": ["lsp", "--stdio"],
+    "extensionToLanguage": {
+      ".md": "markdown",
+      ".markdown": "markdown"
+    }
+  }
+}

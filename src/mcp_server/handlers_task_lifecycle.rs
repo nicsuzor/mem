@@ -42,36 +42,6 @@ fn collect_release_artifacts(
     out
 }
 
-fn build_release_evidence_block(
-    status: &str,
-    timestamp: &str,
-    summary: &str,
-    pr_url: Option<&str>,
-    branch: Option<&str>,
-    blocker: Option<&str>,
-    reason: Option<&str>,
-) -> String {
-    let mut evidence_block = format!("\n\n## Release: {status}\n\n**{timestamp}**\n\n{}", summary.trim());
-    if let Some(url) = pr_url {
-        evidence_block.push_str(&format!("\n\nPR: {url}"));
-    }
-    if let Some(b) = branch {
-        evidence_block.push_str(&format!("\nBranch: {b}"));
-    }
-    if let Some(blk) = blocker {
-        if !blk.trim().is_empty() {
-            evidence_block.push_str(&format!("\n\nBlocker: {}", blk.trim()));
-        }
-    }
-    if let Some(r) = reason {
-        if !r.trim().is_empty() {
-            evidence_block.push_str(&format!("\n\nReason: {}", r.trim()));
-        }
-    }
-    evidence_block.push('\n');
-    evidence_block
-}
-
 impl PkbSearchServer {
     /// A null `neighborhood` is left out of the reply: clients that check the
     /// reply against the advertised schema (the MCP portal) reject a null where
@@ -137,23 +107,11 @@ impl PkbSearchServer {
             "status".to_string(),
             JsonValue::String("in_progress".to_string()),
         );
-        if !updates.contains_key("reason") {
-            updates.insert("reason".to_string(), JsonValue::Null);
-        }
-        if !updates.contains_key("blocker") {
-            updates.insert("blocker".to_string(), JsonValue::Null);
-        }
         if let Some(assignee) = args.get("assignee").and_then(|v| v.as_str()) {
             updates.insert(
                 "assignee".to_string(),
                 JsonValue::String(assignee.to_string()),
             );
-        }
-        // session_id: extracted caller context, legacy arg, or env $AOPS_SESSION_ID (same convention as release_task).
-        let session_id = crate::mcp_server::effective_session_id(args)
-            .or_else(|| std::env::var("AOPS_SESSION_ID").ok());
-        if let Some(sid) = session_id {
-            updates.insert("session_id".to_string(), JsonValue::String(sid));
         }
         update_args.insert("updates".to_string(), JsonValue::Object(updates));
 
@@ -427,7 +385,6 @@ impl PkbSearchServer {
             project: Some("adhoc-sessions".to_string()),
             task_type: Some("task".to_string()),
             tags: vec!["adhoc".to_string(), "session-epic".to_string()],
-            session_id: Some(session_id.to_string()),
             ..Default::default()
         };
 
@@ -613,15 +570,6 @@ impl PkbSearchServer {
             parent: Some(parent_id),
             project: Some(draft.project),
             tags: vec!["adhoc".to_string(), "session-release".to_string()],
-            session_id: session_id_opt.map(String::from),
-            issue_url: args
-                .get("issue_url")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            release_summary: args
-                .get("release_summary")
-                .and_then(|v| v.as_str())
-                .map(String::from),
             status: initial_status.map(String::from),
             body: draft.body,
             ..Default::default()
@@ -853,43 +801,25 @@ impl PkbSearchServer {
         }
     }
 
-    pub(crate) fn commit_cascade_and_parent_with_rollback<FUpdate, FAppend>(
+    pub(crate) fn commit_cascade_and_parent_with_rollback<FUpdate>(
         &self,
         abs_path: &std::path::Path,
         descs: &[(String, PathBuf)],
         desc_target_status: &str,
         update_parent: FUpdate,
-        append_parent: FAppend,
     ) -> Result<Vec<String>, McpError>
     where
         FUpdate: FnOnce() -> Result<(), McpError>,
-        FAppend: FnOnce() -> Result<(), McpError>,
     {
         let parsed_descs = crate::document_crud::with_path_lock(
             abs_path,
             || -> Result<Vec<crate::pkb::PkbDocument>, McpError> {
-                let parent_snapshot = std::fs::read(abs_path).map_err(|e| McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
-                    message: Cow::from(format!(
-                        "Failed to snapshot task file {} before update: {e}",
-                        abs_path.display()
-                    )),
-                    data: None,
-                })?;
 
                 let (desc_snapshots, parsed_descs) =
                     self.cascade_close_descendants_disk(descs, desc_target_status)?;
 
                 if let Err(err) = update_parent() {
                     let failed_restores = self.restore_file_snapshots(&desc_snapshots);
-                    return Err(Self::append_rollback_errors_mcp(err, &failed_restores));
-                }
-
-                if let Err(err) = append_parent() {
-                    let mut to_restore = Vec::with_capacity(desc_snapshots.len() + 1);
-                    to_restore.push((abs_path.to_path_buf(), parent_snapshot));
-                    to_restore.extend(desc_snapshots);
-                    let failed_restores = self.restore_file_snapshots(&to_restore);
                     return Err(Self::append_rollback_errors_mcp(err, &failed_restores));
                 }
 
@@ -974,7 +904,6 @@ impl PkbSearchServer {
 
         let pr_url = optional_str_param("pr_url")?;
         let branch = optional_str_param("branch")?;
-        let blocker = optional_str_param("blocker")?;
         let reason = optional_str_param("reason")?;
         let session_id_storage = crate::mcp_server::effective_session_id(args);
         let session_id_arg = match session_id_storage.as_deref() {
@@ -991,67 +920,15 @@ impl PkbSearchServer {
                 data: None,
             });
         }
-        let release_summary = optional_str_param("release_summary")?;
+        let final_session_id = session_id_arg
+            .map(|s| s.to_string())
+            .or_else(|| std::env::var("AOPS_SESSION_ID").ok());
 
         let mut updates = HashMap::new();
         updates.insert(
             "status".to_string(),
             serde_json::Value::String(status.to_string()),
         );
-        if let Some(url) = pr_url {
-            updates.insert(
-                "pr_url".to_string(),
-                serde_json::Value::String(url.to_string()),
-            );
-        }
-        if let Some(b) = branch {
-            updates.insert(
-                "branch".to_string(),
-                serde_json::Value::String(b.to_string()),
-            );
-        }
-
-        let final_session_id = session_id_arg
-            .map(|s| s.to_string())
-            .or_else(|| std::env::var("AOPS_SESSION_ID").ok());
-        if let Some(ref sid) = final_session_id {
-            updates.insert(
-                "session_id".to_string(),
-                serde_json::Value::String(sid.clone()),
-            );
-        }
-
-        if let Some(url) = issue_url {
-            updates.insert(
-                "issue_url".to_string(),
-                serde_json::Value::String(url.to_string()),
-            );
-        }
-
-        if let Some(rs) = release_summary {
-            updates.insert(
-                "release_summary".to_string(),
-                serde_json::Value::String(rs.to_string()),
-            );
-        }
-
-        if let Some(r) = reason {
-            if !r.trim().is_empty() {
-                updates.insert(
-                    "reason".to_string(),
-                    serde_json::Value::String(r.trim().to_string()),
-                );
-            }
-        }
-        if let Some(b) = blocker {
-            if !b.trim().is_empty() {
-                updates.insert(
-                    "blocker".to_string(),
-                    serde_json::Value::String(b.trim().to_string()),
-                );
-            }
-        }
-
         let max_len = crate::document_crud::max_frontmatter_scalar_len();
         for (key, value) in &updates {
             if key != "title" {
@@ -1364,9 +1241,6 @@ impl PkbSearchServer {
             updates.insert("blocker".to_string(), serde_json::Value::Null);
         }
 
-        let evidence_block =
-            build_release_evidence_block(status, &now, summary, pr_url, branch, blocker, reason);
-
         let t = std::time::Instant::now();
         let newly_ready = self.commit_cascade_and_parent_with_rollback(
             &abs_path,
@@ -1375,15 +1249,6 @@ impl PkbSearchServer {
             || {
                 crate::document_crud::update_document(&abs_path, updates)
                     .map_err(|e| Self::write_error_to_mcp("update task", e))
-            },
-            || {
-                crate::document_crud::append_raw_block_unchecked(
-                    &abs_path,
-                    &evidence_block,
-                    "release_task",
-                )
-                .map(|_| ())
-                .map_err(|e| Self::write_error_to_mcp("append release evidence", e))
             },
         )?;
         let elapsed_write = t.elapsed();
@@ -1399,7 +1264,15 @@ impl PkbSearchServer {
             doc_id: None,
             verdict_id: None,
             artifacts,
-            summary: format!("Released {node_id} -> {status}: {}", summary.trim()),
+            summary: format!(
+                "Released {node_id} -> {status}: {}{}",
+                summary.trim(),
+                reason
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .map(|r| format!(" (reason: {r})"))
+                    .unwrap_or_default()
+            ),
         });
         self.emit_task_ready_events(&newly_ready);
 
@@ -1499,6 +1372,28 @@ impl PkbSearchServer {
                         code: ErrorCode::INVALID_PARAMS,
                         message: Cow::from(
                             "Field 'origin_agent' has been removed and is not accepted on decompose_task subtasks.",
+                        ),
+                        data: None,
+                    });
+                }
+            }
+            if let Some(intent_val) = subtask.get("intent") {
+                if !intent_val.is_null() {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(
+                            "Field 'intent' has been removed and is not accepted on decompose_task subtasks.",
+                        ),
+                        data: None,
+                    });
+                }
+            }
+            if let Some(stakeholder_val) = subtask.get("stakeholder") {
+                if !stakeholder_val.is_null() {
+                    return Err(McpError {
+                        code: ErrorCode::INVALID_PARAMS,
+                        message: Cow::from(
+                            "Field 'stakeholder' has been removed and is not accepted on decompose_task subtasks.",
                         ),
                         data: None,
                     });
@@ -1713,11 +1608,7 @@ impl PkbSearchServer {
                 id: Some(subtask_ids[i].clone()),
                 slug: None,
                 parent: Some(parent_id.to_string()),
-                intent: subtask
-                    .get("intent")
-                    .or_else(|| subtask.get("priority"))
-                    .and_then(|v| v.as_i64())
-                    .map(|v| v as i32),
+                intent: None,
                 tags: subtask
                     .get("tags")
                     .and_then(|v| v.as_array())
@@ -1741,10 +1632,7 @@ impl PkbSearchServer {
                     .get("body")
                     .and_then(|v| v.as_str())
                     .map(String::from),
-                stakeholder: subtask
-                    .get("stakeholder")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
+                stakeholder: None,
                 waiting_since: subtask
                     .get("waiting_since")
                     .and_then(|v| v.as_str())

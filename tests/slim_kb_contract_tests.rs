@@ -125,8 +125,7 @@ fn test_release_task_is_synchronous_even_if_verifier_env_set() {
                 "id": id,
                 "handled_at": "2026-01-01T00:00:00Z",
                 "handled_by": "prior",
-                "reason": "stale",
-                "blocker": "stale-blocker"
+                "reason": "stale"
             }),
         )
         .unwrap();
@@ -163,7 +162,7 @@ fn test_release_task_is_synchronous_even_if_verifier_env_set() {
     assert!(fm.get("handled_by").is_none() || fm["handled_by"].is_null());
     assert!(fm.get("reason").is_none() || fm["reason"].is_null());
     assert!(fm.get("blocker").is_none() || fm["blocker"].is_null());
-    assert!(got["body"].as_str().unwrap().contains("## Release: done"));
+    assert!(!got["body"].as_str().unwrap().contains("## Release"));
 
     let feed = result_json(
         &server

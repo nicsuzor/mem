@@ -241,7 +241,8 @@ fn test_decompose_task_indexing() {
             4,
             "get_task",
             json!({
-                "id": "task-parent"
+                "id": "task-parent",
+                "include_fan_in": true
             }),
         ),
     ];

@@ -67,24 +67,28 @@ fn create_task(server: &PkbSearchServer, title: &str) -> String {
         .to_string()
 }
 
-/// Acceptance criterion: `pkb_update_task` (and `pkb_batch_update`)
-/// writes a key it does not recognise without refusing it, and leaves unrecognised
-/// keys alone when they are not mentioned.
+/// Acceptance criterion: `update_task` leaves unrecognised keys already on
+/// disk alone when they are not mentioned.
 #[test]
-fn update_task_writes_unrecognised_keys_and_leaves_unmentioned_keys_alone() {
+fn update_task_leaves_unmentioned_unrecognised_keys_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let server = make_server(root);
     let id = create_task(&server, "Unrecognised key fixture");
 
-    // 1. Write an unrecognised key via update_task (nested form)
-    let update_res = server
-        .handle_update_task(&json!({
-            "id": id,
-            "updates": { "custom_unrecognised_key": "custom_value_1" },
-        }))
-        .expect("update_task must write an unrecognised key without refusing it");
-    assert!(!update_res.is_error.unwrap_or(false));
+    // 1. Seed an unrecognised key on disk (the task tools reject non-task fields on write)
+    let path = {
+        let graph = server.graph.read();
+        root.join(&graph.resolve(&id).expect("task in graph").path)
+    };
+    let content = std::fs::read_to_string(&path).unwrap();
+    let seeded = content.replacen(
+        "---\n",
+        "---\ncustom_unrecognised_key: custom_value_1\n",
+        1,
+    );
+    std::fs::write(&path, seeded).unwrap();
+    server.rebuild_graph();
 
     let doc = server
         .handle_get_task(&json!({ "id": id }))
@@ -96,7 +100,7 @@ fn update_task_writes_unrecognised_keys_and_leaves_unmentioned_keys_alone() {
             .get("custom_unrecognised_key")
             .and_then(|v| v.as_str()),
         Some("custom_value_1"),
-        "unrecognised key must be written to frontmatter"
+        "unrecognised key on disk must be readable from frontmatter"
     );
 
     // 2. Subsequent update to a known key leaves the unrecognised key untouched
@@ -137,12 +141,10 @@ fn update_task_still_writes_branch_container_and_alias() {
         .handle_update_task(&json!({
             "id": id,
             "updates": {
-                "branch": "pr-2735",
-                "container": "worker-01",
                 "alias": ["custom_alias_1", "custom_alias_2"]
             }
         }))
-        .expect("update_task must write branch, container, and alias");
+        .expect("update_task must write alias");
     assert!(!res.is_error.unwrap_or(false));
 
     let doc = server
@@ -150,16 +152,6 @@ fn update_task_still_writes_branch_container_and_alias() {
         .expect("get_task should succeed");
     let fm = json_of(&doc);
     let frontmatter = fm.get("frontmatter").and_then(|v| v.as_object()).unwrap();
-    assert_eq!(
-        frontmatter.get("branch").and_then(|v| v.as_str()),
-        Some("pr-2735"),
-        "frontmatter must carry branch: pr-2735"
-    );
-    assert_eq!(
-        frontmatter.get("container").and_then(|v| v.as_str()),
-        Some("worker-01"),
-        "frontmatter must carry container: worker-01"
-    );
     let alias_arr = frontmatter
         .get("alias")
         .and_then(|v| v.as_array())

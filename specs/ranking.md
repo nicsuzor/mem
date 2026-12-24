@@ -17,7 +17,7 @@ tags:
 
 `mem` has one ranking engine, the flow engine. The rule itself (gain, loss averted, decision value, worth, links and their quanta) is specified in [`flow-rule.md`](flow-rule.md); what the server stores, computes and returns for it is specified in [`pkb-flow-engine.md`](pkb-flow-engine.md). This document holds the parts of ranking that sit around the rule: the build pipeline, rebuild determinism, the ready/blocked/roots predicates, the single canonical comparator, the derived display fields, and the standing doctrine on graph centrality.
 
-Per `.agents/CORE.md`, this specification documents approved current state only.
+Per `AGENTS.md`, this specification documents approved current state only.
 
 ---
 

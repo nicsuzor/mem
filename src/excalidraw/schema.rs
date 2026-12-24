@@ -71,13 +71,6 @@ pub fn is_excluded_status(status: Option<&str>) -> bool {
     )
 }
 
-/// Returns true if the node should receive a prominent red ring (someone waiting on Nic).
-pub fn is_red_ring(has_stakeholder: bool, status: Option<&str>) -> bool {
-    has_stakeholder
-        || status
-            .is_some_and(|s| s.eq_ignore_ascii_case("review") || s.eq_ignore_ascii_case("testing"))
-}
-
 /// Computes card width and height dimensions based on flow figures (E14 adopted:
 /// larger of gain and |loss_averted|, never their sum; unvalued nodes get floor Tier S).
 /// Anchor nodes (targets and goals) use Tier A.
@@ -215,7 +208,7 @@ pub fn node_color_style(status: Option<&str>, node_type: Option<&str>) -> Elemen
         "blocked" | "waiting" | "paused" => {
             ElementColorStyle::new("#ffe9bf", "#e8590c", "solid", "solid", 100)
         }
-        "review" | "testing" => ElementColorStyle::new("#efe8f5", "#e03131", "solid", "solid", 100),
+        "review" | "testing" => ElementColorStyle::new("#efe8f5", "#862e9c", "solid", "solid", 100),
         "done" | "completed" | "released" => {
             ElementColorStyle::new("#ededed", "#adb5bd", "solid", "solid", 60)
         }
@@ -739,6 +732,11 @@ mod tests {
         assert_eq!(inbox_style.bg_color, "#efe8f5");
         assert_eq!(inbox_style.stroke_style, "dashed");
 
+        let review_style = node_color_style(Some("review"), Some("task"));
+        assert_eq!(review_style.bg_color, "#efe8f5");
+        assert_eq!(review_style.stroke_color, "#862e9c");
+        assert_eq!(review_style.stroke_style, "solid");
+
         let done_style = node_color_style(Some("done"), Some("task"));
         assert_eq!(done_style.bg_color, "#ededed");
 
@@ -752,7 +750,7 @@ mod tests {
     }
 
     #[test]
-    fn test_card_dimensions_and_red_ring() {
+    fn test_card_dimensions() {
         use crate::flow::{FlowOutput, FlowStatus};
         use crate::graph::GraphNode;
         use std::collections::BTreeMap;
@@ -854,9 +852,5 @@ mod tests {
         n_low.node_type = Some("task".to_string());
         n_low.flow = Some(make_flow(Some(0.15), Some(0.0)));
         assert_eq!(compute_card_dimensions(&n_low), (CARD_WIDTH_S, CARD_HEIGHT));
-
-        assert!(is_red_ring(true, Some("ready")));
-        assert!(is_red_ring(false, Some("review")));
-        assert!(!is_red_ring(false, Some("ready")));
     }
 }

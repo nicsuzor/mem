@@ -341,7 +341,7 @@ const RETIRED_KEYS: &[&str] = &["follow_up_tasks", "immutable", "gardening_immun
 
 // ── Type alias resolution ────────────────────────────────────────────────
 
-/// Map any canonical, legacy, or unknown type value to one of the 7 canonical primitives.
+/// Map any canonical, legacy, or unknown type value to one of the 8 canonical primitives.
 fn resolve_type_alias(t: &str) -> &'static str {
     crate::graph::normalize_node_type(t)
 }
@@ -2334,12 +2334,18 @@ fn apply_tier_fixes(content: &str, path: &Path) -> String {
         cur_type.trim().to_ascii_lowercase().as_str(),
         "session-log" | "transcript" | "verbatim-log"
     );
-    let is_template_type = cur_type.trim().eq_ignore_ascii_case("template");
+    let is_workflow_type = cur_type.trim().eq_ignore_ascii_case("workflow")
+        || cur_type.trim().eq_ignore_ascii_case("template")
+        || (cur_type.trim().eq_ignore_ascii_case("work")
+            && fm
+                .get("genre")
+                .and_then(|v| v.as_str())
+                .is_some_and(|g| g.trim().eq_ignore_ascii_case("template")));
 
     let wants_archive = legacy_tags
         .iter()
         .any(|t| t == "archived" || t == "onenote-import");
-    let wants_log_type: Option<&str> = if is_already_log_type || is_template_type {
+    let wants_log_type: Option<&str> = if is_already_log_type || is_workflow_type {
         None
     } else if legacy_tags.iter().any(|t| t == "verbatim-log") {
         Some("verbatim-log")
@@ -6102,6 +6108,56 @@ Real broken link that must be reported:
     }
 
     #[test]
+    fn test_lint_workflow_is_canonical_and_template_fixes_to_workflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let wf_path = dir.path().join("wf-canonical.md");
+        std::fs::write(
+            &wf_path,
+            "---\nid: wf-canonical\ntitle: Canonical Workflow\ntype: workflow\ntier: log\ntags: [transcript, workflow]\n---\n\nWorkflow steps.\n",
+        )
+        .unwrap();
+
+        let wf_res = lint_file_scoped(&wf_path, FixScope::Tier, None, None, None);
+        assert!(
+            !wf_res.diagnostics.iter().any(|d| d.rule == "fm-unknown-type"),
+            "type: workflow must not trigger fm-unknown-type: {:?}",
+            wf_res.diagnostics
+        );
+        let wf_fixed = wf_res
+            .fixed_content
+            .expect("expected legacy tier/tag cleanup on workflow");
+        assert!(
+            wf_fixed.contains("type: workflow"),
+            "workflow must never retype to log:\n{wf_fixed}"
+        );
+        assert!(!wf_fixed.contains("tier:"), "got:\n{wf_fixed}");
+        assert!(wf_fixed.contains("tags: [workflow]"), "got:\n{wf_fixed}");
+
+        let tmpl_path = dir.path().join("wf-legacy.md");
+        std::fs::write(
+            &tmpl_path,
+            "---\nid: wf-legacy\ntitle: Legacy Template\ntype: template\n---\n\nSteps.\n",
+        )
+        .unwrap();
+        let tmpl_res = lint_file_scoped(&tmpl_path, FixScope::All, None, None, None);
+        assert!(
+            tmpl_res
+                .diagnostics
+                .iter()
+                .any(|d| d.rule == "fm-unknown-type" && d.message.contains("workflow")),
+            "expected type: template to map to workflow: {:?}",
+            tmpl_res.diagnostics
+        );
+        let tmpl_fixed = tmpl_res
+            .fixed_content
+            .expect("expected --fix to rewrite legacy type: template");
+        assert!(
+            tmpl_fixed.contains("type: workflow"),
+            "expected type: workflow after fix, got:\n{tmpl_fixed}"
+        );
+    }
+
+    #[test]
     fn test_rename_id_records_old_id_as_alias_and_resolves() {
         let dir = tempfile::tempdir().unwrap();
         let note_path = dir.path().join("my-note.md");
@@ -6275,6 +6331,85 @@ Real broken link that must be reported:
                 .iter()
                 .any(|d| d.rule == "doc-knowledge-too-large"),
             "8,001 B knowledge must trigger doc-knowledge-too-large: {know_over_diags:?}"
+        );
+    }
+
+    #[test]
+    fn lint_directory_and_known_ids_exclude_root_repo_docs_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let agents_body = "# Agents\nInstructions without frontmatter.\n";
+        let gemini_body = "# Gemini\nInstructions without frontmatter.\n";
+        let readme_body = "# Repo Readme\nOverview without frontmatter.\n";
+        std::fs::write(root.join("AGENTS.md"), agents_body).unwrap();
+        std::fs::write(root.join("GEMINI.md"), gemini_body).unwrap();
+        std::fs::write(root.join("README.md"), readme_body).unwrap();
+
+        std::fs::write(
+            root.join("note.md"),
+            "---\nid: note-aaaaaaaa\ntitle: Valid Note\ntype: note\n---\n\nSee [[sub-readme-bbbbbbbb]].\n",
+        )
+        .unwrap();
+
+        let sub = root.join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            sub.join("README.md"),
+            "---\nid: sub-readme-bbbbbbbb\ntitle: Subdir Readme\ntype: note\n---\n\nNested readme.\n",
+        )
+        .unwrap();
+
+        let (known_ids, files_scanned, _) = build_known_ids_with_stats(root);
+        assert_eq!(
+            files_scanned, 2,
+            "build_known_ids_with_stats must scan only note.md and subdir/README.md"
+        );
+        assert!(known_ids.contains("note-aaaaaaaa"));
+        assert!(known_ids.contains("sub-readme-bbbbbbbb"));
+        assert!(
+            !known_ids.contains("agents") && !known_ids.contains("agents.md"),
+            "known_ids must not include root AGENTS.md"
+        );
+        assert!(
+            !known_ids.contains("gemini") && !known_ids.contains("gemini.md"),
+            "known_ids must not include root GEMINI.md"
+        );
+        assert!(
+            !known_ids.contains("repo readme"),
+            "known_ids must not include root README.md"
+        );
+
+        let (results, summary) = lint_directory(root, false, true);
+        assert_eq!(
+            summary.files_checked, 2,
+            "lint_directory must check only note.md and subdir/README.md, got: {:?}",
+            results.iter().map(|r| &r.path).collect::<Vec<_>>()
+        );
+        for excluded in ["AGENTS.md", "GEMINI.md", "README.md"] {
+            let abs = root.join(excluded);
+            assert!(
+                !results.iter().any(|r| r.path == abs),
+                "lint_directory must exclude root {excluded}"
+            );
+        }
+        assert!(results.iter().any(|r| r.path == root.join("note.md")));
+        assert!(results.iter().any(|r| r.path == sub.join("README.md")));
+        assert_eq!(summary.errors, 0);
+        assert_eq!(summary.warnings, 0);
+
+        // Files on disk must remain untouched
+        assert_eq!(
+            std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            agents_body
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("GEMINI.md")).unwrap(),
+            gemini_body
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("README.md")).unwrap(),
+            readme_body
         );
     }
 }

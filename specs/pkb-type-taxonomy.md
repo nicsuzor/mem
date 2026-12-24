@@ -14,15 +14,16 @@ tags:
 
 # PKB Type Taxonomy
 
-Every document has one of seven canonical node types (`VALID_NODE_TYPES` in `src/graph.rs`). The type decides indexing, size limits, whether automatic consolidation may touch the note, and how it takes part in task and flow computation.
+Every document has one of eight canonical node types (`VALID_NODE_TYPES` in `src/graph.rs`). The type decides indexing, size limits, whether automatic consolidation may touch the note, and how it takes part in task and flow computation.
 
-## The seven types
+## The eight types
 
 | Primitive | Structural Role & Mechanics | Size / Lifecycle Constraints |
 | --- | --- | --- |
 | `index` | Map-of-content router traversed first by `locate()` | Knowledge tier; `<= 8,000` B body limit (`INDEX_MAX_BYTES`) |
 | `knowledge` | Synthesised evergreen factual notes (canonical truth) | Knowledge tier; `<= 8,000` B body limit (`KNOWLEDGE_MAX_BYTES`); updated via `upsert_section` / `edit_body` |
-| `work` | Authored long-form artifacts (`manuscript`, `grant`, `review`, `case`, `spec`, `audit-report`, `template`, `paper`) with optional `genre` | Uncapped size. Automatic consolidation and merging leave `work` notes alone: they are never merged into another note, and links inside them are not rewritten when other notes merge, so authored writing is not rewritten by tidying. Ordinary edits are unaffected. Decided by type alone. |
+| `work` | Authored long-form artifacts (`manuscript`, `grant`, `review`, `case`, `spec`, `audit-report`, `paper`) with optional `genre` | Uncapped size. Automatic consolidation and merging leave `work` notes alone: they are never merged into another note, and links inside them are not rewritten when other notes merge, so authored writing is not rewritten by tidying. Ordinary edits are unaffected. Decided by type alone. |
+| `workflow` | Reusable operational workflows; read one with `get_document` and create a `task` from it with `create_task` | Knowledge tier; uncapped size. Filed as `<snake_case id>.md` in `workflows/` or `<project>/workflows/`. Never directly worked or completed. Automatic consolidation and merging leave `workflow` notes alone: they are never merged into another note, and links inside them are not rewritten when other notes merge. Ordinary edits are unaffected. |
 | `contact` | Structured person/organization records (`name`, `kind`, `email`, `org`, `role`, `phone`, `url`, `handle`, `orcid`) | Knowledge tier |
 | `task` | Actionable work containers and deliverables (`ACTIONABLE_TYPES = ["task"]`) | Optional `parent` (root-level containers or parented leaves); actionable task statuses |
 | `target` | Out-of-tree strategic destination / outcome (`STRATEGIC_TARGET_TYPES = ["target"]`) | Never a structural parent, never parented; carries open-ended finite `worth` |
@@ -34,9 +35,11 @@ Behavioural rules, operational constraints, and standing doctrine about agent or
 
 ## Legacy type names
 
-Older frontmatter `type` values are mapped to a canonical type when the file is loaded (`try_normalize_node_type` in `src/graph.rs`, which holds the full list). The original string is kept in `raw_node_type`. A `type` string the function does not recognise becomes `work`, so old files still load and are not rejected for size (comment on `normalize_node_type`).
+Older frontmatter `type` values are mapped to a canonical type when the file is loaded (`try_normalize_node_type` and `normalize_node_type_with_genre` in `src/graph.rs`, which holds the full list). The original string is kept in `raw_node_type`. A `type` string the function does not recognise becomes `work`, so old files still load and are not rejected for size (comment on `normalize_node_type`).
 
-`project` is a routing slug (`project: <slug>`, checked against the configured project registry), not a node type. As a `type` value it maps to `task`.
+Legacy `type: template` and `type: work` with `genre: template` both normalize to `workflow` on load.
+
+`project` is a routing slug (`project: <slug>`, validated for syntax only), not a node type. As a `type` value it maps to `task`.
 
 ## Targets and tasks
 
@@ -47,4 +50,4 @@ The edge model (labels, the quantum and probability scales) is specified in `spe
 
 ## `classification`
 
-An optional free-form string on a task that says what kind of work it is. It is for display and filtering only and does not change graph behaviour or ranking. Common values include `bug`, `feature`, `spike` (time-boxed investigation), `chore`, `refactor`, `docs`, `action`, `milestone` and `decision`. Projects may add their own. A `review` classification marks a review task, which is different from a `work` note with `genre: review`.
+An optional free-form string on a task that says what kind of work it is. It is for display and filtering only and does not change graph behaviour or ranking. Common values include `bug`, `feature`, `spike` (time-boxed investigation), `chore`, `refactor`, `docs`, `action`, `milestone`, `decision`, `probe` (an open question other work `depends_on`) and `opportunity` (an offer not yet agreed). Projects may add their own. A `review` classification marks a review task, which is different from a `work` note with `genre: review`.

@@ -1,6 +1,6 @@
 [package]
 name = "mem"
-version = "2.0.0-pre.9"
+version = "2.0.0-pre.17"
 edition = "2021"
 rust-version = "1.91"
 license = "GPL-3.0-or-later"
@@ -143,6 +143,9 @@ pkg-url = "https://github.com/nicsuzor/mem/releases/download/v{ version }/mem-v{
 pkg-url = "https://github.com/nicsuzor/mem/releases/download/v{ version }/mem-v{ version }-x86_64-windows.tar.gz"
 
 # OpenTelemetry
+
+[build-dependencies]
+serde_yaml = "0.9"
 
 [dev-dependencies]
 tempfile = "3"

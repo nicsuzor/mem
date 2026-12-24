@@ -1498,6 +1498,15 @@ impl SessionPool {
 // EMBEDDER
 // =============================================================================
 
+/// Errors returned by [`Embedder::encode_query_with_deadline`].
+#[derive(Debug, thiserror::Error)]
+pub enum QueryEmbedError {
+    #[error("embedder_overloaded: query encoding exceeded deadline")]
+    Timeout,
+    #[error("{0}")]
+    Unavailable(#[from] anyhow::Error),
+}
+
 pub struct Embedder {
     config: EmbeddingConfig,
     pool: OnceLock<std::result::Result<Arc<SessionPool>, String>>,
@@ -1678,6 +1687,12 @@ impl Embedder {
         *self.dummy_delay.lock() = Some(delay);
     }
 
+    /// Return the dummy session mutexes for hermetic contention tests.
+    #[doc(hidden)]
+    pub fn dummy_session_locks(&self) -> Vec<Arc<Mutex<()>>> {
+        self.dummy_sessions.read().clone()
+    }
+
     /// Set parallelism overrides for benchmarking. Zero values use defaults.
     pub fn with_overrides(mut self, sessions: usize, threads: usize, batch_size: usize) -> Self {
         self.override_max_sessions = sessions;
@@ -1743,6 +1758,181 @@ impl Embedder {
         self.query_cache
             .lock()
             .insert(text.to_string(), res.clone());
+        crate::otel::call_metrics::CallMetrics::record_embed_duration(start.elapsed());
+        Ok(res)
+    }
+
+    /// Encode a query with instruction prefix (asymmetric retrieval) on the priority foreground lane,
+    /// bounding cache and ONNX session lock waits to `deadline`.
+    pub fn encode_query_with_deadline(
+        &self,
+        text: &str,
+        deadline: Instant,
+    ) -> std::result::Result<Vec<f32>, QueryEmbedError> {
+        let tracer = opentelemetry::global::tracer("mem");
+        use opentelemetry::trace::Tracer;
+        let span = tracer.start("encode_query");
+        let _guard = opentelemetry::trace::mark_span_as_active(span);
+        let start = Instant::now();
+
+        let remaining = || deadline.saturating_duration_since(Instant::now());
+        if remaining().is_zero() {
+            return Err(QueryEmbedError::Timeout);
+        }
+
+        if let Some(cached) = self
+            .query_cache
+            .try_lock_for(remaining())
+            .ok_or(QueryEmbedError::Timeout)?
+            .get(text)
+        {
+            crate::otel::call_metrics::CallMetrics::record_embed_duration(start.elapsed());
+            return Ok(cached);
+        }
+
+        let res = if self.is_dummy {
+            let rem = remaining();
+            if rem.is_zero() {
+                return Err(QueryEmbedError::Timeout);
+            }
+            let dummy_pool = {
+                let Some(pool_guard) = self.dummy_sessions.try_read_for(rem) else {
+                    return Err(QueryEmbedError::Timeout);
+                };
+                pool_guard.clone()
+            };
+            if dummy_pool.is_empty() {
+                return Err(QueryEmbedError::Unavailable(anyhow::anyhow!(
+                    "no dummy sessions available"
+                )));
+            }
+
+            let _fg_guard = FgWaiterGuard::new(&self.liveness.fg_waiters, &self.liveness.fg_cv);
+            let mut acquired = None;
+            {
+                let mut wait_span = tracer.start("session_mutex_wait");
+                if let Some(first) = dummy_pool.first() {
+                    acquired = first.try_lock();
+                }
+                if acquired.is_none() {
+                    for s in dummy_pool.iter().skip(1) {
+                        if let Some(g) = s.try_lock() {
+                            acquired = Some(g);
+                            break;
+                        }
+                    }
+                }
+                if acquired.is_none() {
+                    let rem = remaining();
+                    if rem.is_zero() {
+                        use opentelemetry::trace::Span;
+                        wait_span.end();
+                        return Err(QueryEmbedError::Timeout);
+                    }
+                    let _waiter = WaiterGuard::new(&self.liveness.active_waiters);
+                    acquired = dummy_pool[0].try_lock_for(rem);
+                }
+                use opentelemetry::trace::Span;
+                wait_span.end();
+            }
+            let Some(_session_guard) = acquired else {
+                return Err(QueryEmbedError::Timeout);
+            };
+            let _hold = HoldGuard::new(
+                &self.liveness.active_holds,
+                &self.liveness.max_hold_ms,
+                &self.liveness.next_hold_id,
+            );
+            let delay = *self.dummy_delay.lock();
+            if let Some(d) = delay {
+                let rem = remaining();
+                if d >= rem {
+                    std::thread::sleep(rem);
+                    return Err(QueryEmbedError::Timeout);
+                }
+                std::thread::sleep(d);
+            }
+            if Instant::now() >= deadline {
+                return Err(QueryEmbedError::Timeout);
+            }
+            self.liveness.record_embed_success();
+            vec![0.0; EMBEDDING_DIM]
+        } else {
+            let pool = self.ensure_pool().map_err(QueryEmbedError::Unavailable)?;
+            let rem = remaining();
+            if rem.is_zero() {
+                return Err(QueryEmbedError::Timeout);
+            }
+            let sessions = {
+                let Some(sessions_guard) = pool.sessions.try_read_for(rem) else {
+                    return Err(QueryEmbedError::Timeout);
+                };
+                sessions_guard.clone()
+            };
+            if sessions.is_empty() {
+                return Err(QueryEmbedError::Unavailable(anyhow::anyhow!(
+                    "no ONNX sessions available"
+                )));
+            }
+
+            let _fg_guard = FgWaiterGuard::new(&self.liveness.fg_waiters, &self.liveness.fg_cv);
+            let mut acquired = None;
+            {
+                let mut wait_span = tracer.start("session_mutex_wait");
+                if let Some(first) = sessions.first() {
+                    acquired = first.try_lock();
+                }
+                if acquired.is_none() {
+                    for s in sessions.iter().skip(1) {
+                        if let Some(g) = s.try_lock() {
+                            acquired = Some(g);
+                            break;
+                        }
+                    }
+                }
+                if acquired.is_none() {
+                    let rem = remaining();
+                    if rem.is_zero() {
+                        use opentelemetry::trace::Span;
+                        wait_span.end();
+                        return Err(QueryEmbedError::Timeout);
+                    }
+                    let _waiter = WaiterGuard::new(&self.liveness.active_waiters);
+                    acquired = sessions[0].try_lock_for(rem);
+                }
+                use opentelemetry::trace::Span;
+                wait_span.end();
+            }
+            let Some(mut session) = acquired else {
+                return Err(QueryEmbedError::Timeout);
+            };
+            if Instant::now() >= deadline {
+                return Err(QueryEmbedError::Timeout);
+            }
+            let _hold = HoldGuard::new(
+                &self.liveness.active_holds,
+                &self.liveness.max_hold_ms,
+                &self.liveness.next_hold_id,
+            );
+            let prefixed = format!("{QUERY_PREFIX}{text}");
+            let results = self
+                .run_single_batch_with_session(
+                    &[&prefixed],
+                    pool,
+                    self.config.query_dense_token_cap,
+                    &mut session,
+                )
+                .map_err(QueryEmbedError::Unavailable)?;
+            self.liveness.record_embed_success();
+            results
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| vec![0.0; EMBEDDING_DIM])
+        };
+
+        if let Some(mut cache) = self.query_cache.try_lock() {
+            cache.insert(text.to_string(), res.clone());
+        }
         crate::otel::call_metrics::CallMetrics::record_embed_duration(start.elapsed());
         Ok(res)
     }
@@ -4784,6 +4974,32 @@ vectors in `VectorStore` and fuses dense similarity with lexical BM25 scores.";
         assert!(
             fg_elapsed < std::time::Duration::from_millis(330),
             "foreground encode_query waited behind full background queue on 1-session pool: {fg_elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn test_encode_query_with_deadline_times_out_when_sessions_locked() {
+        let emb = Embedder::new_dummy().with_overrides(2, 1, 32);
+        let locks = emb.dummy_session_locks();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guards: Vec<_> = locks.iter().map(|m| m.lock()).collect();
+            let _ = tx.send(());
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        });
+        rx.recv().unwrap();
+
+        let t0 = Instant::now();
+        let err = emb
+            .encode_query_with_deadline("deadline probe", t0 + std::time::Duration::from_millis(60))
+            .expect_err("locked dummy sessions must time out");
+        let elapsed = t0.elapsed();
+        holder.join().unwrap();
+
+        assert!(matches!(err, QueryEmbedError::Timeout), "got {err:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(250),
+            "deadline query encode blocked too long: {elapsed:?}"
         );
     }
 }

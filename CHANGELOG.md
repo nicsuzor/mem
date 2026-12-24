@@ -5,6 +5,101 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.17](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.16...mem-v2.0.0-pre.17) (2026-12-24)
+
+
+### Features
+
+* **taxonomy:** add workflow as a canonical node type ([#969](https://github.com/nicsuzor/mem/issues/969)) ([4aa7558](https://github.com/nicsuzor/mem/commit/4aa7558389d3cd31f167568b339d24cb7270f42c))
+
+## [2.0.0-pre.16](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.15...mem-v2.0.0-pre.16) (2026-12-23)
+
+
+### Bug Fixes
+
+* **instructions:** open a likely record before relying on or ruling out a snippet ([#967](https://github.com/nicsuzor/mem/issues/967)) ([6150757](https://github.com/nicsuzor/mem/commit/6150757760190e69ce6cfcb3a5bad2340f71dfa0))
+
+## [2.0.0-pre.15](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.14...mem-v2.0.0-pre.15) (2026-12-23)
+
+
+### Bug Fixes
+
+* **ci:** open release PRs with a PAT so their CI runs instead of failing with zero jobs ([#964](https://github.com/nicsuzor/mem/issues/964)) ([f12797f](https://github.com/nicsuzor/mem/commit/f12797ff9aa468c6cb440ec3050f77fe118ff94f))
+* **guides:** say workflow templates live in the PKB, as pkb-rules.md does ([#965](https://github.com/nicsuzor/mem/issues/965)) ([064c062](https://github.com/nicsuzor/mem/commit/064c062a7fa737bff56ae3d802b4de21e669eca9))
+
+## [2.0.0-pre.14](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.13...mem-v2.0.0-pre.14) (2026-12-23)
+
+
+### Bug Fixes
+
+* correct misleading agent instructions, specs and installer; bound hydrate when the embedder is down ([#962](https://github.com/nicsuzor/mem/issues/962)) ([bee76c3](https://github.com/nicsuzor/mem/commit/bee76c3ceda20909fd9fe327af7688d7a8f04062))
+
+## [2.0.0-pre.13](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.12...mem-v2.0.0-pre.13) (2026-12-23)
+
+
+### Bug Fixes
+
+* **mcp:** reconcile vector index, graph-back list_documents, harden lookup, enforce schema validation, and bound hydrate ([#956](https://github.com/nicsuzor/mem/issues/956)) ([63d1e70](https://github.com/nicsuzor/mem/commit/63d1e70208e606faa03f580c4b4a3e8e7a1e001a))
+* **search:** calibrate fusion, enforce fresh graph gates and relevance floors, and bound hydrate latency ([#957](https://github.com/nicsuzor/mem/issues/957)) ([bd627db](https://github.com/nicsuzor/mem/commit/bd627db37cb30510de28889bf05af2ef68011ea4))
+
+## [2.0.0-pre.12](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.11...mem-v2.0.0-pre.12) (2026-12-23)
+
+
+### Features
+
+* **delete:** report records still linking to a deleted node ([#939](https://github.com/nicsuzor/mem/issues/939)) ([0bb6f6a](https://github.com/nicsuzor/mem/commit/0bb6f6a415f9728301daeeca1b375893f379bce5))
+
+
+### Bug Fixes
+
+* **verifier:** align release verification with claim-checker contract ([#955](https://github.com/nicsuzor/mem/issues/955)) ([eeb45a2](https://github.com/nicsuzor/mem/commit/eeb45a2c964eb06cf1393b7b40a5af8c3d05b18a))
+* **vscode:** eliminate extension host freezes from synchronous PKB index rebuilds ([0ffb87a](https://github.com/nicsuzor/mem/commit/0ffb87ae8644f7a3c3720a4857a410d30b791223))
+
+
+### Documentation
+
+* **pkb:** codify capture and curation hygiene invariants ([#948](https://github.com/nicsuzor/mem/issues/948)) ([a79bf37](https://github.com/nicsuzor/mem/commit/a79bf37aaffb5a27422a72b4e7c5697ab396c325))
+
+## [2.0.0-pre.11](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.10...mem-v2.0.0-pre.11) (2026-12-22)
+
+
+### Features
+
+* **lsp:** add Claude Code LSP plugin and document Antigravity IDE support ([#929](https://github.com/nicsuzor/mem/issues/929)) ([81ee7c7](https://github.com/nicsuzor/mem/commit/81ee7c7b516c8721c41f36a839ddf99e4cbc9bc6))
+* **mcp:** bound default fan-in reads, fix get_task output_schema, and add list_documents fields ([#947](https://github.com/nicsuzor/mem/issues/947)) ([63a0103](https://github.com/nicsuzor/mem/commit/63a01032c1c1ca57d5a29e3acbc496902d8944c7))
+* **mcp:** fail-fast YAML instructions, CRUD/search guides only, 5m TTL ([#941](https://github.com/nicsuzor/mem/issues/941)) ([d39c61b](https://github.com/nicsuzor/mem/commit/d39c61bbe1a742b80dd9355b6b36a5d015cfae0d))
+
+
+### Bug Fixes
+
+* **pkb:** target-only severity, drop set_by/origin_agent, and merge main ([#940](https://github.com/nicsuzor/mem/issues/940)) ([d4f65fb](https://github.com/nicsuzor/mem/commit/d4f65fb38a0a059fc417867f96155f95572342e9))
+
+
+### Documentation
+
+* add technical reference notes for embeddings, search rulings, internals, and work management ([#932](https://github.com/nicsuzor/mem/issues/932)) ([a42c3ba](https://github.com/nicsuzor/mem/commit/a42c3babb1516f9a282cf8f302c8835e2dbd3861))
+* **specs:** integrate prioritisation purpose and non-goals into flow-rule spec ([#942](https://github.com/nicsuzor/mem/issues/942)) ([3a7d75a](https://github.com/nicsuzor/mem/commit/3a7d75aeee5b468dc843a724de4e7a7f6a2dd586))
+
+## [2.0.0-pre.10](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.9...mem-v2.0.0-pre.10) (2026-12-21)
+
+
+### Features
+
+* **export_graph:** add allow_full compact JSON, bridge notes, set_by, and SimilarTo weights ([#927](https://github.com/nicsuzor/mem/issues/927)) ([a04935e](https://github.com/nicsuzor/mem/commit/a04935ef79ae269662816944c92b7e65f0243b97))
+
+
+### Bug Fixes
+
+* **excalidraw:** stop highlighting review and stakeholder nodes with red rings ([#934](https://github.com/nicsuzor/mem/issues/934)) ([e59e338](https://github.com/nicsuzor/mem/commit/e59e33844a517b6ad6a308ae65792cb84710d0a0))
+* exclude repo-root AGENTS.md, GEMINI.md, and README.md from indexing ([#935](https://github.com/nicsuzor/mem/issues/935)) ([e6607aa](https://github.com/nicsuzor/mem/commit/e6607aa96b651515a53f2f9b37e8746131097a84))
+* **mcp:** filter template/workflow lookups by genre, trace resources/read, tighten instructions ([#931](https://github.com/nicsuzor/mem/issues/931)) ([25e8cec](https://github.com/nicsuzor/mem/commit/25e8cecab600b9246996fc8d9ebc8b73d6f83c41))
+* **tasks:** allow consequence and waiting_since in the task-field allowlist ([#936](https://github.com/nicsuzor/mem/issues/936)) ([6597453](https://github.com/nicsuzor/mem/commit/6597453fc42d9d0fe2b6459d8390b0875a7e982c))
+
+
+### Documentation
+
+* **task-graph:** only create tasks someone can act on ([#937](https://github.com/nicsuzor/mem/issues/937)) ([f5baff2](https://github.com/nicsuzor/mem/commit/f5baff253b03073370223b13f12d9e938530d4a8))
+
 ## [2.0.0-pre.9](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.8...mem-v2.0.0-pre.9) (2026-12-20)
 
 

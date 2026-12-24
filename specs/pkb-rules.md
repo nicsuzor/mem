@@ -23,8 +23,8 @@ Other specs hold the mechanisms these rules sit on, and this one does not restat
 | Flow rule, its stored fields and the `display_cmp` ordering | `specs/flow-rule.md`, `specs/pkb-flow-engine.md`, `specs/ranking.md` |
 | Node types, `classification`, size limits, the `work` consolidation rule | `specs/pkb-type-taxonomy.md` |
 | Status values, transitions, edge semantics | `references/TAXONOMY.md` |
-| MCP tools and write-path mechanics | `specs/pkb-server-spec.md`, `.agent/CORE.md` |
-| Step-by-step curation and capture procedures | `instructions/` |
+| MCP tools and write-path mechanics | `specs/pkb-server-spec.md`, `AGENTS.md` |
+| CRUD, capture, search, and task-graph guides | `instructions/` (workflows live in PKB `type: workflow` notes) |
 
 Where a PKB note and this repository disagree, the repository wins.
 
@@ -39,7 +39,8 @@ The PKB holds what is true now: one canonical document per topic, densely linked
 - **logs**: dated entries, progress stacks, resume sections, execution traces;
 - **event records**: what happened, when, in what order;
 - **narration of work done**: "we tried X, then Y, then discovered Z". The finding is durable; the story of arriving at it is not;
-- **rules about how the PKB or its agents work**. Those live in specs, agent definitions and the always-on axioms. A rule copied into the PKB cannot be kept in step with its source, so it becomes drift with a delay on it. Never file behavioural rules or operational constraints as standing-decision or `memory` nodes.
+- **rules about how the PKB or its agents work**. Those live in specs, agent definitions and the always-on axioms. A rule copied into the PKB cannot be kept in step with its source, so it becomes drift with a delay on it. Never file behavioural rules or operational constraints as standing-decision or `memory` nodes;
+- **procedures**: how to do a job that applies to any project is a workflow (`type: workflow`); knowledge or procedure for one codebase lives in that repository's docs.
 
 That material belongs in audit logs, session transcripts and git history. Episodic material in the PKB displaces what a reader came for.
 
@@ -49,17 +50,17 @@ A date is durable when it is part of the fact: a deadline, a decision's provenan
 
 The log tier records what happened and is never revised. The knowledge tier records what is true and is revised the moment it stops being. Test: anything whose correctness depends on when it was written belongs in the log tier. Every knowledge node must be currently true; admitting historically-true nodes means a search hit can no longer be assumed current.
 
-The PKB may hold pointers into the log and claims derived from it, never copies. A claim crosses into knowledge, with a citation, on the second ask, not on a schedule: a scheduled promoter manufactures knowledge nobody needed.
+The PKB may hold pointers into the log and claims derived from it, never copies. A claim crosses into knowledge, with a citation, only when it passes the durability bar (Section 3.1).
 
-Session prompts are log tier permanently. They are indexed and cited where they live, never PKB nodes. Agents do not copy the user's words verbatim into the PKB; they make sense of asks in context and cite message ids as pointers.
+Session transcripts are never PKB nodes. A task quotes only the user's words that authorise it, under `## Ask`, with the message id.
 
 **Corpus tier** is derived from metadata and location; there is no `tier:` field.
 
 - `archive`: any document with `status: archived` (case-insensitive), and any document inside a folder named `archive` or `archived` (case-insensitive, at any depth; the file name never counts). Archive overrides `log`.
-- `log`: any non-archived document whose canonical type is `log` (including `daily`, `meeting`, `session-log`, `transcript`, `verbatim-log`; `template` is never `log`).
+- `log`: any non-archived document whose canonical type is `log` (including `daily`, `meeting`, `session-log`, `transcript`, `verbatim-log`; `workflow` / legacy `template` is never `log`).
 - `knowledge`: everything else, including active and closed tasks.
 
-These are the only two archive markers; no parallel archive fields exist. Archived and log material stays in place, hidden from hydration and default search, reachable on request via `tiers`. Nothing is moved out of the PKB by an archive script. `pkb lint --fix` migrates retired marker tags into this scheme and fills a missing `date` on `daily` notes (`doc-tier-legacy-marker`, `doc-daily-no-date`).
+These are the only two archive markers; no parallel archive fields exist. Archived and log material stays in place, hidden from default search and hydration (except `type: daily` entries within 14 days in `hydrate`), and reachable on request via `tiers`. Nothing is moved out of the PKB by an archive script. `pkb lint --fix` migrates retired marker tags into this scheme and fills a missing `date` on `daily` notes (`doc-tier-legacy-marker`, `doc-daily-no-date`).
 
 Documents tagged `confidential`, `private` or `sensitive`, or stored in a folder named `sensitive`, stay in the corpus but are excluded from retrieval unless `include_private: true` is passed to `search`, and are never surfaced by `hydrate`.
 
@@ -79,14 +80,18 @@ If the artifact is the only copy of its content, it is appended, never regenerat
 
 ### 2.1. One correct current version, rewritten in place
 
-**A fact that is no longer true is deleted, not annotated.** This governs every note and task body an agent writes. (The evidence block `release_task` appends is a machine-written record, not an exception agents may copy.)
+**A fact that is no longer true is deleted, not annotated.** This governs every note and task body an agent writes.
 
 Barred:
 
 - "Superseded" / "historical" sections kept below the current version;
-- changelogs and dated append-only layers ("REVISED <date>", progress stacks, resume sections);
+- changelogs and dated append-only layers ("REVISED <date>", "Update:" or clarification notes, progress stacks, resume, log, report, verdict or handback sections);
+- raw merge dividers (`## Merged from:`), embedded YAML frontmatter blocks inside bodies, consecutive duplicate headings produced by repeated section writes, and coexisting pre- and post-event claims that contradict each other;
+- frontmatter keys no write tool takes (provenance, run or session bookkeeping);
 - corrections that quote what the node used to say. Delete the old claim;
 - retained losing options with their refutations, where the option is not a live temptation.
+
+**Extracting durable facts precedes stripping plumbing**: when a document mixes durable domain or user facts with leaked agent instructions, tool recipes, ephemeral local or container paths, or mechanical byte and count quotas, move the durable facts into their owning canonical notes first before removing the operational plumbing.
 
 **One narrow carve-out.** Where a retired premise would otherwise be re-derived by the next reader, keep one line of warning beside the claim it retires, and delete the derivation. Test: does a reader who never knew the old version still need this sentence to avoid walking back into it?
 
@@ -100,7 +105,7 @@ When two sources disagree, the note states the resolved fact, not the disagreeme
 
 ### 2.3. A task is a unit of work, not a store of knowledge
 
-A task body holds the work record: goal, deliverable, scope, acceptance criteria, pointers. It is live instructions, trimmed when they change and never corrected by appending below stale text. Acceptance criteria, once set, are kept as written so delivery can be checked against the ask.
+A task body holds what is to be done: ask, goal, acceptance criteria, pointers. How to do it comes from the workflow, never the task body. The body is rewritten when the work changes, never corrected by appending below stale text. Acceptance criteria, once set, are kept as written so delivery can be checked against the ask.
 
 Durable facts found while doing the work are extracted into knowledge notes. A task body that accumulates unconsolidated observations is the defect. Every writer who sees one repairs it in that pass: closure, a second need for the fact, and a consolidation sweep all trigger extraction, and a later sweep is no excuse to leave a body unconsolidated now.
 
@@ -125,17 +130,19 @@ Resolution looks up claimed identity (frontmatter `id:`, explicit `permalink:`) 
 - Never mint a bare-word id that an existing file's name already produces. Auto-generated `<slug>-<hex>` ids are safe.
 - Write a whole id in `parent:`, never a shorthand the resolver must widen.
 - Never duplicate an explicit `permalink:` across nodes.
-- Omit `alias` and `permalink` on new nodes. Add `alias` only when a node is renamed and its old name or id may be referenced elsewhere.
+- Omit `alias` and `permalink` on new nodes. Add `alias` only when a node is renamed or absorbs a retired duplicate whose old name or id may be referenced elsewhere, checking across the entire graph first that the added value causes zero `id` or `alias` collisions (including against root domain task ids).
 - A filename stem is frozen at creation; frontmatter `id:` and `title:` are authoritative.
 
 ### 2.6. Linking
 
 Every frontmatter edge field is parsed on every node type. Which field means what is in `references/TAXONOMY.md` ("Edge Semantics and Cycle Policy"). Authoring rules:
 
-- **`parent` says where a node lives; `contributes_to` says what it is for.** A task serving a target carries both. A task nested under another task carries `parent`; a dangling `parent` makes the node an orphan.
-- **Targets are never parents.** Work attaches to them with `contributes_to`, and it points at a `target`. The engine does not check the destination type, but scoring assumes `target`.
-- **Load-bearing relations go in frontmatter**: `depends_on`, `soft_depends_on`, `contributes_to`, `supersedes`. Never write `superseded_by`; it is the computed reverse. Record replacement on the superseding node.
-- **Context goes in body wikilinks.** A wikilink is a real edge on every node type and the only "see also" mechanism; one keeps a reference-tier node off the orphan list. Cite prior nodes with wikilinks instead of re-explaining them.
+- **`parent` says where a node lives; a `serves` link says what it is for** (`links`, labels and values in the link-schema section of `specs/flow-rule.md`). A dangling `parent` makes the node an orphan.
+- **Targets are never parents.** Work reaches a `target` through a `serves` link.
+- **Load-bearing relations go in frontmatter**: `parent`, `depends_on`, `links`, `supersedes`. `contributes_to` and `soft_depends_on` are legacy keys the migration converts to links; don't write them. Never write `superseded_by`; it is the computed reverse.
+- **Readable inline body wikilinks** (`[[id|readable phrase]]`, with Markdown footnotes `[^1]` for low-level technical provenance) carry context and serve as the only "see also" edge mechanism on every node type, keeping reference-tier nodes off the orphan list.
+- **Inline code backticks around `[[wikilinks]]`** are barred because code spans bypass `pkb lint` link validation and render as code literals rather than navigable links.
+- **Broken references and dead edges** are never silenced by stripping brackets into bare or backticked opaque ids. Repoint a broken reference to its live survivor, restore a wrongly deleted enduring node from git history when inbound links show enduring value, or rewrite a retired ephemeral task reference into plain prose; remove dangling edges and edges to or from `cancelled` tasks.
 - **Never author inert relations**: a `related:` or `goals:` field, or a `## Related` / `## See also` / `## References` heading. None builds an edge.
 - **Refer to documents by id or wikilink, never by filesystem path.** Where a path is unavoidable, make it relative to the PKB root.
 - **Wire at the highest node where the answer is the same for everything beneath it.** Members that would all take the same `stated_weight` and justification are one obligation: wire their shared container once. Per-leaf edges on fungible members invent a discrimination that does not exist. Members with their own contribution and ship risk carry their own edges.
@@ -151,9 +158,11 @@ Imported material (documents, old notes, transcripts) is valued mostly for the c
 - When a source names several existing projects together, record the relation even if each project is documented alone.
 - A recurring strategic tension (prototyping against shipping) is knowledge in its own right: one note, wikilinked from every project it affects.
 
-### 2.8. One subject, one note
+### 2.8. One subject, one note, domain placement, and primitive roles
 
 Every subject has exactly one canonical note. A ruling and its current operational state (built, deployed, enforced) sit together in that note, never in twin notes, so checking whether a ruling is live means reading one document. When a second note on a subject appears, merge it into the canonical one immediately (Section 3.3); never leave it as a companion or shadow.
+
+In domain-organised vaults, pass `dir` on `create` or `convert_document` so records land in their owning semantic domain directory rather than generic format buckets or mechanical id-prefix folders (`create_task` routes to `<project>/` or `tasks/` by default; isolating tasks under `<domain>/tasks/` is maintained by repository moves when desired). Keep each primitive strictly in its role: `type: index` serves as a clean thematic routing list of annotated links without third-person dossier prose, raw tables, scope or maintenance boilerplate, telemetry counters, or missing-note tombstones, while `type: contact` holds people and organisations rather than topic notes.
 
 ---
 
@@ -165,12 +174,12 @@ When a task settles, its durable knowledge moves to a canonical note and the tas
 
 1. **Does it persist beyond the task?** Checklist state, branch names, PR links and debug flags stop mattering once the criteria are met.
 2. **Is it narration?** Retry logs, test output, diffs and commit SHAs are history. Only the surviving lesson passes forward.
-3. **Is it one of the durable kinds?** Architectural invariant or system constraint; empirical finding with a verified root cause; standing decision (a substantive domain or project choice, never an agent behavioural rule); domain concept or taxonomy; living procedure. Anything else is commentary.
+3. **Is it one of the durable kinds?** Architectural invariant or system constraint; empirical finding with a verified root cause; standing decision (a substantive domain or project choice, never an agent behavioural rule); domain concept or taxonomy. Anything else is commentary; a procedure goes where Section 1.1 says.
 4. **Is it already canonical?** If an existing note holds it as accurately, add no copy.
 
 Only a proposition passing all four is extracted. A task that yields nothing is deleted without a knowledge write. Deletion ends the extraction; it never substitutes for it.
 
-**Retention is a curation policy, not server behaviour.** Nothing in the server deletes anything on a timer. How long a settled task is kept is set in the curation workflow (`instructions/workflows/curation.md`), which is also where the period lives.
+**Retention is a curation policy, not server behaviour.** Nothing in the server deletes anything on a timer. How long a settled task is kept is set in the consolidation workflow (`wf-consolidate` in PKB), which is also where the period lives.
 
 ### 3.2. Destination and pre-deletion gate
 
@@ -186,7 +195,9 @@ The merging agent therefore lists each node's atomic claims (shared, contradicto
 
 `batch_merge` only unions tags and `depends_on`, reparents children, redirects inbound references, records `supersedes` on the canonical node and deletes the sources outright, leaving no cancelled stub. It rejects a merge that would create a dependency cycle. It does not carry bodies across: the agent writes the consolidated body on the canonical node.
 
-Duplicate detection returns candidates, not verdicts. A `find_duplicates` score never gates a merge, in either direction: title-pattern collisions (date or meeting prefixes, one project prefix on different artefacts, section numbering across sibling epics) score near 1.0 without content equivalence, and genuine pairs often score low. Decide by reading titles and, where titles are heterogeneous or pattern-shaped, bodies. When score and titles disagree, trust the titles.
+Duplicate detection returns candidates, not verdicts. A `find_duplicates` score never gates a merge, in either direction: title-pattern collisions (date or meeting prefixes, one project prefix on different artefacts, section numbering across sibling epics) score near 1.0 without content equivalence, and genuine pairs often score low. Decide by reading full records rather than filenames, id prefixes, or narrow regexes. When score and titles disagree, trust the titles and body content.
+
+When curation finds a structural, referential, primitive, or accretion defect, treat it as an exemplar of a general class and sample unrelated domains for sibling occurrences before closing. Passing mechanical schema or broken-link lint is a floor rather than certification: full-record inspection confirms primitive fidelity, semantic domain placement, unmasked inline links, current-state temporal synthesis, and untouched `work`, `archive`, and `log` verbatim bodies.
 
 Hygiene runs in every consolidation pass and whenever a task is released as done; it does not wait to be asked.
 
@@ -198,7 +209,7 @@ Daily notes and settled tasks may be deleted once their durable content is captu
 
 ### 3.5. Clean first; git is the recovery
 
-Agents delete, merge and consolidate PKB nodes on the ratified rules in this specification alone. Git is the recovery path; there is no per-batch sign-off before a deletion or merge. The standing policy is to clean first rather than hold internal hygiene behind per-batch sign-offs, because git recovery covers internal mutations. The sole exception is anything going out to external stakeholders (a message, submission, publication, calendar invitation, or any change visible outside the owner's own systems), which still waits for explicit user sign-off.
+Curation deletes, merges and consolidates on these rules without per-batch sign-off; git is the recovery. The user's standing approval is scoped once, in the consolidation workflow (`wf-consolidate` in PKB); a bulk change outside a workflow that carries such a scope needs the caller's approval naming the records. Anything visible outside the owner's own systems still waits for explicit user sign-off.
 
 ### 3.6. Grouping related work
 
@@ -213,18 +224,14 @@ Whenever a task is added or touched, check its neighbours for overlap. Repeatedl
 
 ### 3.8. Locating and minting work
 
-- **Search before creating.** Use hybrid search (`search`, `task_search`) across all types to find parents and duplicates; filtering to a legacy container subtype misses overlapping `task` nodes. Do not walk the graph node by node to explore hierarchy; it burns tool calls and context.
+- **Search before creating.** Use `search` across all types to find parents and duplicates; filtering to a legacy container subtype misses overlapping `task` nodes. Do not walk the graph node by node to explore hierarchy; it burns tool calls and context.
 - **Work that exists only elsewhere** (a GitHub issue, PR, email, ad-hoc note) is invisible to the queue: give it a PKB task linked to the external artifact.
 - **A named, fixable defect becomes a node as it is named**, and the sentence cites the node. A bullet in a brief cannot be claimed or carry status, and a defect narrated only in chat is gone at session end.
 - **Relationships and blockers discovered in a session are written to the graph** as edges or wikilinks; conversation is ephemeral.
 - **Ask, or probe.** A question a person can answer in a sentence is asked in conversation, not filed. An unknown that needs investigation becomes a probe task with observable acceptance criteria, and the work waiting on it `depends_on` it. Where paths diverge on an unknown, a cheap discriminating probe comes before heavy work on any branch.
-- **Place work where its scope is shared**: under the highest container whose whole scope it serves. Work affecting several projects is not buried in one project's leaf; it reaches the target it serves through `contributes_to`.
+- **Place work where its scope is shared**: under the highest container whose whole scope it serves. Work affecting several projects is not buried in one project's leaf; it reaches the target it serves through a `serves` link.
 - **No task flooding.** Never batch-generate unverified nodes; check each for duplicates first.
 - **A review is its own node only when a separate evaluator must discharge it in a different session.** Otherwise it is a line on the task it reviews. An empty placeholder review node is deleted.
-
-### 3.9. Workflow placement
-
-A workflow (`type: work, genre: template`) is filed as `<snake_case id>.md`: the id only, never the title. It lives in `workflows/` when it has no `project`, and in `<project>/workflows/` when project-scoped, so the directory shows its tier. `create` and `convert_document` apply this by default.
 
 ---
 
@@ -244,15 +251,15 @@ A success response from a write means the write landed; do not read the node bac
 
 ### 4.3. Index lag, orphans and reindexing
 
-- A write is not searchable when it lands: embedding is deferred (`.agent/CORE.md`, "Deferred ONNX re-embed"), and a retitled node surfaces under its old title until re-embedded. So a search miss on a fresh write is not evidence of loss, and workers launch against a node by id, not after a search confirms it.
-- A search hit is not proof a node exists: the vector index can serve a deleted document. Resolve an id through `get_document` or `get_task` before citing it.
-- A delete is not finished until `repair_index_orphans` reports zero orphans (dry run first). `refresh_graph` does not touch the vector index.
-- A by-id "not found" is identical for a deleted, never-existing or invented id. Before reporting a record missing, probe a deliberately fabricated id as a control.
+- A write is not searchable when it lands: embedding is deferred (`AGENTS.md`, "Working Rules"), and a retitled node surfaces under its old title until re-embedded. So a search miss on a fresh write is not evidence of loss, and workers launch against a node by id, not after a search confirms it.
+- A search hit is not proof a node exists: search and hydrate check hits against the graph, which can lag a change made outside the server. Resolve an id through `get_document` or `get_task` before citing it.
+- The server removes a deleted document's index entry itself: at once for a delete through the server, and by background reconciliation for a file removed outside it (`specs/pkb-server-spec.md`, "Freshness & background reconciliation"). No manual repair step is needed.
+- A `get_document` or `get_task` "not found" is identical for a deleted, never-existing or invented id (`resolve` reports `deleted` only for a while after a file is removed outside the server; after a delete through the server it reports `unknown` at once). Before reporting a record missing, probe a deliberately fabricated id as a control.
 - **Never run a forced full re-embed of the store without explicit user approval.** Incremental reindexing of named files is fine. A banner recommending a rebuild is not authority to run one.
 
 ### 4.4. Closing a parent
 
-Closing a parent with open child tasks is refused. The check counts only `type: task` descendants (`graph_store.rs`, `open_descendants`): `knowledge`, `work`, `index`, `contact` and `log` children neither block closing nor get cascade-stamped `done`. Use `recursive=true` only when every open task descendant is genuinely finished: the cascade writes `status: done` on child tasks with no evidence, because the evidence requirement guards only the parent. A refusal naming a child already deleted is index lag; confirm the child is gone by id before closing with `recursive=true`, and do not re-create it.
+Closing a parent with open child tasks is refused. The check counts only `type: task` descendants (`graph_store.rs`, `open_descendants`): `knowledge`, `work`, `workflow`, `index`, `contact` and `log` children neither block closing nor get cascade-stamped `done`. Use `recursive=true` only when every open task descendant is genuinely finished: the cascade writes `status: done` on child tasks with no evidence, because the evidence requirement guards only the parent. A refusal naming a child already deleted is index lag; confirm the child is gone by id before closing with `recursive=true`, and do not re-create it.
 
 ### 4.5. A PKB note versus the primary source
 
@@ -276,7 +283,7 @@ Prefer the cheapest observation that could refute the claim, and check only load
 Status values, definitions and who may set them are in `references/TAXONOMY.md` ("Status Values and Transitions"). Operational rules:
 
 - **Task volume is not a problem.** Hundreds of open tasks is the healthy state, because ranking surfaces what matters. Never flag a high count or propose a clean-out for its own sake.
-- **Never schedule by calendar day.** Decompose work into tasks with typed dependency edges. `due` is only for real external or contractual deadlines and never expresses importance (Section 6.1).
+- **Never schedule by calendar day.** Decompose work into tasks with typed dependency edges. `due` is only for real external or contractual deadlines and never expresses importance (Section 6).
 - **Age is not staleness.** Age alone never justifies cancelling, archiving or deprioritising. The only valid cancellation reason is irrelevance: the opportunity closed, the request was withdrawn, the context was eliminated.
 - **Blocked is computed, not a status.** A dependency is a `depends_on` edge, never a hand-set `status: blocked`. An overdue blocked task with no linked blocker is an integrity defect.
 - **State lives in fields, never only in prose.** Readers decide done, blocked or ready from stored `status` and dependency edges, not body text. Set terminal states with `release_task`, which carries the evidence or reason. Never leave a status the body denies: pick the true value, or say on the node that none fits.
@@ -286,72 +293,7 @@ Status values, definitions and who may set them are in `references/TAXONOMY.md` 
 
 ## 6. Prioritisation
 
-The engine that consumes these values is `specs/flow-rule.md` and `specs/pkb-flow-engine.md`. It reads links and target `worth`; `intent`, `severity`, `stakeholder`, `waiting_since` and `consequence` are stored fields it never reads (`specs/pkb-flow-engine.md` §2.4).
-
-### 6.1. The signals are orthogonal
-
-Collapsing intent, stakes, likelihood and deadlines into one "importance" knob breaks deadline trust and inverts triage. Each has its own field:
-
-| Axis | Field | Meaning |
-| --- | --- | --- |
-| Intent | `intent` (0–4; lower is sooner) | The user's focus allocation (Section 6.3) |
-| Severity | `severity` (integer, targets only) | Worst realistic magnitude if the target fails (Section 6.2) |
-| Contribution | `contributes_to` edge: `stated_weight` and an optional certainty discount | How much of the target this work delivers, and how sure that is (Section 6.4) |
-| Clock | `due` (ISO date) | A real external or contractual deadline, never a proxy for urgency. A date never changes a flow figure; with `deadline_class: hard` it surfaces the node in the cliff lane as the date nears (`specs/flow-rule.md` §6) |
-| Rationale | `consequence` (text) | Why a severity was assigned. For readers; the engine never parses it |
-
-### 6.2. Severity
-
-- **Severity belongs only to targets.** Never write it on a task; work inherits stakes through `contributes_to`.
-- **The worst realistic consequence sets severity.** Likelihood belongs on the edge. Never lower a target's severity because failure seems unlikely: that double-counts the discount the edge already carries.
-- **Severity is the integer field**, never read from `consequence` prose or `severity-*` tags.
-- **Ladder.** SEV4 "Catastrophic": terminal, non-negotiable, existential failure (loss of employment, academic misconduct, bankruptcy, severe health failure). SEV3: severe institutional, legal or major compliance failure. SEV2: substantial professional deliverables and core commitments. SEV1: routine operational responsibilities and courtesies. SEV0: negligible.
-- **Calibration anchors** (user-confirmed): major contractual or regulatory deliverables SEV4 committed; institutional compliance (ethics, reporting, governance) SEV3 committed; peer-review obligations SEV2 committed; active collaborations with owed work SEV2; travel and accommodation arranged SEV2 committed; stakeholder responses SEV1; courtesy to loose contacts SEV1.
-- **Keep a small reusable set of failure-type targets**; do not mint bespoke targets per task.
-- **Uneven severity is not a defect.** Differentiation comes from target `worth` and link values. An empty SEV4 band means nothing is currently existential, which is the desired state (`specs/flow-rule.md` §3, "A floor outside the maths"). Never mint a SEV4 target to fill it.
-- **Link at creation.** A node with no link to a priced target is worth zero (`specs/flow-rule.md` §2.1).
-
-### 6.3. Intent
-
-`intent` (`priority` is a parser alias) bands 0–4: P0 Critical, P1 Active intent, P2 Active work, P3 Planned, P4 Backlog. It is the user's ranking of what matters.
-
-- **Agents may set `intent` on the user's behalf**, read from strategic context across the graph, never from the agent's impression of its own work, its tone or an incident's urgency.
-- **Never propagate a band**: do not inherit a parent's, copy a sibling's, or match a related task's. An inherited band stops reflecting what the user chose.
-- **Unset defaults to P4.** Leaving a task unset is curation by absence, not a gap to fill; when something seems to deserve the user's attention, surface it so the user decides.
-- **Do not hand-assign P0/P1 broadly.** Priority emerges from topology once dependency density is healthy.
-- A stored `priority:` key is current, not stale, and is not rewritten in passing.
-
-### 6.4. Contribution edges
-
-- **Weight and certainty are separate.** Weight is how much of the target the work delivers or protects; certainty is an optional discount, default 1.00. The engine reads a `contributes_to` edge as a `serves` link whose quantum is the stated weight (capped at 1.0) and whose probability is the certainty (`specs/pkb-flow-engine.md`, requirement R7). The scale itself is in `specs/flow-rule.md` §4.4.
-- **Type the verbal term exactly** (`ContributesTo::numeric_weight` in `src/graph.rs`). Matching forgives case only; an unrecognised or padded term scores zero.
-- **Anchors** describe the contributor's real relationship to the target: `certain`, the sole work delivering or unblocking it (use sparingly); `probable`, an owed deliverable with a stakeholder waiting; `expected`, one among several contributing efforts; `uncertain`, a speculative contribution.
-- **Quick wins get `unlikely` (0.15)**, the scale floor: real but small, visible without competing with substantial containers. Not `uncertain`, and not an omitted weight.
-- **An omitted weight is a deliberately unstated edge**, scoring zero without warning.
-- **Each edge carries a one-line justification** naming what the work contributes if it ships well and its ship risk.
-- **Use the default only when it is the honest answer.** Two members of one category at the same weight should be two things the user would trade one-for-one; if not, the weights are wrong.
-
-### 6.5. Scoring authority
-
-- **The working agent never values its own work.** Flow figures and every value feeding them (target `worth`, link quanta and probabilities, `stated_weight`) come from a supervised scorer reading the user's strategic context across the graph, not an agent rating the importance of the slice in front of it. A working agent asserts contribution (a `contributes_to` edge with its justification) and leaves `stated_weight` unset unless the user states it or a supervised scorer derives it.
-- **When a ranking looks wrong**, surface the discrepancy; never self-assign intent or weight as a shortcut.
-- **There is no `focus:` boost override.** Verbal-scale edge weights carry that job.
-- **A confirmed divergence is filed when confirmed.** When code, spec and doctrine disagree, or a user ruling changes what one should say, the agent that confirms it files a fix task in the same pass. A correction list written onto a memory or audit node is a record, not a filing: nothing dispatches from it.
-
-### 6.6. One ranking signal
-
-- The queue has exactly one ordering, `display_cmp` (`specs/ranking.md`): the hard-deadline cliff lane first, then `gain + loss_averted` descending. Never explain a queue position with another number.
-- **A visualisation projects that ordering and the flow figures; it is never a second engine.** Urgency is encoded once, through the ordering. Deadline borders, countdown badges and colour overrides double-count the deadline and present a partial measure. Severity is a separate axis with its own emphasis channel.
-
-### 6.7. Model fidelity before formula tuning
-
-The value layer must reflect reality before scoring formulas are tweaked; tuning against incomplete or wrong inputs fits noise and hides real defects.
-
-- **Proceed:** filling a missing `severity` or target `worth`; wiring absent or correcting misplaced `contributes_to` edges; bugs where a computed signal misreads the graph; rendering defects; doc corrections.
-- **Park until the value layer is complete:** rebalancing one term against another, rescaling multipliers, tie-breaker coefficients.
-- **Check readiness before values.** A task missing from the queue is first checked for triage (status, acceptance criteria, leaf, unmet dependencies). An untriaged task stays invisible whatever its value.
-
-### 6.8. Constraints on the scoring model
+The engine, its edge fields and scales, target `worth` and the one queue ordering are specified in `specs/flow-rule.md`, `specs/pkb-flow-engine.md` and `specs/ranking.md`. As stated in `specs/flow-rule.md` ("Purpose and non-goals"), prioritisation serves human attention and strategic triage under finite time rather than automated worker dispatch ordering, so unlinked routine chores can remain at zero worth without artificial tie-breakers. These are the authoring rules around them.
 
 - **Value enters only through links and target `worth`.** `intent`, `severity` (`0`–`4`, `SEV0`–`SEV4`, `type: target` only), `stakeholder`, `waiting_since` and `consequence` are stored fields the maths never reads (`specs/pkb-flow-engine.md` R1); setting them does not move a task.
 - **Link at creation.** A node with no flow path (`serves` or `needs`) to a priced target is worth zero; `parent` (`part_of`, `PART_OF_QUANTUM = 0.0`) is structural grouping only and carries no worth. Price the lasting component or initiative as a whole, and wire members that would all take the same value once at their shared container.

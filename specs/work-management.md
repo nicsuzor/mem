@@ -26,17 +26,17 @@ Tasks are how the PKB tracks multi-session work, dependencies and strategic work
 
 Statuses, valid transitions, who may set them and the `inbox → ready → queued` graduation are in `references/TAXONOMY.md` ("Status Values and Transitions"). New tasks default to `inbox`. The gate exists so agents do not pick up half-planned work.
 
-Every task has an `assignee`: `user` for human work needing judgment or outside context, `bot` for automatable work; unset means anyone (legacy). Every task can be traced to why it exists through its `parent` and `contributes_to` fields.
+Every task has an `assignee`: `user` only for the user's own work (something only they can do, recorded by them or for them, never by an agent that wants their input), `bot` for automatable work; unset means anyone (legacy). Every task can be traced to why it exists through its `parent` and `contributes_to` fields.
 
 ### Claiming
 
-`claim_task(id)` moves a `type: task` node to `in_progress` for the claimant. To start work from a `type: work, genre: template` note, read it with `get_document` and create a task with `create_task`. `severity` (`0`–`4`, `SEV0`–`SEV4`) belongs only to `type: target` and sits outside flow maths, so it is never copied onto `type: task` instances (a task's contribution to a target's severity is carried by the edge weight to the target).
+`claim_task(id)` moves a `type: task` node to `in_progress` for the claimant. To start work from a `type: workflow` note (or legacy `type: template` / `type: work, genre: template`), read it with `get_document` and create a task with `create_task`. `severity` (`0`–`4`, `SEV0`–`SEV4`) belongs only to `type: target` and sits outside flow maths, so it is never copied onto `type: task` instances (a task's contribution to a target's severity is carried by the edge weight to the target).
 
 ### Releasing
 
 `release_task` is the way to make every terminal or handoff transition (`done`, `review`, `cancelled`, `partial`, `failed`). It takes flat parameters and always requires a `summary`, so information is harder to lose than to capture. `update_task` is for field changes and hints toward `release_task` when it sees a terminal status.
 
-`reason` is also required for every status except `done`. `release_task` is always synchronous: it validates local checks (valid status, non-empty `summary`, unticked acceptance items for `done`, open child tasks unless `recursive=true`, task not already terminal on disk, writable frontmatter, and scalar length limits), appends a timestamped `## Release: <status>` block to the task body, sets `released_at`, clears `handled_at` and `handled_by` (and `reason`/`blocker` for `done`), and emits `task.released` plus `task.ready` for newly unblocked dependents.
+`reason` is also required for every status except `done`. `release_task` is always synchronous: it validates local checks (valid status, non-empty `summary`, unticked acceptance items for `done`, open child tasks unless `recursive=true`, task not already terminal on disk, writable frontmatter, and scalar length limits), sets `released_at`, clears `handled_at` and `handled_by` (and a stale `reason` or `blocker` for `done`), and emits `task.released` plus `task.ready` for newly unblocked dependents, without appending blocks to the task body.
 
 `verdict_id`, `handled_at`, `handled_by` and `reason` are ordinary nullable frontmatter fields editable via `update_task`. External release verification, if used, is orchestrated outside `mem`.
 

@@ -5547,14 +5547,14 @@ mod tests {
         let docs = vec![
             make_doc_with_fields(
                 "tasks/review-task.md",
-                "DECISION (Nic): push the rtk worker image",
+                "Prepared decision: publish worker image",
                 "task",
                 "review",
                 "review-task-1",
                 None,
                 &[],
-                Some("Nic"),
-                &["decision", "needs-nic", "human-approval"],
+                None,
+                &["decision", "release"],
             ),
             make_doc_with_fields(
                 "tasks/claimable-work.md",
@@ -7773,5 +7773,63 @@ mod tests {
         virtual_path_ghost.id = "ghost-virt".to_string();
         virtual_path_ghost.path = std::path::PathBuf::from("/virtual/ghost-virt");
         assert!(!is_exportable_node(&virtual_path_ghost));
+    }
+
+    #[test]
+    fn build_from_directory_excludes_root_repo_docs_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let agents_body = "---\nid: root-agents\ntitle: Root Agents\n---\n";
+        let gemini_body = "---\nid: root-gemini\ntitle: Root Gemini\n---\n";
+        let readme_body = "# Root Readme\n";
+        std::fs::write(root.join("AGENTS.md"), agents_body).unwrap();
+        std::fs::write(root.join("GEMINI.md"), gemini_body).unwrap();
+        std::fs::write(root.join("README.md"), readme_body).unwrap();
+        std::fs::write(
+            root.join("note.md"),
+            "---\nid: normal-note\ntitle: Normal Note\ntype: note\n---\nBody\n",
+        )
+        .unwrap();
+
+        let sub = root.join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            sub.join("README.md"),
+            "---\nid: nested-readme\ntitle: Nested Readme\ntype: note\n---\nBody\n",
+        )
+        .unwrap();
+
+        let graph = GraphStore::build_from_directory(root);
+        assert!(graph.get_node("normal-note").is_some());
+        assert!(graph.get_node("nested-readme").is_some());
+        assert!(
+            graph.get_node("root-agents").is_none() && graph.resolve("AGENTS").is_none(),
+            "root AGENTS.md must not be loaded into GraphStore"
+        );
+        assert!(
+            graph.get_node("root-gemini").is_none() && graph.resolve("GEMINI").is_none(),
+            "root GEMINI.md must not be loaded into GraphStore"
+        );
+        assert!(
+            graph.get_node("README").is_none()
+                && !graph
+                    .nodes()
+                    .any(|n| n.path == std::path::Path::new("README.md")),
+            "root README.md must not be loaded into GraphStore"
+        );
+
+        assert_eq!(
+            std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            agents_body
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("GEMINI.md")).unwrap(),
+            gemini_body
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("README.md")).unwrap(),
+            readme_body
+        );
     }
 }

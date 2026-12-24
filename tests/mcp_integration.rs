@@ -726,7 +726,7 @@ fn test_stdio_resources_list_and_read() {
         instr.chars().count()
     );
 
-    // 2. resources/list returns all 8 pkb:// URIs
+    // 2. resources/list returns all 9 pkb:// URIs
     let list_resp = responses
         .iter()
         .find(|r| r.get("id") == Some(&json!(2)))
@@ -742,13 +742,10 @@ fn test_stdio_resources_list_and_read() {
         uris,
         vec![
             "pkb://guides/capture",
+            "pkb://guides/search",
             "pkb://guides/task-graph",
             "pkb://guides/templates",
             "pkb://instructions",
-            "pkb://workflows/curation",
-            "pkb://workflows/task-consolidation",
-            "pkb://workflows/topic-consolidation",
-            "pkb://workflows/unlearn-idea",
         ]
     );
 
@@ -1067,7 +1064,7 @@ fn test_http_tools_list_count() {
         "expected 24 published tools from tools/list, got {}",
         tools.len()
     );
-    assert_eq!(msg["result"]["ttlMs"].as_u64(), Some(86_400_000));
+    assert_eq!(msg["result"]["ttlMs"].as_u64(), Some(300_000));
     assert_eq!(msg["result"]["cacheScope"].as_str(), Some("public"));
     assert!(
         tools.iter().any(|t| t["name"] == "get_task_status"),
@@ -1124,28 +1121,27 @@ fn test_http_resources_list_and_read() {
     assert_eq!(status, 200, "resources/list returned {status}: {body}");
 
     let msg: Value = serde_json::from_str(&body).expect("valid JSON from resources/list");
+    assert_eq!(msg["result"]["ttlMs"].as_u64(), Some(300_000));
     let resources = msg["result"]["resources"]
         .as_array()
         .expect("resources/list missing 'resources' array");
-    assert_eq!(resources.len(), 8);
+    assert_eq!(resources.len(), 5);
 
     let (status, _, body) = http_post_mcp(
         server.port,
-        &resources_read_request(3, "pkb://workflows/curation"),
+        &resources_read_request(3, "pkb://guides/search"),
         "resources/read",
-        Some("pkb://workflows/curation"),
+        Some("pkb://guides/search"),
         &[],
     );
     assert_eq!(status, 200, "resources/read returned {status}: {body}");
     let msg: Value = serde_json::from_str(&body).expect("valid JSON from resources/read");
-    assert_eq!(
-        msg["result"]["contents"][0]["uri"],
-        "pkb://workflows/curation"
-    );
+    assert_eq!(msg["result"]["ttlMs"].as_u64(), Some(300_000));
+    assert_eq!(msg["result"]["contents"][0]["uri"], "pkb://guides/search");
     assert_eq!(msg["result"]["contents"][0]["mimeType"], "text/markdown");
     assert!(msg["result"]["contents"][0]["text"]
         .as_str()
-        .is_some_and(|t| t.contains("# Curation: the scheduled tidy-up")));
+        .is_some_and(|t| t.contains("# Searching and hydrating PKB records")));
 
     let (status, _, body) = http_post_mcp(
         server.port,
@@ -1709,8 +1705,8 @@ fn test_phases_1_to_3_concurrency_and_contracts() {
         assert_eq!(tools.len(), 24, "Contract: exactly 24 published tools");
         assert_eq!(
             list_json["result"]["ttlMs"].as_u64(),
-            Some(86_400_000),
-            "Phase 3 contract: 24h ttlMs"
+            Some(300_000),
+            "Phase 3 contract: 5m ttlMs"
         );
         assert_eq!(
             list_json["result"]["cacheScope"].as_str(),

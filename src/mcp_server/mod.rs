@@ -6,6 +6,7 @@
 pub mod handlers_batch;
 pub mod handlers_document;
 pub mod handlers_hydrate;
+pub mod handlers_literal;
 pub mod handlers_resolve;
 pub mod handlers_search;
 pub mod handlers_task;
@@ -231,6 +232,7 @@ impl GraphFreshnessTracker {
 
     fn is_markdown_rel(rel: &Path) -> bool {
         rel.extension().and_then(|e| e.to_str()) == Some("md")
+            && !crate::pkb::is_excluded_root_file(rel)
     }
 
     fn abs_for_rel(&self, rel: &Path) -> PathBuf {
@@ -481,6 +483,12 @@ pub struct PkbSearchServer {
     pub(crate) embed_pending: Arc<Mutex<HashMap<String, crate::pkb::PkbDocument>>>,
     /// Single-worker gate for the embed queue (mirrors `graph_rebuild_pending`).
     pub(crate) embed_worker_running: Arc<std::sync::atomic::AtomicBool>,
+    /// Single-flight gate for background vector-store reconciliation.
+    pub(crate) reconcile_in_flight: Arc<std::sync::atomic::AtomicBool>,
+    /// Bounded cache of recently evicted vector orphans so `resolve` keeps
+    /// reporting `state: "deleted"` even after background orphan cleanup.
+    pub(crate) recently_evicted_orphans:
+        Arc<Mutex<HashMap<String, crate::vectordb::OrphanedIndexEntry>>>,
     /// Last reindex timestamp and outcome.
     pub(crate) last_reindex: Arc<RwLock<ReindexStatus>>,
     /// Stats from the last disk scan and graph rebuild.
@@ -600,6 +608,8 @@ impl PkbSearchServer {
             tier2_executions: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             embed_pending: Arc::new(Mutex::new(HashMap::new())),
             embed_worker_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            reconcile_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            recently_evicted_orphans: Arc::new(Mutex::new(HashMap::new())),
             last_reindex: Arc::new(RwLock::new(ReindexStatus {
                 timestamp: chrono::Utc::now().to_rfc3339(),
                 outcome: initial_outcome,
@@ -883,6 +893,7 @@ impl PkbSearchServer {
                 );
                 self.rebuild_graph();
                 crate::otel::call_metrics::CallMetrics::record_rebuild(true);
+                self.schedule_vector_reconcile();
             }
         }
     }
@@ -1802,34 +1813,263 @@ impl PkbSearchServer {
         Ok(())
     }
 
-    /// Reconcile empty embeddings: reads all document paths missing embeddings from the vector store,
-    /// parses each existing markdown file relative to `pkb_root`, and queues embedding, returning the count queued.
-    pub fn reconcile_empty_embeddings(&self) -> usize {
-        let missing_paths = self.store.read().paths_missing_embeddings();
-        let mut queued_count = 0;
-        for rel_path in missing_paths {
-            let abs_path = if rel_path.is_absolute() {
-                rel_path.clone()
-            } else {
-                self.pkb_root.join(&rel_path)
-            };
-            if !abs_path.exists() {
-                continue;
+    /// Reconcile the vector store against disk state without holding locks
+    /// across filesystem scans or embedding work.
+    ///
+    /// - Evicts orphaned `VectorStore` entries whose backing files were deleted
+    ///   (or excluded) from disk, caching them briefly in `recently_evicted_orphans`
+    ///   so `resolve` continues to report `state: "deleted"`.
+    /// - Enqueues newly added files, hash-mismatched files, and skeleton entries
+    ///   missing `chunk_embeddings` onto the coalesced background embed queue.
+    ///
+    /// Returns `(queued_for_embed, evicted_orphans)`.
+    pub fn reconcile_vector_store(&self) -> (usize, usize) {
+        if self.external_lock_held() {
+            return (0, 0);
+        }
+        if self.reconcile_in_flight.swap(true, Ordering::SeqCst) {
+            return (0, 0);
+        }
+        struct ReconcileGuard(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReconcileGuard {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
             }
-            if let Some(doc) = crate::pkb::parse_file_relative(&abs_path, &self.pkb_root) {
+        }
+        let _guard = ReconcileGuard(self.reconcile_in_flight.clone());
+
+        // 1. Brief read lock (graph before store per lock ordering): snapshot lightweight
+        // store entries, graph node types, and stamps without disk I/O.
+        let (snapshot, cached_stamps, graph_types) = {
+            let graph = self.graph.read();
+            let store = self.store.read();
+            let entries: Vec<(
+                String,
+                String,
+                Option<String>,
+                PathBuf,
+                Option<String>,
+                bool,
+            )> = store
+                .documents()
+                .map(|(_, entry)| {
+                    (
+                        entry.id.clone(),
+                        entry.title.clone(),
+                        entry.doc_type.clone(),
+                        entry.path.clone(),
+                        entry.file_hash.clone(),
+                        entry.chunk_embeddings.is_empty(),
+                    )
+                })
+                .collect();
+            let types: HashMap<String, Option<String>> = entries
+                .iter()
+                .map(|(id, _, _, _, _, _)| {
+                    let gtype = graph
+                        .get_node(id)
+                        .or_else(|| graph.resolve(id))
+                        .map(|n| n.node_type.clone());
+                    (id.clone(), gtype.flatten())
+                })
+                .collect();
+            let stamps = store.stamps_cloned();
+            (entries, stamps, types)
+        };
+
+        // Identify known docs and orphaned entries outside all locks.
+        let canon_root = std::fs::canonicalize(&self.pkb_root).ok();
+        let mut known_docs: HashMap<PathBuf, (String, Option<String>, Option<String>, bool)> =
+            HashMap::with_capacity(snapshot.len());
+        let mut orphans = Vec::new();
+        for (id, title, doc_type, path, file_hash, is_empty_embeddings) in snapshot {
+            if crate::vectordb::VectorStore::is_orphaned_path(
+                &path,
+                &self.pkb_root,
+                canon_root.as_deref(),
+            ) {
+                orphans.push(crate::vectordb::OrphanedIndexEntry {
+                    id: id.clone(),
+                    title,
+                    doc_type: doc_type.clone(),
+                    path: path.to_string_lossy().into_owned(),
+                });
+            }
+            known_docs.insert(path, (id, doc_type, file_hash, is_empty_embeddings));
+        }
+
+        // 2. Evict orphans under a brief write lock.
+        let evicted_count = self.evict_orphans_if_unchanged(orphans);
+
+        // 3. Scan disk outside locks and enqueue new/changed/empty-embedding docs.
+        let files = crate::pkb::scan_directory(&self.pkb_root);
+        let mut queued_count = 0usize;
+        let mut new_stamps: HashMap<PathBuf, crate::vectordb::FileStamp> = HashMap::new();
+
+        for file_path in &files {
+            if self.external_lock_held() {
+                break;
+            }
+            let Ok(rel_path) = file_path.strip_prefix(&self.pkb_root) else {
+                continue;
+            };
+            let rel_path_buf = rel_path.to_path_buf();
+            let Ok(meta) = file_path.metadata() else {
+                continue;
+            };
+            let Some(current_stamp) = crate::vectordb::FileStamp::from_metadata(&meta) else {
+                continue;
+            };
+
+            if let Some((id, stored_doc_type, _stored_hash, is_empty_embeddings)) =
+                known_docs.get(&rel_path_buf)
+            {
+                let type_matches_graph = graph_types
+                    .get(id)
+                    .is_none_or(|gt| gt == stored_doc_type);
+                if !*is_empty_embeddings
+                    && type_matches_graph
+                    && cached_stamps.get(&rel_path_buf) == Some(&current_stamp)
+                {
+                    continue;
+                }
+            }
+
+            let Some(doc) = crate::pkb::parse_file_relative(file_path, &self.pkb_root) else {
+                continue;
+            };
+            let needs_reindex = {
+                let store = self.store.read();
+                crate::document_needs_reindex(&store, &doc)
+            };
+            if needs_reindex {
+                self.recently_evicted_orphans.lock().remove(&doc.id());
                 let path_key = doc.path.to_string_lossy().to_string();
                 if self.embed_pending.lock().contains_key(&path_key) {
                     continue;
                 }
                 self.schedule_embed(doc);
                 queued_count += 1;
+            } else {
+                new_stamps.insert(rel_path_buf, current_stamp);
             }
         }
-        tracing::info!(
-            "reconcile_empty_embeddings: queued {} documents for re-embedding",
-            queued_count
-        );
-        queued_count
+
+        if !new_stamps.is_empty() {
+            let stamps_snapshot = {
+                let store = self.store.read();
+                store.set_stamps(new_stamps);
+                store.stamps_cloned()
+            };
+            crate::vectordb::VectorStore::save_stamps_to_path(&self.db_path, &stamps_snapshot);
+        }
+
+        if queued_count > 0 || evicted_count > 0 {
+            tracing::info!(
+                queued = queued_count,
+                evicted = evicted_count,
+                "reconcile_vector_store: queued {} document(s) for embedding, evicted {} orphan(s)",
+                queued_count,
+                evicted_count
+            );
+        }
+        (queued_count, evicted_count)
+    }
+
+    /// Evict vector-store entries found orphaned by a lock-free snapshot.
+    ///
+    /// The orphan check runs outside locks, so each entry is re-confirmed
+    /// under the store write lock to still point at the orphaned path: a
+    /// document moved or recreated under the same id in the meantime is
+    /// kept. Only confirmed removals are written to the WAL and remembered
+    /// for `resolve`'s `deleted` state. Returns the number evicted.
+    pub fn evict_orphans_if_unchanged(
+        &self,
+        orphans: Vec<crate::vectordb::OrphanedIndexEntry>,
+    ) -> usize {
+        if orphans.is_empty() {
+            return 0;
+        }
+        let removed: Vec<crate::vectordb::OrphanedIndexEntry> = {
+            let mut store = self.store.write();
+            orphans
+                .into_iter()
+                .filter(|o| {
+                    let still_orphaned = store
+                        .get_entry(&o.id)
+                        .is_some_and(|e| e.path == Path::new(&o.path));
+                    still_orphaned && store.remove(&o.id)
+                })
+                .collect()
+        };
+        if removed.is_empty() {
+            return 0;
+        }
+        let wal_p = self.wal_path();
+        for o in &removed {
+            if let Err(e) = crate::vectordb::VectorStore::append_wal_record(
+                &wal_p,
+                &crate::vectordb::WalRecord::Remove(o.id.clone()),
+            ) {
+                tracing::error!(
+                    "reconcile_vector_store: failed to append remove to WAL for {}: {e}",
+                    o.id
+                );
+            }
+        }
+        {
+            let mut recent = self.recently_evicted_orphans.lock();
+            for o in &removed {
+                if recent.len() >= 512 && !recent.contains_key(&o.id) {
+                    if let Some(evict_key) = recent.keys().next().cloned() {
+                        recent.remove(&evict_key);
+                    }
+                }
+                recent.insert(o.id.clone(), o.clone());
+            }
+        }
+        self.save_store();
+        removed.len()
+    }
+
+    /// Reconcile vector store entries (including empty embeddings, additions, edits, and orphans).
+    /// Returns the number of documents queued for embedding.
+    pub fn reconcile_empty_embeddings(&self) -> usize {
+        self.reconcile_vector_store().0
+    }
+
+    /// Returns true if the vector store contains at least one document entry.
+    pub fn has_indexed_vectors(&self) -> bool {
+        !self.store.read().is_empty()
+    }
+
+    /// Trigger a non-blocking background vector-store reconciliation.
+    ///
+    /// No-op on an empty vector store: an unindexed server stays fail-closed
+    /// (`index_empty`) until an explicit reindex, so automatic triggers such
+    /// as `ensure_graph_fresh` must never start a full background embed.
+    pub fn schedule_vector_reconcile(&self) {
+        if self.reconcile_in_flight.load(Ordering::Relaxed)
+            || self.external_lock_held()
+            || !self.has_indexed_vectors()
+        {
+            return;
+        }
+        let srv = self.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(_) => {
+                Self::spawn_blocking_with_trace(move || {
+                    srv.reconcile_vector_store();
+                });
+            }
+            Err(_) => {
+                let _ = std::thread::Builder::new()
+                    .name("pkb-reconcile".into())
+                    .spawn(move || {
+                        srv.reconcile_vector_store();
+                    });
+            }
+        }
     }
 
     /// Index a document into the vector store if the index is not locked by a
@@ -2271,7 +2511,7 @@ impl PkbSearchServer {
 
     pub fn list_tools_result(&self) -> rmcp::model::ListToolsResult {
         rmcp::model::ListToolsResult::with_all_items(Self::get_published_tools())
-            .with_ttl_ms(86_400_000)
+            .with_ttl_ms(300_000)
             .with_cache_scope(rmcp::model::CacheScope::Public)
     }
 
@@ -2388,6 +2628,167 @@ impl PkbSearchServer {
         }
     }
 
+    fn push_client_context_attrs(
+        attrs: &mut Vec<opentelemetry::KeyValue>,
+        client_context: &crate::otel::client_context::ClientContext,
+        parent_cx: &opentelemetry::Context,
+    ) {
+        use opentelemetry::trace::TraceContextExt;
+
+        attrs.push(opentelemetry::KeyValue::new(
+            "aops.session.source",
+            client_context.session_source.as_str(),
+        ));
+        if parent_cx.span().span_context().is_valid() {
+            attrs.push(opentelemetry::KeyValue::new(
+                "trace.parent_sampled",
+                parent_cx.span().span_context().is_sampled(),
+            ));
+        }
+        if let Some(ref sid) = client_context.session_id {
+            attrs.push(opentelemetry::KeyValue::new("session.id", sid.clone()));
+            attrs.push(opentelemetry::KeyValue::new(
+                "gen_ai.conversation.id",
+                sid.clone(),
+            ));
+        }
+        if let Some(ref aid) = client_context.agent_id {
+            attrs.push(opentelemetry::KeyValue::new("agent.id", aid.clone()));
+        }
+        if let Some(ref pid) = client_context.prompt_id {
+            attrs.push(opentelemetry::KeyValue::new("prompt.id", pid.clone()));
+        }
+        if let Some(ref caller) = client_context.caller {
+            attrs.push(opentelemetry::KeyValue::new("caller", caller.clone()));
+        }
+        if let Some(ref proto_ver) = client_context.mcp_protocol_version {
+            attrs.push(opentelemetry::KeyValue::new(
+                "mcp.protocol.version",
+                proto_ver.clone(),
+            ));
+        }
+        if let Some(ref cname) = client_context.client_name {
+            attrs.push(opentelemetry::KeyValue::new("client.name", cname.clone()));
+            attrs.push(opentelemetry::KeyValue::new(
+                "mcp.client.name",
+                cname.clone(),
+            ));
+        }
+        if let Some(ref cver) = client_context.client_version {
+            attrs.push(opentelemetry::KeyValue::new("client.version", cver.clone()));
+            attrs.push(opentelemetry::KeyValue::new(
+                "mcp.client.version",
+                cver.clone(),
+            ));
+        }
+        if let Some(ref fua) = client_context.forwarded_user_agent {
+            attrs.push(opentelemetry::KeyValue::new(
+                "user_agent.original",
+                fua.clone(),
+            ));
+        }
+        if let Some(ref ts) = client_context.tracestate {
+            attrs.push(opentelemetry::KeyValue::new("trace.tracestate", ts.clone()));
+        }
+        if let Some(ref root_conv) = client_context.antigravity_root_conversation_id {
+            attrs.push(opentelemetry::KeyValue::new(
+                "antigravity.google/root_conversation_id",
+                root_conv.clone(),
+            ));
+        }
+        if let Some(ref conv) = client_context.antigravity_conversation_id {
+            attrs.push(opentelemetry::KeyValue::new(
+                "antigravity.google/conversation_id",
+                conv.clone(),
+            ));
+        }
+        for (bk, bv) in &client_context.baggage_entries {
+            attrs.push(opentelemetry::KeyValue::new(
+                format!("baggage.{bk}"),
+                bv.clone(),
+            ));
+        }
+        if client_context.session_id.is_none() {
+            attrs.push(opentelemetry::KeyValue::new("aops.session.missing", true));
+        }
+        if let Some(ref tid) = client_context.task_id {
+            attrs.push(opentelemetry::KeyValue::new(
+                "tag.tags",
+                format!("[\"task:{}\"]", tid),
+            ));
+        }
+    }
+
+    /// Compute the outer `budget_ms` timeout for `hydrate`, clamped to
+    /// `HYDRATE_MAX_BUDGET_MS` (5000 ms, default 2500 ms per `specs/search.md`).
+    ///
+    /// Returns `None` when validation/precondition checks should run inside
+    /// `handle_hydrate` so callers receive the exact `INVALID_PARAMS` or
+    /// `reranker_unavailable` error instead of a synthetic timeout abstention.
+    pub(crate) fn hydrate_outer_budget_ms(&self, args: &JsonValue) -> Option<u64> {
+        let (clean, _) = strip_envelope_and_legacy_keys(args);
+        if validate_known_published_params("hydrate", &clean).is_err() {
+            return None;
+        }
+        clean.get("prompt").and_then(|v| v.as_str())?;
+        if let Some(v) = clean.get("max_items").filter(|v| !v.is_null()) {
+            if v.as_u64().is_none_or(|n| n < 1) {
+                return None;
+            }
+        }
+        if let Some(v) = clean.get("max_chars").filter(|v| !v.is_null()) {
+            if v.as_u64().is_none_or(|n| n < 1) {
+                return None;
+            }
+        }
+        if self.hydrate_reranker_unavailable() {
+            return None;
+        }
+        match clean.get("budget_ms") {
+            None | Some(JsonValue::Null) => Some(handlers_hydrate::HYDRATE_DEFAULT_BUDGET_MS),
+            Some(v) => v
+                .as_u64()
+                .map(|b| b.min(handlers_hydrate::HYDRATE_MAX_BUDGET_MS)),
+        }
+    }
+
+    /// True when `handle_hydrate` fails fast with `reranker_unavailable`: the
+    /// embedder is available but an enabled reranker is not loaded. The outer
+    /// timeout and the handler share this one predicate so the timeout is
+    /// skipped only when the handler is certain to return at once.
+    pub(crate) fn hydrate_reranker_unavailable(&self) -> bool {
+        self.embedder.is_available()
+            && self.reranker.is_enabled()
+            && !self.reranker.is_model_loaded()
+    }
+
+    fn build_hydrate_overloaded_result(&self, args: &JsonValue) -> CallToolResult {
+        let (clean, _) = strip_envelope_and_legacy_keys(args);
+        let raw_prompt = clean.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+        let query_truncated = raw_prompt.len() > handlers_hydrate::HYDRATE_QUERY_MAX_BYTES;
+        let prompt_kind = clean
+            .get("prompt_kind")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let reranker_loaded = self.reranker.is_model_loaded();
+        let mut payload = serde_json::json!({
+            "abstained": true,
+            "reason": "overloaded",
+            "brief": "",
+            "count": 0,
+            "items": [],
+            "ranking": "none",
+            "reranker_loaded": reranker_loaded,
+            "degraded": true,
+            "query_truncated": query_truncated,
+        });
+        if let Some(pk) = prompt_kind {
+            payload["prompt_kind"] = serde_json::json!(pk);
+        }
+        Self::structured_result(String::new(), payload)
+    }
+
     pub async fn execute_tool_call(
         &self,
         tool_name: &str,
@@ -2404,7 +2805,13 @@ impl PkbSearchServer {
 
         let canonical_name = Self::canonical_tool_name(&tool_name).to_string();
 
-        let is_unattributed = client_context.session_id.is_none();
+        let hydrate_timeout_ms = if canonical_name == "hydrate" {
+            self.hydrate_outer_budget_ms(&args)
+        } else {
+            None
+        };
+        let hydrate_timeout_args = hydrate_timeout_ms.map(|_| args.clone());
+
         let log_session_id = client_context.session_id.clone();
 
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -2428,6 +2835,7 @@ impl PkbSearchServer {
 
                 let parent_cx = client_context
                     .parent_context
+                    .clone()
                     .unwrap_or_else(opentelemetry::Context::current);
 
                 let tracer = opentelemetry::global::tracer("mem");
@@ -2449,90 +2857,8 @@ impl PkbSearchServer {
                     opentelemetry::KeyValue::new("gen_ai.tool.name", canonical_name_task.clone()),
                     opentelemetry::KeyValue::new("mcp.method.name", "tools/call"),
                     opentelemetry::KeyValue::new("mcp.tool.name", canonical_name_task.clone()),
-                    opentelemetry::KeyValue::new(
-                        "aops.session.source",
-                        client_context.session_source.as_str(),
-                    ),
                 ];
-
-                if parent_cx.span().span_context().is_valid() {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "trace.parent_sampled",
-                        parent_cx.span().span_context().is_sampled(),
-                    ));
-                }
-                if let Some(ref sid) = client_context.session_id {
-                    attrs.push(opentelemetry::KeyValue::new("session.id", sid.clone()));
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "gen_ai.conversation.id",
-                        sid.clone(),
-                    ));
-                }
-                if let Some(ref aid) = client_context.agent_id {
-                    attrs.push(opentelemetry::KeyValue::new("agent.id", aid.clone()));
-                }
-                if let Some(ref pid) = client_context.prompt_id {
-                    attrs.push(opentelemetry::KeyValue::new("prompt.id", pid.clone()));
-                }
-                if let Some(ref caller) = client_context.caller {
-                    attrs.push(opentelemetry::KeyValue::new("caller", caller.clone()));
-                }
-                if let Some(ref proto_ver) = client_context.mcp_protocol_version {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "mcp.protocol.version",
-                        proto_ver.clone(),
-                    ));
-                }
-                if let Some(ref cname) = client_context.client_name {
-                    attrs.push(opentelemetry::KeyValue::new("client.name", cname.clone()));
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "mcp.client.name",
-                        cname.clone(),
-                    ));
-                }
-                if let Some(ref cver) = client_context.client_version {
-                    attrs.push(opentelemetry::KeyValue::new("client.version", cver.clone()));
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "mcp.client.version",
-                        cver.clone(),
-                    ));
-                }
-                if let Some(ref fua) = client_context.forwarded_user_agent {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "user_agent.original",
-                        fua.clone(),
-                    ));
-                }
-                if let Some(ref ts) = client_context.tracestate {
-                    attrs.push(opentelemetry::KeyValue::new("trace.tracestate", ts.clone()));
-                }
-                if let Some(ref root_conv) = client_context.antigravity_root_conversation_id {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "antigravity.google/root_conversation_id",
-                        root_conv.clone(),
-                    ));
-                }
-                if let Some(ref conv) = client_context.antigravity_conversation_id {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "antigravity.google/conversation_id",
-                        conv.clone(),
-                    ));
-                }
-                for (bk, bv) in &client_context.baggage_entries {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        format!("baggage.{bk}"),
-                        bv.clone(),
-                    ));
-                }
-                if is_unattributed {
-                    attrs.push(opentelemetry::KeyValue::new("aops.session.missing", true));
-                }
-                if let Some(ref tid) = client_context.task_id {
-                    attrs.push(opentelemetry::KeyValue::new(
-                        "tag.tags",
-                        format!("[\"task:{}\"]", tid),
-                    ));
-                }
+                Self::push_client_context_attrs(&mut attrs, &client_context, &parent_cx);
 
                 let used_legacy_session_arg = args
                     .as_object()
@@ -2776,11 +3102,39 @@ impl PkbSearchServer {
             });
         });
 
-        let (result, response_bytes, is_error) = rx.await.map_err(|_| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from("Internal error in tool execution task"),
-            data: None,
-        })?;
+        let (result, response_bytes, is_error) = match hydrate_timeout_ms {
+            Some(budget_ms) => {
+                match tokio::time::timeout(std::time::Duration::from_millis(budget_ms), rx).await {
+                    Ok(recv_res) => recv_res.map_err(|_| McpError {
+                        code: ErrorCode::INTERNAL_ERROR,
+                        message: Cow::from("Internal error in tool execution task"),
+                        data: None,
+                    })?,
+                    Err(_elapsed) => {
+                        tracing::warn!(
+                            target: "pkb::tool_call",
+                            tool = %tool_name,
+                            budget_ms,
+                            "hydrate exceeded outer budget_ms timeout; returning overloaded abstention"
+                        );
+                        let overloaded = self.build_hydrate_overloaded_result(
+                            hydrate_timeout_args.as_ref().unwrap_or(&JsonValue::Null),
+                        );
+                        let bytes = overloaded
+                            .structured_content
+                            .as_ref()
+                            .map(|sc| serde_json::to_string(sc).unwrap_or_default().len())
+                            .unwrap_or(0);
+                        (Ok(overloaded), bytes, false)
+                    }
+                }
+            }
+            None => rx.await.map_err(|_| McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from("Internal error in tool execution task"),
+                data: None,
+            })?,
+        };
 
         let latency = start.elapsed().as_millis();
         crate::telemetry::record_call(&tool_name, response_bytes, latency, is_error);
@@ -3273,6 +3627,20 @@ pub fn build_http_router(
         }))
 }
 
+/// The served instruction resource or guide named by `pkb://...` or `guides/x`.
+pub(crate) fn served_resource(
+    id: &str,
+) -> Option<&'static instructions_generated::InstructionResource> {
+    let id = id.trim();
+    let bare = id.strip_prefix("pkb://").unwrap_or(id);
+    if !(bare.starts_with("guides/") || id.starts_with("pkb://")) {
+        return None;
+    }
+    instructions_generated::INSTRUCTION_RESOURCES
+        .iter()
+        .find(|r| r.uri.strip_prefix("pkb://") == Some(bare))
+}
+
 impl PkbSearchServer {
     pub(crate) fn handle_list_resources(&self) -> Result<ListResourcesResult, McpError> {
         let resources = instructions_generated::INSTRUCTION_RESOURCES
@@ -3289,7 +3657,7 @@ impl PkbSearchServer {
             .collect();
 
         Ok(ListResourcesResult::with_all_items(resources)
-            .with_ttl_ms(86_400_000)
+            .with_ttl_ms(300_000)
             .with_cache_scope(CacheScope::Public))
     }
 
@@ -3307,8 +3675,73 @@ impl PkbSearchServer {
         Ok(ReadResourceResult::new(vec![
             ResourceContents::text(res.content, res.uri).with_mime_type("text/markdown")
         ])
-        .with_ttl_ms(86_400_000)
+        .with_ttl_ms(300_000)
         .with_cache_scope(CacheScope::Public))
+    }
+
+    pub(crate) fn execute_read_resource(
+        &self,
+        uri: &str,
+        parts: Option<&http::request::Parts>,
+        meta: Option<&rmcp::model::RequestMetaObject>,
+    ) -> Result<ReadResourceResult, McpError> {
+        use opentelemetry::trace::{Span, Tracer};
+
+        let client_context = crate::otel::client_context::ClientContext::extract(
+            parts,
+            meta,
+            &serde_json::Value::Null,
+        );
+        let parent_cx = client_context
+            .parent_context
+            .clone()
+            .unwrap_or_else(opentelemetry::Context::current);
+        let tracer = opentelemetry::global::tracer("mem");
+        let project_name = crate::otel::config::OtelConfig::resolve_project_name();
+        let mut attrs = vec![
+            opentelemetry::KeyValue::new("openinference.project.name", project_name.clone()),
+            opentelemetry::KeyValue::new("project.name", project_name),
+            opentelemetry::KeyValue::new("mcp.method.name", "resources/read"),
+            opentelemetry::KeyValue::new("mcp.resource.uri", uri.to_string()),
+        ];
+        Self::push_client_context_attrs(&mut attrs, &client_context, &parent_cx);
+        let builder = tracer
+            .span_builder("mcp.read_resource")
+            .with_kind(opentelemetry::trace::SpanKind::Server)
+            .with_attributes(attrs);
+        let mut span = tracer.build_with_context(builder, &parent_cx);
+
+        let res = self.handle_read_resource(uri);
+        match &res {
+            Ok(ok) => {
+                let bytes: usize = ok
+                    .contents
+                    .iter()
+                    .map(|c| match c {
+                        ResourceContents::TextResourceContents { text, .. } => text.len(),
+                        ResourceContents::BlobResourceContents { blob, .. } => blob.len(),
+                        _ => 0,
+                    })
+                    .sum();
+                span.set_attribute(opentelemetry::KeyValue::new(
+                    "mcp.response_bytes",
+                    bytes as i64,
+                ));
+                span.set_status(opentelemetry::trace::Status::Ok);
+            }
+            Err(e) => {
+                let desc = if e.code == ErrorCode::RESOURCE_NOT_FOUND {
+                    "Resource not found"
+                } else {
+                    "Resource error"
+                };
+                span.set_status(opentelemetry::trace::Status::Error {
+                    description: Cow::Borrowed(desc),
+                });
+            }
+        }
+        span.end();
+        res
     }
 }
 
@@ -3389,13 +3822,15 @@ impl ServerHandler for PkbSearchServer {
     fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
+        context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> impl std::future::Future<Output = Result<rmcp::model::ReadResourceResponse, McpError>> + Send + '_
     {
-        std::future::ready(
-            self.handle_read_resource(&request.uri)
-                .map(rmcp::model::ReadResourceResponse::from),
-        )
+        let parts = context.extensions.get::<http::request::Parts>().cloned();
+        let meta = Self::merge_request_meta(request.meta.clone(), context.meta.clone());
+        let res = self
+            .execute_read_resource(&request.uri, parts.as_ref(), meta.as_ref())
+            .map(rmcp::model::ReadResourceResponse::from);
+        std::future::ready(res)
     }
 
     fn get_info(&self) -> rmcp::model::ServerConfig {
@@ -3481,12 +3916,167 @@ pub(crate) fn effective_session_id(args: &JsonValue) -> Option<String> {
     }
 }
 
+fn json_type_name(val: &JsonValue) -> &'static str {
+    match val {
+        JsonValue::Null => "null",
+        JsonValue::Bool(_) => "boolean",
+        JsonValue::Number(n) => {
+            if n.is_i64() || n.is_u64() {
+                "integer"
+            } else {
+                "number"
+            }
+        }
+        JsonValue::String(_) => "string",
+        JsonValue::Array(_) => "array",
+        JsonValue::Object(_) => "object",
+    }
+}
+
+fn value_matches_json_type(val: &JsonValue, expected: &str) -> bool {
+    match expected {
+        "null" => val.is_null(),
+        "boolean" => val.is_boolean(),
+        "string" => val.is_string(),
+        "array" => val.is_array(),
+        "object" => val.is_object(),
+        "integer" => {
+            val.is_i64()
+                || val.is_u64()
+                || val
+                    .as_f64()
+                    .is_some_and(|f| f.is_finite() && f.fract() == 0.0)
+        }
+        "number" => val.as_f64().is_some_and(|f| f.is_finite()),
+        _ => true,
+    }
+}
+
+fn validate_value_against_schema(
+    tool_name: &str,
+    path: &str,
+    val: &JsonValue,
+    schema: &JsonValue,
+) -> Result<(), McpError> {
+    if let Some(type_spec) = schema.get("type") {
+        let matches = match type_spec {
+            JsonValue::String(s) => value_matches_json_type(val, s),
+            JsonValue::Array(arr) => arr
+                .iter()
+                .filter_map(|t| t.as_str())
+                .any(|t| value_matches_json_type(val, t)),
+            _ => true,
+        };
+        if !matches {
+            let expected = match type_spec {
+                JsonValue::String(s) => s.clone(),
+                JsonValue::Array(arr) => arr
+                    .iter()
+                    .filter_map(|t| t.as_str())
+                    .collect::<Vec<_>>()
+                    .join("|"),
+                other => other.to_string(),
+            };
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(format!(
+                    "Invalid parameter '{path}' for tool '{tool_name}': expected {expected}, got {} ({val}).",
+                    json_type_name(val)
+                )),
+                data: None,
+            });
+        }
+    }
+
+    if let Some(allowed) = schema.get("enum").and_then(|v| v.as_array()) {
+        if !allowed.iter().any(|cand| cand == val) {
+            let options = allowed
+                .iter()
+                .map(|v| match v {
+                    JsonValue::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let msg = if tool_name == "create_task" && path == "type" {
+                format!(
+                    "Invalid task type: {val} for parameter '{path}' on tool '{tool_name}'. Allowed values: {options}."
+                )
+            } else {
+                format!(
+                    "Invalid value {val} for parameter '{path}' on tool '{tool_name}'. Allowed values: {options}."
+                )
+            };
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(msg),
+                data: None,
+            });
+        }
+    }
+
+    if let Some(num) = val.as_f64() {
+        if let Some(min) = schema.get("minimum").and_then(|v| v.as_f64()) {
+            if num < min {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Invalid value {val} for parameter '{path}' on tool '{tool_name}': must be >= {min}."
+                    )),
+                    data: None,
+                });
+            }
+        }
+        if let Some(max) = schema.get("maximum").and_then(|v| v.as_f64()) {
+            if num > max {
+                return Err(McpError {
+                    code: ErrorCode::INVALID_PARAMS,
+                    message: Cow::from(format!(
+                        "Invalid value {val} for parameter '{path}' on tool '{tool_name}': must be <= {max}."
+                    )),
+                    data: None,
+                });
+            }
+        }
+    }
+
+    if let Some(arr) = val.as_array() {
+        if let Some(item_schema) = schema.get("items").filter(|v| v.is_object()) {
+            for (idx, item) in arr.iter().enumerate() {
+                let item_path = format!("{path}[{idx}]");
+                validate_value_against_schema(tool_name, &item_path, item, item_schema)?;
+            }
+        }
+    }
+
+    if let Some(obj) = val.as_object() {
+        if let Some(props) = schema.get("properties").and_then(|v| v.as_object()) {
+            let required: std::collections::HashSet<&str> = schema
+                .get("required")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+                .unwrap_or_default();
+            for (sub_key, sub_val) in obj {
+                if sub_val.is_null() && !required.contains(sub_key.as_str()) {
+                    continue;
+                }
+                if let Some(sub_schema) = props.get(sub_key) {
+                    let sub_path = format!("{path}.{sub_key}");
+                    validate_value_against_schema(tool_name, &sub_path, sub_val, sub_schema)?;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub(crate) fn validate_known_published_params(
     tool_name: &str,
     args: &JsonValue,
 ) -> Result<(), McpError> {
     let canonical = PkbSearchServer::canonical_tool_name(tool_name);
-    let Some(allowed_props) = schemas::published_tool_property_set(canonical) else {
+    let Some(input_schema) = schemas::published_tool_input_schema(canonical) else {
         return Ok(());
     };
     if args.is_null() {
@@ -3499,10 +4089,13 @@ pub(crate) fn validate_known_published_params(
             data: None,
         });
     };
+    let Some(props) = input_schema.get("properties").and_then(|v| v.as_object()) else {
+        return Ok(());
+    };
     let mut unknown: Vec<&str> = obj
         .keys()
         .map(|k| k.as_str())
-        .filter(|k| !allowed_props.contains(*k))
+        .filter(|k| !props.contains_key(*k))
         .collect();
     if !unknown.is_empty() {
         unknown.sort_unstable();
@@ -3515,6 +4108,19 @@ pub(crate) fn validate_known_published_params(
             )),
             data: None,
         });
+    }
+    let required: std::collections::HashSet<&str> = input_schema
+        .get("required")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    for (key, val) in obj {
+        if val.is_null() && !required.contains(key.as_str()) {
+            continue;
+        }
+        if let Some(prop_schema) = props.get(key) {
+            validate_value_against_schema(canonical, key, val, prop_schema)?;
+        }
     }
     Ok(())
 }
@@ -4495,6 +5101,151 @@ mod part_b_concurrency_and_freshness_tests {
             g.get_node("grandchild-task")
                 .and_then(|n| n.status.as_deref()),
             Some("done")
+        );
+    }
+
+    #[test]
+    fn freshness_tracker_ignores_root_repo_docs_and_tracks_nested_readme() {
+        assert!(!GraphFreshnessTracker::is_markdown_rel(Path::new(
+            "AGENTS.md"
+        )));
+        assert!(!GraphFreshnessTracker::is_markdown_rel(Path::new(
+            "GEMINI.md"
+        )));
+        assert!(!GraphFreshnessTracker::is_markdown_rel(Path::new(
+            "README.md"
+        )));
+        assert!(GraphFreshnessTracker::is_markdown_rel(Path::new("note.md")));
+        assert!(GraphFreshnessTracker::is_markdown_rel(Path::new(
+            "subdir/README.md"
+        )));
+        assert!(GraphFreshnessTracker::is_markdown_rel(Path::new(
+            "subdir/AGENTS.md"
+        )));
+        assert!(GraphFreshnessTracker::is_markdown_rel(Path::new(
+            "subdir/GEMINI.md"
+        )));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("subdir")).unwrap();
+        let tracker = GraphFreshnessTracker::new(root.to_path_buf());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        tracker.drain_watcher_events();
+        let gen_before = tracker.disk_generation();
+
+        std::fs::write(root.join("AGENTS.md"), "# Agents\n").unwrap();
+        std::fs::write(root.join("GEMINI.md"), "# Gemini\n").unwrap();
+        std::fs::write(root.join("README.md"), "# Readme\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        tracker.drain_watcher_events();
+        assert_eq!(
+            tracker.disk_generation(),
+            gen_before,
+            "watcher must ignore external writes to root AGENTS.md/GEMINI.md/README.md"
+        );
+
+        std::fs::write(
+            root.join("subdir/README.md"),
+            "---\nid: sub-readme\n---\nBody\n",
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        tracker.drain_watcher_events();
+        assert!(
+            tracker.disk_generation() > gen_before,
+            "watcher must still detect external writes to subdir/README.md"
+        );
+    }
+
+    #[test]
+    fn test_hydrate_outer_budget_ms_clamping_and_validation_bypass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let server = PkbSearchServer::new(
+            Arc::new(RwLock::new(VectorStore::new(3))),
+            Arc::new(Embedder::new_dummy()),
+            root.to_path_buf(),
+            root.join("db.bin"),
+            Arc::new(RwLock::new(GraphStore::build(&[], root))),
+        );
+        assert_eq!(
+            server.hydrate_outer_budget_ms(&serde_json::json!({"prompt": "hi"})),
+            Some(2500)
+        );
+        assert_eq!(
+            server.hydrate_outer_budget_ms(
+                &serde_json::json!({"prompt": "hi", "budget_ms": 99_999})
+            ),
+            Some(5000)
+        );
+        assert_eq!(
+            server.hydrate_outer_budget_ms(&serde_json::json!({"prompt": "hi", "budget_ms": 75})),
+            Some(75)
+        );
+        assert_eq!(
+            server.hydrate_outer_budget_ms(&serde_json::json!({"budget_ms": 50})),
+            None
+        );
+        assert_eq!(
+            server.hydrate_outer_budget_ms(
+                &serde_json::json!({"prompt": "hi", "budget_ms": "bad"})
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn test_hydrate_outer_budget_applies_when_embedder_unavailable_and_reranker_unloaded() {
+        // The handler fails fast with `reranker_unavailable` only when the
+        // embedder is available. With no embedder it runs on, so the outer
+        // timeout must still apply.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let missing_embedder = Embedder::from_config(crate::embeddings::EmbeddingConfig::for_dir(
+            &root.join("missing-embedder"),
+            crate::embeddings::ModelVariant::Fp32,
+        ));
+        let missing_reranker = Arc::new(crate::rerank::CrossEncoderReranker::new(
+            crate::rerank::RerankerConfig {
+                model_path: Some(std::path::PathBuf::from("/nonexistent/model.onnx")),
+                tokenizer_path: Some(std::path::PathBuf::from("/nonexistent/tokenizer.json")),
+                top_n_candidates: 10,
+                query_token_cap: 160,
+                chunk_token_cap: 352,
+                enabled: true,
+                tau_h: crate::rerank::DEFAULT_TAU_H,
+                tau_cos: crate::rerank::DEFAULT_TAU_COS,
+                tau_s: crate::rerank::DEFAULT_TAU_S,
+            },
+        ));
+        let server = PkbSearchServer::new(
+            Arc::new(RwLock::new(VectorStore::new(3))),
+            Arc::new(missing_embedder),
+            root.to_path_buf(),
+            root.join("db.bin"),
+            Arc::new(RwLock::new(GraphStore::build(&[], root))),
+        )
+        .with_reranker(missing_reranker.clone());
+        assert!(!server.hydrate_reranker_unavailable());
+        assert_eq!(
+            server.hydrate_outer_budget_ms(&serde_json::json!({"prompt": "hi"})),
+            Some(2500)
+        );
+
+        // With an available embedder the handler fails fast, so no outer timeout.
+        let fast_fail = PkbSearchServer::new(
+            Arc::new(RwLock::new(VectorStore::new(3))),
+            Arc::new(Embedder::new_dummy()),
+            root.to_path_buf(),
+            root.join("db2.bin"),
+            Arc::new(RwLock::new(GraphStore::build(&[], root))),
+        )
+        .with_reranker(missing_reranker);
+        assert!(fast_fail.hydrate_reranker_unavailable());
+        assert_eq!(
+            fast_fail.hydrate_outer_budget_ms(&serde_json::json!({"prompt": "hi"})),
+            None
         );
     }
 }

@@ -1617,7 +1617,7 @@ fn test_real_export_encoding_registry_conformance() {
     )
     .unwrap();
 
-    // 5. Task with stakeholder (waiting on Nic) -> Red ring (#e03131, strokeWidth 2.5)
+    // 5. Task with stakeholder -> normal status styling (no red ring)
     fs::write(
         pkb_root.join("tasks/task-stakeholder.md"),
         "---\n\
@@ -1633,7 +1633,7 @@ fn test_real_export_encoding_registry_conformance() {
     )
     .unwrap();
 
-    // 6. Task with status review -> Red ring (#e03131, strokeWidth 2.5)
+    // 6. Task with status review -> calm violet solid border (#efe8f5, #862e9c, strokeWidth 1.5, no red ring)
     fs::write(
         pkb_root.join("tasks/task-review.md"),
         "---\n\
@@ -1830,23 +1830,26 @@ fn test_real_export_encoding_registry_conformance() {
         "In-progress card must carry 'now' chip"
     );
 
-    // 5. Stakeholder task: Red ring (#e03131, strokeWidth 2.5)
+    // 5. Stakeholder task: normal ready styling (#e8f0e6, #2b8a3e, strokeWidth 1.5, no red ring)
     let card_stakeholder = find_card("task-stakeholder");
     assert_eq!(card_stakeholder.id, "task-stakeholder");
+    assert_eq!(card_stakeholder.background_color, "#e8f0e6");
     assert_eq!(
-        card_stakeholder.stroke_color, "#e03131",
-        "Stakeholder task must carry red ring"
+        card_stakeholder.stroke_color, "#2b8a3e",
+        "Stakeholder task must use normal status border, not red ring"
     );
-    assert_eq!(card_stakeholder.stroke_width, 2.5);
+    assert_eq!(card_stakeholder.stroke_width, 1.5);
 
-    // 6. Review task: Red ring (#e03131, strokeWidth 2.5)
+    // 6. Review task: calm violet solid border (#efe8f5, #862e9c, strokeWidth 1.5, no red ring)
     let card_review = find_card("task-review");
     assert_eq!(card_review.id, "task-review");
+    assert_eq!(card_review.background_color, "#efe8f5");
     assert_eq!(
-        card_review.stroke_color, "#e03131",
-        "Review task must carry red ring"
+        card_review.stroke_color, "#862e9c",
+        "Review task must use calm violet border, not red ring"
     );
-    assert_eq!(card_review.stroke_width, 2.5);
+    assert_eq!(card_review.stroke_style, "solid");
+    assert_eq!(card_review.stroke_width, 1.5);
 
     // 7. Admin task: WORK marker
     let text_admin = find_text("task-admin");
