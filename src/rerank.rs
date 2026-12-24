@@ -1041,6 +1041,7 @@ mod tests {
             confidence: None,
             chunk_id: None,
             matched_terms: 0,
+            matched_lexical_anchor: false,
             modified: None,
         }];
 
@@ -1073,6 +1074,7 @@ mod tests {
                 confidence: None,
                 chunk_id: None,
                 matched_terms: 0,
+                matched_lexical_anchor: false,
                 modified: None,
             },
             SearchResult {
@@ -1089,6 +1091,7 @@ mod tests {
                 confidence: None,
                 chunk_id: None,
                 matched_terms: 0,
+                matched_lexical_anchor: false,
                 modified: None,
             },
         ];
@@ -1247,6 +1250,7 @@ mod tests {
                 confidence: None,
                 chunk_id: None,
                 matched_terms: 1,
+                matched_lexical_anchor: false,
                 modified: None,
             }];
             let t0 = std::time::Instant::now();
@@ -1300,6 +1304,7 @@ mod tests {
                 confidence: None,
                 chunk_id: None,
                 matched_terms: 1,
+                matched_lexical_anchor: false,
                 modified: None,
             },
             SearchResult {
@@ -1316,6 +1321,7 @@ mod tests {
                 confidence: None,
                 chunk_id: None,
                 matched_terms: 1,
+                matched_lexical_anchor: false,
                 modified: None,
             },
         ];
@@ -1357,6 +1363,7 @@ mod tests {
             confidence: None,
             chunk_id: None,
             matched_terms: 1,
+            matched_lexical_anchor: false,
             modified: None,
         }];
         let t0 = Instant::now();
@@ -1392,6 +1399,7 @@ mod tests {
                 confidence: None,
                 chunk_id: None,
                 matched_terms: 1,
+                matched_lexical_anchor: false,
                 modified: None,
             })
             .collect();

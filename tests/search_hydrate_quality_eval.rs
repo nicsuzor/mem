@@ -434,6 +434,7 @@ fn test_weak_dense_cosines_never_inflate_to_one_or_clear_hydrate_floor() {
             confidence: None,
             chunk_id: None,
             matched_terms: 0,
+            matched_lexical_anchor: false,
             modified: None,
         };
         let out = try_fuse_tm2c2_with_exact_outcome(
@@ -919,7 +920,7 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         &harness,
         "knowledge/thesis-draft.md",
         &format!(
-            "---\nid: thesis-draft\ntitle: \"Methodology Thesis Draft\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\nTo make a reliable starter template, document each recipe step and validate how many legs the pipeline runs."
+            "---\nid: thesis-draft\ntitle: \"Methodology Thesis Draft\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\nTo make a reliable starter template, document each step-by-step recipe step and validate how many legs the pipeline runs."
         ),
         "methodology thesis draft pipeline validation",
     );
@@ -938,12 +939,81 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         "---\nid: search-env-config\ntitle: \"Configure Search Environment Variables\"\ntype: task\nstatus: ready\n---\n\nReference PR #520, env var AOPS_MODEL_PATH, and helper matches_type_filter when configuring lexical retrieval.",
         "completely unrelated embedding anchor zzz",
     );
+    // Hyphenated and unhyphenated cross-encoder records plus a single-part distractor
+    // (all with unrelated embeddings so dense cosine stays below the silence floor).
+    seed_doc(
+        &harness,
+        "knowledge/cross-encoder-config.md",
+        &format!(
+            "---\nid: cross-encoder-config\ntitle: \"Reranker Session Config\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\nCross-encoder inference uses ONNX sessions during ranking."
+        ),
+        "completely unrelated embedding anchor yyy",
+    );
+    seed_doc(
+        &harness,
+        "knowledge/cross-encoder-notes.md",
+        &format!(
+            "---\nid: cross-encoder-notes\ntitle: \"Local Reranker Notes\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\nThe cross encoder reranker scores candidate pairs locally."
+        ),
+        "completely unrelated embedding anchor xxx",
+    );
+    seed_doc(
+        &harness,
+        "knowledge/cross-team-note.md",
+        &format!(
+            "---\nid: cross-team-note\ntitle: \"Cross Team Coordination\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\nCross team coordination checklist for weekly reviews."
+        ),
+        "completely unrelated embedding anchor www",
+    );
+    // Single-leaf-term alphanumeric identifier record for dense-silent damping check.
+    seed_doc(
+        &harness,
+        "knowledge/cohort-2026j.md",
+        &format!(
+            "---\nid: cohort-2026j\ntitle: \"Release Cohort Plan\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\nTimeline and milestones for the 2026J release."
+        ),
+        "completely unrelated embedding anchor vvv",
+    );
 
     let server = &harness.server;
+
+    // 0. Prove the off-topic abstention checks are non-vacuous: the fixtures genuinely
+    // produce multi-term BM25 overlaps (matched_terms >= 2) without a lexical anchor.
+    for prompt in [
+        "Give me a chocolate cake recipe",
+        "How do I make a cake recipe?",
+        "Give me a step-by-step chocolate cake recipe",
+        "Explain the TCP three-way handshake",
+        "How does the TCP handshake work?",
+        "Suggest a yoga routine for lower back pain",
+        "How do I make a lasagne recipe?",
+        "How do I make a sourdough starter?",
+        "How many legs does a spider have?",
+    ] {
+        let bm25_hits = harness.store.read().search_bm25(
+            prompt,
+            10,
+            &harness.root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(
+            bm25_hits.iter().any(|h| h.matched_terms >= 2),
+            "expected non-vacuous >=2-term BM25 overlap for {prompt:?}, got {bm25_hits:?}"
+        );
+        assert!(
+            bm25_hits.iter().all(|h| !h.matched_lexical_anchor),
+            "off-topic prompt {prompt:?} must not trigger a lexical anchor: {bm25_hits:?}"
+        );
+    }
 
     // 1. All seven off-topic prompts (and natural phrasings) must return 0 in search and abstain in hydrate.
     let offtopic_prompts = [
         "Give me a chocolate cake recipe",
+        "How do I make a cake recipe?",
+        "Give me a step-by-step chocolate cake recipe",
         "a cake recipe",
         "chocolate cake recipe",
         "What is the capital of Mongolia?",
@@ -1040,10 +1110,27 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         );
     }
 
-    // 3. Identifier, symbol, and PR lookups survive when dense is below the silence floor.
-    // Note: seed_doc gives "search-env-config" an unrelated dummy embedding, and all
-    // exact identifier tokens cover 100% of query content terms.
-    for query in ["AOPS_MODEL_PATH", "matches_type_filter", "PR #520"] {
+    // 3. Bare and wrapped-in-prose identifier, symbol, PR, and single-term anchor lookups
+    // survive when dense is below the silence floor.
+    for (query, expected_id, forbidden_ids) in [
+        ("AOPS_MODEL_PATH", "search-env-config", &[][..]),
+        ("matches_type_filter", "search-env-config", &[][..]),
+        ("PR #520", "search-env-config", &[][..]),
+        (
+            "Where is AOPS_MODEL_PATH set in staging deployment?",
+            "search-env-config",
+            &["model-selection-policy", "backup-recovery-runbook"][..],
+        ),
+        (
+            "How does matches_type_filter handle negation rules?",
+            "search-env-config",
+            &[][..],
+        ),
+        ("Why did we revert PR #520 last week?", "search-env-config", &[][..]),
+        ("Why did we revert PR 520 last week?", "search-env-config", &[][..]),
+        ("Why did we revert #520 last week?", "search-env-config", &[][..]),
+        ("When is the 2026J milestone scheduled?", "cohort-2026j", &[][..]),
+    ] {
         let s = server
             .dispatch_tool_sync(
                 "search",
@@ -1059,8 +1146,74 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         let s_ids = result_ids(&s, "results");
         assert_eq!(
             s_ids.first().map(String::as_str),
-            Some("search-env-config"),
+            Some(expected_id),
             "identifier search failed for {query:?}: {s_ids:?}"
+        );
+        for bad in forbidden_ids {
+            assert!(
+                !s_ids.contains(&(*bad).to_string()),
+                "unexpected distractor {bad} in search for {query:?}: {s_ids:?}"
+            );
+        }
+
+        let h = server
+            .dispatch_tool_sync(
+                "hydrate",
+                &json!({
+                    "prompt": query,
+                    "prompt_kind": "agent"
+                }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(
+            h["abstained"], false,
+            "identifier hydrate abstained for {query:?}: {h}"
+        );
+        let h_ids = result_ids(&h, "items");
+        assert!(
+            h_ids.contains(&expected_id.to_string()),
+            "expected {expected_id} in hydrate for {query:?}: {h_ids:?}"
+        );
+        for bad in forbidden_ids {
+            assert!(
+                !h_ids.contains(&(*bad).to_string()),
+                "unexpected distractor {bad} in hydrate for {query:?}: {h_ids:?}"
+            );
+        }
+    }
+
+    // 3b. Bare and wrapped hyphenated term ("cross-encoder") finds both hyphenated and
+    // unhyphenated records while excluding a single-part ("cross"-only) distractor.
+    for query in [
+        "cross-encoder",
+        "Where is cross-encoder configured in staging deployment?",
+    ] {
+        let s = server
+            .dispatch_tool_sync(
+                "search",
+                &json!({
+                    "query": query,
+                    "limit": 5,
+                    "format": "json"
+                }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap();
+        let s_ids = result_ids(&s, "results");
+        assert!(
+            s_ids.contains(&"cross-encoder-config".to_string()),
+            "missing hyphenated cross-encoder hit in search for {query:?}: {s_ids:?}"
+        );
+        assert!(
+            s_ids.contains(&"cross-encoder-notes".to_string()),
+            "missing unhyphenated cross-encoder hit in search for {query:?}: {s_ids:?}"
+        );
+        assert!(
+            !s_ids.contains(&"cross-team-note".to_string()),
+            "single-part distractor leaked into search for {query:?}: {s_ids:?}"
         );
 
         let h = server
@@ -1074,11 +1227,22 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
             .unwrap()
             .structured_content
             .unwrap();
-        assert_eq!(h["abstained"], false, "identifier hydrate abstained for {query:?}: {h}");
+        assert_eq!(
+            h["abstained"], false,
+            "cross-encoder hydrate abstained for {query:?}: {h}"
+        );
         let h_ids = result_ids(&h, "items");
         assert!(
-            h_ids.contains(&"search-env-config".to_string()),
-            "expected search-env-config in hydrate for {query:?}: {h_ids:?}"
+            h_ids.contains(&"cross-encoder-config".to_string()),
+            "missing hyphenated cross-encoder hit in hydrate for {query:?}: {h_ids:?}"
+        );
+        assert!(
+            h_ids.contains(&"cross-encoder-notes".to_string()),
+            "missing unhyphenated cross-encoder hit in hydrate for {query:?}: {h_ids:?}"
+        );
+        assert!(
+            !h_ids.contains(&"cross-team-note".to_string()),
+            "single-part distractor leaked into hydrate for {query:?}: {h_ids:?}"
         );
     }
 
@@ -1122,6 +1286,7 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         confidence: None,
         chunk_id: None,
         matched_terms: 0,
+        matched_lexical_anchor: false,
         modified: Some(today.clone()),
     };
     let distractor_hit = SearchResult {
@@ -1138,6 +1303,7 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         confidence: None,
         chunk_id: None,
         matched_terms: 0,
+        matched_lexical_anchor: false,
         modified: Some(today),
     };
     let sem_out = try_fuse_tm2c2_with_exact_outcome(

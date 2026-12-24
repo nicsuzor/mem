@@ -4,10 +4,11 @@
 //! 1. Candidate pool union: P = P_dense (top 100) union P_lex (top 100) union direct exact-ID matches.
 //! 2. Raw-score silence floor: unless an exact-ID match is present, if
 //!    max_{d in P} s_raw^dense(q, d) < 0.55 and (max_{d in P} s_raw^lex(q, d) == 0
-//!    or no lexical hit matches at least ceil(0.75 * Q) deduplicated content terms),
+//!    or no lexical hit matches either at least ceil(0.75 * Q) deduplicated coverage
+//!    terms (`coverage_terms_v2`) or a specific lexical anchor),
 //!    return [] before min-max normalisation. When dense is below 0.55 and lexical
 //!    survives, s_norm^dense is forced to 0.0 so background cosine noise is never stretched,
-//!    and non-exact lexical hits below the coverage threshold are zeroed and excluded from
+//!    and non-exact lexical hits failing the gate are zeroed and excluded from
 //!    max_lex_non_exact.
 //! 3. Query-local min-max normalisation: s_norm^m(q, d) over P with epsilon 1e-9;
 //!    when |P| == 1, set s_norm = 1.0 for the surviving modality.
@@ -698,6 +699,7 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
             c.s_raw_lex = score;
             c.in_lex = true;
             c.result.matched_terms = c.result.matched_terms.max(r.matched_terms);
+            c.result.matched_lexical_anchor |= r.matched_lexical_anchor;
             if c.result.modified.is_none() {
                 c.result.modified = r.modified;
             }
@@ -755,8 +757,11 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
 
     let dense_below_floor = max_raw_dense < config.silence_floor_cosine;
     let apply_dense_silent_lex_gate = !has_exact_id && dense_below_floor;
-    let query_content_tokens = crate::bm25::content_terms_v2(&clean_query).len();
+    let query_content_tokens = crate::bm25::coverage_terms_v2(&clean_query).len();
     let min_dense_silent_lex_terms = required_dense_silent_lex_terms(query_content_tokens);
+    let qualifies_dense_silent = |c: &Candidate| -> bool {
+        c.result.matched_lexical_anchor || c.result.matched_terms >= min_dense_silent_lex_terms
+    };
 
     if apply_dense_silent_lex_gate {
         if max_raw_lex <= 0.0 {
@@ -768,11 +773,9 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
             });
         }
         if min_dense_silent_lex_terms > 0 {
-            let any_qualifying_lex = map.values().any(|c| {
-                c.in_lex
-                    && c.s_raw_lex > 0.0
-                    && c.result.matched_terms >= min_dense_silent_lex_terms
-            });
+            let any_qualifying_lex = map
+                .values()
+                .any(|c| c.in_lex && c.s_raw_lex > 0.0 && qualifies_dense_silent(c));
             if !any_qualifying_lex {
                 return Ok(FusionOutcome {
                     results: Vec::new(),
@@ -792,15 +795,7 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
 
     if p_len == 1 {
         let c = &mut candidates[0];
-        let is_exact = is_exact_id_match(
-            query,
-            &c.result.id,
-            &c.result.path,
-            &graph_lookup.aliases(&c.result.id),
-        );
-        let lex_qualifies = !apply_dense_silent_lex_gate
-            || is_exact
-            || c.result.matched_terms >= min_dense_silent_lex_terms;
+        let lex_qualifies = !apply_dense_silent_lex_gate || qualifies_dense_silent(c);
         let s_norm_dense = if !dense_below_floor && c.in_dense {
             calibrate_dense_score(c.s_raw_dense, config.silence_floor_cosine)
         } else {
@@ -811,7 +806,10 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
         } else {
             0.0
         };
-        if query_content_tokens >= 3 && c.result.matched_terms == 1 {
+        if query_content_tokens >= 3
+            && c.result.matched_terms == 1
+            && !c.result.matched_lexical_anchor
+        {
             s_norm_lex *= SINGLE_TERM_LEX_DAMPING;
         }
         let s_fused = if s_norm_dense > 0.0 && s_norm_lex > 0.0 {
@@ -828,19 +826,9 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
         let max_lex = candidates
             .iter()
             .filter(|c| {
-                if !c.in_lex || c.s_raw_lex <= 0.0 {
-                    return false;
-                }
-                if !apply_dense_silent_lex_gate {
-                    return true;
-                }
-                let is_exact = is_exact_id_match(
-                    query,
-                    &c.result.id,
-                    &c.result.path,
-                    &graph_lookup.aliases(&c.result.id),
-                );
-                is_exact || c.result.matched_terms >= min_dense_silent_lex_terms
+                c.in_lex
+                    && c.s_raw_lex > 0.0
+                    && (!apply_dense_silent_lex_gate || qualifies_dense_silent(c))
             })
             .map(|c| c.s_raw_lex)
             .fold(0.0f32, f32::max);
@@ -850,14 +838,14 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                 .filter(|c| {
                     c.in_lex
                         && c.s_raw_lex > 0.0
-                        && (!apply_dense_silent_lex_gate
-                            || c.result.matched_terms >= min_dense_silent_lex_terms)
-                        && !is_exact_id_match(
-                            query,
-                            &c.result.id,
-                            &c.result.path,
-                            &graph_lookup.aliases(&c.result.id),
-                        )
+                        && (!apply_dense_silent_lex_gate || qualifies_dense_silent(c))
+                        && (!has_exact_id
+                            || !is_exact_id_match(
+                                query,
+                                &c.result.id,
+                                &c.result.path,
+                                &graph_lookup.aliases(&c.result.id),
+                            ))
                 })
                 .map(|c| c.s_raw_lex)
                 .fold(0.0f32, f32::max);
@@ -875,23 +863,17 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                 calibrate_dense_score(c.s_raw_dense, config.silence_floor_cosine)
             };
 
-            let is_exact = apply_dense_silent_lex_gate
-                && is_exact_id_match(
-                    query,
-                    &c.result.id,
-                    &c.result.path,
-                    &graph_lookup.aliases(&c.result.id),
-                );
-            let lex_qualifies = !apply_dense_silent_lex_gate
-                || is_exact
-                || c.result.matched_terms >= min_dense_silent_lex_terms;
+            let lex_qualifies = !apply_dense_silent_lex_gate || qualifies_dense_silent(c);
             let mut s_norm_lex =
                 if !c.in_lex || c.s_raw_lex <= 0.0 || max_lex_non_exact <= 0.0 || !lex_qualifies {
                     0.0
                 } else {
                     (c.s_raw_lex / max_lex_non_exact).clamp(0.0, 1.0)
                 };
-            if query_content_tokens >= 3 && c.result.matched_terms == 1 {
+            if query_content_tokens >= 3
+                && c.result.matched_terms == 1
+                && !c.result.matched_lexical_anchor
+            {
                 s_norm_lex *= SINGLE_TERM_LEX_DAMPING;
             }
 
@@ -1351,6 +1333,7 @@ mod tests {
             confidence: None,
             chunk_id: None,
             matched_terms: 0,
+            matched_lexical_anchor: false,
             modified: None,
         }
     }
@@ -2868,5 +2851,100 @@ mod tests {
             exact_ids,
             vec!["daily_exact_1", "daily_exact_2", "daily_exact_3", "know_1"]
         );
+    }
+
+    #[test]
+    fn test_single_term_damping_on_exact_id_dense_below_floor_path() {
+        let config = RankingConfig::default();
+        let query = "Explain hydration beacon protocol for done_item_0192";
+
+        let exact = make_result("done_item_0192", "Done Item", 0.20, Some("active"));
+
+        let mut lex_multi = make_result("doc_multi", "Unrelated Alpha", 10.0, Some("inbox"));
+        lex_multi.matched_terms = 3;
+        lex_multi.matched_lexical_anchor = false;
+
+        let mut lex_single_non_anchor =
+            make_result("doc_single", "Unrelated Beta", 10.0, Some("inbox"));
+        lex_single_non_anchor.matched_terms = 1;
+        lex_single_non_anchor.matched_lexical_anchor = false;
+
+        let mut lex_single_anchor =
+            make_result("doc_anchor", "Unrelated Gamma", 10.0, Some("inbox"));
+        lex_single_anchor.matched_terms = 1;
+        lex_single_anchor.matched_lexical_anchor = true;
+
+        let fused = fuse_tm2c2(
+            vec![exact],
+            vec![lex_multi, lex_single_non_anchor, lex_single_anchor],
+            query,
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+
+        let score_of = |id: &str| fused.iter().find(|r| r.id == id).unwrap().score;
+        assert_eq!(score_of("done_item_0192"), 1.0);
+
+        let expected_undamped = 1.0 - ALPHA_PROSE;
+        let expected_damped = expected_undamped * SINGLE_TERM_LEX_DAMPING;
+
+        assert!(
+            (score_of("doc_multi") - expected_undamped).abs() < 1e-4,
+            "multi-term non-exact hit should be undamped ({expected_undamped}), got {}",
+            score_of("doc_multi")
+        );
+        assert!(
+            (score_of("doc_single") - expected_damped).abs() < 1e-4,
+            "single-term non-anchor hit must be damped by SINGLE_TERM_LEX_DAMPING ({expected_damped}) even on exact-ID dense-below-floor path, got {}",
+            score_of("doc_single")
+        );
+        assert!(
+            (score_of("doc_anchor") - expected_undamped).abs() < 1e-4,
+            "single-term lexical anchor hit must NOT be damped ({expected_undamped}), got {}",
+            score_of("doc_anchor")
+        );
+    }
+
+    #[test]
+    fn test_dense_silent_lexical_anchor_survives_and_excludes_riders() {
+        let config = RankingConfig::default();
+        let query = "When is the 2026J milestone scheduled?";
+
+        let mut anchor_hit = make_result("cohort_2026j", "Cohort Plan", 8.0, Some("inbox"));
+        anchor_hit.matched_terms = 1;
+        anchor_hit.matched_lexical_anchor = true;
+
+        let mut rider = make_result("doc_rider", "Big Table", 25.0, Some("inbox"));
+        rider.matched_terms = 2;
+        rider.matched_lexical_anchor = false;
+
+        let fused = fuse_tm2c2(
+            vec![make_result("doc_noise", "Unrelated", 0.35, Some("inbox"))],
+            vec![rider, anchor_hit],
+            query,
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+
+        let score_of = |id: &str| fused.iter().find(|r| r.id == id).unwrap().score;
+        let expected = 1.0 - ALPHA_PROSE;
+        assert!(
+            (score_of("cohort_2026j") - expected).abs() < 1e-4,
+            "lexical anchor must normalise to 1.0 without rider skew or damping ({expected}), got {}",
+            score_of("cohort_2026j")
+        );
+        assert!(
+            score_of("cohort_2026j") >= DEFAULT_FUSED_HYDRATE_FLOOR,
+            "lexical anchor score {} must clear DEFAULT_FUSED_HYDRATE_FLOOR ({DEFAULT_FUSED_HYDRATE_FLOOR})",
+            score_of("cohort_2026j")
+        );
+        assert_eq!(score_of("doc_rider"), 0.0);
+        assert_eq!(score_of("doc_noise"), 0.0);
     }
 }
