@@ -4,14 +4,14 @@
 
 | Level | Binary / surface | What it touches | Knows about the PKB? |
 |-------|------------------|-----------------|----------------------|
-| **Graph canvas** (server side) | `pkb excalidraw export\|diff\|sync`, `pkb graph --format excalidraw`, retired MCP tools `graph_excalidraw` / `diff_excalidraw` / `sync_excalidraw` (see below) | The knowledge graph and the markdown files behind it | Yes — the whole point |
+| **Graph canvas** (server side) | `pkb excalidraw export\|diff\|sync`, `pkb graph --format excalidraw` | The knowledge graph and the markdown files behind it | Yes — the whole point |
 | **File tooling** (companion binary) | `pkb-excalidraw FILE <command>` | One `.excalidraw` or `.excalidrawlib` file on disk | No — never reads or writes the PKB |
 
 The graph canvas turns a neighbourhood of PKB nodes into a scene of cards and arrows, lets a human (or agent) edit it in any Excalidraw editor, and writes the structural edits back into frontmatter. The companion binary is a token-cheap inspector and invariant-preserving mutator for any Excalidraw file, whether or not it came from the PKB.
 
 Two things `mem` does **not** do, so you don't go looking for them:
 
-- **It does not store canvases.** The MCP tools are stateless: `graph_excalidraw` returns JSON and keeps nothing ([`handlers_batch.rs:397-413`](../mcp_server/handlers_batch.rs#L397-L413)); `diff` and `sync` take the canvas (and optional base snapshot) as strings from the caller. The caller owns the file.
+- **It does not store canvases.** Graph canvas operations run through the CLI (`pkb excalidraw export|diff|sync`, `pkb graph --format excalidraw`); `diff` and `sync` read the canvas (and optional base snapshot) from disk paths passed by the caller. The caller owns the file.
 - **It does not index `.excalidraw` files as nodes.** The PKB walker admits only `*.md` ([`pkb.rs:242-245`](../pkb.rs#L242-L245)). A canvas sitting in the PKB directory is invisible to search and to the graph.
 
 ## Where things live
@@ -130,32 +130,16 @@ pkb graph --format excalidraw [-o <path>] [-F|--focus <node>] [-H|--hops <n>] # 
 
 `export` into a path that already holds a valid canvas does not overwrite it: it merges the live graph into the existing scene, keeping positions and adding new nodes in a spiral around the focus ([`cli.rs:3847-3871`](../cli.rs#L3847-L3871), [`merge.rs:113-160`](merge.rs#L113-L160)).
 
-### MCP tools
+### MCP surface
 
-All six Excalidraw tools are retired: they are not in `tools/list` (`get_retired_tools()` in `schemas.rs`, and `specs/pkb-server-spec.md`), and still answer `tools/call` only so older callers keep working. New callers use the CLI above. They are served over stdio or Streamable HTTP at `/mcp` ([`cli.rs:3431`](../cli.rs#L3431)); there is no other HTTP surface. Schemas: `get_retired_tools()` in [`schemas.rs`](../mcp_server/schemas.rs).
+There are no Excalidraw MCP tools (all six previous tools were removed). Graph canvas operations (`export`, `diff`, `sync`) run through the `pkb excalidraw` CLI above, and single-file canvas inspection/editing runs through `pkb-excalidraw`. The published MCP server provides read-only DOT/JSON graph export via `export_graph`.
 
-| Tool | Parameters | Read-only | Returns |
-|------|------------|-----------|---------|
-| `graph_excalidraw` | `node_id` (id, filename or title; flexible resolution), `hops` (1–5, default 2) | yes | Pretty-printed Excalidraw V2 JSON as text |
-| `diff_excalidraw` | `canvas` (required, JSON string), `base` (optional snapshot JSON) | yes | `GraphDiff` JSON |
-| `sync_excalidraw` | `canvas` (required), `base`, `dry_run` (default `false`), `sync_edge_removals` (default `false`) | **no** | dry run: `{dry_run, diff, message}`; live: `{success, created_nodes[{id,filename}], updated_nodes, updated_edges, rejected_cycles, warnings}` |
-
-Canvas files stored in the PKB are reached by PKB-relative path, not by graph id ([`files.rs`](files.rs)). They are not graph nodes and are never indexed: the markdown scan only picks up `.md` files ([`pkb.rs:213`](../pkb.rs#L213)), so `search` and `get_document` cannot find them.
-
-| Tool | Parameters | Read-only | Returns |
-|------|------------|-----------|---------|
-| `list_excalidraw` | `dir` (optional PKB-relative directory) | yes | `{count, canvases[{path, bytes, modified}]}`, sorted by path; same ignore rules as the markdown scan (hidden dirs, `.gitignore`) |
-| `get_excalidraw` | `path` (required) | yes | The file verbatim |
-| `write_excalidraw` | `path`, `content` (both required) | **no** | `{path, bytes, created, warning_count, warnings}`; creates parent dirs, overwrites an existing file |
-
-Paths must be relative, end in `.excalidraw`, and contain no `..` or hidden components. A path that a symlink carries outside the PKB root is rejected. `write_excalidraw` runs `content` through the same two gates as `parse_canvas` (see Validation gate below) and writes atomically, so a rejected write leaves the file untouched.
-
-Typical loop for an older caller still on these tools: `graph_excalidraw` → save the JSON as both `canvas.excalidraw` and `base.json` → human edits `canvas.excalidraw` → `diff_excalidraw(canvas, base)` to review → `sync_excalidraw(canvas, base, dry_run: true)` → `sync_excalidraw(canvas, base)`.
+Canvas files stored in the PKB are plain filesystem files, not graph nodes, and are never indexed: the markdown scan only picks up `.md` files ([`pkb.rs:213`](../pkb.rs#L213)), so `search` and `get_document` cannot find them.
 
 ### Export semantics
 
 - `hops` is clamped to 1–5 ([`layout.rs:52`](layout.rs#L52)); the neighbourhood is capped at **100 nodes** ([L57](layout.rs#L57), enforced at [L88](layout.rs#L88)).
-- With `node_id` omitted the exporter takes the top 10 focus picks and unions their neighbourhoods ([`graph_store.rs:2650-2659`](../graph_store.rs#L2650-L2659)), as described in `graph_excalidraw`. The 100-node cap is per focus, so the default export can reach ~1000 nodes.
+- With `--focus` omitted the exporter takes the top 10 focus picks (`GraphStore::focus_picks`) and unions their neighbourhoods. The 100-node cap is per focus, so the default export can reach ~1000 nodes.
 - Focus resolution goes through `GraphStore::resolve` (id, filename stem or title); an unresolvable focus errors with `Focus node '…' not found in graph` ([`mod.rs:53`](mod.rs#L53)).
 - Measured on a live PKB (a representative epic, `hops: 1`): 269 elements, ~300 KB of JSON, 174 ms.
 
@@ -185,13 +169,13 @@ Canvases with pre-existing drift that is not structurally broken are accepted ([
 
 ### Sync semantics
 
-`sync_diff_to_disk` ([`merge.rs:515-755`](merge.rs#L515-L755)) is additive: it never deletes files and never removes edges unless told to. Both `diff_excalidraw` and `sync_excalidraw` call `ensure_graph_fresh()` before diffing.
+`sync_diff_to_disk` ([`merge.rs:515-755`](merge.rs#L515-L755)) is additive: it never deletes files and never removes edges unless told to. Both `pkb excalidraw diff` and `pkb excalidraw sync` load a fresh graph from disk before diffing.
 
 - **New cards** become markdown files via `document_crud::create_task` (when `node_type == "task"` and a parent is set) or `create_document`. Written fields: `title`, `status`, `intent`, `parent`, `tags`. Filename `{id}_{slug}.md` with a generated `{prefix}_{8 hex}` id, placed in `tasks/`, `memories/` or `notes/` by type. Canvas coordinates are not persisted.
 - **Updated cards** write `title`, `status`, `intent`, `parent`, `tags` to frontmatter ([`merge.rs:582-606`](merge.rs#L582-L606)). Writes go through `document_crud::update_document`, whose policies can refuse them — and a refusal is reported only as a `warnings` entry, not an error ([`merge.rs:610-619`](merge.rs#L610-L619)). **Read `warnings` after every sync.**
 - **Added edges** are checked for cycles first (over `depends_on` and `parent` only, [`merge.rs:41-107`](merge.rs#L41-L107)) and reported in `rejected_cycles` if they close one. Then, on the **source** node's file: `depends_on` → appended to `depends_on`; `soft_depends_on` → `soft_depends_on`; `parent` → `parent`. **All other edge types (`contributes_to`, `closes`, `supersedes`, `similar_to`, `link`) are not synced to frontmatter and emit an explicit entry in `warnings`** ([`merge.rs:672-679`](merge.rs#L672-L679)).
 - **`sync_edge_removals: true`** removes `depends_on` entries (and only `depends_on`) whose target arrow was deleted, matching bare ids, `[[id]]` and `…/id.md` forms ([`merge.rs:685-742`](merge.rs#L685-L742)).
-- All writes go through `atomic_write_file` (temp file, fsync, rename) in `document_crud.rs`. After a live sync the MCP handler re-embeds the touched documents and schedules a graph rebuild ([`handlers_batch.rs:581-594`](../mcp_server/handlers_batch.rs#L581-L594)).
+- All writes go through `atomic_write_file` (temp file, fsync, rename) in `document_crud.rs`.
 
 ### Known limitations
 

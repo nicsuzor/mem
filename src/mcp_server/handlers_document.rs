@@ -465,8 +465,16 @@ impl PkbSearchServer {
         }
 
         if let Some(ref filter) = fields_filter {
+            let keep_truncation_meta = !metadata_only && truncated && filter.contains("body");
             if let Some(map) = structured.as_object_mut() {
-                map.retain(|k, _| filter.contains(k));
+                map.retain(|k, _| {
+                    filter.contains(k)
+                        || (keep_truncation_meta
+                            && matches!(
+                                k.as_str(),
+                                "truncated" | "body_bytes" | "next_body_offset"
+                            ))
+                });
             }
         }
 
@@ -479,14 +487,7 @@ impl PkbSearchServer {
         {
             structured["frontmatter"] = frontmatter.clone();
         }
-        Self::enforce_item_max_bytes(
-            &mut structured,
-            explicit_max_bytes,
-            effective_max_bytes,
-            fields_filter
-                .as_ref()
-                .is_none_or(|f| f.contains("truncated")),
-        );
+        Self::enforce_item_max_bytes(&mut structured, explicit_max_bytes, effective_max_bytes);
 
         if format.eq_ignore_ascii_case("json") {
             let json_str = serde_json::to_string(&structured).unwrap_or_default();
@@ -494,7 +495,25 @@ impl PkbSearchServer {
         }
 
         if format.eq_ignore_ascii_case("body") {
-            return Ok(Self::structured_result(truncated_body, structured));
+            let text_out = if truncated {
+                if detail == Some("summary") {
+                    format!(
+                        "{truncated_body}\n\n…[truncated: summary excerpt of {total_bytes} bytes — omit detail='summary' to read the full body]"
+                    )
+                } else {
+                    let shown_start = body.floor_char_boundary(body_offset.min(total_bytes));
+                    let shown_end = shown_start + truncated_body.len();
+                    let next_hint = next_body_offset
+                        .map(|off| format!(" — pass body_offset={off} to read the next page"))
+                        .unwrap_or_default();
+                    format!(
+                        "{truncated_body}\n\n…[truncated: showing bytes {shown_start}..{shown_end} of {total_bytes} (max_bytes={effective_max_bytes}){next_hint}]"
+                    )
+                }
+            } else {
+                truncated_body
+            };
+            return Ok(Self::structured_result(text_out, structured));
         }
 
         if metadata_only {

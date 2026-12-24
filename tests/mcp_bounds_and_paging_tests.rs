@@ -1274,3 +1274,469 @@ fn test_published_schema_bounds_and_descriptions() {
         "update_task description must note contact details live in body: {update_task_desc}"
     );
 }
+
+// =========================================================================
+// 11. Review regressions: fields truncation metadata, format="body" notice,
+//     separate fan-in budget, literal/regex search contact PII stripping
+// =========================================================================
+
+#[test]
+fn test_fields_with_body_preserves_truncation_metadata_and_format_body_notice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let works_dir = tmp.path().join("works");
+    let tasks_dir = tmp.path().join("tasks");
+    std::fs::create_dir_all(&works_dir).unwrap();
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+
+    let long_body = build_multibyte_45kb_body();
+    std::fs::write(
+        works_dir.join("work-fields-long.md"),
+        format!(
+            "---\nid: work-fields-long\ntitle: Long Work Fields\ntype: work\n---\n\n{long_body}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        works_dir.join("work-short.md"),
+        "---\nid: work-short\ntitle: Short Work\ntype: work\n---\n\nShort body content.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tasks_dir.join("task-fields-long.md"),
+        format!(
+            "---\nid: task-fields-long\ntitle: Long Task Fields\ntype: task\nstatus: ready\n---\n\n{long_body}\n"
+        ),
+    )
+    .unwrap();
+
+    let server = make_server(tmp.path(), false);
+
+    // get_document with fields=["id", "body"] retains truncated/body_bytes/next_body_offset
+    let doc_p1 = structured(
+        server
+            .dispatch_tool_sync(
+                "get_document",
+                &json!({ "id": "work-fields-long", "fields": ["id", "body"] }),
+            )
+            .expect("get_document fields=[id,body] page 1"),
+    );
+    assert_eq!(doc_p1["truncated"].as_bool(), Some(true));
+    assert_eq!(doc_p1["body_bytes"].as_u64(), Some(long_body.len() as u64));
+    let doc_next = doc_p1["next_body_offset"]
+        .as_u64()
+        .expect("get_document fields=[id,body] must keep next_body_offset") as usize;
+    let doc_b1 = doc_p1["body"].as_str().expect("page 1 body");
+
+    let doc_p2 = structured(
+        server
+            .dispatch_tool_sync(
+                "get_document",
+                &json!({
+                    "id": "work-fields-long",
+                    "fields": ["id", "body"],
+                    "body_offset": doc_next
+                }),
+            )
+            .expect("get_document fields=[id,body] page 2"),
+    );
+    let doc_b2 = doc_p2["body"].as_str().expect("page 2 body");
+    assert_eq!(format!("{doc_b1}{doc_b2}"), long_body);
+    assert!(doc_p2.get("truncated").is_none());
+    assert!(doc_p2.get("body_bytes").is_none());
+    assert!(doc_p2.get("next_body_offset").is_none());
+
+    // get_task with fields=["id", "body"] retains truncated/body_bytes/next_body_offset
+    let task_p1 = structured(
+        server
+            .dispatch_tool_sync(
+                "get_task",
+                &json!({ "id": "task-fields-long", "fields": ["id", "body"] }),
+            )
+            .expect("get_task fields=[id,body] page 1"),
+    );
+    assert_eq!(task_p1["truncated"].as_bool(), Some(true));
+    assert_eq!(task_p1["body_bytes"].as_u64(), Some(long_body.len() as u64));
+    let task_next = task_p1["next_body_offset"]
+        .as_u64()
+        .expect("get_task fields=[id,body] must keep next_body_offset") as usize;
+    let task_b1 = task_p1["body"].as_str().expect("task page 1 body");
+
+    let task_p2 = structured(
+        server
+            .dispatch_tool_sync(
+                "get_task",
+                &json!({
+                    "id": "task-fields-long",
+                    "fields": ["id", "body"],
+                    "body_offset": task_next
+                }),
+            )
+            .expect("get_task fields=[id,body] page 2"),
+    );
+    let task_b2 = task_p2["body"].as_str().expect("task page 2 body");
+    assert_eq!(format!("{task_b1}{task_b2}"), long_body);
+
+    // fields without "body" does not emit truncation metadata
+    for (tool, id) in [
+        ("get_document", "work-fields-long"),
+        ("get_task", "task-fields-long"),
+    ] {
+        let proj = structured(
+            server
+                .dispatch_tool_sync(tool, &json!({ "id": id, "fields": ["id", "title"] }))
+                .expect("fields without body"),
+        );
+        assert!(proj.get("truncated").is_none(), "{tool} must omit truncated");
+        assert!(
+            proj.get("body_bytes").is_none(),
+            "{tool} must omit body_bytes"
+        );
+        assert!(
+            proj.get("next_body_offset").is_none(),
+            "{tool} must omit next_body_offset"
+        );
+    }
+
+    // format="body" appends paging notice in content[0].text when truncated, keeping structured body raw
+    let body_default = server
+        .dispatch_tool_sync(
+            "get_document",
+            &json!({ "id": "work-fields-long", "format": "body" }),
+        )
+        .expect("get_document format=body default");
+    let body_default_text = full_text(&body_default);
+    let body_default_sc = structured(body_default);
+    let raw_b1 = body_default_sc["body"].as_str().unwrap();
+    let raw_next = body_default_sc["next_body_offset"].as_u64().unwrap();
+    assert!(!raw_b1.contains("[truncated:"));
+    assert!(
+        body_default_text.contains("[truncated:")
+            && body_default_text.contains(&format!("body_offset={raw_next}")),
+        "format=body text must include truncation/paging notice: {body_default_text}"
+    );
+    assert!(body_default_text.starts_with(raw_b1));
+
+    let body_small = server
+        .dispatch_tool_sync(
+            "get_document",
+            &json!({ "id": "work-fields-long", "format": "body", "max_bytes": 100 }),
+        )
+        .expect("get_document format=body max_bytes=100");
+    let body_small_text = full_text(&body_small);
+    let body_small_sc = structured(body_small);
+    let raw_small = body_small_sc["body"].as_str().unwrap();
+    let raw_small_next = body_small_sc["next_body_offset"].as_u64().unwrap();
+    assert!(!raw_small.contains("[truncated:"));
+    assert!(
+        body_small_text.contains("[truncated:")
+            && body_small_text.contains("max_bytes=100")
+            && body_small_text.contains(&format!("body_offset={raw_small_next}")),
+        "format=body text must include max_bytes/body_offset notice: {body_small_text}"
+    );
+
+    // Final page and short body omit the truncation notice
+    let body_final = server
+        .dispatch_tool_sync(
+            "get_document",
+            &json!({
+                "id": "work-fields-long",
+                "format": "body",
+                "body_offset": raw_next
+            }),
+        )
+        .expect("get_document format=body final page");
+    let body_final_text = full_text(&body_final);
+    assert!(!body_final_text.contains("[truncated:"));
+
+    let body_short = server
+        .dispatch_tool_sync(
+            "get_document",
+            &json!({ "id": "work-short", "format": "body" }),
+        )
+        .expect("get_document format=body short");
+    assert_eq!(full_text(&body_short), "Short body content.");
+}
+
+#[test]
+fn test_fan_in_budgeted_separately_from_large_body_and_mixed_fan_in_sizes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let notes_dir = tmp.path().join("notes");
+    let tasks_dir = tmp.path().join("tasks");
+    std::fs::create_dir_all(&notes_dir).unwrap();
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+
+    let body_32k = "A".repeat(32_000);
+    let body_45k = build_multibyte_45kb_body();
+
+    std::fs::write(
+        notes_dir.join("doc-32k.md"),
+        format!("---\nid: doc-32k\ntitle: Doc 32K\ntype: knowledge\n---\n\n{body_32k}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        notes_dir.join("doc-45k.md"),
+        format!("---\nid: doc-45k\ntitle: Doc 45K\ntype: knowledge\n---\n\n{body_45k}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        tasks_dir.join("task-32k.md"),
+        format!(
+            "---\nid: task-32k\ntitle: Task 32K\ntype: task\nstatus: ready\n---\n\n{body_32k}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        tasks_dir.join("task-45k.md"),
+        format!(
+            "---\nid: task-45k\ntitle: Task 45K\ntype: task\nstatus: ready\n---\n\n{body_45k}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        tasks_dir.join("task-mixed.md"),
+        "---\nid: task-mixed\ntitle: Mixed Fan-in Task\ntype: task\nstatus: ready\n---\n\nMixed body.\n",
+    )
+    .unwrap();
+
+    for i in 0..10 {
+        for target in ["doc-32k", "doc-45k"] {
+            std::fs::write(
+                notes_dir.join(format!("ref-{target}-{i:02}.md")),
+                format!(
+                    "---\nid: ref-{target}-{i:02}\ntitle: Ref {i:02}\ntype: knowledge\nlinks:\n  - to: {target}\n    label: serves\n---\n\nRef.\n"
+                ),
+            )
+            .unwrap();
+        }
+        for target in ["task-32k", "task-45k"] {
+            std::fs::write(
+                tasks_dir.join(format!("child-{target}-{i:02}.md")),
+                format!(
+                    "---\nid: child-{target}-{i:02}\ntitle: Child {i:02}\ntype: task\nstatus: ready\nparent: {target}\n---\n\nChild.\n"
+                ),
+            )
+            .unwrap();
+        }
+    }
+
+    // Mixed fan-in: 400 children (> 32 KiB, also populates links_in via part_of) + 3 blocks (~300 bytes)
+    for i in 0..400 {
+        std::fs::write(
+            tasks_dir.join(format!("mixed-child-{i:03}.md")),
+            format!(
+                "---\nid: mixed-child-{i:03}\ntitle: Very Long Mixed Child Task Title Number {i:03}\ntype: task\nstatus: ready\nparent: task-mixed\n---\n\nChild.\n"
+            ),
+        )
+        .unwrap();
+    }
+    for i in 0..3 {
+        std::fs::write(
+            tasks_dir.join(format!("mixed-blocked-{i:02}.md")),
+            format!(
+                "---\nid: mixed-blocked-{i:02}\ntitle: Mixed Blocked {i:02}\ntype: task\nstatus: ready\ndepends_on: [task-mixed]\n---\n\nBlocked.\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let server = make_server(tmp.path(), false);
+
+    // ~32 KiB body fits cleanly: modest fan-in kept and truncated=false
+    let doc_32k = structured(
+        server
+            .dispatch_tool_sync(
+                "get_document",
+                &json!({ "id": "doc-32k", "include_fan_in": true, "format": "json" }),
+            )
+            .expect("get_document doc-32k"),
+    );
+    assert_eq!(doc_32k["truncated"].as_bool(), Some(false));
+    assert_eq!(doc_32k["links_in"].as_array().unwrap().len(), 10);
+
+    let task_32k = structured(
+        server
+            .dispatch_tool_sync(
+                "get_task",
+                &json!({ "id": "task-32k", "include_fan_in": true }),
+            )
+            .expect("get_task task-32k"),
+    );
+    assert_eq!(task_32k["truncated"].as_bool(), Some(false));
+    assert_eq!(task_32k["children"].as_array().unwrap().len(), 10);
+
+    // 45 KiB body is sliced to <= 32 KiB, yet modest fan-in arrays are kept (both default & explicit max_bytes=32768)
+    for max_bytes_opt in [None, Some(32_768)] {
+        let mut doc_args = json!({ "id": "doc-45k", "include_fan_in": true, "format": "json" });
+        let mut task_args = json!({ "id": "task-45k", "include_fan_in": true });
+        if let Some(mb) = max_bytes_opt {
+            doc_args["max_bytes"] = json!(mb);
+            task_args["max_bytes"] = json!(mb);
+        }
+
+        let doc_45k = structured(
+            server
+                .dispatch_tool_sync("get_document", &doc_args)
+                .expect("get_document doc-45k"),
+        );
+        assert_eq!(doc_45k["truncated"].as_bool(), Some(true));
+        assert!(doc_45k["next_body_offset"].as_u64().is_some());
+        assert!(doc_45k["body"].as_str().unwrap().len() <= 32_768);
+        assert_eq!(
+            doc_45k["links_in"].as_array().unwrap().len(),
+            10,
+            "modest links_in must not be shed due to large body (max_bytes={max_bytes_opt:?})"
+        );
+
+        let task_45k = structured(
+            server
+                .dispatch_tool_sync("get_task", &task_args)
+                .expect("get_task task-45k"),
+        );
+        assert_eq!(task_45k["truncated"].as_bool(), Some(true));
+        assert!(task_45k["next_body_offset"].as_u64().is_some());
+        assert!(task_45k["body"].as_str().unwrap().len() <= 32_768);
+        assert_eq!(
+            task_45k["children"].as_array().unwrap().len(),
+            10,
+            "modest children must not be shed due to large body (max_bytes={max_bytes_opt:?})"
+        );
+    }
+
+    // Mixed fan-in sizes: huge children/links_in shed, modest blocks kept
+    let mixed = structured(
+        server
+            .dispatch_tool_sync(
+                "get_task",
+                &json!({ "id": "task-mixed", "include_fan_in": true }),
+            )
+            .expect("get_task task-mixed"),
+    );
+    assert_eq!(mixed["truncated"].as_bool(), Some(true));
+    assert!(
+        mixed.get("children").is_none(),
+        "huge children array must be shed"
+    );
+    assert!(
+        mixed.get("links_in").is_none(),
+        "huge links_in array (400 part_of + 3 needs) must be shed"
+    );
+    assert_eq!(mixed["children_count"].as_u64(), Some(400));
+    assert_eq!(
+        mixed["blocks"].as_array().unwrap().len(),
+        3,
+        "modest blocks must be kept when only children/links_in exceed budget"
+    );
+}
+
+#[test]
+fn test_literal_and_regex_search_strip_contact_pii_frontmatter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let contacts_dir = tmp.path().join("contacts");
+    std::fs::create_dir_all(&contacts_dir).unwrap();
+
+    // Line numbers (1-based) are checked below:
+    // line 22: "Body email: body-public@example.org"
+    // line 23: "Body phone: +1-555-0177"
+    let content = [
+        "---",                                         // 1
+        "id: contact-literal-pii",                     // 2
+        "title: Literal Contact Test",                 // 3
+        "type: contact",                               // 4
+        "name: HiddenFmName",                          // 5
+        "kind: person",                                // 6
+        "email: hidden-fm@example.org",                // 7
+        "phone: \"+1-555-0199\"",                      // 8
+        "org: HiddenFmOrg",                            // 9
+        "organization: HiddenFmOrganization",          // 10
+        "organisation: HiddenFmOrganisation",          // 11
+        "affiliation: HiddenFmAffiliation",            // 12
+        "url:",                                        // 13
+        "- https://example.org/hidden-list-url",       // 14
+        "handle: hidden_fm_handle",                    // 15
+        "orcid: 0000-0000-0000-9999",                  // 16
+        "contact:",                                    // 17
+        "  nested_email: nested-hidden@example.org",   // 18
+        "  nested_phone: \"+1-555-0188\"",             // 19
+        "role: Chief Mathematician",                   // 20
+        "---",                                         // 21
+        "Body email: body-public@example.org",         // 22
+        "Body phone: +1-555-0177",                     // 23
+    ]
+    .join("\n");
+    std::fs::write(contacts_dir.join("contact-literal-pii.md"), content).unwrap();
+
+    let server = make_server(tmp.path(), false);
+
+    let pii_queries = [
+        ("HiddenFmName", false),
+        ("hidden-fm@example.org", false),
+        ("+1-555-0199", false),
+        ("HiddenFmOrg", false),
+        ("HiddenFmOrganization", false),
+        ("HiddenFmOrganisation", false),
+        ("HiddenFmAffiliation", false),
+        ("hidden-list-url", false),
+        ("hidden_fm_handle", false),
+        ("0000-0000-0000-9999", false),
+        ("nested-hidden@example.org", false),
+        ("+1-555-0188", false),
+        (r"hidden-fm@example\.org", true),
+        (r"\+1-555-0199", true),
+        (r"nested-hidden@example\.org", true),
+        (r"0000-0000-0000-9999", true),
+    ];
+    for (q, is_regex) in pii_queries {
+        let res = structured(
+            server
+                .dispatch_tool_sync(
+                    "search",
+                    &json!({
+                        "query": q,
+                        "mode": "literal",
+                        "regex": is_regex,
+                        "format": "json"
+                    }),
+                )
+                .expect("literal search"),
+        );
+        assert_eq!(
+            res["total"].as_u64(),
+            Some(0),
+            "literal search (regex={is_regex}) must strip frontmatter PII for query '{q}': {res}"
+        );
+    }
+
+    // Non-PII frontmatter key (role) and body contact details remain searchable with exact line numbers.
+    for (q, is_regex, expected_line) in [
+        ("Chief Mathematician", false, 20),
+        (r"Chief\s+Mathematician", true, 20),
+        ("body-public@example.org", false, 22),
+        (r"body-public@example\.org", true, 22),
+        ("+1-555-0177", false, 23),
+        (r"\+1-555-0177", true, 23),
+    ] {
+        let res = structured(
+            server
+                .dispatch_tool_sync(
+                    "search",
+                    &json!({
+                        "query": q,
+                        "mode": "literal",
+                        "regex": is_regex,
+                        "format": "json"
+                    }),
+                )
+                .expect("literal search"),
+        );
+        assert_eq!(
+            res["total"].as_u64(),
+            Some(1),
+            "literal search (regex={is_regex}) must still match '{q}': {res}"
+        );
+        assert_eq!(
+            res["results"][0]["line"].as_u64(),
+            Some(expected_line),
+            "literal search (regex={is_regex}) must preserve original 1-based line number for '{q}': {res}"
+        );
+    }
+}

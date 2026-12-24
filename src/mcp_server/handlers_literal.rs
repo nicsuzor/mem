@@ -1,9 +1,10 @@
 //! Literal (exact substring / regex) search: `search` with `mode: "literal"`.
 //!
-//! No embeddings, no fusion, no ranking priors. Every document whose raw file
-//! text (frontmatter + body) contains the query is a hit, and `total` is the
-//! true number of matching documents. Tier, privacy, superseded, `type`,
-//! `genre`, date, `actionable_only`, and `include_done` gates match hybrid search.
+//! No embeddings, no fusion, no ranking priors. Every document whose file
+//! text (frontmatter with legacy contact PII keys stripped, plus body) contains
+//! the query is a hit, and `total` is the true number of matching documents.
+//! Tier, privacy, superseded, `type`, `genre`, date, `actionable_only`, and
+//! `include_done` gates match hybrid search.
 
 use rmcp::model::*;
 use rmcp::ErrorData as McpError;
@@ -54,6 +55,64 @@ fn snippet_around(line: &str, start: usize, end: usize) -> String {
         s.push('…');
     }
     s
+}
+
+/// Yield `(1-based line_no, line)` while skipping YAML frontmatter entries
+/// whose top-level key is a legacy contact PII key (preserving original line numbers).
+fn searchable_lines(text: &str) -> Vec<(usize, &str)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let has_fm_open = lines
+        .first()
+        .is_some_and(|l| l.strip_prefix('\u{feff}').unwrap_or(l).trim_end() == "---");
+    let fm_end = if has_fm_open {
+        lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, l)| matches!(l.trim_end(), "---" | "..."))
+            .map(|(idx, _)| idx)
+    } else {
+        None
+    };
+
+    let Some(fm_end) = fm_end else {
+        return lines
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| (i + 1, l))
+            .collect();
+    };
+
+    let mut out = Vec::with_capacity(lines.len());
+    out.push((1, lines[0]));
+    let mut skipping_pii_key = false;
+    for (i, line) in lines.iter().enumerate().take(fm_end).skip(1) {
+        if line.is_empty()
+            || line.starts_with(' ')
+            || line.starts_with('\t')
+            || line.starts_with('-')
+        {
+            if !skipping_pii_key {
+                out.push((i + 1, *line));
+            }
+        } else if line.starts_with('#') {
+            skipping_pii_key = false;
+            out.push((i + 1, *line));
+        } else if let Some((raw_key, _)) = line.split_once(':') {
+            let key = raw_key.trim().trim_matches(|c| c == '"' || c == '\'');
+            skipping_pii_key = super::helpers::is_contact_pii_frontmatter_key(key);
+            if !skipping_pii_key {
+                out.push((i + 1, *line));
+            }
+        } else {
+            skipping_pii_key = false;
+            out.push((i + 1, *line));
+        }
+    }
+    for (i, line) in lines.iter().enumerate().skip(fm_end) {
+        out.push((i + 1, *line));
+    }
+    out
 }
 
 struct LiteralHit {
@@ -258,11 +317,11 @@ impl PkbSearchServer {
             }
             let mut count = 0usize;
             let mut first: Option<(usize, String)> = None;
-            for (i, line) in text.lines().enumerate() {
+            for (line_no, line) in searchable_lines(&text) {
                 for m in re.find_iter(line) {
                     count += 1;
                     if first.is_none() {
-                        first = Some((i + 1, snippet_around(line, m.start(), m.end())));
+                        first = Some((line_no, snippet_around(line, m.start(), m.end())));
                     }
                 }
             }

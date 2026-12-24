@@ -1415,20 +1415,21 @@ impl PkbSearchServer {
         }
 
         if let Some(ref filter) = fields_filter {
+            let keep_truncation_meta = !metadata_only && truncated && filter.contains("body");
             if let Some(map) = result.as_object_mut() {
-                map.retain(|k, _| filter.contains(k));
+                map.retain(|k, _| {
+                    filter.contains(k)
+                        || (keep_truncation_meta
+                            && matches!(
+                                k.as_str(),
+                                "truncated" | "body_bytes" | "next_body_offset"
+                            ))
+                });
             }
         }
 
         Self::prune_null_and_empty(&mut result);
-        Self::enforce_item_max_bytes(
-            &mut result,
-            explicit_max_bytes,
-            effective_max_bytes,
-            fields_filter
-                .as_ref()
-                .is_none_or(|f| f.contains("truncated")),
-        );
+        Self::enforce_item_max_bytes(&mut result, explicit_max_bytes, effective_max_bytes);
 
         let json = serde_json::to_string(&result).unwrap_or_default();
         Ok(Self::structured_result(json, result))

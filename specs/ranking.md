@@ -90,7 +90,7 @@ Roots are the uncompleted actionable tasks with no parent, or whose parent is no
 
 Every ordered surface goes through it, via `GraphStore::sort_by_display` / `sort_by_display_with_sort`:
 
-- `list_tasks` (all views and formats) and `nested_tasks` siblings (`graph_display::sort_siblings`);
+- `list_tasks` (all views, formats, and `nested: true` siblings via `graph_display::sort_siblings`);
 - the `ready`, `blocked` and `roots` lists, `all_tasks` and `all_nodes_with_id`;
 - `pkb tasks` (flat and tree) and `pkb focus`;
 - focus picks (`GraphStore::focus_picks`): the cliff lane, then the head of `display_cmp` over ready work;
@@ -109,7 +109,7 @@ These are computed during the build and shown by tools. None of them enters `flo
 | `scope` | Recursive count of distinct descendants through parent-child edges (cycle-protected). | Graph JSON. |
 | `uncertainty` | `clamp(1 − confidence, 0, 1)` when `confidence` is set; else 0.50 when the body carries a genuine open question (`detect_open_question`); else 0.0. Missing acceptance criteria, body length and child count feed nothing. | The exploration weight in `display_rank::compute_draw_distribution`, which no tool calls today (`flow-rule.md` §6). |
 | `target_ancestors` | Ancestors reachable through `parent`, `contributes_to` and `closes` edges. | Graph JSON; typed facts. |
-| `pagerank` | Power iteration, 20 iterations, damping 0.85 (`src/metrics.rs`). | `top_n_by_metric`, `get_network_metrics`, `pkb metrics`. |
+| `pagerank` | Power iteration, 20 iterations, damping 0.85 (`src/metrics.rs`). | `pkb metrics`, `export_graph` (JSON). |
 | `betweenness` | Exact Brandes over all edges, undirected normalisation. | As `pagerank`. |
 | `indegree`, `outdegree` | Edge counts over all edge types. | As `pagerank`. |
 

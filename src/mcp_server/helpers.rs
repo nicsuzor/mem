@@ -25,13 +25,16 @@ pub(crate) const CONTACT_PII_FRONTMATTER_KEYS: &[&str] = &[
     "contact",
 ];
 
+/// Return true if `key` is a legacy contact PII frontmatter key (case-insensitive).
+pub(crate) fn is_contact_pii_frontmatter_key(key: &str) -> bool {
+    CONTACT_PII_FRONTMATTER_KEYS
+        .iter()
+        .any(|pii| key.eq_ignore_ascii_case(pii))
+}
+
 /// Remove legacy contact PII keys from a parsed JSON frontmatter object (case-insensitive).
 pub(crate) fn strip_contact_pii_frontmatter(fm: &mut serde_json::Map<String, JsonValue>) {
-    fm.retain(|k, _| {
-        !CONTACT_PII_FRONTMATTER_KEYS
-            .iter()
-            .any(|pii| k.eq_ignore_ascii_case(pii))
-    });
+    fm.retain(|k, _| !is_contact_pii_frontmatter_key(k));
 }
 
 impl PkbSearchServer {
@@ -248,34 +251,25 @@ impl PkbSearchServer {
         }
     }
 
-    /// Enforce `max_bytes` across the entire serialized JSON item (not just `body`).
-    /// When `explicit_max_bytes` is `Some(max)`, sheds oversized non-body fields down
-    /// to `max` (including `frontmatter` if necessary). When `explicit_max_bytes` is
-    /// `None`, still sheds unbounded fan-in arrays (`links_in`, `children`, `subtasks`,
-    /// `blocks`, `soft_blocks`, `contributed_by`, `routes`) if the serialized item
-    /// exceeds `effective_max_bytes`, preserving compact `frontmatter` on normal reads.
-    /// Leaves `body` unmodified so `body_offset` paging concatenates losslessly.
+    /// Enforce `max_bytes` on non-body serialized fields separately from `body`
+    /// (which is already bounded by `slice_body_page`).
+    ///
+    /// - When `explicit_max_bytes` is `None`, only the combined serialized size
+    ///   of present unbounded fan-in / route arrays (`DEFAULT_FAN_IN_SHED_KEYS`)
+    ///   is checked against `effective_max_bytes`; oversized keys are shed
+    ///   largest-first while preserving compact `frontmatter` and `body`.
+    /// - When `explicit_max_bytes` is `Some(max)`, the serialized size of all
+    ///   non-`body` fields is checked against `max`; keys are shed largest-first
+    ///   within priority tiers: (1) fan-in / route arrays, (2) other link/list
+    ///   arrays, (3) `frontmatter`.
+    ///
+    /// Leaves `body` unmodified so `body_offset` paging concatenates losslessly,
+    /// and sets `truncated: true` whenever any key is shed.
     pub(crate) fn enforce_item_max_bytes(
         obj: &mut JsonValue,
         explicit_max_bytes: Option<usize>,
         effective_max_bytes: usize,
-        wants_truncated_flag: bool,
     ) {
-        const FULL_SHED_KEYS: &[&str] = &[
-            "links_in",
-            "children",
-            "subtasks",
-            "blocks",
-            "soft_blocks",
-            "contributed_by",
-            "links_out",
-            "routes",
-            "depends_on",
-            "closes",
-            "goals",
-            "contributes_to",
-            "frontmatter",
-        ];
         const DEFAULT_FAN_IN_SHED_KEYS: &[&str] = &[
             "links_in",
             "children",
@@ -285,30 +279,81 @@ impl PkbSearchServer {
             "contributed_by",
             "routes",
         ];
-        let (max, shed_keys) = match explicit_max_bytes {
-            Some(m) => (m, FULL_SHED_KEYS),
-            None => (effective_max_bytes, DEFAULT_FAN_IN_SHED_KEYS),
-        };
-        let serialized_len = |v: &JsonValue| serde_json::to_string(v).map(|s| s.len()).unwrap_or(0);
-        if serialized_len(obj) <= max {
-            return;
-        }
+        const OTHER_LINK_SHED_KEYS: &[&str] = &[
+            "links_out",
+            "depends_on",
+            "closes",
+            "goals",
+            "contributes_to",
+        ];
+        const FRONTMATTER_SHED_KEYS: &[&str] = &["frontmatter"];
+
         let Some(map) = obj.as_object_mut() else {
             return;
         };
-        let mut shed_any = false;
-        for key in shed_keys {
-            if !map.contains_key(*key) {
-                continue;
-            }
-            if serialized_len(&JsonValue::Object(map.clone())) <= max {
-                break;
-            }
-            if map.remove(*key).is_some() {
-                shed_any = true;
+        let value_len = |v: &JsonValue| serde_json::to_string(v).map(|s| s.len()).unwrap_or(0);
+        let obj_len = |entry_sum: usize, count: usize| -> usize {
+            2 + entry_sum + count.saturating_sub(1)
+        };
+        let entry_len = |k: &str, v_len: usize| k.len() + 3 + v_len;
+
+        let (max, tiers): (usize, &[&[&str]]) = match explicit_max_bytes {
+            Some(m) => (
+                m,
+                &[
+                    DEFAULT_FAN_IN_SHED_KEYS,
+                    OTHER_LINK_SHED_KEYS,
+                    FRONTMATTER_SHED_KEYS,
+                ],
+            ),
+            None => (effective_max_bytes, &[DEFAULT_FAN_IN_SHED_KEYS]),
+        };
+
+        let mut entry_sum = 0usize;
+        let mut entry_count = 0usize;
+        let mut key_lens: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (k, v) in map.iter() {
+            let include = match explicit_max_bytes {
+                Some(_) => k != "body",
+                None => DEFAULT_FAN_IN_SHED_KEYS.contains(&k.as_str()),
+            };
+            if include {
+                let vl = value_len(v);
+                entry_sum += entry_len(k, vl);
+                entry_count += 1;
+                key_lens.insert(k.clone(), vl);
             }
         }
-        if shed_any && (wants_truncated_flag || map.contains_key("truncated")) {
+
+        if obj_len(entry_sum, entry_count) <= max {
+            return;
+        }
+
+        let mut shed_any = false;
+        for tier in tiers {
+            if obj_len(entry_sum, entry_count) <= max {
+                break;
+            }
+            let mut candidates: Vec<(usize, usize, &str)> = tier
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, &k)| key_lens.get(k).map(|&vl| (vl, idx, k)))
+                .collect();
+            candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            for (vl, _, key) in candidates {
+                if obj_len(entry_sum, entry_count) <= max {
+                    break;
+                }
+                if map.remove(key).is_some() {
+                    entry_sum = entry_sum.saturating_sub(entry_len(key, vl));
+                    entry_count = entry_count.saturating_sub(1);
+                    shed_any = true;
+                }
+            }
+        }
+
+        if shed_any {
             map.insert("truncated".to_string(), JsonValue::Bool(true));
         }
     }
