@@ -4,9 +4,11 @@
 //! 1. Candidate pool union: P = P_dense (top 100) union P_lex (top 100) union direct exact-ID matches.
 //! 2. Raw-score silence floor: unless an exact-ID match is present, if
 //!    max_{d in P} s_raw^dense(q, d) < 0.55 and (max_{d in P} s_raw^lex(q, d) == 0
-//!    or query has >= 3 content terms with no lexical hit matching >= 2 terms),
+//!    or no lexical hit matches at least ceil(0.75 * Q) deduplicated content terms),
 //!    return [] before min-max normalisation. When dense is below 0.55 and lexical
-//!    survives, s_norm^dense is forced to 0.0 so background cosine noise is never stretched.
+//!    survives, s_norm^dense is forced to 0.0 so background cosine noise is never stretched,
+//!    and non-exact lexical hits below the coverage threshold are zeroed and excluded from
+//!    max_lex_non_exact.
 //! 3. Query-local min-max normalisation: s_norm^m(q, d) over P with epsilon 1e-9;
 //!    when |P| == 1, set s_norm = 1.0 for the surviving modality.
 //! 4. Adaptive convex combination (TM2C2):
@@ -33,6 +35,22 @@ pub const DENSE_CALIBRATION_CEILING: f32 = 0.90;
 
 /// Damping factor applied to single-term lexical matches on queries with >= 3 content terms.
 pub const SINGLE_TERM_LEX_DAMPING: f32 = 0.35;
+
+/// Numerator and denominator for the minimum fraction of deduplicated query content terms
+/// a non-exact lexical candidate must match when dense cosine is below the silence floor.
+pub const DENSE_SILENT_MIN_LEX_COVERAGE_NUM: usize = 3;
+pub const DENSE_SILENT_MIN_LEX_COVERAGE_DEN: usize = 4;
+
+/// Minimum distinct content terms a non-exact lexical candidate must match to survive
+/// when dense cosine is below [`SILENCE_FLOOR_COSINE`]: `ceil(0.75 * Q)`.
+#[inline]
+pub fn required_dense_silent_lex_terms(query_content_terms: usize) -> usize {
+    if query_content_terms == 0 {
+        return 0;
+    }
+    (query_content_terms * DENSE_SILENT_MIN_LEX_COVERAGE_NUM)
+        .div_ceil(DENSE_SILENT_MIN_LEX_COVERAGE_DEN)
+}
 
 /// Default relevance and relative drop-off floors for `hydrate` and `search`.
 pub const DEFAULT_FUSED_HYDRATE_FLOOR: f32 = 0.28;
@@ -736,8 +754,11 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
         .fold(0.0f32, f32::max);
 
     let dense_below_floor = max_raw_dense < config.silence_floor_cosine;
+    let apply_dense_silent_lex_gate = !has_exact_id && dense_below_floor;
+    let query_content_tokens = crate::bm25::content_terms_v2(&clean_query).len();
+    let min_dense_silent_lex_terms = required_dense_silent_lex_terms(query_content_tokens);
 
-    if !has_exact_id && dense_below_floor {
+    if apply_dense_silent_lex_gate {
         if max_raw_lex <= 0.0 {
             return Ok(FusionOutcome {
                 results: Vec::new(),
@@ -746,12 +767,13 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                 deadline_exceeded: false,
             });
         }
-        let query_content_tokens = crate::bm25::content_terms_v2(&clean_query).len();
-        if query_content_tokens >= 3 {
-            let any_multi_term = map
-                .values()
-                .any(|c| c.in_lex && c.result.matched_terms >= 2);
-            if !any_multi_term {
+        if min_dense_silent_lex_terms > 0 {
+            let any_qualifying_lex = map.values().any(|c| {
+                c.in_lex
+                    && c.s_raw_lex > 0.0
+                    && c.result.matched_terms >= min_dense_silent_lex_terms
+            });
+            if !any_qualifying_lex {
                 return Ok(FusionOutcome {
                     results: Vec::new(),
                     reranker_degraded: false,
@@ -767,16 +789,24 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
 
     // 3. Calibrated dense scoring + ratio-to-max-non-exact lexical normalisation
     let alpha = compute_alpha(query, config);
-    let query_content_tokens = crate::bm25::content_terms_v2(&clean_query).len();
 
     if p_len == 1 {
         let c = &mut candidates[0];
+        let is_exact = is_exact_id_match(
+            query,
+            &c.result.id,
+            &c.result.path,
+            &graph_lookup.aliases(&c.result.id),
+        );
+        let lex_qualifies = !apply_dense_silent_lex_gate
+            || is_exact
+            || c.result.matched_terms >= min_dense_silent_lex_terms;
         let s_norm_dense = if !dense_below_floor && c.in_dense {
             calibrate_dense_score(c.s_raw_dense, config.silence_floor_cosine)
         } else {
             0.0
         };
-        let mut s_norm_lex = if c.in_lex && c.s_raw_lex > 0.0 {
+        let mut s_norm_lex = if c.in_lex && c.s_raw_lex > 0.0 && lex_qualifies {
             1.0
         } else {
             0.0
@@ -797,7 +827,21 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
     } else {
         let max_lex = candidates
             .iter()
-            .filter(|c| c.in_lex && c.s_raw_lex > 0.0)
+            .filter(|c| {
+                if !c.in_lex || c.s_raw_lex <= 0.0 {
+                    return false;
+                }
+                if !apply_dense_silent_lex_gate {
+                    return true;
+                }
+                let is_exact = is_exact_id_match(
+                    query,
+                    &c.result.id,
+                    &c.result.path,
+                    &graph_lookup.aliases(&c.result.id),
+                );
+                is_exact || c.result.matched_terms >= min_dense_silent_lex_terms
+            })
             .map(|c| c.s_raw_lex)
             .fold(0.0f32, f32::max);
         let max_lex_non_exact = {
@@ -806,6 +850,8 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                 .filter(|c| {
                     c.in_lex
                         && c.s_raw_lex > 0.0
+                        && (!apply_dense_silent_lex_gate
+                            || c.result.matched_terms >= min_dense_silent_lex_terms)
                         && !is_exact_id_match(
                             query,
                             &c.result.id,
@@ -829,11 +875,22 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                 calibrate_dense_score(c.s_raw_dense, config.silence_floor_cosine)
             };
 
-            let mut s_norm_lex = if !c.in_lex || c.s_raw_lex <= 0.0 || max_lex_non_exact <= 0.0 {
-                0.0
-            } else {
-                (c.s_raw_lex / max_lex_non_exact).clamp(0.0, 1.0)
-            };
+            let is_exact = apply_dense_silent_lex_gate
+                && is_exact_id_match(
+                    query,
+                    &c.result.id,
+                    &c.result.path,
+                    &graph_lookup.aliases(&c.result.id),
+                );
+            let lex_qualifies = !apply_dense_silent_lex_gate
+                || is_exact
+                || c.result.matched_terms >= min_dense_silent_lex_terms;
+            let mut s_norm_lex =
+                if !c.in_lex || c.s_raw_lex <= 0.0 || max_lex_non_exact <= 0.0 || !lex_qualifies {
+                    0.0
+                } else {
+                    (c.s_raw_lex / max_lex_non_exact).clamp(0.0, 1.0)
+                };
             if query_content_tokens >= 3 && c.result.matched_terms == 1 {
                 s_norm_lex *= SINGLE_TERM_LEX_DAMPING;
             }
@@ -1353,7 +1410,9 @@ mod tests {
     fn test_silence_floor_lex_above_threshold_passes() {
         let config = RankingConfig::default();
         let vec_res = vec![make_result("doc_1", "Low match", 0.20, None)];
-        let bm25_res = vec![make_result("doc_2", "Lexical match", 5.2, None)];
+        let mut lex_hit = make_result("doc_2", "Lexical match", 5.2, None);
+        lex_hit.matched_terms = 2;
+        let bm25_res = vec![lex_hit];
 
         let fused = fuse_tm2c2(
             vec_res,
@@ -1368,7 +1427,7 @@ mod tests {
         assert_eq!(
             fused.len(),
             2,
-            "Positive lexical score must pass silence floor"
+            "Positive lexical score meeting coverage threshold must pass silence floor"
         );
     }
 
@@ -2435,6 +2494,80 @@ mod tests {
     }
 
     #[test]
+    fn test_required_dense_silent_lex_terms_coverage() {
+        let expected = [
+            (0, 0),
+            (1, 1),
+            (2, 2),
+            (3, 3),
+            (4, 3),
+            (5, 4),
+            (6, 5),
+            (7, 6),
+            (8, 6),
+        ];
+        for (q, req) in expected {
+            assert_eq!(
+                required_dense_silent_lex_terms(q),
+                req,
+                "required_dense_silent_lex_terms({q})"
+            );
+        }
+    }
+
+    #[test]
+    fn test_single_term_damping_above_floor_and_pure_semantic_hydrate_floor() {
+        let config = RankingConfig::default();
+
+        // When dense is above floor, single-term lexical damping still penalizes 1-term hits.
+        let dense_ok = vec![
+            make_result("doc_multi", "Multi Term", 0.72, None),
+            make_result("doc_single", "Single Term", 0.72, None),
+        ];
+        let mut lex_multi = make_result("doc_multi", "Multi Term", 10.0, None);
+        lex_multi.matched_terms = 3;
+        let mut lex_single = make_result("doc_single", "Single Term", 10.0, None);
+        lex_single.matched_terms = 1;
+        let fused = fuse_tm2c2(
+            dense_ok,
+            vec![lex_multi, lex_single],
+            "model selection policy architecture",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+        assert_eq!(fused[0].id, "doc_multi");
+        assert!(
+            fused[1].score < fused[0].score,
+            "single-term match ({}) must rank below multi-term ({}) when dense is above floor",
+            fused[1].score,
+            fused[0].score
+        );
+
+        // Pure-semantic cosine in 0.68..=0.72 clears DEFAULT_FUSED_HYDRATE_FLOOR (0.28).
+        for raw_cos in [0.68f32, 0.70, 0.72] {
+            let pure_sem = fuse_tm2c2(
+                vec![make_result("doc_sem", "Semantic Paraphrase", raw_cos, None)],
+                vec![],
+                "pure semantic paraphrase query",
+                &config,
+                None,
+                &(),
+                None,
+                5,
+            );
+            assert_eq!(pure_sem.len(), 1);
+            assert!(
+                pure_sem[0].score >= DEFAULT_FUSED_HYDRATE_FLOOR,
+                "pure-semantic cosine {raw_cos} scored {} (< hydrate floor {DEFAULT_FUSED_HYDRATE_FLOOR})",
+                pure_sem[0].score
+            );
+        }
+    }
+
+    #[test]
     fn test_silence_floor_recalibrated_055_and_multiterm_lex_gate() {
         let config = RankingConfig::default();
 
@@ -2454,31 +2587,105 @@ mod tests {
             "max_dense 0.54 < 0.55 with no lex must return empty"
         );
 
-        // 2. 5-word no-answer query hitting only 1 incidental BM25 term is silenced
-        let mut one_term_lex = make_result("doc_incidental", "Quantum overview", 8.0, None);
-        one_term_lex.matched_terms = 1;
-        let suppressed = fuse_tm2c2(
-            vec![make_result("doc_dense_noise", "Unrelated", 0.42, None)],
-            vec![one_term_lex],
-            "quantum entanglement vacuum polarization lattice",
-            &config,
-            None,
-            &(),
-            None,
-            10,
-        );
+        // 2. 5-word no-answer query hitting only 1 or 2 incidental BM25 terms is silenced (needs ceil(0.75 * 5) = 4)
+        for matched in [1usize, 2usize, 3usize] {
+            let mut partial_lex = make_result("doc_incidental", "Quantum overview", 8.0, None);
+            partial_lex.matched_terms = matched;
+            let suppressed = fuse_tm2c2(
+                vec![make_result("doc_dense_noise", "Unrelated", 0.42, None)],
+                vec![partial_lex],
+                "quantum entanglement vacuum polarization lattice",
+                &config,
+                None,
+                &(),
+                None,
+                10,
+            );
+            assert!(
+                suppressed.is_empty(),
+                "5-word query with dense < 0.55 and only {matched} matched BM25 terms must be silenced"
+            );
+        }
+
+        // 3. 2-word query: 1 matched term is silenced (< 2), 2 matched terms survive
+        let mut two_q_one = make_result("doc_two_q_one", "Chocolate Table", 8.0, None);
+        two_q_one.matched_terms = 1;
         assert!(
-            suppressed.is_empty(),
-            "5-word query with dense < 0.55 and only 1 matched BM25 term must be silenced"
+            fuse_tm2c2(
+                vec![make_result("doc_dense_noise", "Unrelated", 0.42, None)],
+                vec![two_q_one],
+                "cake recipe",
+                &config,
+                None,
+                &(),
+                None,
+                10,
+            )
+            .is_empty(),
+            "2-word query with dense < 0.55 and 1 matched term must be silenced"
+        );
+        let mut two_q_two = make_result("doc_two_q_two", "Cake Recipe", 8.0, None);
+        two_q_two.matched_terms = 2;
+        assert_eq!(
+            fuse_tm2c2(
+                vec![make_result("doc_dense_noise", "Unrelated", 0.42, None)],
+                vec![two_q_two],
+                "cake recipe",
+                &config,
+                None,
+                &(),
+                None,
+                10,
+            )[0]
+            .id,
+            "doc_two_q_two"
         );
 
-        // 3. 5-word query hitting >= 2 BM25 terms survives, and sub-floor dense noise is NOT stretched to 1.0
-        let mut two_term_lex = make_result("doc_real_lex", "Quantum Lattice", 8.0, None);
-        two_term_lex.matched_terms = 2;
+        // 4. 3-word query: 2 matched terms is silenced (< 3), 3 matched terms survive
+        let mut three_q_two = make_result("doc_three_q_two", "Chocolate Baking", 8.0, None);
+        three_q_two.matched_terms = 2;
+        assert!(
+            fuse_tm2c2(
+                vec![make_result("doc_dense_noise", "Unrelated", 0.42, None)],
+                vec![three_q_two],
+                "chocolate cake recipe",
+                &config,
+                None,
+                &(),
+                None,
+                10,
+            )
+            .is_empty(),
+            "3-word query with dense < 0.55 and 2 matched terms must be silenced"
+        );
+        let mut three_q_three = make_result("doc_three_q_three", "Chocolate Cake Recipe", 8.0, None);
+        three_q_three.matched_terms = 3;
+        assert_eq!(
+            fuse_tm2c2(
+                vec![make_result("doc_dense_noise", "Unrelated", 0.42, None)],
+                vec![three_q_three],
+                "chocolate cake recipe",
+                &config,
+                None,
+                &(),
+                None,
+                10,
+            )[0]
+            .id,
+            "doc_three_q_three"
+        );
+
+        // 5. 5-word query hitting >= 4 BM25 terms survives; sub-floor dense noise and
+        // sub-threshold lexical hits are zeroed and cannot skew max_lex_non_exact
+        let query_5 = "quantum entanglement vacuum polarization lattice";
+        let mut four_term_lex = make_result("doc_real_lex", "Quantum Lattice", 8.0, None);
+        four_term_lex.matched_terms = 4;
+        let mut two_term_rider = make_result("doc_partial_rider", "Big Table", 20.0, None);
+        two_term_rider.matched_terms = 2;
         let surviving = fuse_tm2c2(
             vec![make_result("doc_dense_noise", "Unrelated", 0.42, None)],
-            vec![two_term_lex],
-            "quantum entanglement vacuum polarization lattice",
+            vec![two_term_rider, four_term_lex],
+            query_5,
             &config,
             None,
             &(),
@@ -2486,6 +2693,22 @@ mod tests {
             10,
         );
         assert_eq!(surviving[0].id, "doc_real_lex");
+        // Since doc_partial_rider is excluded from max_lex_non_exact, doc_real_lex normalises
+        // to s_norm_lex = 1.0 -> (1 - ALPHA_PROSE) * 1.0 * (1 + title_match_boost) = 0.35 * 1.10 = 0.385.
+        let expected_score = (1.0 - ALPHA_PROSE) * (1.0 + title_match_boost(query_5, "Quantum Lattice"));
+        assert!(
+            (surviving[0].score - expected_score).abs() < 1e-4,
+            "qualifying dense-silent hit should not be skewed by sub-threshold rider: expected {expected_score}, got {}",
+            surviving[0].score
+        );
+        let rider_hit = surviving
+            .iter()
+            .find(|r| r.id == "doc_partial_rider")
+            .unwrap();
+        assert_eq!(
+            rider_hit.score, 0.0,
+            "sub-threshold lexical rider must be zeroed when dense is below floor"
+        );
         let noise_hit = surviving
             .iter()
             .find(|r| r.id == "doc_dense_noise")
@@ -2495,7 +2718,7 @@ mod tests {
             "sub-floor dense noise must have s_norm_dense = 0.0"
         );
 
-        // 4. Exact-ID bypasses silence floor even when max_dense < 0.55 and max_lex == 0
+        // 6. Exact-ID bypasses silence floor even when max_dense < 0.55 and max_lex == 0
         let exact = fuse_tm2c2(
             vec![make_result("doc_001", "Unrelated Title", 0.10, None)],
             vec![],

@@ -879,3 +879,293 @@ fn test_hydrate_bounded_under_reranker_lock_and_scoring_stalls() {
         scored.load(Ordering::Relaxed)
     );
 }
+
+#[test]
+fn test_fused_offtopic_precision_and_recall_preservation() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = make_eval_server(dir.path(), disabled_reranker());
+    populate_multi_domain_corpus(&harness);
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+    // Long household purchase table containing overlapping everyday words
+    // ("chocolate", "baking", "cake", "lower", "back", "pain").
+    seed_doc(
+        &harness,
+        "knowledge/purchase-table-alpha.md",
+        &format!(
+            "---\nid: purchase-table-alpha\ntitle: \"Purchase Inventory Table\"\ntype: work\nstatus: active\nmodified: {today}\n---\n\n| Item | Qty | Notes |\n|---|---|---|\n| Silicone chocolate baking mould for cake pops | 1 | kitchen |\n| Heated lower back cushion for pain relief | 1 | office |\n| Stainless pan set | 1 | kitchen |\n"
+        ),
+        "purchase inventory table silicone mould cushion pan",
+    );
+    // Distractors mimicking playbook, tax note, thesis draft, and debrief notes
+    // with incidental overlapping terms ("tcp", "way", "work", "capital", "make", "recipe", "starter", "many", "legs").
+    seed_doc(
+        &harness,
+        "knowledge/device-playbook.md",
+        &format!(
+            "---\nid: device-playbook\ntitle: \"Board Firmware Playbook\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\nControllers connect over TCP, report status on the way up, and handle network work during recovery."
+        ),
+        "controller firmware board recovery mqtt",
+    );
+    seed_doc(
+        &harness,
+        "knowledge/tax-note.md",
+        &format!(
+            "---\nid: tax-note\ntitle: \"Annual Tax Deductions Note\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\nTrack capital gains and record depreciation schedules separately from operating expenses."
+        ),
+        "annual tax deductions depreciation expenses",
+    );
+    seed_doc(
+        &harness,
+        "knowledge/thesis-draft.md",
+        &format!(
+            "---\nid: thesis-draft\ntitle: \"Methodology Thesis Draft\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\nTo make a reliable starter template, document each recipe step and validate how many legs the pipeline runs."
+        ),
+        "methodology thesis draft pipeline validation",
+    );
+    seed_doc(
+        &harness,
+        "knowledge/conference-debrief.md",
+        &format!(
+            "---\nid: conference-debrief\ntitle: \"Summit Debrief Summary\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\nMany attendees took notes on ways to improve back channel coordination and lower session overhead."
+        ),
+        "summit debrief attendees coordination overhead",
+    );
+    // Identifier / symbol / PR reference document for dense-silent lookup verification.
+    seed_doc(
+        &harness,
+        "tasks/search-env-config.md",
+        "---\nid: search-env-config\ntitle: \"Configure Search Environment Variables\"\ntype: task\nstatus: ready\n---\n\nReference PR #520, env var AOPS_MODEL_PATH, and helper matches_type_filter when configuring lexical retrieval.",
+        "completely unrelated embedding anchor zzz",
+    );
+
+    let server = &harness.server;
+
+    // 1. All seven off-topic prompts (and natural phrasings) must return 0 in search and abstain in hydrate.
+    let offtopic_prompts = [
+        "Give me a chocolate cake recipe",
+        "a cake recipe",
+        "chocolate cake recipe",
+        "What is the capital of Mongolia?",
+        "Explain the TCP three-way handshake",
+        "the TCP handshake",
+        "How does the TCP handshake work?",
+        "Suggest a yoga routine for lower back pain",
+        "a yoga routine for back pain",
+        "a yoga routine",
+        "How do I make a lasagne recipe?",
+        "a lasagne recipe",
+        "How do I make a sourdough starter?",
+        "a sourdough starter",
+        "How many legs does a spider have?",
+    ];
+    for prompt in offtopic_prompts {
+        let search_res = server
+            .dispatch_tool_sync(
+                "search",
+                &json!({
+                    "query": prompt,
+                    "format": "json"
+                }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(
+            search_res["showing"], 0,
+            "off-topic search must return 0 for {prompt:?}, got {search_res}"
+        );
+
+        let hyd_res = server
+            .dispatch_tool_sync(
+                "hydrate",
+                &json!({
+                    "prompt": prompt
+                }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(
+            hyd_res["abstained"], true,
+            "off-topic hydrate must abstain for {prompt:?}, got {hyd_res}"
+        );
+        assert_eq!(hyd_res["reason"], "below_floor", "prompt={prompt:?}");
+        assert_eq!(hyd_res["brief"], "", "prompt={prompt:?}");
+    }
+
+    // 2. Real multi-domain queries keep recall in both search and hydrate.
+    for (query, expected_id) in [
+        ("model selection policy quantized ONNX", "model-selection-policy"),
+        (
+            "How does independent isolated code review workflow work before merge?",
+            "code-review-workflow",
+        ),
+        ("backup recovery snapshot restore checksums", "backup-recovery-runbook"),
+    ] {
+        let s = server
+            .dispatch_tool_sync(
+                "search",
+                &json!({
+                    "query": query,
+                    "limit": 5,
+                    "format": "json"
+                }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap();
+        let s_ids = result_ids(&s, "results");
+        assert!(
+            s_ids.contains(&expected_id.to_string()),
+            "expected {expected_id} in search for {query:?}: {s_ids:?}"
+        );
+
+        let h = server
+            .dispatch_tool_sync(
+                "hydrate",
+                &json!({
+                    "prompt": query,
+                    "prompt_kind": "agent"
+                }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(h["abstained"], false, "hydrate abstained for {query:?}: {h}");
+        let h_ids = result_ids(&h, "items");
+        assert!(
+            h_ids.contains(&expected_id.to_string()),
+            "expected {expected_id} in hydrate for {query:?}: {h_ids:?}"
+        );
+    }
+
+    // 3. Identifier, symbol, and PR lookups survive when dense is below the silence floor.
+    // Note: seed_doc gives "search-env-config" an unrelated dummy embedding, and all
+    // exact identifier tokens cover 100% of query content terms.
+    for query in ["AOPS_MODEL_PATH", "matches_type_filter", "PR #520"] {
+        let s = server
+            .dispatch_tool_sync(
+                "search",
+                &json!({
+                    "query": query,
+                    "limit": 5,
+                    "format": "json"
+                }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap();
+        let s_ids = result_ids(&s, "results");
+        assert_eq!(
+            s_ids.first().map(String::as_str),
+            Some("search-env-config"),
+            "identifier search failed for {query:?}: {s_ids:?}"
+        );
+
+        let h = server
+            .dispatch_tool_sync(
+                "hydrate",
+                &json!({
+                    "prompt": query,
+                    "prompt_kind": "agent"
+                }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(h["abstained"], false, "identifier hydrate abstained for {query:?}: {h}");
+        let h_ids = result_ids(&h, "items");
+        assert!(
+            h_ids.contains(&"search-env-config".to_string()),
+            "expected search-env-config in hydrate for {query:?}: {h_ids:?}"
+        );
+    }
+
+    // 4. Exact-ID pin still returns 1.000 even when dense is below the silence floor.
+    let exact_search = server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": "search-env-config",
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(exact_search["results"][0]["id"], "search-env-config");
+    let exact_score = exact_search["results"][0]["score"].as_f64().unwrap();
+    assert!(
+        (exact_score - 1.0).abs() < 1e-4,
+        "exact-ID search must stay pinned to 1.000, got {exact_score}"
+    );
+
+    // 5. Pure-semantic paraphrase (cosine 0.70, zero lexical overlap) in a multi-candidate
+    // pool clears both DEFAULT_FUSED_HYDRATE_FLOOR (0.28) and DEFAULT_FUSED_SEARCH_FLOOR (0.20).
+    let sem_cfg = RankingConfig {
+        apply_type_boost: true,
+        ..Default::default()
+    };
+    let sem_hit = SearchResult {
+        path: PathBuf::from("knowledge/paraphrase-note.md"),
+        title: "Cluster Split-Brain Safeguards".to_string(),
+        score: 0.70,
+        snippet: "Nodes elect a single leader using Raft leases and fence stale writes.".to_string(),
+        chunk_text: "Nodes elect a single leader using Raft leases and fence stale writes.".to_string(),
+        id: "paraphrase-note".to_string(),
+        date: None,
+        doc_type: Some("knowledge".to_string()),
+        status: Some("active".to_string()),
+        tags: vec![],
+        confidence: None,
+        chunk_id: None,
+        matched_terms: 0,
+        modified: Some(today.clone()),
+    };
+    let distractor_hit = SearchResult {
+        path: PathBuf::from("knowledge/unrelated-note.md"),
+        title: "Unrelated Note".to_string(),
+        score: 0.45,
+        snippet: "General background notes.".to_string(),
+        chunk_text: "General background notes.".to_string(),
+        id: "unrelated-note".to_string(),
+        date: None,
+        doc_type: Some("knowledge".to_string()),
+        status: Some("active".to_string()),
+        tags: vec![],
+        confidence: None,
+        chunk_id: None,
+        matched_terms: 0,
+        modified: Some(today),
+    };
+    let sem_out = try_fuse_tm2c2_with_exact_outcome(
+        vec![sem_hit, distractor_hit],
+        vec![],
+        vec![],
+        "distributed consensus quorum failure recovery",
+        &sem_cfg,
+        None,
+        &(),
+        None,
+        5,
+    )
+    .unwrap();
+    assert_eq!(sem_out.results[0].id, "paraphrase-note");
+    assert!(
+        sem_out.results[0].score >= DEFAULT_FUSED_HYDRATE_FLOOR,
+        "pure-semantic cosine 0.70 scored {} (< hydrate floor {DEFAULT_FUSED_HYDRATE_FLOOR})",
+        sem_out.results[0].score
+    );
+    assert!(
+        sem_out.results[0].score >= mem::ranking::DEFAULT_FUSED_SEARCH_FLOOR,
+        "pure-semantic cosine 0.70 scored {} (< search floor {})",
+        sem_out.results[0].score,
+        mem::ranking::DEFAULT_FUSED_SEARCH_FLOOR
+    );
+    assert_eq!(
+        sem_out.results[1].score, 0.0,
+        "sub-floor dense distractor must stay at 0.0"
+    );
+}

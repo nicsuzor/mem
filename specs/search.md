@@ -23,7 +23,15 @@ tags:
 
 This spec covers retrieval in `mem` for the MCP `search` tool and the `pkb search` CLI: candidate retrieval, fusion, reranking, scoring priors, and the interface contracts around them. Both surfaces use the same scoring.
 
-**Tuned numbers.** Constants below (pool sizes, the silence floor, the fusion weights, prior multipliers, decay constants, the knee, the hydrate budgets) are chosen values. This spec records no derivation for them; treat them as settings that can be retuned, and see the named constant in code for the current value.
+**Tuned numbers.** Constants below (pool sizes, the silence floor, lexical coverage thresholds, fusion weights, prior multipliers, decay constants, the knee, the hydrate budgets) are chosen values. This spec records no derivation for them; treat them as settings that can be retuned, and see the named constant in code for the current value.
+
+## Purpose
+
+`mem` is a knowledge-base server whose job is reading, writing, searching, and graph scoring over complex, messy, and ill-defined knowledge, leaving judgment, interpretation, and workflow guidance to callers.
+
+- **Relevance over noise:** Explicit `search` and automatic pre-turn `hydrate` must return records relevant to the caller's query or prompt with low noise and few misses, judged qualitatively by usefulness for the caller's purpose.
+- **Clean abstention:** When the corpus holds nothing relevant (including off-topic prompts), `search` returns empty results and `hydrate` abstains cleanly (`abstained: true`, empty brief) rather than surfacing unrelated records that happen to share incidental words. `hydrate` enforces a stricter relevance floor than `search` because it injects context automatically without an explicit search request.
+- **Mode split:** Hybrid retrieval serves meaning-based queries alongside exact-ID, wikilink, alias, and identifier lookup; `mode: "literal"` serves exhaustive exact-string and regex lookup.
 
 ## 1. Pipeline
 
@@ -97,14 +105,14 @@ Purpose: stop an irrelevant query from having background cosine noise stretched 
 1. If any candidate is an exact-ID match, the query is never silenced.
 2. Otherwise, if the best raw dense score is below 0.55:
    - return nothing if no lexical candidate scored above 0;
-   - return nothing if the query has three or more deduplicated content terms (`content_terms_v2`) and no lexical candidate matched two or more of them (this stops a long no-answer query from surfacing on one incidental word);
-   - otherwise set every candidate's normalised dense score to 0, so sub-floor dense noise cannot be stretched.
+   - let $Q$ be the count of deduplicated query content terms (`content_terms_v2`), and require at least $\lceil 0.75 \cdot Q \rceil$ matched terms (`required_dense_silent_lex_terms` using `DENSE_SILENT_MIN_LEX_COVERAGE_NUM = 3` and `DENSE_SILENT_MIN_LEX_COVERAGE_DEN = 4`: all terms for 1–3-term queries, 3 of 4, 4 of 5, 5 of 6, etc.). Return nothing if no lexical candidate with a positive score meets that threshold (this stops long off-topic queries from surfacing when a large table or transcript happens to share a couple of everyday words);
+   - otherwise set every candidate's normalised dense score to 0, and zero out non-exact lexical candidates below $\lceil 0.75 \cdot Q \rceil$ (excluding them from `max_lex_non_exact`), so neither sub-floor dense noise nor incidental partial matches survive.
 
 ### 4.3. Normalisation and fusion
 
-For dense candidates, raw cosines at or above `silence_floor_cosine` are calibrated onto $[0, 1]$ with `calibrate_dense_score` on `[DENSE_CALIBRATION_BASE, DENSE_CALIBRATION_CEILING]` (`0.52` to `0.90`) so weak matches near the floor do not inflate to `1.0` (including single-candidate pools). For lexical candidates, scores are divided by the highest positive non-exact lexical score in $P$ (`max_lex_non_exact`, falling back to `max_lex` when only exact-ID candidates matched), clamped to $[0, 1]$. On queries with three or more deduplicated content terms, a lexical candidate matching only one term is multiplied by `SINGLE_TERM_LEX_DAMPING` (`0.35`). A candidate absent from a modality gets `0.0` for it.
+For dense candidates, raw cosines at or above `silence_floor_cosine` are calibrated onto $[0, 1]$ with `calibrate_dense_score` on `[DENSE_CALIBRATION_BASE, DENSE_CALIBRATION_CEILING]` (`0.52` to `0.90`) so weak matches near the floor do not inflate to `1.0` (including single-candidate pools). For lexical candidates, scores are divided by the highest positive non-exact lexical score in $P$ (`max_lex_non_exact`, restricted to candidates meeting $\lceil 0.75 \cdot Q \rceil$ when there is no exact-ID match and dense is below the silence floor, and falling back to `max_lex` when only exact-ID candidates matched), clamped to $[0, 1]$. When there is no exact-ID match and dense is below the silence floor (matching §4.2), non-exact lexical candidates matching fewer than $\lceil 0.75 \cdot Q \rceil$ content terms receive `0.0`. On queries with three or more deduplicated content terms (when dense is at or above the floor), a lexical candidate matching only one term is multiplied by `SINGLE_TERM_LEX_DAMPING` (`0.35`). A candidate absent from a modality gets `0.0` for it.
 
-A pool with a single candidate is not weighted by $\alpha$ when only one modality found it: it takes that modality's normalised score directly (calibrated dense, or lexical `1.0`, after any single-term damping). When both modalities found it, the formula below applies.
+A pool with a single candidate is not weighted by $\alpha$ when only one modality found it: it takes that modality's normalised score directly (calibrated dense, or lexical `1.0` when eligible, after any single-term damping). When both modalities found it, the formula below applies.
 
 $$s_{\text{fused}} = \alpha(q) \cdot s_{\text{norm}}^{\text{dense}} + (1 - \alpha(q)) \cdot s_{\text{norm}}^{\text{lex}}$$
 
