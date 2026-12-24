@@ -10,9 +10,9 @@
 # release on release.published events.
 #
 # Runtime requirements (set by the docker-compose unit):
-#   - ACA_DATA           where the brain repo lives (default: /data/brain)
-#   - BRAIN_REPO_URL     https URL to the brain repo (required)
-#   - GIT_USER           git username for credential helper (default: botnicbot)
+#   - ACA_DATA           where the PKB repository lives (default: /data/brain)
+#   - BRAIN_REPO_URL     https URL to the PKB repository (required)
+#   - GIT_USER           git username for credential helper (default: git)
 #   - /run/secrets/gh_pat  Docker secret containing the GitHub PAT
 #
 # Exposes :8026 (MCP HTTP). See containers/pkb/entrypoint.sh for the
@@ -20,7 +20,7 @@
 #
 # Sync is owned exclusively by the pkb-sync sidecar — same image, but
 # launched with `entrypoint: /usr/local/bin/git-sync-loop.sh` against
-# the shared brain volume. See containers/pkb/git-sync-loop.sh.
+# the shared PKB data volume. See containers/pkb/git-sync-loop.sh.
 
 FROM debian:bookworm-slim
 
@@ -30,7 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Git identity for auto-commits performed by git-sync.sh
+# Git identity for git-sync operations (git pull merges)
 RUN git config --global user.name "pkb-sync" && \
     git config --global user.email "pkb-sync@noreply"
 

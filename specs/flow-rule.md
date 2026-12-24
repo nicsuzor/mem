@@ -35,7 +35,7 @@ Four design goals drive the rules in this specification:
 ```text
 inputs (frontmatter)              the maths                          display and agent logic
 ────────────────────              ─────────                          ───────────────────────
-target worth (Nic, ±)   ─┐
+target worth (owner, ±)   ─┐
 edge: label, quantum,    ├─►  realisation y (fixed point, §2)  ─►  gain, loss_averted, routes ─► ready filter, cliff lane,
       probability, effect│    knockout per open node                                            grouping, ordering
 node state (open/done/gone)┘  decision rule (§5)
@@ -49,11 +49,11 @@ node state (open/done/gone)┘  decision rule (§5)
 
 ### 2.1. In plain words
 
-A piece of work is worth what would be lost if it were never done, assuming everything else gets done. Each link says how much of the thing it points at depends on this work: its quantum, discounted by its probability. Losing the work loses that share of what it feeds, and the loss passes on in turn, until it reaches the targets Nic has priced. A target counts once, however many routes lead to it. Different targets add. Gains and losses averted are kept apart.
+A piece of work is worth what would be lost if it were never done, assuming everything else gets done. Each link says how much of the thing it points at depends on this work: its quantum, discounted by its probability. Losing the work loses that share of what it feeds, and the loss passes on in turn, until it reaches the targets the owner has priced. A target counts once, however many routes lead to it. Different targets add. Gains and losses averted are kept apart.
 
 ### 2.2. As a formula
 
-For each node `v`, its realisation `y_v ∈ [0, 1]` is how far `v` is achieved. For a target Nic wants to avoid, it is how far that target is avoided:
+For each node `v`, its realisation `y_v ∈ [0, 1]` is how far `v` is achieved. For a target the owner wants to avoid, it is how far that target is avoided:
 
 ```text
 y_v = d_v · ∏_{e = (w → v)} φ_e(y_w)
@@ -140,11 +140,11 @@ Each decision is kept with one reason.
 | `quantum` | float `0.0..=1.0`, or a §4.4 word; the linter rejects values above 1 | the default quantum (§4.3) | maths |
 | `probability` | float `0.0..=1.0`, or a §4.5 word | `1.00` | maths |
 | `effect` | `helps` \| `harms` | `helps` | maths |
-| `justification` | text | none | agents, Nic (optional; not linted) |
+| `justification` | text | none | agents, the owner (optional; not linted) |
 
-**Strength** is `quantum × probability`. The two are separate fields because Nic answers them as different questions ("how much" and "how likely"); the maths reads only the product.
+**Strength** is `quantum × probability`. The two are separate fields because the owner answers them as different questions ("how much" and "how likely"); the maths reads only the product.
 
-**`justification` is optional authoring metadata.** It is not enforced by `pkb lint` (`flow-edge-proposal-unjustified` was retired alongside `set_by` provenance).
+**`justification` is optional authoring metadata.** It is not enforced by `pkb lint`.
 
 ### 4.2. Label set
 
@@ -201,7 +201,7 @@ The parser also accepts aliases (for example `likely`, `maybe`); `numeric_weight
 
 ### 4.6. Target worth
 
-Targets are priced on an open-ended scale: `worth` is any finite number, with no cap. The unit is 1.0, a foundational core commitment. Moonshots can be priced at 5, 10 or 100 or more. A target Nic wants to avoid carries a negative price on the same scale.
+Targets are priced on an open-ended scale: `worth` is any finite number, with no cap. The unit is 1.0, a foundational core commitment. Moonshots can be priced at 5, 10 or 100 or more. A target the owner wants to avoid carries a negative price on the same scale.
 
 `parse_worth` in `src/graph.rs` accepts either a finite number or one of these anchor words (case-insensitive). This is the only list of them:
 
@@ -213,7 +213,7 @@ Targets are priced on an open-ended scale: `worth` is any finite number, with no
 | `moderate` | +0.15 | `moderate loss` | −0.15 |
 | `low` | +0.05 | `minor loss` | −0.05 |
 
-Any other word is a parse warning and the node reads as unpriced. An unpriced target has worth 0 and is never inferred; the linter reports it. Agents may propose a price on a target; Nic reviews and corrects them. Gain and loss averted are in the same unit.
+Any other word is a parse warning and the node reads as unpriced. An unpriced target has worth 0 and is never inferred; the linter reports it. Agents may propose a price on a target; the owner reviews and corrects them. Gain and loss averted are in the same unit.
 
 ## 5. Decision rule (value of information)
 
@@ -247,7 +247,7 @@ Each reads the maths' output; nothing it writes feeds back.
 | Benefit per effort | `gain / effort_days` and `loss_averted / effort_days` side by side. The last step of a necessary set carries full worth, so it stands out. |
 | Ordering | `ranking.md` §3 (`display_cmp`). |
 | Do-next draw | The intended policy is an exploitation-heavy draw with some exploration weighted by uncertainty. The code has `compute_draw_distribution` in `src/display_rank.rs`: a fixed mixture of an exploit share (proportional to `max(0, gain + loss_averted)`) and an explore share (proportional to decision value plus uncertainty plus a small floor). It is not Thompson sampling or softmax, and only tests call it; no tool uses it. The do-next list a tool returns today is the deterministic `display_cmp` order. |
-| Must-not-miss floor | The cliff lane plus a list Nic keeps. Obligations with a hard deadline reach it whatever their worth. |
+| Must-not-miss floor | The cliff lane plus a list the owner keeps. Obligations with a hard deadline reach it whatever their worth. |
 | Treemap | Tile area is shared between parallel prerequisites of one target, while each still carries full worth in the maths; target and blocked nodes are hidden by default. |
 | Varied menu | Stuck mode picks across groups and effort, not the top N. |
 
@@ -263,7 +263,7 @@ The old kinds map to labels at these default quanta. The tool is `pkb migrate fl
 | `contributes_to` | `serves` | the old word's number, capped at 1.0; no word gets the default |
 | wikilink, `supersedes` | not edges | — |
 
-Wikilinks stay out of the flow: they are navigation, and reading them as edges would put most of the graph into loops and give untriaged notes phantom worth. Agents propose values for the unvalued edges and Nic adjusts any that look off; writing a `justification` is an optional authoring convention (not enforced by `pkb lint` since `set_by` provenance and `flow-edge-proposal-unjustified` are retired).
+Wikilinks stay out of the flow: they are navigation, and reading them as edges would put most of the graph into loops and give untriaged notes phantom worth. Agents propose values for the unvalued edges and the owner adjusts any that look off; writing a `justification` is an optional authoring convention (not enforced by `pkb lint`).
 
 ## 8. Old ranking measures: the ones that explain a design choice
 

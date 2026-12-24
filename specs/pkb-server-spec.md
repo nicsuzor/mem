@@ -34,9 +34,9 @@ The CLI exists for the human. Everything an agent needs is an MCP tool; the CLI 
 - **US2 Find by meaning, not location.** Semantic search is the primary retrieval path. Tags, types and projects are secondary filters. Nobody should need a file path.
 - **US3 One place for task state.** The server is the single source of truth for task state, and all task operations go through it, so format stays consistent.
 - **US4 Guaranteed task integrity.** Writes are validated and fail fast on malformed data. No silent failures.
-- **US5 Connected work graph.** Every task connects into the work tree via `parent:` (optional for root containers). Strategic destinations (`target`) link via `contributes_to` / `links`. "Project" is not a hierarchy level: it is the routing slug in the `project:` field, own or inherited. Disconnected tasks are invisible to prioritisation, so the server exposes topology for finding orphans and dependencies.
+- **US5 Connected work graph.** Every task connects into the work tree via `parent:` (optional for root containers). Strategic destinations (`target`) link via `links` (`serves`). "Project" is not a hierarchy level: it is the routing slug in the `project:` field, own or inherited. Disconnected tasks are invisible to prioritisation, so the server exposes topology for finding orphans and dependencies.
 - **US6 Capture everything, deliver just-in-time.** Capture is low-friction (routing, IDs and timestamps are automatic). Retrieval is always query-driven; the server never surfaces anything unasked.
-- **US7 Dumb server, smart agent.** The server computes deterministic metrics (counts, depths, degrees, centrality) and returns raw structures. It does not recommend, score by "value", or analyse meaning beyond vector similarity.
+- **US7 Deterministic engine, agent judgment.** The server runs the deterministic flow-rule engine (`specs/flow-rule.md`, `specs/ranking.md`) to compute `gain`, `loss_averted`, `decision_value`, and graph diagnostics (counts, depths, degrees, centrality), and returns structured data. Judgment about meaning, pricing, and action stays with the owner and AI agents.
 
 ## Behaviour Contracts
 
@@ -125,13 +125,13 @@ MCP read surfaces are bounded and paginated so rate and volume limits can apply 
 
 ### Writes
 
-- **Node types, routing and size limits** are in [`specs/pkb-type-taxonomy.md`](pkb-type-taxonomy.md). Documents are filed into a subdirectory by type (`targets/`, `works/`, `[<project>/]workflows/` for `workflow`, `contacts/`, `logs/`, `daily/` when `genre: daily`, else `notes/`). New `type: task` files route to `<parent domain>/tasks/` (walking the `parent` chain for the nearest ancestor in a domain folder), falling back to `<PKB_DEFAULT_DOMAIN>/tasks/` (or `--default-domain`), an existing `<project>/tasks/`, or `tasks/` — never creating a top-level folder from `project` or an ID prefix, and never writing loose in a domain root. `project` is a routing slug, never a node type.
+- **Node types, routing and size limits** are in [`specs/pkb-type-taxonomy.md`](pkb-type-taxonomy.md). When `dir` is omitted, `create` and `convert_document` route non-task documents by type (`targets/`, `memories/`, `contacts/`, `logs/`, `daily/` for daily logs, `[<project>/]workflows/` for `workflow` and legacy `template`, `works/`, else `notes/`; memory creation routes to `<project>/` when `project` is set, else `memories/`). New `type: task` files route to `<parent domain>/tasks/` (walking the `parent` chain for the nearest ancestor in a domain folder), falling back to `<PKB_DEFAULT_DOMAIN>/tasks/` (or `--default-domain`), an existing `<project>/tasks/`, or `tasks/` — never creating a top-level folder from `project` or an ID prefix, and never writing loose in a domain root (`target` routes to `targets/`, legacy `goal` to `goals/`). `project` is a routing slug, never a node type.
 - Write replies name the written node's own type (`Knowledge`, `Work`, `Log`, `Target`), include `"type"` in structured output, and show task-only hints only for tasks. Task writes keep task wording (`Task updated`, `Released task`).
 - `append` accepts `type: log` documents only. Logs are the one type that grows by accumulation; for any other type use `upsert_section` or `edit_body`, which are guarded against concurrent edits.
 - `delete` takes `id` or `ids`. Missing IDs are reported individually without aborting the valid ones. When other records still link to a deleted node (wikilinks, `depends_on`, `parent`, typed links, as in `links_in`), the result carries `still_linked_from: [{id, title}]`, de-duplicated and excluding records deleted in the same call, and the text message names them and tells the caller to repoint or remove each link. The field is omitted when nothing links in. It never blocks the delete.
 - Post-mutation lint reporting is non-blocking across `delete` (linting surviving inbound linker files against the post-delete graph) and write tools (`create`, `create_task`, `update_task`, `update_body`, `edit_body`, `upsert_section`, `convert_document`, `append`). When `lint_file` reports `warning` or `error` diagnostics (for example broken wikilinks, dangling frontmatter references, or invalid frontmatter values), the response includes `lint_warnings: [{id, rule, severity, message, line?}]` and a one-line summary in `message`. The key is omitted when no warnings or errors are found. Style-level diagnostics are excluded to avoid noisy auto-fix hints on writes.
 - `convert_document` keeps the canonical `id`, records any previous filename stem or ID under `alias` so old identifiers still resolve, and moves the file as a separate git commit so git sees a rename. Converting to a task type always leaves a valid task status (the `status` argument, else the existing one, else `inbox`). All checks run before any write, and re-running with the same arguments is a no-op that finishes a half-done conversion.
-- A write whose body contains a machine-specific path to a PKB file (`~/brain/...`) is rejected (`path_lint.rs`).
+- A write whose body contains a machine-specific path to a PKB file (matching known machine-specific root prefixes checked by `src/path_lint.rs`, or the server's active PKB root) is rejected.
 - `project` values are validated for syntax (`^[a-z0-9][a-z0-9_-]{0,63}$` after trimming and lowercasing) and written in lowercase.
 - Cascades (`recursive=true`) and `open_descendants` checks consider only descendants of `type: task`. Other node types never block a close and never receive a cascaded `done`.
 - The reply to `release_task` carries a small graph neighbourhood; see [`specs/mutation-neighborhood.md`](mutation-neighborhood.md).
@@ -145,6 +145,13 @@ On success it updates `status`, sets `released_at`, clears `handled_at` and `han
 ### Events
 
 `GET /events` and the `feed` tool read the same chronological event log (`task.created`, `task.claimed`, `task.ready`, `task.released`, `knowledge.updated`, `comment.posted`). `/events` subscribes before replaying from SQLite, so a client that reconnects with `since_seq` or `Last-Event-ID` misses nothing and sees no duplicates. In `feed`, omitting `since_seq` returns the newest `limit` (default `50`, max `100`; values outside `1..=100` rejected with `INVALID_PARAMS`) matching events in chronological (ascending `seq`) order, passing `since_seq` catches up ascending on `seq > since_seq`, and every response includes `next_seq` and `latest_seq` (the current head sequence number across the event log, even when the page is empty or filtered). The nullable `verdict_id` column remains in `.events.db` for backward compatibility with historical rows; new events emitted by `mem` always set it to `null`.
+
+### Outbound HTTP and CLI telemetry
+
+- **No redirect following.** All outbound HTTP clients — remote CLI MCP calls (`PKB_MCP_URL` / `--server`) and the OTLP HTTP trace exporter (`OTEL_EXPORTER_OTLP_*` / `GENAI_ENGINE_TRACE_ENDPOINT`) — never follow HTTP `3xx` redirects (`.redirects(0)` for `ureq` clients; `reqwest::redirect::Policy::none()` for OTLP export). `CF-Access-Client-Id`, `CF-Access-Client-Secret`, and other custom headers are therefore never forwarded to redirect targets.
+- **Redirect and transport error sanitisation.** Remote CLI calls fail on `3xx` responses with the HTTP status, a sanitised `Location` header (userinfo, query string, and fragment stripped), and an authentication hint. Connection and transport errors also sanitise URLs (stripping userinfo/password, query string, and fragment).
+- **CLI root span and flushing.** Every non-server CLI subcommand (all `pkb` commands other than `pkb mcp` and `pkb lsp`) runs inside a root OpenTelemetry span named `pkb.cli` with `command` and `surface = "cli"` attributes. The span ends before process exit so an RAII guard flushes and shuts down the tracer provider cleanly.
+- **Trace-parent propagation and filtering.** When `TRACEPARENT` is set to a valid W3C traceparent, `pkb.cli` extracts it alongside optional `TRACESTATE` and `BAGGAGE` as its parent trace context. Remote CLI calls (`pkb.remote.call_tool`) propagate the active trace context (falling back to a valid `TRACEPARENT` when tracing is inactive) in both HTTP headers (`traceparent`, `tracestate`, `baggage`) and JSON-RPC `params._meta`. The OpenTelemetry tracing layer filters using `RUST_LOG` when set, defaulting to `info,rmcp=warn`.
 
 ## HTTP Routes
 
@@ -172,7 +179,7 @@ All three can be rebuilt from the markdown files.
 
 Behaviour that matters to callers:
 
-- **One writer.** `pkb mcp` and the CLI write commands take an exclusive advisory lock (`{db_path}.lock`) and fail fast if another writer holds it.
+- **One writer.** `pkb mcp` and the CLI write commands take an exclusive advisory lock (`<db_stem>.lock`, e.g. `pkb_vectors.lock`, matching `path.with_extension("lock")` in `src/vectordb.rs`) and fail fast if another writer holds it.
 - **Duplicate IDs.** Creating a document whose explicit frontmatter `id` is already used by another file is rejected before anything is written, and a full reindex fails if two files declare the same `id`.
 - **Empty index.** If the graph has documents but the vector store is empty, `search` fails with `INTERNAL_ERROR` (`index_empty`) rather than returning no hits. A populated index with no match returns an empty result normally.
 - **Format changes.** The vector store is a rebuildable cache, so a format change discards it and re-embeds instead of migrating, and ships in one pull request with its handling. A migration is written only with a version marker checked before decoding, a dimension check, an immediate save, and a test against a checked-in old file.
@@ -181,9 +188,31 @@ Behaviour that matters to callers:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `ACA_DATA` | required for local commands | Root directory of the Markdown PKB repository |
 | `PKB_DB_PATH` | `<pkb_root>/pkb_vectors.bin` | Vector store path |
 | `PKB_DEFAULT_DOMAIN` | unset | Default top-level domain folder for new `type: task` files when no parent domain is available (files land in `<domain>/tasks/`) |
-| `PKB_MCP_URL` | unset | Remote PKB MCP server URL for CLI requests |
+| `PKB_MCP_URL` | unset | Remote PKB MCP server URL used by CLI commands such as `pkb search` |
+| `PKB_MCP_TOOL_PREFIX` | `pkb_` | Tool-name prefix sent by the remote CLI; set to `""` for unprefixed endpoints |
+| `CF_ACCESS_CLIENT_ID` | unset | Optional Cloudflare Access service-token client ID sent only to `https://` endpoints (never plaintext `http://`); outbound clients do not follow `3xx` redirects; must be paired with `CF_ACCESS_CLIENT_SECRET` (partial pair fails fast for remote CLI calls; warns on stderr and skips headers for OTLP export) |
+| `CF_ACCESS_CLIENT_SECRET` | unset | Optional Cloudflare Access service-token client secret sent only to `https://` endpoints (never plaintext `http://`); outbound clients do not follow `3xx` redirects; must be paired with `CF_ACCESS_CLIENT_ID` (partial pair fails fast for remote CLI calls; warns on stderr and skips headers for OTLP export) |
+| `TRACEPARENT` | unset | Optional W3C `traceparent` extracted as the parent context for the `pkb.cli` span and used as a fallback by remote CLI calls (`pkb.remote.call_tool`) when tracing is inactive |
+| `TRACESTATE` | unset | Optional W3C `tracestate` extracted alongside `TRACEPARENT` for the `pkb.cli` span |
+| `BAGGAGE` | unset | Optional W3C `baggage` extracted alongside `TRACEPARENT` for the `pkb.cli` span |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Base OTLP endpoint for OpenTelemetry trace export (`/v1/traces` appended) |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Explicit OTLP traces endpoint (used verbatim; overrides `OTEL_EXPORTER_OTLP_ENDPOINT`) |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | OTLP transport protocol (only `http/protobuf` is compiled in; other values warn on stderr and still attempt HTTP/protobuf) |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | unset | Trace-specific OTLP protocol (overrides `OTEL_EXPORTER_OTLP_PROTOCOL`) |
+| `OTEL_EXPORTER_OTLP_HEADERS` | unset | Optional comma-separated `key=value` headers for OTLP export |
+| `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | unset | Optional comma-separated `key=value` headers for OTLP trace export |
+| `OTEL_SERVICE_NAME` | `mem-mcp` / `pkb-lsp` / `pkb-cli` | OpenTelemetry `service.name` resource attribute; defaults per surface (`mem-mcp` for `pkb mcp`, `pkb-lsp` for `pkb lsp`, `pkb-cli` for CLI commands); also last-resort project name fallback unless generic: `pkb`, `mem-mcp`, `pkb-cli`, `pkb-lsp` |
+| `PHOENIX_PROJECT` | unset | Highest-precedence OpenTelemetry project name (`openinference.project.name` / `project.name`) |
+| `OPENINFERENCE_PROJECT_NAME` | unset | OpenTelemetry project name fallback after `PHOENIX_PROJECT` |
+| `AOPS_OTEL_PROJECT` | unset | OpenTelemetry project name fallback after `OPENINFERENCE_PROJECT_NAME` and `PHOENIX_PROJECT_NAME` (before `PHOENIX_MCP_PROJECT`, `GENAI_ENGINE_PROJECT_NAME`, non-generic `OTEL_SERVICE_NAME`, and default `academicOps`) |
+| `GENAI_ENGINE_TRACE_*` | unset | Legacy trace overrides (`GENAI_ENGINE_TRACE_ENDPOINT`, `GENAI_ENGINE_TRACE_PROTOCOL`, `GENAI_ENGINE_TASK_ID`) |
+| `AOPS_MODEL_VARIANT` | `auto` | Embedding model precision: `auto`, `quantized`, `fp16`, or `fp32` |
+| `AOPS_GPU` | auto-detect | Set to `0` to disable CUDA or `1` to force GPU selection |
+| `AOPS_MODEL_PATH` | cache dir | Explicit local directory containing embedding model and tokenizer files |
+| `AOPS_OFFLINE` | `false` | `true` disables automatic model and ONNX Runtime downloads |
 | `RUST_LOG` | `info,rmcp=warn` | Log filter. Each tool call logs one INFO line on target `pkb::tool_call`; per-write detail is DEBUG. |
 
 CLI flags (`--root`, `--db-path`, `--model`, `--default-domain`) override environment defaults.

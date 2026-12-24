@@ -2,7 +2,7 @@
 id: daily
 title: "Daily"
 type: workflow
-status: active
+status: ready
 priority: 2
 parent: <your-project-id>
 project: <your-project>

@@ -3464,17 +3464,198 @@ struct EventsStreamQuery {
     since_seq: Option<i64>,
 }
 
+async fn buffer_prefix_or_passthrough(
+    body: axum::body::Body,
+    limit: usize,
+) -> Result<axum::body::Bytes, axum::body::Body> {
+    use futures::StreamExt;
+
+    let mut stream = body.into_data_stream();
+    let mut buf = Vec::new();
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(chunk) => {
+                if buf.len().saturating_add(chunk.len()) > limit {
+                    let rest = if buf.is_empty() {
+                        futures::stream::iter(vec![Ok(chunk)]).chain(stream)
+                    } else {
+                        let prefix = axum::body::Bytes::from(buf);
+                        futures::stream::iter(vec![Ok(prefix), Ok(chunk)]).chain(stream)
+                    };
+                    return Err(axum::body::Body::from_stream(rest));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Err(err) => {
+                let rest = if buf.is_empty() {
+                    futures::stream::iter(vec![Err(err)]).chain(stream)
+                } else {
+                    let prefix = axum::body::Bytes::from(buf);
+                    futures::stream::iter(vec![Ok(prefix), Err(err)]).chain(stream)
+                };
+                return Err(axum::body::Body::from_stream(rest));
+            }
+        }
+    }
+    Ok(axum::body::Bytes::from(buf))
+}
+
+async fn mcp_protocol_middleware(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
+    use axum::response::Response;
+
+    const MAX_PROTO_INSPECT_BYTES: usize = 1024 * 1024;
+
+    // Ensure Host header is present for HTTP/2 requests where the :authority pseudo-header
+    // is populated on uri.authority(), satisfying downstream rmcp DNS rebinding validation.
+    if !req.headers().contains_key(header::HOST) {
+        if let Some(auth) = req.uri().authority() {
+            if let Ok(val) = HeaderValue::from_str(auth.as_str()) {
+                req.headers_mut().insert(header::HOST, val);
+            }
+        }
+    }
+    // Normalize Accept header to include both application/json and text/event-stream
+    // so clients sending only one (or */*) satisfy rmcp's accept validation.
+    let mut accept_str = req
+        .headers()
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let mut additions = Vec::new();
+    if !accept_str.contains("application/json") {
+        additions.push("application/json");
+    }
+    if !accept_str.contains("text/event-stream") {
+        additions.push("text/event-stream");
+    }
+    if !additions.is_empty() {
+        if accept_str.is_empty() {
+            accept_str = additions.join(", ");
+        } else {
+            accept_str = format!("{accept_str}, {}", additions.join(", "));
+        }
+        if let Ok(val) = HeaderValue::from_str(&accept_str) {
+            req.headers_mut().insert(header::ACCEPT, val);
+        }
+    }
+    let req_proto = req.headers().get("mcp-protocol-version").cloned();
+    let mut should_inspect_response_proto = false;
+    let req =
+        if req_proto.is_none() && req.method() == Method::POST && req.uri().path() == "/mcp" {
+            let (parts, body) = req.into_parts();
+            match axum::body::to_bytes(body, 4 * 1024 * 1024).await {
+                Ok(bytes) => {
+                    if let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                        let method = json_val.get("method").and_then(|v| v.as_str());
+                        should_inspect_response_proto =
+                            matches!(method, Some("initialize") | Some("server/discover"));
+                        let has_id = json_val.get("id").is_some_and(|v| !v.is_null());
+                        let has_meta_proto = json_val
+                            .get("params")
+                            .and_then(|p| p.get("_meta"))
+                            .and_then(|m| m.get("io.modelcontextprotocol/protocolVersion"))
+                            .and_then(|v| v.as_str())
+                            .is_some();
+                        if has_id
+                            && !has_meta_proto
+                            && method.is_some_and(|m| m != "initialize" && m != "server/discover")
+                        {
+                            let err_body = serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": json_val
+                                    .get("id")
+                                    .cloned()
+                                    .unwrap_or(serde_json::Value::Null),
+                                "error": {
+                                    "code": -32602,
+                                    "message": "Invalid params: request without MCP-Protocol-Version header requires io.modelcontextprotocol/protocolVersion in params._meta"
+                                }
+                            });
+                            return Response::builder()
+                                .status(StatusCode::BAD_REQUEST)
+                                .header(header::CONTENT_TYPE, "application/json")
+                                .body(axum::body::Body::from(
+                                    serde_json::to_vec(&err_body).unwrap_or_default(),
+                                ))
+                                .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
+                        }
+                    }
+                    axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))
+                }
+                Err(_) => {
+                    return Response::builder()
+                        .status(StatusCode::PAYLOAD_TOO_LARGE)
+                        .body(axum::body::Body::from("Payload Too Large"))
+                        .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
+                }
+            }
+        } else {
+            req
+        };
+    let mut resp = next.run(req).await;
+    let proto_header = HeaderName::from_static("mcp-protocol-version");
+    let content_len_too_large = resp
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .is_some_and(|len| len > MAX_PROTO_INSPECT_BYTES);
+    if let Some(proto) = req_proto {
+        resp.headers_mut().entry(proto_header).or_insert(proto);
+        resp
+    } else if should_inspect_response_proto
+        && !content_len_too_large
+        && resp.headers().get(&proto_header).is_none()
+        && resp.status().is_success()
+        && resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.contains("application/json"))
+    {
+        let (mut parts, body) = resp.into_parts();
+        match buffer_prefix_or_passthrough(body, MAX_PROTO_INSPECT_BYTES).await {
+            Ok(bytes) => {
+                if let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if let Some(ver) = json_val
+                        .pointer("/result/protocolVersion")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| {
+                            json_val
+                                .pointer("/result/supportedVersions")
+                                .map(|_| "2026-07-28")
+                        })
+                    {
+                        if let Ok(hv) = HeaderValue::from_str(ver) {
+                            parts.headers.insert(proto_header, hv);
+                        }
+                    }
+                }
+                Response::from_parts(parts, axum::body::Body::from(bytes))
+            }
+            Err(passthrough) => Response::from_parts(parts, passthrough),
+        }
+    } else {
+        resp
+    }
+}
+
 /// Build the HTTP/SSE Axum router for `/mcp`, `/health`, and `/events`.
 pub fn build_http_router(
     server: PkbSearchServer,
     ct: tokio_util::sync::CancellationToken,
     allowed_hosts: Vec<String>,
 ) -> axum::Router {
-    use axum::extract::{Query, Request};
-    use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-    use axum::middleware::{self, Next};
+    use axum::extract::Query;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::middleware;
     use axum::response::sse::{Event, KeepAlive};
-    use axum::response::{IntoResponse, Response, Sse};
+    use axum::response::{IntoResponse, Sse};
     use axum::routing::{any_service, get};
     use futures::StreamExt;
     use rmcp::transport::streamable_http_server::{
@@ -3551,133 +3732,7 @@ pub fn build_http_router(
                 },
             ),
         )
-        .layer(middleware::from_fn(|mut req: Request, next: Next| async move {
-            // Ensure Host header is present for HTTP/2 requests where the :authority pseudo-header
-            // is populated on uri.authority(), satisfying downstream rmcp DNS rebinding validation.
-            if !req.headers().contains_key(header::HOST) {
-                if let Some(auth) = req.uri().authority() {
-                    if let Ok(val) = HeaderValue::from_str(auth.as_str()) {
-                        req.headers_mut().insert(header::HOST, val);
-                    }
-                }
-            }
-            // Normalize Accept header to include both application/json and text/event-stream
-            // so clients sending only one (or */*) satisfy rmcp's accept validation.
-            let mut accept_str = req
-                .headers()
-                .get(header::ACCEPT)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            let mut additions = Vec::new();
-            if !accept_str.contains("application/json") {
-                additions.push("application/json");
-            }
-            if !accept_str.contains("text/event-stream") {
-                additions.push("text/event-stream");
-            }
-            if !additions.is_empty() {
-                if accept_str.is_empty() {
-                    accept_str = additions.join(", ");
-                } else {
-                    accept_str = format!("{accept_str}, {}", additions.join(", "));
-                }
-                if let Ok(val) = HeaderValue::from_str(&accept_str) {
-                    req.headers_mut().insert(header::ACCEPT, val);
-                }
-            }
-            let req_proto = req.headers().get("mcp-protocol-version").cloned();
-            let req = if req_proto.is_none()
-                && req.method() == Method::POST
-                && req.uri().path() == "/mcp"
-            {
-                let (parts, body) = req.into_parts();
-                match axum::body::to_bytes(body, 4 * 1024 * 1024).await {
-                    Ok(bytes) => {
-                        if let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                            let method = json_val.get("method").and_then(|v| v.as_str());
-                            let has_id = json_val.get("id").is_some_and(|v| !v.is_null());
-                            let has_meta_proto = json_val
-                                .get("params")
-                                .and_then(|p| p.get("_meta"))
-                                .and_then(|m| m.get("io.modelcontextprotocol/protocolVersion"))
-                                .and_then(|v| v.as_str())
-                                .is_some();
-                            if has_id
-                                && !has_meta_proto
-                                && method.is_some_and(|m| m != "initialize" && m != "server/discover")
-                            {
-                                let err_body = serde_json::json!({
-                                    "jsonrpc": "2.0",
-                                    "id": json_val
-                                        .get("id")
-                                        .cloned()
-                                        .unwrap_or(serde_json::Value::Null),
-                                    "error": {
-                                        "code": -32602,
-                                        "message": "Invalid params: request without MCP-Protocol-Version header requires io.modelcontextprotocol/protocolVersion in params._meta"
-                                    }
-                                });
-                                return Response::builder()
-                                    .status(StatusCode::BAD_REQUEST)
-                                    .header(header::CONTENT_TYPE, "application/json")
-                                    .body(axum::body::Body::from(
-                                        serde_json::to_vec(&err_body).unwrap_or_default(),
-                                    ))
-                                    .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
-                            }
-                        }
-                        Request::from_parts(parts, axum::body::Body::from(bytes))
-                    }
-                    Err(_) => {
-                        return Response::builder()
-                            .status(StatusCode::PAYLOAD_TOO_LARGE)
-                            .body(axum::body::Body::from("Payload Too Large"))
-                            .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
-                    }
-                }
-            } else {
-                req
-            };
-            let mut resp = next.run(req).await;
-            let proto_header = HeaderName::from_static("mcp-protocol-version");
-            if let Some(proto) = req_proto {
-                resp.headers_mut().entry(proto_header).or_insert(proto);
-                resp
-            } else if resp.headers().get(&proto_header).is_none()
-                && resp.status().is_success()
-                && resp
-                    .headers()
-                    .get(header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|ct| ct.contains("application/json"))
-            {
-                let (mut parts, body) = resp.into_parts();
-                match axum::body::to_bytes(body, 1024 * 1024).await {
-                    Ok(bytes) => {
-                        if let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                            if let Some(ver) = json_val
-                                .pointer("/result/protocolVersion")
-                                .and_then(|v| v.as_str())
-                                .or_else(|| {
-                                    json_val
-                                        .pointer("/result/supportedVersions")
-                                        .map(|_| "2026-07-28")
-                                })
-                            {
-                                if let Ok(hv) = HeaderValue::from_str(ver) {
-                                    parts.headers.insert(proto_header, hv);
-                                }
-                            }
-                        }
-                        Response::from_parts(parts, axum::body::Body::from(bytes))
-                    }
-                    Err(_) => Response::from_parts(parts, axum::body::Body::empty()),
-                }
-            } else {
-                resp
-            }
-        }))
+        .layer(middleware::from_fn(mcp_protocol_middleware))
 }
 
 /// The served instruction resource or guide named by `pkb://...` or `guides/x`.
@@ -5304,5 +5359,124 @@ mod part_b_concurrency_and_freshness_tests {
             fast_fail.hydrate_outer_budget_ms(&serde_json::json!({"prompt": "hi"})),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod mcp_protocol_middleware_tests {
+    use super::mcp_protocol_middleware;
+    use axum::http::{header, StatusCode};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::post;
+    use axum::{middleware, Router};
+
+    #[tokio::test]
+    async fn large_json_response_without_protocol_header_is_not_dropped() {
+        let big_payload = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"blob":"{}"}}}}"#,
+            "x".repeat(1_200_000)
+        );
+        let expected_len = big_payload.len();
+        let payload_clone = big_payload.clone();
+        let chunked_payload = big_payload.clone();
+
+        let app = Router::new()
+            .route(
+                "/mcp",
+                post(move |body: String| {
+                    let payload_clone = payload_clone.clone();
+                    let chunked_payload = chunked_payload.clone();
+                    async move {
+                        if body.contains("\"initialize\"") && body.contains("chunked") {
+                            let half = chunked_payload.len() / 2;
+                            let p1 = axum::body::Bytes::from(chunked_payload[..half].to_owned());
+                            let p2 = axum::body::Bytes::from(chunked_payload[half..].to_owned());
+                            let stream = futures::stream::iter([
+                                Ok::<_, std::convert::Infallible>(p1),
+                                Ok::<_, std::convert::Infallible>(p2),
+                            ]);
+                            return Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, "application/json")
+                                .body(axum::body::Body::from_stream(stream))
+                                .unwrap();
+                        }
+                        if body.contains("\"initialize\"") {
+                            return (
+                                StatusCode::OK,
+                                [(header::CONTENT_TYPE, "application/json")],
+                                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28"}}"#.to_string(),
+                            )
+                                .into_response();
+                        }
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            payload_clone,
+                        )
+                            .into_response()
+                    }
+                }),
+            )
+            .layer(middleware::from_fn(mcp_protocol_middleware));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/mcp");
+
+        // 1. tools/call >1 MiB without MCP-Protocol-Version header (using _meta.protocolVersion)
+        let resp = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let got = resp.text().await.unwrap();
+        assert_eq!(
+            got.len(),
+            expected_len,
+            "tools/call >1 MiB response must not be truncated to empty body"
+        );
+
+        // 2. initialize >1 MiB unknown-length chunked stream without MCP-Protocol-Version header
+        let resp = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"clientInfo":{"name":"chunked"}}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let got = resp.text().await.unwrap();
+        assert_eq!(
+            got.len(),
+            expected_len,
+            "chunked initialize >1 MiB response must not be truncated to empty body"
+        );
+
+        // 3. Normal initialize response still sets mcp-protocol-version response header
+        let resp = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(r#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("mcp-protocol-version")
+                .and_then(|v| v.to_str().ok()),
+            Some("2026-07-28")
+        );
+
+        srv.abort();
     }
 }

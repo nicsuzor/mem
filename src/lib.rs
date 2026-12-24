@@ -8,6 +8,7 @@ pub mod otel;
 
 pub mod batch_ops;
 pub mod bm25;
+pub mod cf_access;
 pub mod chunker;
 pub mod cmd;
 pub mod date_filter;

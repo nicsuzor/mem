@@ -1011,6 +1011,20 @@ async fn test_spawn_blocking_and_thread_span_parenting_no_orphan_children() {
             .await
             .unwrap();
     }
+    // Wait up to 2s for execute_tool_call's spawn_blocking closure to finish dropping caller_tracing_span
+    let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let has_outer = exporter
+            .spans
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.name == "outer_tracing_caller");
+        if has_outer || std::time::Instant::now() >= deadline2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     let spans2 = exporter.spans.lock().unwrap().clone();
     let outer_span = spans2
         .iter()

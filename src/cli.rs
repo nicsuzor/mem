@@ -31,8 +31,8 @@ struct Cli {
     root: String,
 
     /// Path to the persistent vector database file (sidecar .stamps/.wal/.lock files live beside it)
-    #[arg(long, global = true, env = "PKB_DB_PATH", default_value_t = default_db_path())]
-    db_path: String,
+    #[arg(long, global = true, env = "PKB_DB_PATH")]
+    db_path: Option<PathBuf>,
 
     /// Default domain folder for new tasks when no parent domain is available (e.g. 'projects')
     #[arg(long = "default-domain", global = true, env = "PKB_DEFAULT_DOMAIN")]
@@ -992,15 +992,83 @@ fn default_pkb_root() -> String {
     std::env::var("ACA_DATA").unwrap_or_default()
 }
 
-fn default_db_path() -> String {
-    std::env::var("ACA_DATA")
-        .map(|root| {
-            PathBuf::from(root)
-                .join("pkb_vectors.bin")
-                .to_string_lossy()
-                .to_string()
-        })
-        .unwrap_or_default()
+fn resolve_db_path(explicit: Option<PathBuf>, pkb_root: &Path) -> PathBuf {
+    explicit
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| pkb_root.join("pkb_vectors.bin"))
+}
+
+fn is_blank_search_query(query_text: &str) -> bool {
+    query_text.trim().is_empty()
+}
+
+struct OtelGuard(Option<opentelemetry_sdk::trace::SdkTracerProvider>);
+
+impl Drop for OtelGuard {
+    fn drop(&mut self) {
+        if let Some(provider) = self.0.take() {
+            if let Err(e) = provider.shutdown() {
+                eprintln!("Warning: failed to shut down OpenTelemetry tracer provider: {e}");
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ExitCodeError(u8);
+
+impl std::fmt::Display for ExitCodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "process exited with status {}", self.0)
+    }
+}
+
+impl std::error::Error for ExitCodeError {}
+
+fn command_name(command: &Commands) -> &'static str {
+    match command {
+        Commands::Search { .. } => "search",
+        Commands::Documents { .. } => "documents",
+        Commands::Add { .. } => "add",
+        Commands::Reindex { .. } => "reindex",
+        Commands::BenchReindex { .. } => "bench-reindex",
+        Commands::Status => "status",
+        Commands::Tasks { .. } => "tasks",
+        Commands::Focus { .. } => "focus",
+        Commands::Show { .. } => "show",
+        Commands::Deps { .. } => "deps",
+        Commands::Metrics { .. } => "metrics",
+        Commands::New { .. } => "new",
+        Commands::Subtask { .. } => "subtask",
+        Commands::Remember { .. } => "remember",
+        Commands::Append { .. } => "append",
+        Commands::Delete { .. } => "delete",
+        Commands::Done { .. } => "done",
+        Commands::Update { .. } => "update",
+        Commands::Context { .. } => "context",
+        Commands::Trace { .. } => "trace",
+        Commands::Orphans { .. } => "orphans",
+        Commands::Graph { .. } => "graph",
+        Commands::Recall { .. } => "recall",
+        Commands::Tags { .. } => "tags",
+        Commands::Forget { .. } => "forget",
+        Commands::Memories { .. } => "memories",
+        Commands::Blocks { .. } => "blocks",
+        Commands::RenameId { .. } => "rename-id",
+        Commands::MergeNode { .. } => "merge-node",
+        Commands::Lint { .. } => "lint",
+        Commands::Eval { .. } => "eval",
+        Commands::Batch(_) => "batch",
+        Commands::Excalidraw(_) => "excalidraw",
+        Commands::Migrate(_) => "migrate",
+        Commands::GraphStats { .. } => "graph-stats",
+        Commands::Mcp { .. } => "mcp",
+        Commands::Lsp { .. } => "lsp",
+        Commands::Duplicates { .. } => "duplicates",
+        Commands::Stats { .. } => "stats",
+        Commands::Similarity { .. } => "similarity",
+        Commands::SimilarityBench { .. } => "similarity-bench",
+    }
 }
 
 fn load_store(db_path: &Path, dim: usize) -> Result<Arc<RwLock<vectordb::VectorStore>>> {
@@ -1107,9 +1175,9 @@ fn remote_search(
     since: Option<&str>,
     before: Option<&str>,
 ) -> Result<()> {
-    if query_text.trim().is_empty() {
+    if is_blank_search_query(query_text) {
         eprintln!("Error: search query cannot be empty");
-        std::process::exit(1);
+        return Err(ExitCodeError(1).into());
     }
     let url = mem::remote::resolve_server_url(server)?;
 
@@ -1199,8 +1267,64 @@ fn format_embeddings_label(embedder: &embeddings::Embedder) -> String {
     }
 }
 
+fn service_name_for_command(command: &Commands) -> &'static str {
+    match command {
+        Commands::Mcp { .. } => "mem-mcp",
+        Commands::Lsp { .. } => "pkb-lsp",
+        _ => "pkb-cli",
+    }
+}
+
+fn default_otel_filter() -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::new("info").add_directive("rmcp=warn".parse().unwrap())
+}
+
+fn extract_env_parent_context() -> Option<opentelemetry::Context> {
+    use opentelemetry::propagation::{TextMapCompositePropagator, TextMapPropagator};
+    use opentelemetry::trace::TraceContextExt;
+    use opentelemetry_sdk::propagation::{BaggagePropagator, TraceContextPropagator};
+
+    let traceparent = std::env::var("TRACEPARENT").ok()?;
+    let trimmed_tp = traceparent.trim();
+    if trimmed_tp.is_empty() {
+        return None;
+    }
+    let mut carrier = std::collections::HashMap::new();
+    carrier.insert("traceparent".to_string(), trimmed_tp.to_string());
+    for (env_key, header_key) in [("TRACESTATE", "tracestate"), ("BAGGAGE", "baggage")] {
+        if let Ok(val) = std::env::var(env_key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                carrier.insert(header_key.to_string(), trimmed.to_string());
+            }
+        }
+    }
+    let mut parent_cx = opentelemetry::global::get_text_map_propagator(|p| p.extract(&carrier));
+    if !parent_cx.span().span_context().is_valid() {
+        let fallback = TextMapCompositePropagator::new(vec![
+            Box::new(TraceContextPropagator::new()),
+            Box::new(BaggagePropagator::new()),
+        ]);
+        parent_cx = fallback.extract(&carrier);
+    }
+    parent_cx
+        .span()
+        .span_context()
+        .is_valid()
+        .then_some(parent_cx)
+}
+
+fn create_cli_span(command: &Commands) -> tracing::Span {
+    let span = tracing::info_span!("pkb.cli", command = command_name(command), surface = "cli",);
+    if let Some(parent_cx) = extract_env_parent_context() {
+        use tracing_opentelemetry::OpenTelemetrySpanExt;
+        let _ = span.set_parent(parent_cx);
+    }
+    span
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     // The embedder reads its model variant from the environment; forward the
     // --model switch there before anything constructs an Embedder.
@@ -1226,29 +1350,67 @@ async fn main() -> Result<()> {
         filter
     });
 
-    let fmt_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
-
+    use tracing::Instrument;
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::Layer;
 
-    let otel_provider = mem::otel::init_telemetry();
+    let fmt_layer = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
+        .with_filter(env_filter);
 
-    if let Some(provider) = &otel_provider {
-        use opentelemetry::trace::TracerProvider;
-        let tracer = provider.tracer("mem");
-        let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
-        tracing_subscriber::registry()
-            .with(env_filter)
-            .with(fmt_layer)
-            .with(otel_layer)
-            .init();
-    } else {
-        tracing_subscriber::registry()
-            .with(env_filter)
-            .with(fmt_layer)
-            .init();
+    let result = {
+        let _otel_guard = OtelGuard(mem::otel::init_telemetry_with_service(
+            service_name_for_command(&command),
+        ));
+
+        if let Some(provider) = &_otel_guard.0 {
+            use opentelemetry::trace::TracerProvider;
+            let tracer = provider.tracer("mem");
+            let otel_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| default_otel_filter());
+            let otel_layer = tracing_opentelemetry::layer()
+                .with_tracer(tracer)
+                .with_filter(otel_filter);
+            tracing_subscriber::registry()
+                .with(fmt_layer)
+                .with(otel_layer)
+                .init();
+        } else {
+            tracing_subscriber::registry().with(fmt_layer).init();
+        }
+
+        // Run inside the root CLI span in this block so `pkb.cli` ends before
+        // `OtelGuard::drop` flushes and shuts down the tracer provider on every path.
+        if !is_protocol_server {
+            let cli_span = create_cli_span(&command);
+            run_cli(cli.root, cli.db_path, cli.default_domain, command)
+                .instrument(cli_span)
+                .await
+        } else {
+            run_cli(cli.root, cli.db_path, cli.default_domain, command).await
+        }
+    };
+
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            if let Some(exit) = err.downcast_ref::<ExitCodeError>() {
+                std::process::ExitCode::from(exit.0)
+            } else {
+                eprintln!("Error: {err:?}");
+                std::process::ExitCode::FAILURE
+            }
+        }
     }
+}
 
+async fn run_cli(
+    root: String,
+    cli_db_path: Option<PathBuf>,
+    cli_default_domain: Option<String>,
+    command: Commands,
+) -> Result<()> {
     // `pkb search` goes to the PKB server unless --local is given. The URL
     // comes from --server or $PKB_MCP_URL; there is no fallback.
     if let Commands::Search {
@@ -1273,27 +1435,20 @@ async fn main() -> Result<()> {
         );
     }
 
-    let pkb_root = if !cli.root.is_empty() {
-        PathBuf::from(mem::document_crud::expand_env_vars(&cli.root))
+    let pkb_root = if !root.is_empty() {
+        PathBuf::from(mem::document_crud::expand_env_vars(&root))
     } else if let Ok(aca) = std::env::var("ACA_DATA") {
         PathBuf::from(mem::document_crud::expand_env_vars(&aca))
     } else if matches!(command, Commands::Lsp { .. }) {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     } else {
         eprintln!("error: ACA_DATA environment variable is not set");
-        std::process::exit(1);
+        return Err(ExitCodeError(1).into());
     };
 
-    let db_path = if !cli.db_path.is_empty() {
-        PathBuf::from(&cli.db_path)
-    } else if let Ok(aca) = std::env::var("ACA_DATA") {
-        PathBuf::from(aca).join("pkb_vectors.bin")
-    } else {
-        pkb_root.join("pkb_vectors.bin")
-    };
+    let db_path = resolve_db_path(cli_db_path, &pkb_root);
 
-    let default_domain = match cli
-        .default_domain
+    let default_domain = match cli_default_domain
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1302,7 +1457,7 @@ async fn main() -> Result<()> {
             Ok(dom) => Some(dom),
             Err(e) => {
                 eprintln!("error: {e}");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
         },
         None => None,
@@ -1464,15 +1619,15 @@ async fn main() -> Result<()> {
             let embedder = embedder.as_ref().unwrap();
             let store = store.as_ref().unwrap();
             let query_text = query.join(" ");
-            if query_text.is_empty() {
+            if is_blank_search_query(&query_text) {
                 eprintln!("Error: search query cannot be empty");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
 
             if let Err(e) = mem::date_filter::DateFilter::parse(since.as_deref(), before.as_deref())
             {
                 eprintln!("Error: {e}");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
 
             let query_embedding = embedder.encode_query(&query_text)?;
@@ -1603,7 +1758,7 @@ async fn main() -> Result<()> {
             let store = store.as_ref().unwrap();
             if files.is_empty() {
                 eprintln!("Error: specify at least one file to add");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
 
             let mut added = 0;
@@ -1980,7 +2135,7 @@ async fn main() -> Result<()> {
                 None => {
                     eprintln!("Document not found: {id}");
                     print_staleness_warning(&pkb_root, &id);
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             }
         }
@@ -1999,7 +2154,7 @@ async fn main() -> Result<()> {
                 None => {
                     eprintln!("Task not found: {id}");
                     print_staleness_warning(&pkb_root, &id);
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             };
             let opts = graph_display::NeighbourhoodOpts {
@@ -2030,7 +2185,7 @@ async fn main() -> Result<()> {
                     let node = gs.get_node(nid);
                     if node.is_none() {
                         eprintln!("Node not found: {nid}");
-                        std::process::exit(1);
+                        return Err(ExitCodeError(1).into());
                     }
                     let node = node.unwrap();
                     let m = metrics::compute_network_metrics(nid, &node_ids, edges);
@@ -2145,7 +2300,7 @@ async fn main() -> Result<()> {
             let title_str = title.join(" ");
             if title_str.is_empty() {
                 eprintln!("Error: title cannot be empty");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
 
             let project_opt = project.filter(|s| !s.is_empty());
@@ -2187,13 +2342,13 @@ async fn main() -> Result<()> {
                              Create the parent first, fix the ID, or pass \
                              --allow-missing-parent to override."
                         );
-                        std::process::exit(1);
+                        return Err(ExitCodeError(1).into());
                     }
                 }
                 // Targets/goals are black holes — they cannot be structural parents.
                 if let Err(msg) = gs.reject_target_as_parent(parent_id) {
                     eprintln!("Error: {msg}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
                 parent_domain = gs.resolve_domain_for_node(parent_id, &pkb_root);
             }
@@ -2238,7 +2393,7 @@ async fn main() -> Result<()> {
                 }
                 Err(e) => {
                     eprintln!("Error: {e}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             }
         }
@@ -2251,7 +2406,7 @@ async fn main() -> Result<()> {
             let title_str = title.join(" ");
             if title_str.is_empty() {
                 eprintln!("Error: title cannot be empty");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
 
             let subtask_root = {
@@ -2264,7 +2419,7 @@ async fn main() -> Result<()> {
                     let dom_tasks = dom_root.join("tasks");
                     if let Err(e) = std::fs::create_dir_all(&dom_tasks) {
                         eprintln!("Error: failed to create {}: {e}", dom_tasks.display());
-                        std::process::exit(1);
+                        return Err(ExitCodeError(1).into());
                     }
                     dom_root
                 } else {
@@ -2289,7 +2444,7 @@ async fn main() -> Result<()> {
                 }
                 Err(e) => {
                     eprintln!("Error: {e}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             }
         }
@@ -2309,7 +2464,7 @@ async fn main() -> Result<()> {
             let title_str = title.join(" ");
             if title_str.is_empty() {
                 eprintln!("Error: title cannot be empty");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
 
             let resolved_dir = if dir.is_none() && graph::normalize_node_type(&doc_type) == "task" {
@@ -2353,7 +2508,7 @@ async fn main() -> Result<()> {
                 }
                 Err(e) => {
                     eprintln!("Error: {e}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             }
         }
@@ -2366,7 +2521,7 @@ async fn main() -> Result<()> {
             let content_str = content.join(" ");
             if content_str.is_empty() {
                 eprintln!("Error: content cannot be empty");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
 
             let gs = load_graph(&pkb_root, &db_path, None);
@@ -2402,13 +2557,13 @@ async fn main() -> Result<()> {
                         }
                         Err(e) => {
                             eprintln!("Error: {e}");
-                            std::process::exit(1);
+                            return Err(ExitCodeError(1).into());
                         }
                     }
                 }
                 None => {
                     eprintln!("Document not found: {id}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             }
         }
@@ -2455,7 +2610,7 @@ async fn main() -> Result<()> {
                         }
                         None => {
                             eprintln!("Not found: {id}");
-                            std::process::exit(1);
+                            return Err(ExitCodeError(1).into());
                         }
                     }
                 }
@@ -2467,7 +2622,7 @@ async fn main() -> Result<()> {
                 }
                 Err(e) => {
                     eprintln!("Error: {e}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             }
         }
@@ -2489,7 +2644,7 @@ async fn main() -> Result<()> {
                 }
                 None => {
                     eprintln!("Task not found: {id}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             }
         }
@@ -2526,7 +2681,7 @@ async fn main() -> Result<()> {
                             Ok(c) => c,
                             Err(e) => {
                                 eprintln!("error: {e:#}");
-                                std::process::exit(1);
+                                return Err(ExitCodeError(1).into());
                             }
                         };
                         updates.insert("project".to_string(), serde_json::Value::String(canonical));
@@ -2544,7 +2699,7 @@ async fn main() -> Result<()> {
                         eprintln!(
                             "No updates specified. Use --status, --intent, --assignee, or --tags."
                         );
-                        std::process::exit(1);
+                        return Err(ExitCodeError(1).into());
                     }
 
                     document_crud::update_document(&path, updates)?;
@@ -2552,7 +2707,7 @@ async fn main() -> Result<()> {
                 }
                 None => {
                     eprintln!("Task not found: {id}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             }
         }
@@ -2658,7 +2813,7 @@ async fn main() -> Result<()> {
                 }
                 None => {
                     eprintln!("Node not found: {id}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             }
         }
@@ -2674,7 +2829,7 @@ async fn main() -> Result<()> {
                 Some(n) => n,
                 None => {
                     eprintln!("Source node not found: {from}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             };
             let from_id = from_node.id.clone();
@@ -2683,7 +2838,7 @@ async fn main() -> Result<()> {
                 Some(n) => n,
                 None => {
                     eprintln!("Target node not found: {to}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             };
             let to_id = to_node.id.clone();
@@ -2863,7 +3018,7 @@ async fn main() -> Result<()> {
                     eprintln!(
                         "Unknown format: {other}. Use: all, json, graphml, mcp-index, excalidraw"
                     );
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             }
         }
@@ -2872,9 +3027,9 @@ async fn main() -> Result<()> {
             let embedder = embedder.as_ref().unwrap();
             let store = store.as_ref().unwrap();
             let query_text = query.join(" ");
-            if query_text.is_empty() {
+            if is_blank_search_query(&query_text) {
                 eprintln!("Error: search query cannot be empty");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
 
             let query_embedding = embedder.encode(&query_text)?;
@@ -3046,7 +3201,7 @@ async fn main() -> Result<()> {
                             node.node_type.as_deref().unwrap_or("unknown")
                         );
                         eprintln!("Use 'pkb delete' for non-memory documents.");
-                        std::process::exit(1);
+                        return Err(ExitCodeError(1).into());
                     }
 
                     let path = abs_node_path(&node.path, &pkb_root);
@@ -3066,13 +3221,13 @@ async fn main() -> Result<()> {
                         }
                         Err(e) => {
                             eprintln!("Error: {e}");
-                            std::process::exit(1);
+                            return Err(ExitCodeError(1).into());
                         }
                     }
                 }
                 None => {
                     eprintln!("Memory not found: {id}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             }
         }
@@ -3137,7 +3292,7 @@ async fn main() -> Result<()> {
                 Some(n) => n,
                 None => {
                     eprintln!("Task not found: {id}");
-                    std::process::exit(1);
+                    return Err(ExitCodeError(1).into());
                 }
             };
             let opts = graph_display::NeighbourhoodOpts {
@@ -3216,7 +3371,7 @@ async fn main() -> Result<()> {
                         lint::FixScope::All
                     } else {
                         eprintln!("Unknown --fix scope '{}': expected 'all' or 'tier'", other);
-                        std::process::exit(2);
+                        return Err(ExitCodeError(2).into());
                     }
                 }
             };
@@ -3393,7 +3548,7 @@ async fn main() -> Result<()> {
 
             // Exit with non-zero if there are errors
             if summary.errors > 0 {
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
         }
 
@@ -3829,10 +3984,6 @@ async fn main() -> Result<()> {
             }
         }
     }
-    if let Some(provider) = otel_provider {
-        eprintln!("   Flushing OpenTelemetry spans...");
-        let _ = provider.shutdown();
-    }
 
     Ok(())
 }
@@ -4028,7 +4179,7 @@ fn handle_batch_command(
             let filter_set = to_filter_set(&filters);
             if filter_set.is_empty() {
                 eprintln!("Error: at least one filter is required for batch update");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
 
             // Build updates JSON
@@ -4078,7 +4229,7 @@ fn handle_batch_command(
                 eprintln!(
                     "Error: no updates specified (use --set, --unset, --add-tag, or --remove-tag)"
                 );
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
 
             let updates_val = serde_json::Value::Object(updates);
@@ -4102,7 +4253,7 @@ fn handle_batch_command(
             let filter_set = to_filter_set(&filters);
             if filter_set.is_empty() {
                 eprintln!("Error: at least one filter is required for batch reparent");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
 
             let summary = mem::batch_ops::reparent::batch_reparent(
@@ -4124,7 +4275,7 @@ fn handle_batch_command(
             let filter_set = to_filter_set(&filters);
             if filter_set.is_empty() {
                 eprintln!("Error: at least one filter is required for batch archive");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
 
             let dry_run = !execute;
@@ -4145,7 +4296,7 @@ fn handle_batch_command(
         } => {
             if merge.is_empty() {
                 eprintln!("Error: at least one --merge ID is required");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
             let summary = mem::batch_ops::duplicates::batch_merge(
                 graph, pkb_root, &canonical, &merge, dry_run,
@@ -4159,10 +4310,13 @@ fn handle_batch_command(
             project: _,
             dry_run,
         } => {
-            let content = std::fs::read_to_string(&from).unwrap_or_else(|e| {
-                eprintln!("Error reading {from}: {e}");
-                std::process::exit(1);
-            });
+            let content = match std::fs::read_to_string(&from) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("Error reading {from}: {e}");
+                    return Err(ExitCodeError(1).into());
+                }
+            };
 
             #[derive(serde::Deserialize)]
             struct EpicsFile {
@@ -4171,10 +4325,13 @@ fn handle_batch_command(
                 epics: Vec<mem::batch_ops::epics::EpicDef>,
             }
 
-            let file: EpicsFile = serde_yaml::from_str(&content).unwrap_or_else(|e| {
-                eprintln!("Error parsing YAML: {e}");
-                std::process::exit(1);
-            });
+            let file: EpicsFile = match serde_yaml::from_str(&content) {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("Error parsing YAML: {e}");
+                    return Err(ExitCodeError(1).into());
+                }
+            };
 
             // CLI args override file-level defaults
             let parent = parent.as_deref().or(file.parent.as_deref());
@@ -4197,7 +4354,7 @@ fn handle_batch_command(
             let filter_set = to_filter_set(&filters);
             if filter_set.is_empty() {
                 eprintln!("Error: at least one filter is required for batch reclassify");
-                std::process::exit(1);
+                return Err(ExitCodeError(1).into());
             }
             let summary = mem::batch_ops::reclassify::batch_reclassify(
                 graph,
@@ -5033,6 +5190,51 @@ mod tests {
     }
 
     #[test]
+    fn test_db_path_has_no_baked_default_and_follows_root() {
+        use clap::CommandFactory;
+        let cmd = Cli::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "db_path")
+            .expect("db_path arg");
+        assert!(
+            arg.get_default_values().is_empty(),
+            "db_path must not bake $ACA_DATA into Clap's default before --root is resolved, got: {:?}",
+            arg.get_default_values()
+        );
+
+        let detached = Cli::command()
+            .mut_arg("db_path", |a| a.env(None))
+            .try_get_matches_from(["pkb", "--root", "/other/pkb", "status"])
+            .expect("parse --root without --db-path");
+        let parsed_db = detached.get_one::<PathBuf>("db_path").cloned();
+        assert_eq!(parsed_db, None);
+        assert_eq!(
+            resolve_db_path(parsed_db, Path::new("/other/pkb")),
+            PathBuf::from("/other/pkb/pkb_vectors.bin")
+        );
+        assert_eq!(
+            resolve_db_path(Some(PathBuf::from("")), Path::new("/other/pkb")),
+            PathBuf::from("/other/pkb/pkb_vectors.bin")
+        );
+        assert_eq!(
+            resolve_db_path(
+                Some(PathBuf::from("/custom/vec.bin")),
+                Path::new("/other/pkb")
+            ),
+            PathBuf::from("/custom/vec.bin")
+        );
+    }
+
+    #[test]
+    fn test_is_blank_search_query_rejects_whitespace() {
+        assert!(is_blank_search_query(""));
+        assert!(is_blank_search_query("   \t\n  "));
+        assert!(!is_blank_search_query("hello"));
+        assert!(!is_blank_search_query("  hello  "));
+    }
+
+    #[test]
     fn test_cli_model_arg_parses_fp16_and_preserves_existing_variants() {
         use clap::CommandFactory;
 
@@ -5135,5 +5337,131 @@ mod tests {
         assert!(is_overdue(Some("2026-01-01T00:00:00Z"), today));
         assert!(!is_overdue(Some("2026-12-01"), today));
         assert!(!is_overdue(None, today));
+    }
+
+    #[test]
+    fn test_service_name_for_command() {
+        assert_eq!(
+            service_name_for_command(&Commands::Mcp {
+                http: false,
+                port: 8026,
+                host: "127.0.0.1".to_string(),
+                allowed_hosts: vec![],
+            }),
+            "mem-mcp"
+        );
+        assert_eq!(
+            service_name_for_command(&Commands::Lsp { stdio: true }),
+            "pkb-lsp"
+        );
+        assert_eq!(service_name_for_command(&Commands::Status), "pkb-cli");
+    }
+
+    #[test]
+    fn test_default_otel_filter_suppresses_rmcp_info() {
+        let filter = default_otel_filter().to_string();
+        assert!(filter.contains("info"), "expected info default: {filter}");
+        assert!(
+            filter.contains("rmcp=warn"),
+            "expected rmcp=warn directive: {filter}"
+        );
+    }
+
+    #[test]
+    fn test_cli_span_inherits_traceparent_from_env() {
+        use opentelemetry::trace::TracerProvider;
+        use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+        use tracing_subscriber::layer::SubscriberExt;
+
+        static CLI_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct CliEnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for CliEnvGuard {
+            fn drop(&mut self) {
+                for (k, v) in self.0.drain(..).rev() {
+                    match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+
+        let _lock = CLI_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = CliEnvGuard(
+            ["TRACEPARENT", "TRACESTATE", "BAGGAGE"]
+                .iter()
+                .map(|&k| (k, std::env::var_os(k)))
+                .collect(),
+        );
+        std::env::set_var(
+            "TRACEPARENT",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        );
+        std::env::set_var("TRACESTATE", "vendor=test");
+        std::env::remove_var("BAGGAGE");
+
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("mem")));
+        tracing::subscriber::with_default(subscriber, || {
+            let _entered = create_cli_span(&Commands::Status).entered();
+        });
+        let _ = provider.force_flush();
+        let spans = exporter.get_finished_spans().expect("finished spans");
+        let cli_span = spans
+            .iter()
+            .find(|s| s.name == "pkb.cli")
+            .expect("expected pkb.cli span");
+        assert_eq!(
+            cli_span.span_context.trace_id().to_string(),
+            "4bf92f3577b34da6a3ce929d0e0e4736"
+        );
+        assert_eq!(cli_span.parent_span_id.to_string(), "00f067aa0ba902b7");
+    }
+
+    #[test]
+    fn test_cli_span_flushed_on_error_exit_code() {
+        use opentelemetry::trace::TracerProvider;
+        use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("mem")));
+
+        let cmd = Commands::Search {
+            query: vec!["   ".to_string()],
+            limit: 10,
+            doc_type: None,
+            full: false,
+            since: None,
+            before: None,
+            server: None,
+            local: false,
+        };
+
+        let result = tracing::subscriber::with_default(subscriber, || {
+            let _entered = create_cli_span(&cmd).entered();
+            remote_search(None, "   ", 10, None, false, None, None)
+        });
+
+        let err = result.expect_err("blank query should fail with ExitCodeError");
+        let exit = err
+            .downcast_ref::<ExitCodeError>()
+            .expect("expected ExitCodeError");
+        assert_eq!(exit.0, 1);
+
+        let _ = provider.force_flush();
+        let spans = exporter.get_finished_spans().expect("finished spans");
+        assert!(
+            spans.iter().any(|s| s.name == "pkb.cli"),
+            "expected pkb.cli span to be flushed on ExitCodeError path"
+        );
     }
 }

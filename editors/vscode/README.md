@@ -8,7 +8,7 @@ Extension for VS Code and VS Code-based IDEs (such as Antigravity IDE) for the P
   - Hovering over a PKB reference in the Markdown editor or in a **Markdown Preview window** (`[[id]]`, `[[id|alias]]`, `[label](target)`, or bare task/node ID such as `task-123` or `mem_xxxxxxxx`) displays a rich preview card of the referenced node (Title, ID, Type, Status, Intent, Tags, Parent, and 12-line body excerpt).
   - Unresolved wikilinks (`[[missing-id]]`) are highlighted in Markdown Preview with a diagnostic warning card showing the unresolved target and active `pkbRoot`.
 - **Markdown PKB Link Translation (Editor & Markdown Preview Windows)**:
-  - Translates markdown PKB links into links that open the referenced PKB node directly in a permanent new editor tab (`preview: false`), resolving Gap B in remote and local sessions without requiring separate third-party extensions.
+  - Translates markdown PKB links into links that open the referenced PKB node directly in a permanent new editor tab (`preview: false`) in remote and local sessions without requiring separate third-party extensions.
   - Supported link formats:
     - Wikilinks: `[[node-id]]` and aliased wikilinks `[[node-id|Custom Label]]`
     - Markdown links: `[label](node-id)` and `[label](path/to/note.md)`
@@ -23,7 +23,7 @@ Extension for VS Code and VS Code-based IDEs (such as Antigravity IDE) for the P
   - Invoking `Mem: Open Reference at Cursor in New Tab` from the command palette opens the referenced node under the cursor.
 - **Debugging & Error Logging**:
   - Dedicated **`Mem PKB LSP`** and **`Mem PKB LSP Trace`** OutputChannels with ISO-8601 timestamped structured logs (`[INFO]`, `[WARN]`, `[ERROR]`, `[DEBUG]`).
-  - Detailed startup diagnostics logging candidate `pkb` binary resolution and `pkbRoot` discovery (`mem.lsp.pkbRoot`, workspace PKB markers, `$ACA_DATA`, `~/brain`, `~/aca-data`).
+  - Detailed startup diagnostics logging candidate `pkb` binary resolution and `pkbRoot` discovery (`mem.lsp.pkbRoot`, workspace PKB markers, `$ACA_DATA`, default home-directory candidates, or workspace fallback).
   - Status bar indicator showing live server state (`Starting`, `Running`, or `Error`) with one-click access to status diagnostics and logs.
 
 ## Requirements
@@ -50,7 +50,7 @@ Note: Antigravity CLI (`agy`) and the Antigravity App do not support custom LSP 
 ## Extension Settings
 
 - `mem.lsp.executable`: Path to the `pkb` executable (default: `"pkb"`).
-- `mem.lsp.pkbRoot`: Path to the PKB root directory (defaults to workspace folder containing PKB markers, `$ACA_DATA`, or `~/brain`). Supports `~` and `$VAR` expansion.
+- `mem.lsp.pkbRoot`: Path to the PKB root directory (defaults to a workspace folder containing PKB markers, `$ACA_DATA`, default home-directory candidates, or the workspace fallback). Supports `~` and `$VAR` expansion.
 - `mem.lsp.debug`: Enable verbose debug logging in the `Mem PKB LSP` OutputChannel (default: `false`).
 - `mem.lsp.trace.server`: Language server communication trace level (`"off"`, `"messages"`, `"verbose"`).
 
