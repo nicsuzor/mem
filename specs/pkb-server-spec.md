@@ -125,7 +125,7 @@ MCP read surfaces are bounded and paginated so rate and volume limits can apply 
 
 ### Writes
 
-- **Node types, routing and size limits** are in [`specs/pkb-type-taxonomy.md`](pkb-type-taxonomy.md). When `dir` is omitted, `create` and `convert_document` route by type (`tasks/`, `targets/`, `memories/`, `contacts/`, `logs/`, `daily/` for daily logs, `[<project>/]workflows/` for `workflow` and legacy `template`, `works/`, else `notes/`). `create_task` routes to `<project>/` when `project` is set, else `goals/` for `goal` or `tasks/`; memory creation routes to `<project>/` when `project` is set, else `memories/`. `project` is a routing slug, never a node type.
+- **Node types, routing and size limits** are in [`specs/pkb-type-taxonomy.md`](pkb-type-taxonomy.md). When `dir` is omitted, `create` and `convert_document` route non-task documents by type (`targets/`, `memories/`, `contacts/`, `logs/`, `daily/` for daily logs, `[<project>/]workflows/` for `workflow` and legacy `template`, `works/`, else `notes/`; memory creation routes to `<project>/` when `project` is set, else `memories/`). New `type: task` files route to `<parent domain>/tasks/` (walking the `parent` chain for the nearest ancestor in a domain folder), falling back to `<PKB_DEFAULT_DOMAIN>/tasks/` (or `--default-domain`), an existing `<project>/tasks/`, or `tasks/` — never creating a top-level folder from `project` or an ID prefix, and never writing loose in a domain root (`target` routes to `targets/`, legacy `goal` to `goals/`). `project` is a routing slug, never a node type.
 - Write replies name the written node's own type (`Knowledge`, `Work`, `Log`, `Target`), include `"type"` in structured output, and show task-only hints only for tasks. Task writes keep task wording (`Task updated`, `Released task`).
 - `append` accepts `type: log` documents only. Logs are the one type that grows by accumulation; for any other type use `upsert_section` or `edit_body`, which are guarded against concurrent edits.
 - `delete` takes `id` or `ids`. Missing IDs are reported individually without aborting the valid ones. When other records still link to a deleted node (wikilinks, `depends_on`, `parent`, typed links, as in `links_in`), the result carries `still_linked_from: [{id, title}]`, de-duplicated and excluding records deleted in the same call, and the text message names them and tells the caller to repoint or remove each link. The field is omitted when nothing links in. It never blocks the delete.
@@ -190,6 +190,7 @@ Behaviour that matters to callers:
 | --- | --- | --- |
 | `ACA_DATA` | required for local commands | Root directory of the Markdown PKB repository |
 | `PKB_DB_PATH` | `<pkb_root>/pkb_vectors.bin` | Vector store path |
+| `PKB_DEFAULT_DOMAIN` | unset | Default top-level domain folder for new `type: task` files when no parent domain is available (files land in `<domain>/tasks/`) |
 | `PKB_MCP_URL` | unset | Remote PKB MCP server URL used by CLI commands such as `pkb search` |
 | `PKB_MCP_TOOL_PREFIX` | `pkb_` | Tool-name prefix sent by the remote CLI; set to `""` for unprefixed endpoints |
 | `CF_ACCESS_CLIENT_ID` | unset | Optional Cloudflare Access service-token client ID sent only to `https://` endpoints (never plaintext `http://`); outbound clients do not follow `3xx` redirects; must be paired with `CF_ACCESS_CLIENT_SECRET` (partial pair fails fast for remote CLI calls; warns on stderr and skips headers for OTLP export) |
@@ -214,7 +215,7 @@ Behaviour that matters to callers:
 | `AOPS_OFFLINE` | `false` | `true` disables automatic model and ONNX Runtime downloads |
 | `RUST_LOG` | `info,rmcp=warn` | Log filter. Each tool call logs one INFO line on target `pkb::tool_call`; per-write detail is DEBUG. |
 
-CLI flags (`--root`, `--db-path`, `--model`) override environment defaults.
+CLI flags (`--root`, `--db-path`, `--model`, `--default-domain`) override environment defaults.
 
 ### Project slugs
 

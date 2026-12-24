@@ -39,9 +39,147 @@ pub(crate) fn with_path_lock<T, F: FnOnce() -> T>(path: &Path, f: F) -> T {
 }
 
 /// Canonical ID for the well-known ad-hoc sessions root node.
-/// The file is `projects/adhoc-sessions.md`; its frontmatter `id:` carries this
-/// value so graph child-lookup (which traverses by canonical id) resolves correctly.
+/// The file is `projects/tasks/adhoc-sessions.md` (with legacy fallback to
+/// `projects/adhoc-sessions.md`); its frontmatter `id:` carries this value so
+/// graph child-lookup (which traverses by canonical id) resolves correctly.
 pub const ADHOC_SESSIONS_ROOT_ID: &str = "adhoc-826c89bd";
+
+/// Environment variable configuring the default domain folder for new tasks
+/// when no parent domain is available.
+pub const DEFAULT_DOMAIN_ENV: &str = "PKB_DEFAULT_DOMAIN";
+
+/// Top-level format-bucket directories that are not domain folders.
+const NON_DOMAIN_TOP_DIRS: &[&str] = &[
+    "tasks",
+    "targets",
+    "goals",
+    "notes",
+    "memories",
+    "contacts",
+    "logs",
+    "daily",
+    "works",
+    "workflows",
+    "archive",
+];
+
+/// Validate and normalize a single-segment domain folder name.
+///
+/// Rejects empty values, hidden (`.`-prefixed) names, path separators, unsafe
+/// relative paths, and format-bucket directories in [`NON_DOMAIN_TOP_DIRS`].
+pub fn normalize_domain_name(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return Err(anyhow::Error::new(ValidationError(
+            "Invalid domain name: value cannot be empty.".to_string(),
+        )));
+    }
+    if trimmed.starts_with('.') {
+        return Err(anyhow::Error::new(ValidationError(format!(
+            "Invalid domain name '{raw}': domain folder cannot start with '.'."
+        ))));
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || !is_safe_relative_path(trimmed) {
+        return Err(anyhow::Error::new(ValidationError(format!(
+            "Invalid domain name '{raw}': expected a single safe directory name without path separators."
+        ))));
+    }
+    if NON_DOMAIN_TOP_DIRS
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(trimmed))
+    {
+        return Err(anyhow::Error::new(ValidationError(format!(
+            "Invalid domain name '{raw}': '{trimmed}' is a reserved format directory, not a domain folder."
+        ))));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Extract the domain folder name from a PKB-root-relative path.
+///
+/// Returns `None` for root-level files (fewer than two path components),
+/// dot-prefixed top-level directories, and format-bucket directories in
+/// [`NON_DOMAIN_TOP_DIRS`].
+pub fn domain_from_rel_path(rel_path: &Path) -> Option<String> {
+    let mut comps = rel_path.components();
+    let first = comps.next()?;
+    // Require at least two components so loose root-level files never yield a domain.
+    comps.next()?;
+    let std::path::Component::Normal(name) = first else {
+        return None;
+    };
+    let name = name.to_str()?;
+    if name.is_empty() || name.starts_with('.') {
+        return None;
+    }
+    if NON_DOMAIN_TOP_DIRS
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(name))
+    {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// Read and validate [`DEFAULT_DOMAIN_ENV`] (`PKB_DEFAULT_DOMAIN`).
+///
+/// Logs a warning and returns `None` if the value is invalid.
+pub fn default_domain_from_env() -> Option<String> {
+    let raw = std::env::var(DEFAULT_DOMAIN_ENV).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match normalize_domain_name(trimmed) {
+        Ok(dom) => Some(dom),
+        Err(e) => {
+            tracing::warn!(
+                env = DEFAULT_DOMAIN_ENV,
+                value = %raw,
+                error = %e,
+                "Ignoring invalid default domain environment variable"
+            );
+            None
+        }
+    }
+}
+
+/// Resolve the default relative subdirectory for a newly created task or target.
+///
+/// Precedence for tasks:
+/// 1. `parent_domain` (validated) -> `<domain>/tasks`
+/// 2. `default_domain` (validated) -> `<domain>/tasks`
+/// 3. `project` (validated) **only if** `<root>/<project>/tasks/` already exists -> `<project>/tasks`
+/// 4. Fallback -> `tasks` (never creates a top-level folder from `project` / ID prefix)
+///
+/// `target` routes to `targets` and legacy `goal` routes to `goals`.
+pub fn resolve_task_subdir(
+    root: &Path,
+    task_type: Option<&str>,
+    parent_domain: Option<&str>,
+    default_domain: Option<&str>,
+    project: Option<&str>,
+) -> String {
+    let effective = task_type.unwrap_or("task").trim();
+    if effective.eq_ignore_ascii_case("target") {
+        return "targets".to_string();
+    }
+    if effective.eq_ignore_ascii_case("goal") {
+        return "goals".to_string();
+    }
+    if let Some(dom) = parent_domain.and_then(|d| normalize_domain_name(d).ok()) {
+        return format!("{dom}/tasks");
+    }
+    if let Some(dom) = default_domain.and_then(|d| normalize_domain_name(d).ok()) {
+        return format!("{dom}/tasks");
+    }
+    if let Some(proj) = project.and_then(|p| normalize_domain_name(p).ok()) {
+        if root.join(&proj).join("tasks").is_dir() {
+            return format!("{proj}/tasks");
+        }
+    }
+    "tasks".to_string()
+}
 
 /// Document type determines subdirectory, ID prefix, and default frontmatter.
 #[derive(Debug, Clone, Copy)]
@@ -277,6 +415,16 @@ pub fn preview_document_path(root: &Path, fields: &DocumentFields) -> Result<(St
         Some(d) => expand_env_vars(d),
         None if is_template => template_subdir(project.as_deref())?,
         None if is_daily => "daily".to_string(),
+        None if crate::graph::normalize_node_type(&fields.doc_type) == "task" => {
+            let env_default = default_domain_from_env();
+            resolve_task_subdir(
+                root,
+                Some("task"),
+                None,
+                env_default.as_deref(),
+                project.as_deref(),
+            )
+        }
         None => default_subdir_for_type(&fields.doc_type).to_string(),
     };
     Ok((id, root.join(subdir).join(filename)))
@@ -312,14 +460,14 @@ pub fn preview_task_path(root: &Path, fields: &TaskFields) -> Result<(String, Pa
         .as_ref()
         .map(|d| expand_env_vars(d))
         .unwrap_or_else(|| {
-            if let Some(ref p) = project {
-                p.clone()
-            } else {
-                match fields.task_type.as_deref().unwrap_or("task") {
-                    "goal" => "goals".to_string(),
-                    _ => "tasks".to_string(),
-                }
-            }
+            let env_default = default_domain_from_env();
+            resolve_task_subdir(
+                root,
+                fields.task_type.as_deref(),
+                None,
+                env_default.as_deref(),
+                project.as_deref(),
+            )
         });
     Ok((id, root.join(subdir).join(filename)))
 }
@@ -507,6 +655,16 @@ pub fn create_document(root: &Path, fields: DocumentFields) -> Result<PathBuf> {
         Some(d) => expand_env_vars(&d),
         None if is_template => template_subdir(project.as_deref())?,
         None if is_daily => "daily".to_string(),
+        None if crate::graph::normalize_node_type(&fields.doc_type) == "task" => {
+            let env_default = default_domain_from_env();
+            resolve_task_subdir(
+                root,
+                Some("task"),
+                None,
+                env_default.as_deref(),
+                project.as_deref(),
+            )
+        }
         None => default_subdir_for_type(&fields.doc_type).to_string(),
     };
 
@@ -799,18 +957,23 @@ pub fn create_subtask(root: &Path, fields: SubtaskFields) -> Result<PathBuf> {
 /// Returns the path to the created file. The filename is derived from the
 /// task ID and title (slugified).
 /// Ensure the well-known root node for ad-hoc sessions exists.
-/// Creates `projects/adhoc-sessions.md` with canonical id `adhoc-826c89bd`
+/// Creates `projects/tasks/adhoc-sessions.md` with canonical id `adhoc-826c89bd`
 /// and explicit permalink `adhoc-sessions` so both resolution forms work.
+/// Leaves an existing legacy `projects/adhoc-sessions.md` untouched without duplicating.
 pub fn ensure_adhoc_sessions_root(root: &Path) -> Result<()> {
-    let adhoc_path = root.join("projects").join("adhoc-sessions.md");
-    if adhoc_path.exists() {
+    let canonical = root.join("projects").join("tasks").join("adhoc-sessions.md");
+    let legacy = root.join("projects").join("adhoc-sessions.md");
+    if canonical.exists() || legacy.exists() {
         return Ok(());
     }
 
-    let projects_dir = root.join("projects");
-    if !projects_dir.is_dir() {
-        std::fs::create_dir_all(&projects_dir).with_context(|| {
-            format!("Failed to create projects dir: {}", projects_dir.display())
+    let tasks_dir = root.join("projects").join("tasks");
+    if !tasks_dir.is_dir() {
+        std::fs::create_dir_all(&tasks_dir).with_context(|| {
+            format!(
+                "Failed to create projects/tasks dir: {}",
+                tasks_dir.display()
+            )
         })?;
     }
 
@@ -822,9 +985,9 @@ pub fn ensure_adhoc_sessions_root(root: &Path) -> Result<()> {
     let content = format!(
         "---\nid: {id}\ntitle: \"Ad-hoc Sessions\"\ntype: task\nproject: adhoc-sessions\ncreated: {now}\nmodified: {now}\npermalink: adhoc-sessions\nstatus: in_progress\n---\n\n# Ad-hoc Sessions\n\nRoot node for tasks created during ad-hoc agent sessions.\n"
     );
-    atomic_write_file(&adhoc_path, &content, "ensure_adhoc_sessions_root")?;
+    atomic_write_file(&canonical, &content, "ensure_adhoc_sessions_root")?;
     let _ = git_commit_file(
-        &adhoc_path,
+        &canonical,
         "create(project): adhoc-sessions - Ad-hoc sessions root",
     );
     Ok(())
@@ -1003,14 +1166,14 @@ pub fn create_task(root: &Path, fields: TaskFields) -> Result<PathBuf> {
         .as_ref()
         .map(|d| expand_env_vars(d))
         .unwrap_or_else(|| {
-            if let Some(ref p) = project {
-                p.clone()
-            } else {
-                match fields.task_type.as_deref().unwrap_or("task") {
-                    "goal" => "goals".to_string(),
-                    _ => "tasks".to_string(),
-                }
-            }
+            let env_default = default_domain_from_env();
+            resolve_task_subdir(
+                root,
+                fields.task_type.as_deref(),
+                None,
+                env_default.as_deref(),
+                project.as_deref(),
+            )
         });
 
     let dir = root.join(&subdir);
@@ -4142,6 +4305,20 @@ fn convert_document_inner(
     let subdir = match dir {
         Some(d) => d.to_string(),
         None if is_template => template_subdir(fm_str("project").as_deref())?,
+        None if crate::graph::normalize_node_type(&effective_type) == "task" => {
+            let own_domain = abs_path
+                .strip_prefix(root)
+                .ok()
+                .and_then(domain_from_rel_path);
+            let env_default = default_domain_from_env();
+            resolve_task_subdir(
+                root,
+                Some("task"),
+                own_domain.as_deref(),
+                env_default.as_deref(),
+                fm_str("project").as_deref(),
+            )
+        }
         None => default_subdir_for_type(&effective_type).to_string(),
     };
     let target_dir = root.join(&subdir);
@@ -7236,8 +7413,8 @@ Clean new body without duplicates\n";
 
         ensure_adhoc_sessions_root(root).unwrap();
 
-        let adhoc_path = root.join("projects").join("adhoc-sessions.md");
-        assert!(adhoc_path.exists(), "adhoc-sessions.md must be created");
+        let adhoc_path = root.join("projects").join("tasks").join("adhoc-sessions.md");
+        assert!(adhoc_path.exists(), "projects/tasks/adhoc-sessions.md must be created");
 
         let content = std::fs::read_to_string(&adhoc_path).unwrap();
         assert!(
@@ -7261,7 +7438,7 @@ Clean new body without duplicates\n";
 
         // First call creates the file
         ensure_adhoc_sessions_root(root).unwrap();
-        let adhoc_path = root.join("projects").join("adhoc-sessions.md");
+        let adhoc_path = root.join("projects").join("tasks").join("adhoc-sessions.md");
         let content_first = std::fs::read_to_string(&adhoc_path).unwrap();
 
         // Second call must not overwrite
@@ -7271,6 +7448,100 @@ Clean new body without duplicates\n";
             content_first, content_second,
             "second call must not modify the file"
         );
+    }
+
+    #[test]
+    fn ensure_adhoc_sessions_root_respects_legacy_location() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let legacy = root.join("projects").join("adhoc-sessions.md");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, "---\nid: adhoc-826c89bd\ntitle: Legacy\ntype: task\n---\n").unwrap();
+
+        ensure_adhoc_sessions_root(root).unwrap();
+        assert!(legacy.exists(), "legacy file must stay intact");
+        assert!(
+            !root.join("projects").join("tasks").join("adhoc-sessions.md").exists(),
+            "must not duplicate adhoc-sessions.md when legacy file exists"
+        );
+    }
+
+    #[test]
+    fn domain_helpers_and_resolve_task_subdir_precedence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("domain_a").join("tasks")).unwrap();
+
+        // Valid domain normalization
+        assert_eq!(normalize_domain_name("  domain_a/ ").unwrap(), "domain_a");
+        // Rejected domain names
+        for bad in [
+            "",
+            "   ",
+            ".hidden",
+            "a/b",
+            "a\\b",
+            "../escape",
+            "tasks",
+            "TARGETS",
+            "goals",
+            "notes",
+            "memories",
+            "contacts",
+            "logs",
+            "daily",
+            "works",
+            "workflows",
+            "archive",
+        ] {
+            assert!(
+                normalize_domain_name(bad).is_err(),
+                "expected '{bad}' to be rejected as domain name"
+            );
+        }
+
+        // domain_from_rel_path
+        assert_eq!(
+            domain_from_rel_path(Path::new("domain_a/tasks/t1.md")).as_deref(),
+            Some("domain_a")
+        );
+        assert_eq!(
+            domain_from_rel_path(Path::new("domain_a/index.md")).as_deref(),
+            Some("domain_a")
+        );
+        assert_eq!(domain_from_rel_path(Path::new("loose.md")), None);
+        assert_eq!(domain_from_rel_path(Path::new(".hidden/a.md")), None);
+        assert_eq!(domain_from_rel_path(Path::new("tasks/t1.md")), None);
+        assert_eq!(domain_from_rel_path(Path::new("notes/n1.md")), None);
+
+        // resolve_task_subdir precedence
+        assert_eq!(
+            resolve_task_subdir(root, Some("target"), Some("domain_a"), Some("projects"), Some("proj_x")),
+            "targets"
+        );
+        assert_eq!(
+            resolve_task_subdir(root, Some("goal"), Some("domain_a"), Some("projects"), Some("proj_x")),
+            "goals"
+        );
+        assert_eq!(
+            resolve_task_subdir(root, Some("task"), Some("domain_a"), Some("projects"), Some("proj_x")),
+            "domain_a/tasks"
+        );
+        assert_eq!(
+            resolve_task_subdir(root, Some("task"), None, Some("projects"), Some("proj_x")),
+            "projects/tasks"
+        );
+        // Existing <project>/tasks/ is reused when neither parent nor default domain is set
+        assert_eq!(
+            resolve_task_subdir(root, Some("task"), None, None, Some("domain_a")),
+            "domain_a/tasks"
+        );
+        // Non-existent <project>/tasks/ must fall back to tasks/, never <project>/
+        assert_eq!(
+            resolve_task_subdir(root, Some("task"), None, None, Some("proj_x")),
+            "tasks"
+        );
+        assert!(!root.join("proj_x").exists());
     }
 
     #[test]
@@ -9079,7 +9350,8 @@ mod additional_tests {
         );
 
         ensure_adhoc_sessions_root(root).unwrap();
-        let adhoc_text = std::fs::read_to_string(root.join("projects/adhoc-sessions.md")).unwrap();
+        let adhoc_text =
+            std::fs::read_to_string(root.join("projects/tasks/adhoc-sessions.md")).unwrap();
         assert!(
             !adhoc_text.contains("\nalias:"),
             "ensure_adhoc_sessions_root must not write alias: {adhoc_text}"

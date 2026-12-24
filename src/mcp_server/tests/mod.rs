@@ -33,6 +33,7 @@ mod span_truncation_tests;
 mod stage4_red_tests;
 mod stale_read_tests;
 mod tag_date_filter_tests;
+mod task_domain_routing_tests;
 mod task_list_tests;
 mod task_mutation_tests;
 mod title_and_filename_rules_tests;

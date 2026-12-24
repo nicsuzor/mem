@@ -36,5 +36,5 @@ When cleaning mixed records, extract durable facts into their canonical notes be
 
 ## Placement
 
-- Pass `dir` on `create` or `convert_document` to place notes in their owning domain directory rather than generic format or ID-prefix folders (`create_task` routes to `<project>/` when `project` is set, else `tasks/`).
+- Pass `dir` on `create` or `convert_document` to place notes in their owning domain directory rather than generic format or ID-prefix folders (`create_task` routes new tasks to `<parent domain>/tasks/`, falling back to `<PKB_DEFAULT_DOMAIN>/tasks/`, an existing `<project>/tasks/`, or `tasks/` without creating ID-prefix folders).
 - Set `parent` to a project or `type: index` note (never a task; link from the task instead), and list unrouted canonical notes under their owning `type: index` map. Never use unknown `type: moc`.

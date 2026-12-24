@@ -55,15 +55,19 @@ fn test_create_task_tool_overlong_title_succeeds_keeps_full_title_and_bounds_fil
     let out = json_of(&res);
     let task_id = out["id"].as_str().expect("id in response");
 
-    let aops_dir = root.join("aops");
-    let mut files = fs::read_dir(&aops_dir)
-        .expect("aops directory must exist")
+    let tasks_dir = root.join("tasks");
+    let mut files = fs::read_dir(&tasks_dir)
+        .expect("tasks directory must exist")
         .map(|r| r.unwrap().file_name().to_string_lossy().to_string())
         .collect::<Vec<_>>();
     assert_eq!(files.len(), 1, "exactly one task file must be created");
+    assert!(
+        !root.join("aops").exists(),
+        "must not create an id-prefix folder for project"
+    );
 
     let filename = files.pop().unwrap();
-    let file_path = aops_dir.join(&filename);
+    let file_path = tasks_dir.join(&filename);
     assert!(
         filename.chars().count() <= crate::document_crud::MAX_FILENAME_LEN,
         "derived filename '{}' (length {}) must be <= MAX_FILENAME_LEN ({})",
@@ -251,10 +255,14 @@ fn test_explicit_over_maximum_filename_returns_error_and_writes_nothing() {
         "error message must state limit (80) and actual length, got: {msg}"
     );
 
-    let aops_dir = root.join("aops");
-    if aops_dir.exists() {
+    assert!(
+        !root.join("aops").exists(),
+        "must not create an id-prefix folder on explicit over-maximum filename failure"
+    );
+    let tasks_dir = root.join("tasks");
+    if tasks_dir.exists() {
         assert_eq!(
-            fs::read_dir(&aops_dir).unwrap().count(),
+            fs::read_dir(&tasks_dir).unwrap().count(),
             0,
             "nothing must be written on explicit over-maximum filename failure"
         );
@@ -330,10 +338,14 @@ fn test_omitted_id_with_explicit_filename_generates_canonical_id() {
         "canonical id length must match 'aops_' + 8 hex chars"
     );
 
-    let file_path = root.join("aops/custom_task_file.md");
+    let file_path = root.join("tasks/custom_task_file.md");
     assert!(
         file_path.exists(),
-        "task file must exist at explicit filename"
+        "task file must exist at explicit filename under tasks/"
+    );
+    assert!(
+        !root.join("aops").exists(),
+        "must not create an id-prefix folder for project"
     );
     let fm = frontmatter(&file_path);
     assert_eq!(fm["id"].as_str().unwrap(), task_id);
@@ -394,10 +406,14 @@ fn test_create_task_rejects_missing_or_overlong_slug_and_writes_nothing() {
         "error message must state limit 30, got: {msg_missing}"
     );
 
-    let aops_dir = root.join("aops");
-    if aops_dir.exists() {
+    assert!(
+        !root.join("aops").exists(),
+        "must not create an id-prefix folder on missing slug failure"
+    );
+    let tasks_dir = root.join("tasks");
+    if tasks_dir.exists() {
         assert_eq!(
-            fs::read_dir(&aops_dir).unwrap().count(),
+            fs::read_dir(&tasks_dir).unwrap().count(),
             0,
             "nothing must be written on missing slug failure"
         );
@@ -423,9 +439,13 @@ fn test_create_task_rejects_missing_or_overlong_slug_and_writes_nothing() {
         "error message must state limit 30, got: {msg_overlong}"
     );
 
-    if aops_dir.exists() {
+    assert!(
+        !root.join("aops").exists(),
+        "must not create an id-prefix folder on overlong slug failure"
+    );
+    if tasks_dir.exists() {
         assert_eq!(
-            fs::read_dir(&aops_dir).unwrap().count(),
+            fs::read_dir(&tasks_dir).unwrap().count(),
             0,
             "nothing must be written on overlong slug failure"
         );
@@ -514,12 +534,16 @@ fn test_create_task_valid_slug_builds_filename_from_slug_and_keeps_full_title() 
     let out = json_of(&res);
     let task_id = out["id"].as_str().unwrap();
 
-    let aops_dir = root.join("aops");
-    let mut files = fs::read_dir(&aops_dir)
-        .expect("aops directory must exist")
+    let tasks_dir = root.join("tasks");
+    let mut files = fs::read_dir(&tasks_dir)
+        .expect("tasks directory must exist")
         .map(|r| r.unwrap().file_name().to_string_lossy().to_string())
         .collect::<Vec<_>>();
     assert_eq!(files.len(), 1, "exactly one task file must be created");
+    assert!(
+        !root.join("aops").exists(),
+        "must not create an id-prefix folder for project"
+    );
 
     let filename = files.pop().unwrap();
     assert_eq!(
@@ -528,7 +552,7 @@ fn test_create_task_valid_slug_builds_filename_from_slug_and_keeps_full_title() 
         "filename must be built from id and slug"
     );
 
-    let file_path = aops_dir.join(&filename);
+    let file_path = tasks_dir.join(&filename);
     let fm = frontmatter(&file_path);
     assert_eq!(
         fm["title"].as_str().unwrap(),

@@ -108,6 +108,15 @@ pub fn batch_create_epics(
         }
 
         // Create the epic
+        let parent_domain = parent.and_then(|pid| graph.resolve_domain_for_node(pid, pkb_root));
+        let env_default = document_crud::default_domain_from_env();
+        let epic_dir = document_crud::resolve_task_subdir(
+            pkb_root,
+            Some("task"),
+            parent_domain.as_deref(),
+            env_default.as_deref(),
+            None,
+        );
         let fields = DocumentFields {
             title: epic_def.title.clone(),
             doc_type: "task".to_string(),
@@ -116,6 +125,7 @@ pub fn batch_create_epics(
             parent: parent.map(String::from),
             depends_on: epic_def.depends_on.clone(),
             body: epic_def.body.clone(),
+            dir: Some(epic_dir),
             ..Default::default()
         };
 

@@ -1035,7 +1035,7 @@ impl PkbSearchServer {
             })?;
         }
 
-        let fields = crate::document_crud::DocumentFields {
+        let mut fields = crate::document_crud::DocumentFields {
             title: title.to_string(),
             doc_type: doc_type.to_string(),
             id: args.get("id").and_then(|v| v.as_str()).map(String::from),
@@ -1170,6 +1170,19 @@ impl PkbSearchServer {
                     });
                 }
             }
+        }
+
+        if fields.dir.is_none() && crate::graph::normalize_node_type(&fields.doc_type) == "task" {
+            let normalized_project = fields
+                .project
+                .as_deref()
+                .and_then(|p| crate::document_crud::validate_project_slug(p).ok());
+            fields.dir = Some(self.resolve_task_dir_for_mcp(
+                Some("task"),
+                fields.parent.as_deref(),
+                None,
+                normalized_project.as_deref(),
+            ));
         }
 
         if fields.id.is_some() {
@@ -2049,7 +2062,7 @@ impl PkbSearchServer {
         let dir = args.get("dir").and_then(|v| v.as_str());
         let status = args.get("status").and_then(|v| v.as_str());
 
-        let (abs_path, node_id, label, node_parent) = {
+        let (abs_path, node_id, label, node_parent, node_project, node_type) = {
             let graph = self.graph.read();
             let node = graph.resolve(id).ok_or_else(|| McpError {
                 code: ErrorCode::INVALID_PARAMS,
@@ -2070,9 +2083,25 @@ impl PkbSearchServer {
                 node.id.clone(),
                 node.label.clone(),
                 node.parent.clone(),
+                node.project.clone(),
+                node.node_type.clone(),
             )
         };
-        let _ = node_parent;
+        let effective_type = new_type.or(node_type.as_deref()).unwrap_or("knowledge");
+        let resolved_dir = if dir.is_none()
+            && crate::graph::normalize_node_type(effective_type) == "task"
+        {
+            let old_rel = abs_path.strip_prefix(&self.pkb_root).ok();
+            Some(self.resolve_task_dir_for_mcp(
+                Some("task"),
+                node_parent.as_deref(),
+                old_rel,
+                node_project.as_deref(),
+            ))
+        } else {
+            None
+        };
+        let effective_dir = dir.or(resolved_dir.as_deref());
 
         let result = crate::document_crud::convert_document(
             &self.pkb_root,
@@ -2082,7 +2111,7 @@ impl PkbSearchServer {
             new_type,
             new_title,
             slug,
-            dir,
+            effective_dir,
             status,
         )
         .map_err(|e| McpError {

@@ -508,6 +508,8 @@ pub struct PkbSearchServer {
     pub(crate) owns_index_lock: Arc<std::sync::atomic::AtomicBool>,
     /// SQLite WAL-backed chronological event feed + broadcast channel for SSE subscribers.
     pub(crate) event_feed: Arc<crate::event_feed::EventFeed>,
+    /// Optional default domain folder for new tasks when no parent domain is available.
+    pub(crate) default_domain: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -628,7 +630,56 @@ impl PkbSearchServer {
             freshness,
             owns_index_lock: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             event_feed,
+            default_domain: crate::document_crud::default_domain_from_env(),
         }
+    }
+
+    /// Configure the default domain folder for new tasks when no parent domain is available.
+    pub fn with_default_domain(mut self, default_domain: Option<String>) -> Self {
+        self.default_domain = match default_domain {
+            Some(raw) if !raw.trim().is_empty() => {
+                match crate::document_crud::normalize_domain_name(&raw) {
+                    Ok(dom) => Some(dom),
+                    Err(e) => {
+                        tracing::warn!(
+                            value = %raw,
+                            error = %e,
+                            "Ignoring invalid default domain configuration"
+                        );
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        self
+    }
+
+    /// Resolve the relative directory for a new or converted task using the parent chain,
+    /// an optional fallback relative path, the configured default domain, and finally an
+    /// existing `<project>/tasks/` folder (never creating `<project>/`).
+    pub(crate) fn resolve_task_dir_for_mcp(
+        &self,
+        task_type: Option<&str>,
+        parent_id: Option<&str>,
+        fallback_rel_path: Option<&Path>,
+        project: Option<&str>,
+    ) -> String {
+        let parent_domain = parent_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|pid| {
+                let graph = self.graph.read();
+                graph.resolve_domain_for_node(pid, &self.pkb_root)
+            })
+            .or_else(|| fallback_rel_path.and_then(crate::document_crud::domain_from_rel_path));
+        crate::document_crud::resolve_task_subdir(
+            &self.pkb_root,
+            task_type,
+            parent_domain.as_deref(),
+            self.default_domain.as_deref(),
+            project,
+        )
     }
 
     /// Record whether this `PkbSearchServer` process owns the exclusive index file lock.

@@ -584,8 +584,12 @@ project: aops
             "task ID should start with project prefix, got {task_id}"
         );
 
-        // 2. The task file must exist on disk with bounded filename
-        let tasks_dir = root.join("adhoc-sessions");
+        // 2. The task file must exist on disk under projects/tasks/ with bounded filename
+        let tasks_dir = root.join("projects").join("tasks");
+        assert!(
+            !root.join("adhoc-sessions").exists(),
+            "must not create top-level project folder for adhoc-sessions"
+        );
         let entries: Vec<_> = std::fs::read_dir(&tasks_dir)
             .unwrap()
             .map(|r| r.unwrap().file_name().to_string_lossy().to_string())
