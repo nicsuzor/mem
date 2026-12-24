@@ -345,21 +345,22 @@ impl PkbSearchServer {
         }
 
         // Slow path: create the epic
-        crate::document_crud::ensure_adhoc_sessions_root(&self.pkb_root).map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Failed to ensure adhoc-sessions root: {e}")),
-            data: None,
-        })?;
-
-        {
+        let root_exists = {
             let graph = self.graph.read();
-            if graph
+            graph
                 .resolve(crate::document_crud::ADHOC_SESSIONS_ROOT_ID)
-                .is_none()
-            {
-                drop(graph);
-                self.rebuild_graph();
-            }
+                .is_some()
+                || graph.resolve("adhoc-sessions").is_some()
+        };
+        if !root_exists {
+            crate::document_crud::ensure_adhoc_sessions_root(&self.pkb_root).map_err(|e| {
+                McpError {
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from(format!("Failed to ensure adhoc-sessions root: {e}")),
+                    data: None,
+                }
+            })?;
+            self.rebuild_graph();
         }
 
         let sid_len = session_id.floor_char_boundary(session_id.len().min(8));
@@ -378,11 +379,18 @@ impl PkbSearchServer {
             format!("Session {short_sid}: {truncated}")
         };
 
+        let epic_dir = self.resolve_task_dir_for_mcp(
+            Some("task"),
+            Some(crate::document_crud::ADHOC_SESSIONS_ROOT_ID),
+            None,
+            Some("adhoc-sessions"),
+        );
         let fields = crate::document_crud::TaskFields {
             title,
             id: Some(epic_id.clone()),
             parent: Some(crate::document_crud::ADHOC_SESSIONS_ROOT_ID.to_string()),
             project: Some("adhoc-sessions".to_string()),
+            dir: Some(epic_dir),
             task_type: Some("task".to_string()),
             tags: vec!["adhoc".to_string(), "session-epic".to_string()],
             ..Default::default()
@@ -513,20 +521,23 @@ impl PkbSearchServer {
     ) -> Result<String, McpError> {
         let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
 
-        // Ensure adhoc-sessions root exists
-        crate::document_crud::ensure_adhoc_sessions_root(&self.pkb_root).map_err(|e| McpError {
-            code: ErrorCode::INTERNAL_ERROR,
-            message: Cow::from(format!("Failed to ensure adhoc-sessions root: {e}")),
-            data: None,
-        })?;
-
-        // Rebuild graph if adhoc-sessions is missing from memory
-        {
+        // Ensure adhoc-sessions root exists without duplicating an existing node elsewhere
+        let root_exists = {
             let graph = self.graph.read();
-            if graph.resolve("adhoc-sessions").is_none() {
-                drop(graph);
-                self.rebuild_graph();
-            }
+            graph
+                .resolve(crate::document_crud::ADHOC_SESSIONS_ROOT_ID)
+                .is_some()
+                || graph.resolve("adhoc-sessions").is_some()
+        };
+        if !root_exists {
+            crate::document_crud::ensure_adhoc_sessions_root(&self.pkb_root).map_err(|e| {
+                McpError {
+                    code: ErrorCode::INTERNAL_ERROR,
+                    message: Cow::from(format!("Failed to ensure adhoc-sessions root: {e}")),
+                    data: None,
+                }
+            })?;
+            self.rebuild_graph();
         }
 
         let session_id_storage = crate::mcp_server::effective_session_id(args);
@@ -564,11 +575,18 @@ impl PkbSearchServer {
             crate::document_crud::ADHOC_SESSIONS_ROOT_ID.to_string()
         };
 
+        let task_dir = self.resolve_task_dir_for_mcp(
+            Some("task"),
+            Some(&parent_id),
+            None,
+            Some(&draft.project),
+        );
         let fields = crate::document_crud::TaskFields {
             title: draft.title,
             id: Some(draft.task_id),
             parent: Some(parent_id),
             project: Some(draft.project),
+            dir: Some(task_dir),
             tags: vec!["adhoc".to_string(), "session-release".to_string()],
             status: initial_status.map(String::from),
             body: draft.body,
@@ -1408,7 +1426,7 @@ impl PkbSearchServer {
             }
         }
 
-        let (project_prefix, parent_project) = {
+        let (project_prefix, parent_project, parent_domain) = {
             let graph = self.graph.read();
             match graph.resolve(parent_id) {
                 None => {
@@ -1450,7 +1468,8 @@ impl PkbSearchServer {
                     .and_then(|doc| doc.frontmatter)
                     .and_then(|fm| fm.get("project").and_then(|v| v.as_str()).map(String::from))
                     .or_else(|| node.project.clone());
-                    (prefix, parent_project)
+                    let parent_domain = graph.resolve_domain_for_node(&node.id, &self.pkb_root);
+                    (prefix, parent_project, parent_domain)
                 }
             }
         };
@@ -1600,6 +1619,26 @@ impl PkbSearchServer {
             let title = subtask.get("title").and_then(|v| v.as_str()).unwrap(); // validated in first pass
             let depends_on = std::mem::take(&mut resolved_deps_per_subtask[i]);
 
+            let subtask_project = subtask
+                .get("project")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .or_else(|| parent_project.clone());
+            let subtask_project_norm = subtask_project
+                .as_deref()
+                .and_then(|p| crate::document_crud::validate_project_slug(p).ok());
+            let subtask_type = subtask
+                .get("type")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            let subtask_dir = crate::document_crud::resolve_task_subdir(
+                &self.pkb_root,
+                subtask_type.as_deref(),
+                parent_domain.as_deref(),
+                self.default_domain.as_deref(),
+                subtask_project_norm.as_deref(),
+            );
+
             let fields = crate::document_crud::TaskFields {
                 title: title.to_string(),
                 id: Some(subtask_ids[i].clone()),
@@ -1646,22 +1685,15 @@ impl PkbSearchServer {
                     .get("consequence")
                     .and_then(|v| v.as_str())
                     .map(String::from),
-                dir: None,
-                project: subtask
-                    .get("project")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .or_else(|| parent_project.clone()),
+                dir: Some(subtask_dir),
+                project: subtask_project,
                 role: subtask
                     .get("role")
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from),
-                task_type: subtask
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
+                task_type: subtask_type,
                 status: subtask
                     .get("status")
                     .and_then(|v| v.as_str())

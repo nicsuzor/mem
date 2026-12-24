@@ -1727,6 +1727,29 @@ impl GraphStore {
         None
     }
 
+    /// Walk `start_id` and its `parent` chain to find the nearest ancestor whose
+    /// file lives in a domain folder (via `document_crud::domain_from_rel_path`).
+    pub fn resolve_domain_for_node(&self, start_id: &str, pkb_root: &Path) -> Option<String> {
+        let mut visited = HashSet::new();
+        let mut cur: Option<&str> = Some(start_id);
+        while let Some(id) = cur {
+            let Some(node) = self.resolve(id) else {
+                break;
+            };
+            if !visited.insert(node.id.clone()) {
+                break;
+            }
+            if !node.path.as_os_str().is_empty() {
+                let rel = node.path.strip_prefix(pkb_root).unwrap_or(&node.path);
+                if let Some(dom) = crate::document_crud::domain_from_rel_path(rel) {
+                    return Some(dom);
+                }
+            }
+            cur = node.parent.as_deref();
+        }
+        None
+    }
+
     /// Reject an attempt to use `parent_id` as a structural parent when it
     /// resolves to a strategic target/goal node. Targets are "black holes":
     /// invisible attractors that work links to via `contributes_to`, never via

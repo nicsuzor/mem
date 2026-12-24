@@ -600,6 +600,7 @@ impl PkbSearchServer {
                             "body": { "type": "string" },
                             "due": { "type": "string" },
                             "project": { "type": "string" },
+                            "dir": { "type": "string", "description": "Optional directory override (default: <parent domain>/tasks or <default domain>/tasks)" },
                             "filename": { "type": "string" },
                             "type": { "type": "string", "enum": ["task", "target"] },
                             "status": { "type": "string", "enum": ["inbox", "ready", "queued", "in_progress", "review", "someday", "failed"] },

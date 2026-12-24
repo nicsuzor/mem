@@ -125,7 +125,7 @@ MCP read surfaces are bounded and paginated so rate and volume limits can apply 
 
 ### Writes
 
-- **Node types, routing and size limits** are in [`specs/pkb-type-taxonomy.md`](pkb-type-taxonomy.md). Documents are filed into a subdirectory by type (`tasks/`, `targets/`, `works/`, `[<project>/]workflows/` for `workflow`, `contacts/`, `logs/`, `daily/` when `genre: daily`, else `notes/`). `project` is a routing slug, never a node type.
+- **Node types, routing and size limits** are in [`specs/pkb-type-taxonomy.md`](pkb-type-taxonomy.md). Documents are filed into a subdirectory by type (`targets/`, `works/`, `[<project>/]workflows/` for `workflow`, `contacts/`, `logs/`, `daily/` when `genre: daily`, else `notes/`). New `type: task` files route to `<parent domain>/tasks/` (walking the `parent` chain for the nearest ancestor in a domain folder), falling back to `<PKB_DEFAULT_DOMAIN>/tasks/` (or `--default-domain`), an existing `<project>/tasks/`, or `tasks/` — never creating a top-level folder from `project` or an ID prefix, and never writing loose in a domain root. `project` is a routing slug, never a node type.
 - Write replies name the written node's own type (`Knowledge`, `Work`, `Log`, `Target`), include `"type"` in structured output, and show task-only hints only for tasks. Task writes keep task wording (`Task updated`, `Released task`).
 - `append` accepts `type: log` documents only. Logs are the one type that grows by accumulation; for any other type use `upsert_section` or `edit_body`, which are guarded against concurrent edits.
 - `delete` takes `id` or `ids`. Missing IDs are reported individually without aborting the valid ones. When other records still link to a deleted node (wikilinks, `depends_on`, `parent`, typed links, as in `links_in`), the result carries `still_linked_from: [{id, title}]`, de-duplicated and excluding records deleted in the same call, and the text message names them and tells the caller to repoint or remove each link. The field is omitted when nothing links in. It never blocks the delete.
@@ -182,10 +182,11 @@ Behaviour that matters to callers:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PKB_DB_PATH` | `<pkb_root>/pkb_vectors.bin` | Vector store path |
+| `PKB_DEFAULT_DOMAIN` | unset | Default top-level domain folder for new `type: task` files when no parent domain is available (files land in `<domain>/tasks/`) |
 | `PKB_MCP_URL` | unset | Remote PKB MCP server URL for CLI requests |
 | `RUST_LOG` | `info,rmcp=warn` | Log filter. Each tool call logs one INFO line on target `pkb::tool_call`; per-write detail is DEBUG. |
 
-CLI flags (`--root`, `--db-path`, `--model`) override environment defaults.
+CLI flags (`--root`, `--db-path`, `--model`, `--default-domain`) override environment defaults.
 
 ### Project slugs
 

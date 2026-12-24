@@ -378,7 +378,7 @@ impl PkbSearchServer {
             })?;
         }
 
-        let fields = crate::document_crud::TaskFields {
+        let mut fields = crate::document_crud::TaskFields {
             title: title.to_string(),
             id: args.get("id").and_then(|v| v.as_str()).map(String::from),
             filename,
@@ -648,6 +648,19 @@ impl PkbSearchServer {
                     });
                 }
             }
+        }
+
+        if fields.dir.is_none() {
+            let normalized_project = fields
+                .project
+                .as_deref()
+                .and_then(|p| crate::document_crud::validate_project_slug(p).ok());
+            fields.dir = Some(self.resolve_task_dir_for_mcp(
+                fields.task_type.as_deref(),
+                fields.parent.as_deref(),
+                None,
+                normalized_project.as_deref(),
+            ));
         }
 
         if fields.id.is_some() {

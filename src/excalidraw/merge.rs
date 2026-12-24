@@ -484,6 +484,23 @@ pub fn sync_diff_to_disk(
         let is_task = added.node_type == "task";
         let has_parent = added.parent.as_deref().is_some_and(|p| !p.is_empty());
 
+        let task_dir = if is_task {
+            let parent_domain = added
+                .parent
+                .as_deref()
+                .and_then(|pid| gs.resolve_domain_for_node(pid, pkb_root));
+            let env_default = document_crud::default_domain_from_env();
+            Some(document_crud::resolve_task_subdir(
+                pkb_root,
+                Some("task"),
+                parent_domain.as_deref(),
+                env_default.as_deref(),
+                None,
+            ))
+        } else {
+            None
+        };
+
         let result = if is_task && has_parent {
             let task_fields = document_crud::TaskFields {
                 title: added.title.clone(),
@@ -491,6 +508,7 @@ pub fn sync_diff_to_disk(
                 intent: added.intent,
                 parent: added.parent.clone(),
                 tags: added.tags.clone(),
+                dir: task_dir,
                 ..Default::default()
             };
             document_crud::create_task(pkb_root, task_fields)
@@ -502,6 +520,7 @@ pub fn sync_diff_to_disk(
                 intent: added.intent,
                 parent: added.parent.clone(),
                 tags: added.tags.clone(),
+                dir: task_dir,
                 ..Default::default()
             };
             document_crud::create_document(pkb_root, doc_fields)

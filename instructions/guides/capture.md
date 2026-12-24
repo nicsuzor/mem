@@ -38,5 +38,5 @@ When cleaning mixed records, extract durable domain or user facts into their own
 
 ## Placement
 
-- Pass `dir` on `create` or `convert_document` to place notes in their owning semantic domain directory rather than generic format buckets or ID-prefix folders (`create_task` routes to `<project>/` or `tasks/` by default; domain vaults that isolate tasks under `<domain>/tasks/` maintain that layout via repository moves).
+- Pass `dir` on `create` or `convert_document` to place notes in their owning semantic domain directory rather than generic format buckets or ID-prefix folders (`create_task` routes new tasks to `<parent domain>/tasks/`, falling back to `<PKB_DEFAULT_DOMAIN>/tasks/`, an existing `<project>/tasks/`, or `tasks/` without creating ID-prefix folders).
 - Set `parent` on notes to a project or `type: index` note (move any note parented under a task and link it from the task instead), and index every unrouted canonical note under its owning `type: index` map; never use unknown `type: moc`.

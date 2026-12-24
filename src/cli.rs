@@ -34,6 +34,10 @@ struct Cli {
     #[arg(long, global = true, env = "PKB_DB_PATH", default_value_t = default_db_path())]
     db_path: String,
 
+    /// Default domain folder for new tasks when no parent domain is available (e.g. 'projects')
+    #[arg(long = "default-domain", global = true, env = "PKB_DEFAULT_DOMAIN")]
+    default_domain: Option<String>,
+
     #[arg(
         long = "model",
         global = true,
@@ -1288,6 +1292,22 @@ async fn main() -> Result<()> {
         pkb_root.join("pkb_vectors.bin")
     };
 
+    let default_domain = match cli
+        .default_domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match document_crud::normalize_domain_name(raw) {
+            Ok(dom) => Some(dom),
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        },
+        None => None,
+    };
+
     // Disable GPU for quick interactive commands unless explicitly overridden.
     // We explicitly list interactive commands here instead of whitelisting batch ops
     // so that any new, unknown commands will safely default to using the GPU,
@@ -2151,6 +2171,7 @@ async fn main() -> Result<()> {
             // Referential-integrity check: reject (or warn on) an unresolvable
             // parent ID. Default = reject — silently dropping the parent edge
             // accretes orphans no one notices.
+            let mut parent_domain: Option<String> = None;
             if let Some(ref parent_id) = parent {
                 let gs = gs_cache.unwrap_or_else(|| load_graph(&pkb_root, &db_path, None));
                 if gs.resolve(parent_id).is_none() {
@@ -2174,7 +2195,21 @@ async fn main() -> Result<()> {
                     eprintln!("Error: {msg}");
                     std::process::exit(1);
                 }
+                parent_domain = gs.resolve_domain_for_node(parent_id, &pkb_root);
             }
+
+            let resolved_dir = dir.or_else(|| {
+                let project_norm = project_opt
+                    .as_deref()
+                    .and_then(|p| document_crud::validate_project_slug(p).ok());
+                Some(document_crud::resolve_task_subdir(
+                    &pkb_root,
+                    Some("task"),
+                    parent_domain.as_deref(),
+                    default_domain.as_deref(),
+                    project_norm.as_deref(),
+                ))
+            });
 
             let fields = document_crud::TaskFields {
                 title: title_str,
@@ -2185,7 +2220,7 @@ async fn main() -> Result<()> {
                 depends_on: depends_on.unwrap_or_default(),
                 assignee,
                 complexity,
-                dir,
+                dir: resolved_dir,
                 body,
                 ..Default::default()
             };
@@ -2219,13 +2254,31 @@ async fn main() -> Result<()> {
                 std::process::exit(1);
             }
 
+            let subtask_root = {
+                let gs = load_graph(&pkb_root, &db_path, None);
+                let domain = gs
+                    .resolve_domain_for_node(&parent_id, &pkb_root)
+                    .or_else(|| default_domain.clone());
+                if let Some(dom) = domain {
+                    let dom_root = pkb_root.join(&dom);
+                    let dom_tasks = dom_root.join("tasks");
+                    if let Err(e) = std::fs::create_dir_all(&dom_tasks) {
+                        eprintln!("Error: failed to create {}: {e}", dom_tasks.display());
+                        std::process::exit(1);
+                    }
+                    dom_root
+                } else {
+                    pkb_root.clone()
+                }
+            };
+
             let fields = document_crud::SubtaskFields {
                 parent_id,
                 title: title_str,
                 body,
             };
 
-            match document_crud::create_subtask(&pkb_root, fields) {
+            match document_crud::create_subtask(&subtask_root, fields) {
                 Ok(path) => {
                     let id = path
                         .file_stem()
@@ -2259,6 +2312,22 @@ async fn main() -> Result<()> {
                 std::process::exit(1);
             }
 
+            let resolved_dir = if dir.is_none() && graph::normalize_node_type(&doc_type) == "task" {
+                let parent_domain = parent.as_deref().and_then(|pid| {
+                    let gs = load_graph(&pkb_root, &db_path, None);
+                    gs.resolve_domain_for_node(pid, &pkb_root)
+                });
+                Some(document_crud::resolve_task_subdir(
+                    &pkb_root,
+                    Some("task"),
+                    parent_domain.as_deref(),
+                    default_domain.as_deref(),
+                    None,
+                ))
+            } else {
+                dir
+            };
+
             let fields = document_crud::DocumentFields {
                 title: title_str,
                 doc_type,
@@ -2268,7 +2337,7 @@ async fn main() -> Result<()> {
                 parent,
                 source,
                 body,
-                dir,
+                dir: resolved_dir,
                 ..Default::default()
             };
 
@@ -3650,6 +3719,9 @@ async fn main() -> Result<()> {
             );
             eprintln!("   PKB root:   {}", pkb_root.display());
             eprintln!("   DB path:    {}", db_path.display());
+            if let Some(ref dom) = default_domain {
+                eprintln!("   Default domain: {dom}");
+            }
             eprintln!("   Embeddings: {}", format_embeddings_label(&embedder));
 
             // Check index freshness
@@ -3692,7 +3764,8 @@ async fn main() -> Result<()> {
                 db_path.clone(),
                 graph,
             )
-            .with_stale_count(stale_count);
+            .with_stale_count(stale_count)
+            .with_default_domain(default_domain.clone());
             server.set_owns_index_lock(true);
 
             // Reconcile additions, edits, empty embeddings, and orphans when an index already exists
