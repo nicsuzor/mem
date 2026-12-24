@@ -137,8 +137,9 @@ pub(crate) fn sanitize_error_text(text: &str) -> String {
     static PROTO_REL_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?P<lead>^|[\s"'=(])(?P<url>(?://|/\\|\\/|\\\\)[^\s"'<>]+)"#).unwrap()
     });
-    static SLASH_QUERY_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?P<path>/[A-Za-z0-9._~/%@:+-]*)\?[^\s"'<>#\)\]}]+"#).unwrap());
+    static SLASH_QUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?P<path>/[A-Za-z0-9._~/%@:+-]*)\?[^\s"'<>#\)\]}]+"#).unwrap()
+    });
     static KV_QUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?P<path>[A-Za-z0-9._~/%@:+-]+)\?[A-Za-z0-9._~%!$&'()*+,;:@/-]+=[^\s"'<>#\)\]}]*"#,
@@ -169,9 +170,7 @@ pub(crate) fn sanitize_error_text(text: &str) -> String {
     let step4 = KV_QUERY_RE.replace_all(&step3, "$path");
     let step5 = CF_HEADER_RE.replace_all(&step4, "${1}<redacted>");
     let step6 = AUTH_HEADER_RE.replace_all(&step5, "${1}<redacted>");
-    USERINFO_RE
-        .replace_all(&step6, "$lead$host")
-        .into_owned()
+    USERINFO_RE.replace_all(&step6, "$lead$host").into_owned()
 }
 
 fn scrub_sensitive_values(mut msg: String, secrets: &[String]) -> String {
@@ -496,7 +495,8 @@ fn call_tool_with_headers(
         .as_ref()
         .map(|h| h.iter().map(|(_, v)| v.clone()).collect())
         .unwrap_or_default();
-    let scrub = |err: anyhow::Error| anyhow!(scrub_sensitive_values(err.to_string(), &sensitive_values));
+    let scrub =
+        |err: anyhow::Error| anyhow!(scrub_sensitive_values(err.to_string(), &sensitive_values));
     let display_url = sanitize_url_for_log(url);
 
     let resolved_tool = resolve_tool_name(tool, std::env::var(TOOL_PREFIX_ENV).ok().as_deref());
@@ -1221,8 +1221,14 @@ pub(crate) mod tests {
             "data:text/plain,secret",
         ] {
             let out = sanitize_url_for_log(hostless);
-            assert_eq!(out, "<invalid-url>", "expected <invalid-url> for {hostless}");
-            assert!(!out.contains("PASSW"), "leaked password for {hostless}: {out}");
+            assert_eq!(
+                out, "<invalid-url>",
+                "expected <invalid-url> for {hostless}"
+            );
+            assert!(
+                !out.contains("PASSW"),
+                "leaked password for {hostless}: {out}"
+            );
         }
     }
 
@@ -1320,7 +1326,8 @@ pub(crate) mod tests {
         let addr = listener.local_addr().unwrap();
         drop(listener);
 
-        let url = format!("http://alice:super-secret-pass@{addr}/mcp?token=secret-query-token#frag");
+        let url =
+            format!("http://alice:super-secret-pass@{addr}/mcp?token=secret-query-token#frag");
         let msg = call_tool(&url, "search", json!({"query": "x"}))
             .expect_err("connection to closed port must fail")
             .to_string();

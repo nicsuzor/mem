@@ -22,9 +22,7 @@ fn normalize_credential(value: Option<&str>) -> Option<String> {
 
 fn validate_header_value(env_name: &str, value: &str) -> anyhow::Result<()> {
     if !value.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
-        bail!(
-            "{env_name} contains invalid HTTP header characters (must be printable ASCII)"
-        );
+        bail!("{env_name} contains invalid HTTP header characters (must be printable ASCII)");
     }
     Ok(())
 }

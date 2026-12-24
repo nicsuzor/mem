@@ -419,7 +419,10 @@ fn test_list_tasks_verdict_id_projection_and_unhandled_filter() {
     let tasks = listed["tasks"].as_array().unwrap();
     let mut ids: Vec<&str> = tasks.iter().map(|t| t["id"].as_str().unwrap()).collect();
     ids.sort();
-    assert_eq!(ids, vec!["done_rel", "failed_rel", "partial_rel", "rev_unrel"]);
+    assert_eq!(
+        ids,
+        vec!["done_rel", "failed_rel", "partial_rel", "rev_unrel"]
+    );
 
     let done_row = tasks.iter().find(|t| t["id"] == "done_rel").unwrap();
     assert_eq!(done_row["verdict_id"], json!("v-done-1"));
@@ -445,7 +448,10 @@ fn test_export_graph_published_and_39_removed_tools_absent_and_method_not_found(
         "include_done",
         "allow_full",
     ] {
-        assert!(exp_props.contains_key(param), "missing export_graph.{param}");
+        assert!(
+            exp_props.contains_key(param),
+            "missing export_graph.{param}"
+        );
     }
 
     let removed = [

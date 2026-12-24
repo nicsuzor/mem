@@ -439,12 +439,9 @@ impl PkbSearchServer {
                         title: d.title.clone(),
                         doc_type: d.doc_type.clone(),
                         status: d.status.clone(),
-                        tier: crate::graph::derive_tier(
-                            d.doc_type.as_deref(),
-                            d.status.as_deref(),
-                        )
-                        .as_str()
-                        .to_string(),
+                        tier: crate::graph::derive_tier(d.doc_type.as_deref(), d.status.as_deref())
+                            .as_str()
+                            .to_string(),
                     });
                 }
             }

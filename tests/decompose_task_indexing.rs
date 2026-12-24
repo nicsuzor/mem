@@ -265,9 +265,7 @@ fn test_decompose_task_indexing() {
         "get_task(parent) failed: {:?}",
         parent_res
     );
-    let parent_text = parent_res["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap();
+    let parent_text = parent_res["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         parent_text.contains("task-sub1"),
         "parent get_task response should contain the subtask ID: {parent_text}"

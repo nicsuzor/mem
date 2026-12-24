@@ -3546,12 +3546,18 @@ fn test_update_task_add_links_preserves_surviving_entries_and_strips_legacy_set_
         .collect();
     let task_json: serde_json::Value = serde_json::from_str(&get_text).unwrap();
     let links_out = task_json["links_out"].as_array().unwrap();
-    assert!(
-        links_out.iter().find(|l| l["to"] == "target-c").unwrap().get("set_by").is_none()
-    );
-    assert!(
-        links_out.iter().find(|l| l["to"] == "target-d").unwrap().get("set_by").is_none()
-    );
+    assert!(links_out
+        .iter()
+        .find(|l| l["to"] == "target-c")
+        .unwrap()
+        .get("set_by")
+        .is_none());
+    assert!(links_out
+        .iter()
+        .find(|l| l["to"] == "target-d")
+        .unwrap()
+        .get("set_by")
+        .is_none());
 
     // 2. Adding duplicate (to, label) does not duplicate or overwrite surviving entry
     server
@@ -3568,7 +3574,12 @@ fn test_update_task_add_links_preserves_surviving_entries_and_strips_legacy_set_
         .unwrap();
     assert_eq!(links_dup.len(), 4, "duplicate edge must not be added");
     assert!(
-        links_dup.iter().find(|l| l["to"] == "target-a").unwrap().get("set_by").is_none(),
+        links_dup
+            .iter()
+            .find(|l| l["to"] == "target-a")
+            .unwrap()
+            .get("set_by")
+            .is_none(),
         "surviving entry must have no dead set_by"
     );
     assert_eq!(
@@ -3591,9 +3602,12 @@ fn test_update_task_add_links_preserves_surviving_entries_and_strips_legacy_set_
         .as_array()
         .unwrap();
     assert_eq!(links_e.len(), 5);
-    assert!(
-        links_e.iter().find(|l| l["to"] == "target-e").unwrap().get("set_by").is_none()
-    );
+    assert!(links_e
+        .iter()
+        .find(|l| l["to"] == "target-e")
+        .unwrap()
+        .get("set_by")
+        .is_none());
 }
 
 #[test]
@@ -3666,11 +3680,21 @@ fn test_update_task_remove_links_matches_target_and_label_and_strips_legacy_set_
         "only target-b/serves should be removed: {links1:?}"
     );
     assert!(
-        links1.iter().find(|l| l["to"] == "target-a").unwrap().get("set_by").is_none(),
+        links1
+            .iter()
+            .find(|l| l["to"] == "target-a")
+            .unwrap()
+            .get("set_by")
+            .is_none(),
         "dead set_by must be stripped on rewrite"
     );
     assert!(
-        links1.iter().find(|l| l["to"] == "target-b").unwrap().get("set_by").is_none(),
+        links1
+            .iter()
+            .find(|l| l["to"] == "target-b")
+            .unwrap()
+            .get("set_by")
+            .is_none(),
         "dead set_by must be stripped on rewrite"
     );
     assert_eq!(
@@ -3825,16 +3849,24 @@ fn test_update_task_atomic_remove_and_add_links_and_conflict_rejection() {
         .unwrap();
     assert_eq!(links.len(), 2);
     assert!(
-        links.iter().find(|l| l["to"] == "target-c").unwrap().get("set_by").is_none(),
+        links
+            .iter()
+            .find(|l| l["to"] == "target-c")
+            .unwrap()
+            .get("set_by")
+            .is_none(),
         "dead set_by must be stripped on atomic rewrite"
     );
     assert_eq!(
         links.iter().find(|l| l["to"] == "target-c").unwrap()["quantum"],
         0.5
     );
-    assert!(
-        links.iter().find(|l| l["to"] == "target-b").unwrap().get("set_by").is_none()
-    );
+    assert!(links
+        .iter()
+        .find(|l| l["to"] == "target-b")
+        .unwrap()
+        .get("set_by")
+        .is_none());
 
     let conflict_err = server
         .handle_update_task(&json!({

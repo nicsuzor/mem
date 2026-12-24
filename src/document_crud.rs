@@ -961,7 +961,10 @@ pub fn create_subtask(root: &Path, fields: SubtaskFields) -> Result<PathBuf> {
 /// and explicit permalink `adhoc-sessions` so both resolution forms work.
 /// Leaves an existing legacy `projects/adhoc-sessions.md` untouched without duplicating.
 pub fn ensure_adhoc_sessions_root(root: &Path) -> Result<()> {
-    let canonical = root.join("projects").join("tasks").join("adhoc-sessions.md");
+    let canonical = root
+        .join("projects")
+        .join("tasks")
+        .join("adhoc-sessions.md");
     let legacy = root.join("projects").join("adhoc-sessions.md");
     if canonical.exists() || legacy.exists() {
         return Ok(());
@@ -1949,10 +1952,7 @@ pub fn update_document(path: &Path, updates: HashMap<String, serde_json::Value>)
     with_path_lock(path, || update_document_inner(path, updates))
 }
 
-fn update_document_inner(
-    path: &Path,
-    updates: HashMap<String, serde_json::Value>,
-) -> Result<()> {
+fn update_document_inner(path: &Path, updates: HashMap<String, serde_json::Value>) -> Result<()> {
     if updates.is_empty() {
         return Ok(());
     }
@@ -2013,8 +2013,7 @@ fn update_document_inner(
         }
 
         // Validation for updated fields
-        validate_update_field(key, value)
-            .map_err(|e| anyhow::Error::new(ValidationError(e)))?;
+        validate_update_field(key, value).map_err(|e| anyhow::Error::new(ValidationError(e)))?;
 
         if key == "severity" && !value.is_null() && effective_type != Some("target") {
             return Err(anyhow::Error::new(ValidationError(
@@ -4665,11 +4664,10 @@ fn resolve_path_or_glob(root: &Path, pattern: &str) -> Vec<PathBuf> {
     };
     let canon_root = std::fs::canonicalize(root).ok();
     let is_excluded = |p: &Path| {
-        let rel = p.strip_prefix(root).ok().or_else(|| {
-            canon_root
-                .as_ref()
-                .and_then(|cr| p.strip_prefix(cr).ok())
-        });
+        let rel = p
+            .strip_prefix(root)
+            .ok()
+            .or_else(|| canon_root.as_ref().and_then(|cr| p.strip_prefix(cr).ok()));
         rel.is_some_and(crate::pkb::is_excluded_root_file)
     };
 
@@ -7413,8 +7411,14 @@ Clean new body without duplicates\n";
 
         ensure_adhoc_sessions_root(root).unwrap();
 
-        let adhoc_path = root.join("projects").join("tasks").join("adhoc-sessions.md");
-        assert!(adhoc_path.exists(), "projects/tasks/adhoc-sessions.md must be created");
+        let adhoc_path = root
+            .join("projects")
+            .join("tasks")
+            .join("adhoc-sessions.md");
+        assert!(
+            adhoc_path.exists(),
+            "projects/tasks/adhoc-sessions.md must be created"
+        );
 
         let content = std::fs::read_to_string(&adhoc_path).unwrap();
         assert!(
@@ -7438,7 +7442,10 @@ Clean new body without duplicates\n";
 
         // First call creates the file
         ensure_adhoc_sessions_root(root).unwrap();
-        let adhoc_path = root.join("projects").join("tasks").join("adhoc-sessions.md");
+        let adhoc_path = root
+            .join("projects")
+            .join("tasks")
+            .join("adhoc-sessions.md");
         let content_first = std::fs::read_to_string(&adhoc_path).unwrap();
 
         // Second call must not overwrite
@@ -7456,12 +7463,20 @@ Clean new body without duplicates\n";
         let root = tmp.path();
         let legacy = root.join("projects").join("adhoc-sessions.md");
         std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-        std::fs::write(&legacy, "---\nid: adhoc-826c89bd\ntitle: Legacy\ntype: task\n---\n").unwrap();
+        std::fs::write(
+            &legacy,
+            "---\nid: adhoc-826c89bd\ntitle: Legacy\ntype: task\n---\n",
+        )
+        .unwrap();
 
         ensure_adhoc_sessions_root(root).unwrap();
         assert!(legacy.exists(), "legacy file must stay intact");
         assert!(
-            !root.join("projects").join("tasks").join("adhoc-sessions.md").exists(),
+            !root
+                .join("projects")
+                .join("tasks")
+                .join("adhoc-sessions.md")
+                .exists(),
             "must not duplicate adhoc-sessions.md when legacy file exists"
         );
     }
@@ -7516,15 +7531,33 @@ Clean new body without duplicates\n";
 
         // resolve_task_subdir precedence
         assert_eq!(
-            resolve_task_subdir(root, Some("target"), Some("domain_a"), Some("projects"), Some("proj_x")),
+            resolve_task_subdir(
+                root,
+                Some("target"),
+                Some("domain_a"),
+                Some("projects"),
+                Some("proj_x")
+            ),
             "targets"
         );
         assert_eq!(
-            resolve_task_subdir(root, Some("goal"), Some("domain_a"), Some("projects"), Some("proj_x")),
+            resolve_task_subdir(
+                root,
+                Some("goal"),
+                Some("domain_a"),
+                Some("projects"),
+                Some("proj_x")
+            ),
             "goals"
         );
         assert_eq!(
-            resolve_task_subdir(root, Some("task"), Some("domain_a"), Some("projects"), Some("proj_x")),
+            resolve_task_subdir(
+                root,
+                Some("task"),
+                Some("domain_a"),
+                Some("projects"),
+                Some("proj_x")
+            ),
             "domain_a/tasks"
         );
         assert_eq!(

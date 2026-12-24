@@ -286,7 +286,12 @@ async fn test_item6_unknown_parameter_rejection_across_all_20_published_tools() 
     );
 
     let list_exec = server
-        .execute_tool_call("list_tasks", &json!({"bogus_param": "proj-test"}), None, None)
+        .execute_tool_call(
+            "list_tasks",
+            &json!({"bogus_param": "proj-test"}),
+            None,
+            None,
+        )
         .await
         .expect("execute_tool_call converts INVALID_PARAMS to error CallToolResult");
     assert_eq!(list_exec.is_error, Some(true));
@@ -832,9 +837,7 @@ fn test_release_and_retired_fields_leave_task_clean() {
             }),
         )
         .expect("target create must accept severity 0");
-    let target_doc_id = created_target_doc
-        .structured_content
-        .unwrap()["id"]
+    let target_doc_id = created_target_doc.structured_content.unwrap()["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1487,16 +1490,20 @@ async fn test_read_resource_emits_server_span_for_valid_and_unknown_uris() {
         "expected 2 mcp.read_resource spans, got {read_spans:?}"
     );
 
-    let attrs_of = |span: &opentelemetry_sdk::trace::SpanData| -> std::collections::HashMap<String, String> {
-        span.attributes
-            .iter()
-            .map(|kv| (kv.key.as_str().to_string(), kv.value.as_str().into_owned()))
-            .collect()
-    };
+    let attrs_of =
+        |span: &opentelemetry_sdk::trace::SpanData| -> std::collections::HashMap<String, String> {
+            span.attributes
+                .iter()
+                .map(|kv| (kv.key.as_str().to_string(), kv.value.as_str().into_owned()))
+                .collect()
+        };
 
     let ok_span = read_spans
         .iter()
-        .find(|s| attrs_of(s).get("mcp.resource.uri").map(String::as_str) == Some("pkb://guides/templates"))
+        .find(|s| {
+            attrs_of(s).get("mcp.resource.uri").map(String::as_str)
+                == Some("pkb://guides/templates")
+        })
         .expect("span for pkb://guides/templates");
     assert_eq!(ok_span.span_kind, opentelemetry::trace::SpanKind::Server);
     assert_eq!(ok_span.status, opentelemetry::trace::Status::Ok);
@@ -1719,7 +1726,10 @@ fn test_get_task_and_get_document_draft_2020_12_output_schema_with_warnings_and_
             .unwrap_or_else(|| panic!("missing tool {tool_name}"));
         let schema = serde_json::to_value(tool.output_schema.as_ref().unwrap().as_ref()).unwrap();
         let validator = jsonschema::draft202012::new(&schema).unwrap();
-        let errs: Vec<String> = validator.iter_errors(payload).map(|e| e.to_string()).collect();
+        let errs: Vec<String> = validator
+            .iter_errors(payload)
+            .map(|e| e.to_string())
+            .collect();
         assert!(
             errs.is_empty(),
             "{tool_name} output failed Draft 2020-12 schema: {errs:?}\npayload: {payload}"
@@ -1731,11 +1741,16 @@ fn test_get_task_and_get_document_draft_2020_12_output_schema_with_warnings_and_
         .unwrap()
         .structured_content
         .unwrap();
-    assert!(!task_default["parse_warnings"].as_array().unwrap().is_empty());
+    assert!(!task_default["parse_warnings"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     validate("get_task", &task_default);
 
     let task_fan_in = server
-        .handle_get_task(&json!({ "id": "warn-task", "include_routes": true, "include_fan_in": true }))
+        .handle_get_task(
+            &json!({ "id": "warn-task", "include_routes": true, "include_fan_in": true }),
+        )
         .unwrap()
         .structured_content
         .unwrap();

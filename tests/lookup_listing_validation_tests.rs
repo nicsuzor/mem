@@ -235,7 +235,9 @@ fn test_list_documents_is_graph_backed_and_budget_timeout_does_not_skip() {
         .collect();
     assert_eq!(
         tags,
-        ["alpha", "done-tag"].into_iter().collect::<std::collections::BTreeSet<_>>()
+        ["alpha", "done-tag"]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
     );
 
     // Explicit markdown + fields projects both markdown text and structuredContent.
@@ -602,8 +604,12 @@ fn test_resolve_prompt_extracts_inline_refs_without_spurious_unknown_sentence() 
     );
     let entries = res["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 2, "expected only inline refs: {entries:?}");
-    assert!(entries.iter().any(|e| e["id"] == "arch-guide" && e["state"] == "exact"));
-    assert!(entries.iter().any(|e| e["id"] == "task_42ab" && e["state"] == "exact"));
+    assert!(entries
+        .iter()
+        .any(|e| e["id"] == "arch-guide" && e["state"] == "exact"));
+    assert!(entries
+        .iter()
+        .any(|e| e["id"] == "task_42ab" && e["state"] == "exact"));
 
     // Multi-word prose with no references emits zero entries.
     let empty = structured(
@@ -619,10 +625,7 @@ fn test_resolve_prompt_extracts_inline_refs_without_spurious_unknown_sentence() 
     // Exact multi-word title still resolves as "title".
     let by_title = structured(
         server
-            .dispatch_tool_sync(
-                "resolve",
-                &json!({"prompt": "System Architecture Guide"}),
-            )
+            .dispatch_tool_sync("resolve", &json!({"prompt": "System Architecture Guide"}))
             .unwrap(),
     );
     assert_eq!(by_title["entries"][0]["state"], "title");
@@ -848,7 +851,10 @@ fn test_orphan_eviction_keeps_entries_moved_since_the_snapshot() {
         path: gone_path,
     };
     let evicted = server.evict_orphans_if_unchanged(vec![stale, genuine]);
-    assert_eq!(evicted, 1, "only the entry still at its orphaned path is evicted");
+    assert_eq!(
+        evicted, 1,
+        "only the entry still at its orphaned path is evicted"
+    );
 
     let res = structured(
         server

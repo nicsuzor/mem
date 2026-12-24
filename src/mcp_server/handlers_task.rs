@@ -1667,8 +1667,14 @@ impl PkbSearchServer {
                     });
                 };
                 match s {
-                    "default" | "gain" | "loss_averted" | "decision_value"
-                    | "gain_per_effort" | "loss_averted_per_effort" | "due" | "id"
+                    "default"
+                    | "gain"
+                    | "loss_averted"
+                    | "decision_value"
+                    | "gain_per_effort"
+                    | "loss_averted_per_effort"
+                    | "due"
+                    | "id"
                     | "released_at_desc" => crate::display_rank::TaskSort::from_str_loose(s)
                         .unwrap_or(crate::display_rank::TaskSort::Default),
                     other => {
@@ -2751,10 +2757,12 @@ impl PkbSearchServer {
         } else {
             &["completion_evidence", "evidence"]
         };
-        crate::document_crud::check_task_keys(updates.iter(), extra_keys).map_err(|e| McpError {
-            code: ErrorCode::INVALID_PARAMS,
-            message: Cow::from(e),
-            data: None,
+        crate::document_crud::check_task_keys(updates.iter(), extra_keys).map_err(|e| {
+            McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(e),
+                data: None,
+            }
         })?;
 
         if updates.is_empty() {
@@ -2810,8 +2818,8 @@ impl PkbSearchServer {
         // `null` is an explicit "remove project" and passes through untouched.
         if let Some(v) = updates.get("project") {
             if let Some(raw) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                let canonical = crate::document_crud::validate_project_slug(raw)
-                    .map_err(|e| McpError {
+                let canonical =
+                    crate::document_crud::validate_project_slug(raw).map_err(|e| McpError {
                         code: ErrorCode::INVALID_PARAMS,
                         message: Cow::from(format!("{e:#}")),
                         data: None,
@@ -3074,12 +3082,13 @@ impl PkbSearchServer {
                     filtered_updates.insert(k.clone(), v.clone());
                 }
             }
-            crate::document_crud::expand_special_update_keys(&disk_node, &filtered_updates)
-                .map_err(|e| McpError {
+            crate::document_crud::expand_special_update_keys(&disk_node, &filtered_updates).map_err(
+                |e| McpError {
                     code: ErrorCode::INVALID_PARAMS,
                     message: std::borrow::Cow::from(format!("Invalid updates: {e}")),
                     data: None,
-                })
+                },
+            )
         })?;
 
         if update_map.is_empty() {
@@ -3197,5 +3206,4 @@ impl PkbSearchServer {
         Self::attach_lint_warnings_to_payload(&mut summary_obj, &lint_warnings);
         Ok(Self::structured_result(msg, summary_obj))
     }
-
 }

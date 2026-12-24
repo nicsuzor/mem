@@ -636,8 +636,12 @@ impl PkbSearchServer {
         let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
         let graph = self.graph.read();
-        let resolved_parent_id = parent_filter
-            .map(|p| graph.resolve(p).map(|n| n.id.clone()).unwrap_or_else(|| p.to_string()));
+        let resolved_parent_id = parent_filter.map(|p| {
+            graph
+                .resolve(p)
+                .map(|n| n.id.clone())
+                .unwrap_or_else(|| p.to_string())
+        });
         let tc_lower = title_contains.map(|tc| tc.to_lowercase());
 
         let get_effective_mod = |node: &crate::graph::GraphNode, abs_path: &Path| -> String {
@@ -683,10 +687,7 @@ impl PkbSearchServer {
                         return None;
                     }
                 }
-                let display_type = node
-                    .raw_node_type
-                    .as_ref()
-                    .and(node.node_type.as_deref());
+                let display_type = node.raw_node_type.as_ref().and(node.node_type.as_deref());
                 if !crate::vectordb::matches_type_filter(display_type, effective_doc_type) {
                     return None;
                 }
@@ -695,25 +696,19 @@ impl PkbSearchServer {
                 }
                 if let Some(ref want_proj) = resolved_project {
                     let raw = raw_project.unwrap_or(want_proj.as_str());
-                    if !node
-                        .project
-                        .as_deref()
-                        .is_some_and(|p| p.eq_ignore_ascii_case(want_proj) || p.eq_ignore_ascii_case(raw))
-                    {
+                    if !node.project.as_deref().is_some_and(|p| {
+                        p.eq_ignore_ascii_case(want_proj) || p.eq_ignore_ascii_case(raw)
+                    }) {
                         return None;
                     }
                 }
                 if let Some(ref want_par) = resolved_parent_id {
                     let raw_par = parent_filter.unwrap_or(want_par.as_str());
-                    let matched = node
-                        .parent
-                        .as_deref()
-                        .is_some_and(|p| {
-                            p.eq_ignore_ascii_case(want_par) || p.eq_ignore_ascii_case(raw_par)
-                        })
-                        || node.parent_raw.as_deref().is_some_and(|p| {
-                            p.eq_ignore_ascii_case(want_par) || p.eq_ignore_ascii_case(raw_par)
-                        });
+                    let matched = node.parent.as_deref().is_some_and(|p| {
+                        p.eq_ignore_ascii_case(want_par) || p.eq_ignore_ascii_case(raw_par)
+                    }) || node.parent_raw.as_deref().is_some_and(|p| {
+                        p.eq_ignore_ascii_case(want_par) || p.eq_ignore_ascii_case(raw_par)
+                    });
                     if !matched {
                         return None;
                     }
@@ -774,10 +769,7 @@ impl PkbSearchServer {
         let build_doc_obj =
             |node: &crate::graph::GraphNode, abs_path: &Path| -> serde_json::Value {
                 let effective_mod = get_effective_mod(node, abs_path);
-                let display_type = node
-                    .raw_node_type
-                    .as_ref()
-                    .and(node.node_type.as_deref());
+                let display_type = node.raw_node_type.as_ref().and(node.node_type.as_deref());
                 let mut obj = serde_json::json!({
                     "id": node.id,
                     "title": node.label,
@@ -2088,19 +2080,18 @@ impl PkbSearchServer {
             )
         };
         let effective_type = new_type.or(node_type.as_deref()).unwrap_or("knowledge");
-        let resolved_dir = if dir.is_none()
-            && crate::graph::normalize_node_type(effective_type) == "task"
-        {
-            let old_rel = abs_path.strip_prefix(&self.pkb_root).ok();
-            Some(self.resolve_task_dir_for_mcp(
-                Some("task"),
-                node_parent.as_deref(),
-                old_rel,
-                node_project.as_deref(),
-            ))
-        } else {
-            None
-        };
+        let resolved_dir =
+            if dir.is_none() && crate::graph::normalize_node_type(effective_type) == "task" {
+                let old_rel = abs_path.strip_prefix(&self.pkb_root).ok();
+                Some(self.resolve_task_dir_for_mcp(
+                    Some("task"),
+                    node_parent.as_deref(),
+                    old_rel,
+                    node_project.as_deref(),
+                ))
+            } else {
+                None
+            };
         let effective_dir = dir.or(resolved_dir.as_deref());
 
         let result = crate::document_crud::convert_document(
@@ -2158,8 +2149,8 @@ impl PkbSearchServer {
                 .to_string_lossy()
                 .into_owned()
         };
-        let lint_warnings =
-            self.collect_post_mutation_lint_warnings(&[(result.id.clone(), result.new_path.clone())]);
+        let lint_warnings = self
+            .collect_post_mutation_lint_warnings(&[(result.id.clone(), result.new_path.clone())]);
         let mut payload = serde_json::json!({
             "ok": true,
             "id": result.id,

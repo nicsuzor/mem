@@ -670,10 +670,11 @@ impl CrossEncoderReranker {
             .map(|e| e.get_ids().len())
             .unwrap_or(0)
             .min(DEFAULT_MAX_PAIR_TOKENS.saturating_sub(3));
-        let effective_chunk_cap = self
-            .config
-            .chunk_token_cap
-            .min(DEFAULT_MAX_PAIR_TOKENS.saturating_sub(3).saturating_sub(query_tok_len));
+        let effective_chunk_cap = self.config.chunk_token_cap.min(
+            DEFAULT_MAX_PAIR_TOKENS
+                .saturating_sub(3)
+                .saturating_sub(query_tok_len),
+        );
 
         // Native pair encoding for each candidate in to_rerank
         let mut encodings = Vec::with_capacity(to_rerank.len());
@@ -762,20 +763,19 @@ impl CrossEncoderReranker {
                     .map_err(|e| {
                         RerankerError::Inference(format!("tensor input_ids failed: {e}"))
                     })?;
-                let attention_tensor = TensorRef::from_array_view((shape, attention_mask.as_slice()))
-                    .map_err(|e| {
-                        RerankerError::Inference(format!("tensor attention_mask failed: {e}"))
-                    })?;
+                let attention_tensor =
+                    TensorRef::from_array_view((shape, attention_mask.as_slice())).map_err(
+                        |e| RerankerError::Inference(format!("tensor attention_mask failed: {e}")),
+                    )?;
 
                 let outputs = if self.uses_token_type_ids {
-                    let token_types_tensor =
-                        TensorRef::from_array_view((shape, token_type_ids.as_slice())).map_err(
-                            |e| {
-                                RerankerError::Inference(format!(
-                                    "tensor token_type_ids failed: {e}"
-                                ))
-                            },
-                        )?;
+                    let token_types_tensor = TensorRef::from_array_view((
+                        shape,
+                        token_type_ids.as_slice(),
+                    ))
+                    .map_err(|e| {
+                        RerankerError::Inference(format!("tensor token_type_ids failed: {e}"))
+                    })?;
                     sess.run(ort::inputs![
                         input_ids_tensor,
                         attention_tensor,
@@ -1331,8 +1331,7 @@ mod tests {
     fn test_rerank_with_deadline_clamps_wait_and_preserves_scores_on_abort() {
         // 1. Dummy session lock wait is clamped to remaining deadline (< wait_timeout)
         let reranker = Arc::new(
-            CrossEncoderReranker::new_dummy_loaded()
-                .with_wait_timeout(Duration::from_millis(800)),
+            CrossEncoderReranker::new_dummy_loaded().with_wait_timeout(Duration::from_millis(800)),
         );
         let lock = reranker.dummy_session_lock().expect("dummy lock");
         let (tx, rx) = std::sync::mpsc::channel();

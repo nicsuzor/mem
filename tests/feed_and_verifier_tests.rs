@@ -618,7 +618,6 @@ fn read_task_frontmatter_on_disk(pkb_root: &Path, task_id: &str) -> Value {
     );
 }
 
-
 #[test]
 fn test_feed_tool_schema_and_annotations() {
     let tools = mem::mcp_server::PkbSearchServer::get_published_tools();

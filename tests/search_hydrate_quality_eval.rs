@@ -175,10 +175,26 @@ fn populate_multi_domain_corpus(server: &EvalHarness) {
     for (rel, id, doc_type) in [
         ("logs/transcript-01.md", "log-transcript-01", "transcript"),
         ("logs/meeting-01.md", "log-meeting-01", "meeting"),
-        ("logs/meeting-note-01.md", "log-meeting-note-01", "meeting-note"),
-        ("logs/meeting-notes-01.md", "log-meeting-notes-01", "meeting-notes"),
-        ("logs/session-log-01.md", "log-session-log-01", "session-log"),
-        ("logs/verbatim-log-01.md", "log-verbatim-log-01", "verbatim-log"),
+        (
+            "logs/meeting-note-01.md",
+            "log-meeting-note-01",
+            "meeting-note",
+        ),
+        (
+            "logs/meeting-notes-01.md",
+            "log-meeting-notes-01",
+            "meeting-notes",
+        ),
+        (
+            "logs/session-log-01.md",
+            "log-session-log-01",
+            "session-log",
+        ),
+        (
+            "logs/verbatim-log-01.md",
+            "log-verbatim-log-01",
+            "verbatim-log",
+        ),
     ] {
         seed_doc(
             server,
@@ -315,7 +331,10 @@ fn test_fused_mode_multi_domain_recall_precision_and_abstention() {
         .unwrap()
         .structured_content
         .unwrap();
-    assert_eq!(hyd_daily["abstained"], false, "expected recent daily hit: {hyd_daily}");
+    assert_eq!(
+        hyd_daily["abstained"], false,
+        "expected recent daily hit: {hyd_daily}"
+    );
     let daily_ids = result_ids(&hyd_daily, "items");
     assert!(
         daily_ids.contains(&"daily-recent-01".to_string()),
@@ -495,7 +514,10 @@ fn test_reranked_mode_multi_domain_reordering_and_abstention() {
         .unwrap();
     assert_eq!(search_res["ranking"], "reranked");
     assert_eq!(search_res["reranker_loaded"], true);
-    assert_eq!(result_ids(&search_res, "results"), vec!["model-selection-policy"]);
+    assert_eq!(
+        result_ids(&search_res, "results"),
+        vec!["model-selection-policy"]
+    );
 
     let hyd_res = server
         .dispatch_tool_sync(
@@ -547,7 +569,10 @@ fn test_pre_pool_actionable_only() {
         .unwrap()
         .structured_content
         .unwrap();
-    assert_eq!(result_ids(&task_only, "results"), vec!["wal-migration-task"]);
+    assert_eq!(
+        result_ids(&task_only, "results"),
+        vec!["wal-migration-task"]
+    );
 }
 
 fn seed_six_ladder_docs(harness: &EvalHarness) {
@@ -611,7 +636,10 @@ fn test_hydrate_deadline_ladder_all_four_tiers() {
     assert_eq!(half["abstained"], false, "half={half}");
     assert_eq!(half["ranking"], "reranked", "half={half}");
     assert_eq!(half["degraded"], true, "half={half}");
-    assert_eq!(half_calls, 3, "half tier must score top_n / 2 = 3 candidates");
+    assert_eq!(
+        half_calls, 3,
+        "half tier must score top_n / 2 = 3 candidates"
+    );
 
     // 70-100%: skip cross-encoder (0/6), ranking: "fused", degraded: true
     let (skip, skip_calls, _) = run_tier(460, 600);
@@ -719,11 +747,8 @@ fn test_hydrate_overloaded_within_budget_under_graph_and_store_lock_stalls() {
 fn test_hydrate_overloaded_within_budget_under_embedder_stall() {
     let dir = tempfile::tempdir().unwrap();
     let embedder = Arc::new(Embedder::new_dummy().with_overrides(2, 1, 32));
-    let harness = make_eval_server_with_embedder(
-        dir.path(),
-        Arc::clone(&embedder),
-        disabled_reranker(),
-    );
+    let harness =
+        make_eval_server_with_embedder(dir.path(), Arc::clone(&embedder), disabled_reranker());
     seed_six_ladder_docs(&harness);
 
     let locks = embedder.dummy_session_locks();
@@ -764,8 +789,8 @@ fn test_hydrate_overloaded_within_budget_under_embedder_stall() {
 fn test_hydrate_bounded_under_reranker_lock_and_scoring_stalls() {
     // 1. Contended reranker with wait_timeout (800ms) > budget_ms (80ms) -> overloaded in < 350ms
     let dir1 = tempfile::tempdir().unwrap();
-    let rr1 = CrossEncoderReranker::new_dummy_loaded()
-        .with_wait_timeout(Duration::from_millis(800));
+    let rr1 =
+        CrossEncoderReranker::new_dummy_loaded().with_wait_timeout(Duration::from_millis(800));
     let lock1 = rr1.dummy_session_lock().unwrap();
     let h1 = make_eval_server(dir1.path(), rr1);
     seed_six_ladder_docs(&h1);
@@ -800,8 +825,7 @@ fn test_hydrate_bounded_under_reranker_lock_and_scoring_stalls() {
 
     // 2. Contended reranker with short wait_timeout (40ms) < budget_ms (1000ms) -> degraded fused
     let dir2 = tempfile::tempdir().unwrap();
-    let rr2 = CrossEncoderReranker::new_dummy_loaded()
-        .with_wait_timeout(Duration::from_millis(40));
+    let rr2 = CrossEncoderReranker::new_dummy_loaded().with_wait_timeout(Duration::from_millis(40));
     let lock2 = rr2.dummy_session_lock().unwrap();
     let h2 = make_eval_server(dir2.path(), rr2);
     seed_six_ladder_docs(&h2);

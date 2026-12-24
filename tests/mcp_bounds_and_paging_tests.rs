@@ -97,7 +97,12 @@ fn assert_over_max_rejected(server: &PkbSearchServer, tool: &str, args: Value) {
     let err = server
         .dispatch_tool_sync(tool, &args)
         .expect_err(&format!("{tool} must reject over-max arguments: {args}"));
-    assert_eq!(err.code, ErrorCode::INVALID_PARAMS, "{tool}: {}", err.message);
+    assert_eq!(
+        err.code,
+        ErrorCode::INVALID_PARAMS,
+        "{tool}: {}",
+        err.message
+    );
     assert!(
         err.message.contains("must be <="),
         "{tool} over-max error must name the bound: {}",
@@ -245,7 +250,11 @@ fn test_search_hybrid_clamps_limit_and_pages_without_overlap() {
     let r1 = page1["results"]
         .as_array()
         .expect("results must be an array");
-    assert_eq!(r1.len(), 50, "hybrid search must return a full page at the max limit of 50");
+    assert_eq!(
+        r1.len(),
+        50,
+        "hybrid search must return a full page at the max limit of 50"
+    );
     assert_eq!(page1["offset"].as_u64(), Some(0));
     assert_eq!(page1["has_more"].as_bool(), Some(true));
     assert_eq!(
@@ -324,7 +333,11 @@ fn test_search_literal_clamps_limit_and_pages_without_overlap() {
     let r1 = page1["results"]
         .as_array()
         .expect("results must be an array");
-    assert_eq!(r1.len(), 50, "literal search must return a full page at the max limit of 50");
+    assert_eq!(
+        r1.len(),
+        50,
+        "literal search must return a full page at the max limit of 50"
+    );
     assert_eq!(page1["offset"].as_u64(), Some(0));
     assert_eq!(page1["has_more"].as_bool(), Some(true));
     assert_eq!(
@@ -409,7 +422,11 @@ fn test_list_documents_default_max_paging_and_schema() {
         json!({ "limit": 500, "format": "json" }),
     );
     let d1 = page1["documents"].as_array().unwrap();
-    assert_eq!(d1.len(), 100, "list_documents must return a full page at the max limit of 100");
+    assert_eq!(
+        d1.len(),
+        100,
+        "list_documents must return a full page at the max limit of 100"
+    );
     assert_eq!(page1["has_more"].as_bool(), Some(true));
     assert_eq!(page1["next_offset"].as_u64(), Some(100));
 
@@ -464,9 +481,17 @@ fn test_list_tasks_default_max_paging_and_schema() {
             .dispatch_tool_sync("list_tasks", &json!({ "limit": 100, "format": "json" }))
             .expect("list_tasks max page"),
     );
-    assert_over_max_rejected(&server, "list_tasks", json!({ "limit": 500, "format": "json" }));
+    assert_over_max_rejected(
+        &server,
+        "list_tasks",
+        json!({ "limit": 500, "format": "json" }),
+    );
     let t1 = page1["tasks"].as_array().unwrap();
-    assert_eq!(t1.len(), 100, "list_tasks must return a full page at the max limit of 100");
+    assert_eq!(
+        t1.len(),
+        100,
+        "list_tasks must return a full page at the max limit of 100"
+    );
     assert_eq!(page1["has_more"].as_bool(), Some(true));
     assert_eq!(page1["next_offset"].as_u64(), Some(100));
 
@@ -522,7 +547,11 @@ fn test_feed_max_limit_is_100_and_schema_declares_100() {
     );
     assert_over_max_rejected(&server, "feed", json!({ "limit": 500 }));
     let events = res["events"].as_array().expect("events array");
-    assert_eq!(events.len(), 100, "feed must return 100 events at the max limit");
+    assert_eq!(
+        events.len(),
+        100,
+        "feed must return 100 events at the max limit"
+    );
     assert_eq!(res["count"].as_u64(), Some(100));
 }
 
@@ -990,7 +1019,10 @@ fn test_legacy_contact_frontmatter_not_emitted_by_get_document_or_export_graph()
 #[test]
 fn test_search_literal_rejects_full_detail_and_max_bytes_zero_and_huge_offset() {
     let schema = tool_input_schema("search");
-    assert_eq!(schema["properties"]["max_bytes"]["minimum"].as_u64(), Some(1));
+    assert_eq!(
+        schema["properties"]["max_bytes"]["minimum"].as_u64(),
+        Some(1)
+    );
     assert_eq!(
         schema["properties"]["max_bytes"]["maximum"].as_u64(),
         Some(32_768)
@@ -1018,7 +1050,9 @@ fn test_search_literal_rejects_full_detail_and_max_bytes_zero_and_huge_offset() 
     ] {
         let err = server
             .dispatch_tool_sync("search", &bad_args)
-            .expect_err(&format!("search with invalid max_bytes must fail: {bad_args}"));
+            .expect_err(&format!(
+                "search with invalid max_bytes must fail: {bad_args}"
+            ));
         assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
     }
 
@@ -1030,7 +1064,9 @@ fn test_search_literal_rejects_full_detail_and_max_bytes_zero_and_huge_offset() 
         let page = structured(
             server
                 .dispatch_tool_sync("search", &huge_args)
-                .expect(&format!("search with huge offset must not panic: {huge_args}")),
+                .expect(&format!(
+                    "search with huge offset must not panic: {huge_args}"
+                )),
         );
         assert_eq!(page["results"].as_array().unwrap().len(), 0);
         assert_eq!(page["has_more"].as_bool(), Some(false));
@@ -1324,7 +1360,8 @@ fn test_fields_with_body_preserves_truncation_metadata_and_format_body_notice() 
     assert_eq!(doc_p1["body_bytes"].as_u64(), Some(long_body.len() as u64));
     let doc_next = doc_p1["next_body_offset"]
         .as_u64()
-        .expect("get_document fields=[id,body] must keep next_body_offset") as usize;
+        .expect("get_document fields=[id,body] must keep next_body_offset")
+        as usize;
     let doc_b1 = doc_p1["body"].as_str().expect("page 1 body");
 
     let doc_p2 = structured(
@@ -1358,7 +1395,8 @@ fn test_fields_with_body_preserves_truncation_metadata_and_format_body_notice() 
     assert_eq!(task_p1["body_bytes"].as_u64(), Some(long_body.len() as u64));
     let task_next = task_p1["next_body_offset"]
         .as_u64()
-        .expect("get_task fields=[id,body] must keep next_body_offset") as usize;
+        .expect("get_task fields=[id,body] must keep next_body_offset")
+        as usize;
     let task_b1 = task_p1["body"].as_str().expect("task page 1 body");
 
     let task_p2 = structured(
@@ -1386,7 +1424,10 @@ fn test_fields_with_body_preserves_truncation_metadata_and_format_body_notice() 
                 .dispatch_tool_sync(tool, &json!({ "id": id, "fields": ["id", "title"] }))
                 .expect("fields without body"),
         );
-        assert!(proj.get("truncated").is_none(), "{tool} must omit truncated");
+        assert!(
+            proj.get("truncated").is_none(),
+            "{tool} must omit truncated"
+        );
         assert!(
             proj.get("body_bytes").is_none(),
             "{tool} must omit body_bytes"
@@ -1638,29 +1679,29 @@ fn test_literal_and_regex_search_strip_contact_pii_frontmatter() {
     // line 22: "Body email: body-public@example.org"
     // line 23: "Body phone: +1-555-0177"
     let content = [
-        "---",                                         // 1
-        "id: contact-literal-pii",                     // 2
-        "title: Literal Contact Test",                 // 3
-        "type: contact",                               // 4
-        "name: HiddenFmName",                          // 5
-        "kind: person",                                // 6
-        "email: hidden-fm@example.org",                // 7
-        "phone: \"+1-555-0199\"",                      // 8
-        "org: HiddenFmOrg",                            // 9
-        "organization: HiddenFmOrganization",          // 10
-        "organisation: HiddenFmOrganisation",          // 11
-        "affiliation: HiddenFmAffiliation",            // 12
-        "url:",                                        // 13
-        "- https://example.org/hidden-list-url",       // 14
-        "handle: hidden_fm_handle",                    // 15
-        "orcid: 0000-0000-0000-9999",                  // 16
-        "contact:",                                    // 17
-        "  nested_email: nested-hidden@example.org",   // 18
-        "  nested_phone: \"+1-555-0188\"",             // 19
-        "role: Chief Mathematician",                   // 20
-        "---",                                         // 21
-        "Body email: body-public@example.org",         // 22
-        "Body phone: +1-555-0177",                     // 23
+        "---",                                       // 1
+        "id: contact-literal-pii",                   // 2
+        "title: Literal Contact Test",               // 3
+        "type: contact",                             // 4
+        "name: HiddenFmName",                        // 5
+        "kind: person",                              // 6
+        "email: hidden-fm@example.org",              // 7
+        "phone: \"+1-555-0199\"",                    // 8
+        "org: HiddenFmOrg",                          // 9
+        "organization: HiddenFmOrganization",        // 10
+        "organisation: HiddenFmOrganisation",        // 11
+        "affiliation: HiddenFmAffiliation",          // 12
+        "url:",                                      // 13
+        "- https://example.org/hidden-list-url",     // 14
+        "handle: hidden_fm_handle",                  // 15
+        "orcid: 0000-0000-0000-9999",                // 16
+        "contact:",                                  // 17
+        "  nested_email: nested-hidden@example.org", // 18
+        "  nested_phone: \"+1-555-0188\"",           // 19
+        "role: Chief Mathematician",                 // 20
+        "---",                                       // 21
+        "Body email: body-public@example.org",       // 22
+        "Body phone: +1-555-0177",                   // 23
     ]
     .join("\n");
     std::fs::write(contacts_dir.join("contact-literal-pii.md"), content).unwrap();

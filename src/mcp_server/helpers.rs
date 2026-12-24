@@ -292,9 +292,8 @@ impl PkbSearchServer {
             return;
         };
         let value_len = |v: &JsonValue| serde_json::to_string(v).map(|s| s.len()).unwrap_or(0);
-        let obj_len = |entry_sum: usize, count: usize| -> usize {
-            2 + entry_sum + count.saturating_sub(1)
-        };
+        let obj_len =
+            |entry_sum: usize, count: usize| -> usize { 2 + entry_sum + count.saturating_sub(1) };
         let entry_len = |k: &str, v_len: usize| k.len() + 3 + v_len;
 
         let (max, tiers): (usize, &[&[&str]]) = match explicit_max_bytes {

@@ -271,7 +271,6 @@ impl PkbSearchServer {
         }
     }
 
-
     pub(crate) fn find_topic_epic(&self, summary: &str) -> Option<(String, f32, String)> {
         const CONFIDENCE_THRESHOLD: f32 = 0.75;
 
@@ -444,7 +443,6 @@ impl PkbSearchServer {
         newly_ready
     }
 
-
     /// Validate and prepare an ad-hoc task in memory without writing to disk or emitting events.
     fn prepare_adhoc_task_draft(&self, args: &JsonValue) -> Result<AdhocTaskDraft, McpError> {
         let raw_project = args
@@ -465,13 +463,12 @@ impl PkbSearchServer {
             self.reject_machine_paths(b, None)?;
         }
 
-        let project = crate::document_crud::validate_project_slug(raw_project).map_err(|e| {
-            McpError {
+        let project =
+            crate::document_crud::validate_project_slug(raw_project).map_err(|e| McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(format!("Failed to create ad-hoc task: {e}")),
                 data: None,
-            }
-        })?;
+            })?;
 
         let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
 
@@ -618,9 +615,7 @@ impl PkbSearchServer {
         let (ev_project, ev_role, ev_title) = {
             let g = self.graph.read();
             let proj = self.resolve_node_project_in_graph(&g, &id);
-            let r = g
-                .get_node(&id)
-                .and_then(|n| n.role.clone());
+            let r = g.get_node(&id).and_then(|n| n.role.clone());
             let title = g
                 .get_node(&id)
                 .map(|n| n.label.clone())
@@ -831,7 +826,6 @@ impl PkbSearchServer {
         let parsed_descs = crate::document_crud::with_path_lock(
             abs_path,
             || -> Result<Vec<crate::pkb::PkbDocument>, McpError> {
-
                 let (desc_snapshots, parsed_descs) =
                     self.cascade_close_descendants_disk(descs, desc_target_status)?;
 
@@ -1783,9 +1777,7 @@ impl PkbSearchServer {
             let (ev_project, ev_role, ev_title) = {
                 let g = self.graph.read();
                 let proj = self.resolve_node_project_in_graph(&g, id_str);
-                let r = g
-                    .get_node(id_str)
-                    .and_then(|n| n.role.clone());
+                let r = g.get_node(id_str).and_then(|n| n.role.clone());
                 let title = g
                     .get_node(id_str)
                     .map(|n| n.label.clone())
