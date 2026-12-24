@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.18](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.17...mem-v2.0.0-pre.18) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* release_task no longer accepts wait/handback and never verifies or settles; claim_task claims task nodes only; 39 retired tools and MCP prompts are removed.
+
+### Features
+
+* **mcp:** bound MCP reads, add pagination, remove search full-body dumps, and remove contact frontmatter PII ([#960](https://github.com/nicsuzor/mem/issues/960)) ([a2d4f21](https://github.com/nicsuzor/mem/commit/a2d4f21f0950650adf3b13ca06edf44df6b43054))
+
+
+### Bug Fixes
+
+* **crud:** route new tasks to &lt;domain&gt;/tasks instead of project folders ([#973](https://github.com/nicsuzor/mem/issues/973)) ([03136af](https://github.com/nicsuzor/mem/commit/03136af22e8005ea2c811762365d92c02d2b4ff9)), closes [#972](https://github.com/nicsuzor/mem/issues/972)
+* **remote,otel,docs:** CF Access headers, verbose remote errors, CLI OTel tracing, and docs cleanup ([#958](https://github.com/nicsuzor/mem/issues/958)) ([4108991](https://github.com/nicsuzor/mem/commit/4108991e1bfd1cae67e9f20ff4e738919b427d42))
+
+
+### Code Refactoring
+
+* slim mem to a plain knowledge base MCP server ([#930](https://github.com/nicsuzor/mem/issues/930)) ([7dfa84b](https://github.com/nicsuzor/mem/commit/7dfa84b50d04121f42cc98a1d2d8da52f74904bd))
+
+
+### Documentation
+
+* align repository entry points and fix stale doc references ([#974](https://github.com/nicsuzor/mem/issues/974)) ([cd8a65c](https://github.com/nicsuzor/mem/commit/cd8a65c3c9e6e4463bb86acacebcc0f4262c57f6))
+
 ## [2.0.0-pre.17](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.16...mem-v2.0.0-pre.17) (2026-12-24)
 
 
