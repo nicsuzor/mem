@@ -61,18 +61,18 @@ pub(crate) fn format_content_type(ct: &str) -> &str {
 /// Strip userinfo, query string, and fragment from a URL before logging or recording in spans.
 pub(crate) fn sanitize_url_for_log(raw: &str) -> String {
     match url::Url::parse(raw.trim()) {
-        Ok(mut parsed) => {
-            if !parsed.username().is_empty() {
-                let _ = parsed.set_username("");
+        Ok(mut parsed) if parsed.has_host() => {
+            if !parsed.username().is_empty() && parsed.set_username("").is_err() {
+                return "<invalid-url>".to_string();
             }
-            if parsed.password().is_some() {
-                let _ = parsed.set_password(None);
+            if parsed.password().is_some() && parsed.set_password(None).is_err() {
+                return "<invalid-url>".to_string();
             }
             parsed.set_query(None);
             parsed.set_fragment(None);
             parsed.to_string()
         }
-        Err(_) => "<invalid-url>".to_string(),
+        _ => "<invalid-url>".to_string(),
     }
 }
 
@@ -90,7 +90,7 @@ pub(crate) fn format_transport_error(err: &ureq::Transport) -> String {
         out.push_str(": ");
         out.push_str(&src.to_string());
     }
-    out
+    sanitize_error_text(&out)
 }
 
 /// Sanitize a redirect `Location` header for error output.
@@ -99,12 +99,88 @@ pub(crate) fn sanitize_location_for_log(location: &str) -> String {
     if trimmed.is_empty() {
         return "unknown".to_string();
     }
-    if url::Url::parse(trimmed).is_ok() {
-        sanitize_url_for_log(trimmed)
-    } else {
-        let stripped = trimmed.split(&['?', '#'][..]).next().unwrap_or(trimmed);
-        truncate_error_body(stripped, ERROR_SNIPPET_MAX_BYTES)
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        if parsed.has_host() {
+            return sanitize_url_for_log(trimmed);
+        }
+        return "<invalid-url>".to_string();
     }
+    if trimmed.starts_with("//")
+        || trimmed.starts_with("/\\")
+        || trimmed.starts_with("\\/")
+        || trimmed.starts_with("\\\\")
+    {
+        let normalized = trimmed.replace('\\', "/");
+        let sanitized = sanitize_url_for_log(&format!("https:{normalized}"));
+        return sanitized
+            .strip_prefix("https:")
+            .map(str::to_string)
+            .unwrap_or(sanitized);
+    }
+    let stripped = trimmed.split(&['?', '#'][..]).next().unwrap_or(trimmed);
+    truncate_error_body(stripped, ERROR_SNIPPET_MAX_BYTES)
+}
+
+fn split_trailing_punct(s: &str) -> (&str, &str) {
+    let trimmed = s.trim_end_matches([')', ']', ',', '.', ';', '}', '"']);
+    (trimmed, &s[trimmed.len()..])
+}
+
+/// Redact URLs with userinfo/queries/fragments, protocol-relative redirects,
+/// echoed query strings on paths, echoed auth/CF headers, and schemeless userinfo.
+pub(crate) fn sanitize_error_text(text: &str) -> String {
+    use regex::Regex;
+    use std::sync::LazyLock;
+
+    static FULL_URL_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"https?://[^\s"'<>]+"#).unwrap());
+    static PROTO_REL_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?P<lead>^|[\s"'=(])(?P<url>(?://|/\\|\\/|\\\\)[^\s"'<>]+)"#).unwrap()
+    });
+    static SLASH_QUERY_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?P<path>/[A-Za-z0-9._~/%@:+-]*)\?[^\s"'<>#\)\]}]+"#).unwrap());
+    static KV_QUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?P<path>[A-Za-z0-9._~/%@:+-]+)\?[A-Za-z0-9._~%!$&'()*+,;:@/-]+=[^\s"'<>#\)\]}]*"#,
+        )
+        .unwrap()
+    });
+    static CF_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)\b(cf-access-client-(?:id|secret)\s*:\s*)[^\r\n,;]+"#).unwrap()
+    });
+    static AUTH_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)\b(authorization\s*:\s*(?:bearer|basic)\s+)[^\s"',;]+"#).unwrap()
+    });
+    static USERINFO_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?P<lead>^|[\s"'=(])[^\s:/@"'<>]+:[^\s/@"'<>]+@(?P<host>[^\s"'<>/?#]+)"#)
+            .unwrap()
+    });
+
+    let step1 = FULL_URL_RE.replace_all(text, |caps: &regex::Captures| {
+        let (url_part, tail) = split_trailing_punct(&caps[0]);
+        format!("{}{tail}", sanitize_url_for_log(url_part))
+    });
+    let step2 = PROTO_REL_RE.replace_all(&step1, |caps: &regex::Captures| {
+        let lead = &caps["lead"];
+        let (url_part, tail) = split_trailing_punct(&caps["url"]);
+        format!("{lead}{}{tail}", sanitize_location_for_log(url_part))
+    });
+    let step3 = SLASH_QUERY_RE.replace_all(&step2, "$path");
+    let step4 = KV_QUERY_RE.replace_all(&step3, "$path");
+    let step5 = CF_HEADER_RE.replace_all(&step4, "${1}<redacted>");
+    let step6 = AUTH_HEADER_RE.replace_all(&step5, "${1}<redacted>");
+    USERINFO_RE
+        .replace_all(&step6, "$lead$host")
+        .into_owned()
+}
+
+fn scrub_sensitive_values(mut msg: String, secrets: &[String]) -> String {
+    for secret in secrets {
+        if secret.len() >= 4 && msg.contains(secret.as_str()) {
+            msg = msg.replace(secret.as_str(), "<redacted>");
+        }
+    }
+    msg
 }
 
 /// Resolve the remote tool name from `base` and an optional `PKB_MCP_TOOL_PREFIX` value.
@@ -124,17 +200,26 @@ pub fn resolve_tool_name(base: &str, prefix: Option<&str>) -> String {
     }
 }
 
-/// Safely truncate a response body snippet for error output on a UTF-8 char boundary.
+/// Safely sanitize and truncate a response body snippet for error output on a UTF-8 char boundary.
 pub(crate) fn truncate_error_body(body: &str, max_bytes: usize) -> String {
     let trimmed = body.trim();
-    if trimmed.len() <= max_bytes {
-        return trimmed.to_string();
+    let total_len = trimmed.len();
+    let scan_limit = max_bytes.saturating_mul(8).max(4096);
+    let prefix = if total_len > scan_limit {
+        let end = trimmed.floor_char_boundary(scan_limit);
+        &trimmed[..end]
+    } else {
+        trimmed
+    };
+    let sanitized = sanitize_error_text(prefix);
+    if sanitized.len() <= max_bytes && total_len <= scan_limit {
+        return sanitized;
     }
-    let end = trimmed.floor_char_boundary(max_bytes);
+    let end = sanitized.floor_char_boundary(max_bytes);
     format!(
         "{}... [truncated, {} bytes total]",
-        &trimmed[..end],
-        trimmed.len()
+        &sanitized[..end],
+        total_len
     )
 }
 
@@ -378,7 +463,7 @@ pub fn extract_tool_result(response: Value) -> Result<Value> {
             .and_then(Value::as_array)
             .and_then(|c| c.iter().find_map(|p| p.get("text").and_then(Value::as_str)))
             .unwrap_or("tool reported an error");
-        bail!("PKB server tool error: {text}");
+        bail!("PKB server tool error: {}", sanitize_error_text(text));
     }
     Ok(result)
 }
@@ -407,6 +492,11 @@ fn call_tool_with_headers(
     cf_headers: Option<[(&'static str, String); 2]>,
 ) -> Result<Value> {
     let has_cf_headers = cf_headers.is_some();
+    let sensitive_values: Vec<String> = cf_headers
+        .as_ref()
+        .map(|h| h.iter().map(|(_, v)| v.clone()).collect())
+        .unwrap_or_default();
+    let scrub = |err: anyhow::Error| anyhow!(scrub_sensitive_values(err.to_string(), &sensitive_values));
     let display_url = sanitize_url_for_log(url);
 
     let resolved_tool = resolve_tool_name(tool, std::env::var(TOOL_PREFIX_ENV).ok().as_deref());
@@ -457,24 +547,25 @@ fn call_tool_with_headers(
                     .header("location")
                     .map(sanitize_location_for_log)
                     .unwrap_or_else(|| "unknown".to_string());
-                bail!(
+                return Err(scrub(anyhow!(
                     "PKB server at {display_url} returned HTTP {status} redirect -> {location} (redirects are not followed; {})",
                     auth_hint(has_cf_headers)
-                );
+                )));
             }
             let content_type = r.content_type().to_string();
             let text = r
                 .into_string()
-                .context("failed to read PKB server response")?;
+                .context("failed to read PKB server response")
+                .map_err(&scrub)?;
             let is_html = content_type.to_ascii_lowercase().contains("html")
                 || text.trim_start().starts_with('<');
             if is_html {
                 let ct_display = format_content_type(&content_type);
                 let snippet = truncate_error_body(&text, ERROR_SNIPPET_MAX_BYTES);
-                bail!(
+                return Err(scrub(anyhow!(
                     "PKB server at {display_url} returned unexpected HTML response (HTTP {status}, Content-Type: {ct_display}; {})\nResponse snippet: {snippet}",
                     auth_hint(has_cf_headers)
-                );
+                )));
             }
             text
         }
@@ -484,10 +575,10 @@ fn call_tool_with_headers(
                     .header("location")
                     .map(sanitize_location_for_log)
                     .unwrap_or_else(|| "unknown".to_string());
-                bail!(
+                return Err(scrub(anyhow!(
                     "PKB server at {display_url} returned HTTP {code} redirect -> {location} (redirects are not followed; {})",
                     auth_hint(has_cf_headers)
-                );
+                )));
             }
             let content_type = r.content_type().to_string();
             let text = r
@@ -500,31 +591,33 @@ fn call_tool_with_headers(
             };
             if let Ok(v) = parse_response_body(&text) {
                 if let Some(err) = v.get("error") {
-                    bail!(
+                    return Err(scrub(anyhow!(
                         "PKB server at {display_url} returned HTTP {code}{hint}: {}",
                         format_rpc_error(err)
-                    );
+                    )));
                 }
             }
             let ct_display = format_content_type(&content_type);
             let snippet = truncate_error_body(&text, ERROR_SNIPPET_MAX_BYTES);
             if snippet.is_empty() {
-                bail!("PKB server at {display_url} returned HTTP {code} (Content-Type: {ct_display}{hint})");
+                return Err(scrub(anyhow!(
+                    "PKB server at {display_url} returned HTTP {code} (Content-Type: {ct_display}{hint})"
+                )));
             }
-            bail!(
+            return Err(scrub(anyhow!(
                 "PKB server at {display_url} returned HTTP {code} (Content-Type: {ct_display}{hint})\nResponse snippet: {snippet}"
-            );
+            )));
         }
         Err(ureq::Error::Transport(t)) => {
-            return Err(anyhow!(
+            return Err(scrub(anyhow!(
                 "cannot reach PKB server at {display_url}: {}",
                 format_transport_error(&t)
-            ));
+            )));
         }
     };
-    let response =
-        parse_response_body(&text).map_err(|e| anyhow!("PKB server at {display_url}: {e}"))?;
-    extract_tool_result(response).map_err(|e| anyhow!("PKB server at {display_url}: {e}"))
+    let response = parse_response_body(&text)
+        .map_err(|e| scrub(anyhow!("PKB server at {display_url}: {e}")))?;
+    extract_tool_result(response).map_err(|e| scrub(anyhow!("PKB server at {display_url}: {e}")))
 }
 
 #[cfg(test)]
@@ -1122,6 +1215,98 @@ pub(crate) mod tests {
             "http://127.0.0.1:8026/mcp"
         );
         assert_eq!(sanitize_url_for_log("not a url"), "<invalid-url>");
+        for hostless in [
+            "alice:PASSW@host/mcp",
+            "mailto:user@example.com",
+            "data:text/plain,secret",
+        ] {
+            let out = sanitize_url_for_log(hostless);
+            assert_eq!(out, "<invalid-url>", "expected <invalid-url> for {hostless}");
+            assert!(!out.contains("PASSW"), "leaked password for {hostless}: {out}");
+        }
+    }
+
+    #[test]
+    fn call_tool_rejects_invalid_cf_header_chars_before_connecting() {
+        let _lock = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = EnvGuard::capture(&["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"]);
+        let bad_secret = "bad\nCF-Injected: evil-secret";
+        std::env::set_var("CF_ACCESS_CLIENT_ID", "valid-id");
+        std::env::set_var("CF_ACCESS_CLIENT_SECRET", bad_secret);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("https://{}/mcp", listener.local_addr().unwrap());
+
+        let msg = call_tool(&url, "search", json!({"query": "x"}))
+            .expect_err("invalid CF header chars must fail before connecting")
+            .to_string();
+        assert!(msg.contains("CF_ACCESS_CLIENT_SECRET"), "got: {msg}");
+        assert!(!msg.contains(bad_secret), "leaked secret: {msg}");
+        assert!(!msg.contains("evil-secret"), "leaked secret: {msg}");
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "must not open HTTP connection when CF headers are invalid"
+        );
+    }
+
+    #[test]
+    fn call_tool_redacts_server_body_and_protocol_relative_redirect() {
+        // 1. 500 body echoing request path with ?token=
+        let (url, handle) = spawn_one_response(
+            "HTTP/1.1 500 Internal Server Error",
+            "text/plain",
+            "POST /mcp?token=supersecret failed".to_string(),
+        );
+        let msg = call_tool(&url, "search", json!({}))
+            .unwrap_err()
+            .to_string();
+        handle.join().unwrap();
+        assert!(msg.contains("500"), "missing 500: {msg}");
+        assert!(msg.contains("/mcp"), "missing /mcp: {msg}");
+        assert!(!msg.contains("?token="), "leaked ?token=: {msg}");
+        assert!(!msg.contains("supersecret"), "leaked supersecret: {msg}");
+
+        // 2. Protocol-relative 302 redirect strips userinfo, query, and fragment
+        let (url, handle) = spawn_one_response(
+            "HTTP/1.1 302 Found\r\nLocation: //alice:PASSW@evil.example/login?code=xyz#frag",
+            "text/plain",
+            String::new(),
+        );
+        let msg = call_tool(&url, "search", json!({}))
+            .unwrap_err()
+            .to_string();
+        handle.join().unwrap();
+        assert!(
+            msg.contains("//evil.example/login"),
+            "missing sanitized protocol-relative location: {msg}"
+        );
+        for secret in ["alice", "PASSW", "code", "xyz", "#frag"] {
+            assert!(
+                !msg.contains(secret),
+                "redirect error leaked {secret:?}: {msg}"
+            );
+        }
+
+        // 3. 500 body echoing full URL with userinfo/query and echoed CF/auth headers
+        let (url, handle) = spawn_one_response(
+            "HTTP/1.1 500 Internal Server Error",
+            "text/plain",
+            "upstream https://bob:pw@api.example/v1?api_key=leakme CF-Access-Client-Secret: sec123 Authorization: Bearer tok999"
+                .to_string(),
+        );
+        let msg = call_tool(&url, "search", json!({}))
+            .unwrap_err()
+            .to_string();
+        handle.join().unwrap();
+        assert!(msg.contains("https://api.example/v1"), "got: {msg}");
+        assert!(msg.contains("<redacted>"), "got: {msg}");
+        for secret in ["bob", "pw@", "api_key", "leakme", "sec123", "tok999"] {
+            assert!(
+                !msg.contains(secret),
+                "500 body error leaked {secret:?}: {msg}"
+            );
+        }
     }
 
     #[test]

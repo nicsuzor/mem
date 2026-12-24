@@ -20,6 +20,15 @@ fn normalize_credential(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn validate_header_value(env_name: &str, value: &str) -> anyhow::Result<()> {
+    if !value.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        bail!(
+            "{env_name} contains invalid HTTP header characters (must be printable ASCII)"
+        );
+    }
+    Ok(())
+}
+
 /// Return `true` when `url` parses with an `https` scheme (case-insensitive).
 fn is_https_url(url: &str) -> bool {
     url::Url::parse(url.trim())
@@ -38,10 +47,14 @@ pub fn resolve_cf_access_headers(
     secret: Option<&str>,
 ) -> anyhow::Result<Option<[(&'static str, String); 2]>> {
     match (normalize_credential(id), normalize_credential(secret)) {
-        (Some(id), Some(secret)) => Ok(Some([
-            (CF_ACCESS_CLIENT_ID_HEADER, id),
-            (CF_ACCESS_CLIENT_SECRET_HEADER, secret),
-        ])),
+        (Some(id), Some(secret)) => {
+            validate_header_value(CF_ACCESS_CLIENT_ID_ENV, &id)?;
+            validate_header_value(CF_ACCESS_CLIENT_SECRET_ENV, &secret)?;
+            Ok(Some([
+                (CF_ACCESS_CLIENT_ID_HEADER, id),
+                (CF_ACCESS_CLIENT_SECRET_HEADER, secret),
+            ]))
+        }
         (None, None) => Ok(None),
         (None, Some(_)) => bail!(
             "{CF_ACCESS_CLIENT_SECRET_ENV} is set without {CF_ACCESS_CLIENT_ID_ENV}; both must be set together"
@@ -168,6 +181,57 @@ mod tests {
             !msg.contains(secret),
             "error must not contain the secret value, got: {msg}"
         );
+    }
+
+    #[test]
+    fn invalid_header_characters_error_without_leaking_value() {
+        for bad in [
+            "id-with\nnewline",
+            "id-with\r\ncrlf",
+            "id-with\0nul",
+            "id-with\ttab",
+            "id-with-é-nonascii",
+        ] {
+            let err = resolve_cf_access_headers(Some(bad), Some("valid-secret"))
+                .expect_err("invalid client ID chars must error");
+            let msg = err.to_string();
+            assert!(
+                msg.contains(CF_ACCESS_CLIENT_ID_ENV),
+                "error should name {CF_ACCESS_CLIENT_ID_ENV}, got: {msg}"
+            );
+            assert!(
+                !msg.contains(bad),
+                "error must not contain client ID value, got: {msg}"
+            );
+            assert!(
+                !msg.contains("valid-secret"),
+                "error must not contain client secret value, got: {msg}"
+            );
+        }
+
+        for bad in [
+            "secret-with\nnewline",
+            "secret-with\r\ncrlf",
+            "secret-with\0nul",
+            "secret-with\ttab",
+            "secret-with-é-nonascii",
+        ] {
+            let err = resolve_cf_access_headers(Some("valid-id"), Some(bad))
+                .expect_err("invalid client secret chars must error");
+            let msg = err.to_string();
+            assert!(
+                msg.contains(CF_ACCESS_CLIENT_SECRET_ENV),
+                "error should name {CF_ACCESS_CLIENT_SECRET_ENV}, got: {msg}"
+            );
+            assert!(
+                !msg.contains(bad),
+                "error must not contain client secret value, got: {msg}"
+            );
+            assert!(
+                !msg.contains("valid-id"),
+                "error must not contain client ID value, got: {msg}"
+            );
+        }
     }
 
     #[test]
