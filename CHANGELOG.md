@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.19](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.18...mem-v2.0.0-pre.19) (2026-12-24)
+
+
+### Bug Fixes
+
+* **feed:** apply task_id, doc_id and role filters when reading the event feed ([#976](https://github.com/nicsuzor/mem/issues/976)) ([11919ee](https://github.com/nicsuzor/mem/commit/11919ee146629c7289e8131a79bb122368ebd1f0))
+
 ## [2.0.0-pre.18](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.17...mem-v2.0.0-pre.18) (2026-12-24)
 
 
