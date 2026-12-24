@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.17](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.16...mem-v2.0.0-pre.17) (2026-12-24)
+
+
+### Features
+
+* **taxonomy:** add workflow as a canonical node type ([#969](https://github.com/nicsuzor/mem/issues/969)) ([4aa7558](https://github.com/nicsuzor/mem/commit/4aa7558389d3cd31f167568b339d24cb7270f42c))
+
 ## [2.0.0-pre.16](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.15...mem-v2.0.0-pre.16) (2026-12-23)
 
 
