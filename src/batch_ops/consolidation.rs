@@ -189,7 +189,7 @@ pub fn apply_consolidation_batch(
         }
         if crate::graph::is_excluded_from_consolidation(node.node_type.as_deref()) {
             anyhow::bail!(
-                "Cannot consolidate '{}' node {node_id}: authored work notes are left out of automatic consolidation",
+                "Cannot consolidate '{}' node {node_id}: authored work and workflow notes are left out of automatic consolidation",
                 node.node_type.as_deref().unwrap_or("work")
             );
         }

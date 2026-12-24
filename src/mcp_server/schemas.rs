@@ -35,7 +35,7 @@ fn link_item_schema() -> serde_json::Value {
 
 fn insert_work_and_contact_props(props: &mut serde_json::Map<String, serde_json::Value>) {
     let extra = serde_json::json!({
-        "genre": { "type": "string", "description": "Subtype (e.g. template, spec, daily)" },
+        "genre": { "type": "string", "description": "Subtype (e.g. spec, review, daily)" },
         "name": { "type": "string" },
         "kind": { "type": "string" },
         "email": { "type": "string" },
@@ -525,7 +525,7 @@ impl PkbSearchServer {
                             "title": { "type": "string" },
                             "type": {
                                 "type": "string",
-                                "enum": ["index", "knowledge", "work", "contact", "task", "target", "log"]
+                                "enum": ["index", "knowledge", "work", "workflow", "contact", "task", "target", "log"]
                             },
                             "slug": { "type": "string", "maxLength": 30, "description": "<= 30 chars" },
                             "id": { "type": "string" },
@@ -632,7 +632,7 @@ impl PkbSearchServer {
                             },
                             "type": {
                                 "type": "string",
-                                "enum": ["index", "knowledge", "work", "contact", "task", "target", "log"]
+                                "enum": ["index", "knowledge", "work", "workflow", "contact", "task", "target", "log"]
                             },
                             "priority": { "type": "integer" },
                             "title": { "type": "string" },
@@ -829,7 +829,7 @@ impl PkbSearchServer {
             .with_annotations(ToolAnnotations::new().read_only(false).destructive(false)),
             Tool::new(
                 "claim_task",
-                "Claim task (in_progress) or template copy.",
+                "Claim task (in_progress) or instantiate workflow.",
                 serde_json::from_value::<JsonObject>(serde_json::json!({
                     "type": "object",
                     "properties": {

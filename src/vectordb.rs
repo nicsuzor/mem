@@ -509,7 +509,6 @@ pub const WORK_FAMILY: &[&str] = &[
     "design",
     "audit-report",
     "audit",
-    "template",
     "instructions",
     "role",
     "agent",
@@ -518,6 +517,9 @@ pub const WORK_FAMILY: &[&str] = &[
     "grant",
     "paper",
 ];
+
+/// Workflow primitive & legacy template alias expanding under `workflow` / `template`.
+pub const WORKFLOW_FAMILY: &[&str] = &["workflow", "template"];
 
 /// Log primitive & legacy chronological types expanding under `log`.
 pub const LOG_FAMILY: &[&str] = &[
@@ -548,6 +550,7 @@ pub fn expand_type_family(token: &str) -> Vec<&'static str> {
         "note" | "notes" | "knowledge" => NOTE_FAMILY.to_vec(),
         "task" | "tasks" | "actionable" => TASK_FAMILY.to_vec(),
         "work" | "works" | "document" => WORK_FAMILY.to_vec(),
+        "workflow" | "workflows" | "template" | "templates" => WORKFLOW_FAMILY.to_vec(),
         "target" | "targets" | "goal" | "goals" => TARGET_FAMILY.to_vec(),
         "log" | "logs" => LOG_FAMILY.to_vec(),
         "contact" | "contacts" => CONTACT_FAMILY.to_vec(),
@@ -559,7 +562,7 @@ pub fn expand_type_family(token: &str) -> Vec<&'static str> {
 ///
 /// Supports:
 /// - Single type: e.g. `"task"`, `"knowledge"`, `"work"`, `"log"`
-/// - Taxonomic family expansion: `"note"` / `"knowledge"`, `"task"`, `"work"`, `"target"`, `"log"`, `"contact"`
+/// - Taxonomic family expansion: `"note"` / `"knowledge"`, `"task"`, `"work"`, `"workflow"`, `"target"`, `"log"`, `"contact"`
 /// - Legacy positive filter compatibility: e.g. `"daily"` matches normalized `"log"` or `"daily"`
 /// - Exact match syntax: `"=note"` restricts strictly to literal type `note` without family expansion
 /// - Exact negation syntax: `"!=note"` / `"!note"`
@@ -3031,6 +3034,12 @@ mod tests {
         assert!(matches_type_filter(Some("task"), Some("note,task")));
         assert!(matches_type_filter(Some("epic"), Some("note,task")));
         assert!(!matches_type_filter(Some("template"), Some("note,task")));
+
+        assert!(matches_type_filter(Some("workflow"), Some("workflow")));
+        assert!(matches_type_filter(Some("workflow"), Some("template")));
+        assert!(!matches_type_filter(Some("workflow"), Some("work")));
+        assert!(!matches_type_filter(Some("work"), Some("workflow")));
+        assert!(!matches_type_filter(Some("workflow"), Some("!workflow")));
 
         assert!(matches_type_filter(Some("note"), Some("note,!memory")));
         assert!(matches_type_filter(Some("knowledge"), Some("note,!memory")));

@@ -103,8 +103,9 @@ pub struct DocumentFields {
     pub worth: Option<serde_json::Value>,
     pub deadline_class: Option<String>,
     /// Project slug, canonicalised against polecat.yaml and written to
-    /// frontmatter. For workflow templates (`type: work, genre: template`) it
-    /// also sets the default directory (`<project>/workflows`).
+    /// frontmatter. For workflows (`type: workflow`, or legacy `type: template` /
+    /// `type: work, genre: template`) it also sets the default directory
+    /// (`<project>/workflows`).
     pub project: Option<String>,
     /// Override subdirectory placement (e.g. "notes", "projects")
     pub dir: Option<String>,
@@ -211,6 +212,7 @@ fn type_prefix(doc_type: &str) -> &str {
         "knowledge" => "kb",
         "index" => "idx",
         "work" => "work",
+        "workflow" => "wf",
         "contact" => "cont",
         "log" => "log",
         "insight" => "ins",
@@ -220,8 +222,9 @@ fn type_prefix(doc_type: &str) -> &str {
 }
 
 fn is_workflow_template(doc_type: &str, genre: Option<&str>) -> bool {
-    doc_type == TEMPLATE_TYPE
-        || (doc_type == "work"
+    doc_type.eq_ignore_ascii_case(WORKFLOW_TYPE)
+        || doc_type.eq_ignore_ascii_case(TEMPLATE_TYPE)
+        || (doc_type.eq_ignore_ascii_case("work")
             && genre
                 .map(|g| g.trim().eq_ignore_ascii_case(TEMPLATE_TYPE))
                 .unwrap_or(false))
@@ -4601,14 +4604,18 @@ pub fn default_subdir_for_type(doc_type: &str) -> &'static str {
         "log" | "session-log" | "transcript" | "verbatim-log" | "meeting" => "logs",
         "daily" => "daily",
         "work" | "review" | "case" | "spec" | "audit-report" => "works",
+        "workflow" | "template" => "workflows",
         _ => "notes",
     }
 }
 
-/// Document type for workflows.
+/// Canonical document type for workflows.
+pub const WORKFLOW_TYPE: &str = "workflow";
+
+/// Legacy document type alias for workflows.
 pub const TEMPLATE_TYPE: &str = "template";
 
-/// Default directory for a workflow (`type: template`): `<project>/workflows`
+/// Default directory for a workflow (`type: workflow`): `<project>/workflows`
 /// when project-scoped, else `workflows` (PKB tier).
 pub fn template_subdir(project: Option<&str>) -> Result<String> {
     match project.map(str::trim).filter(|p| !p.is_empty()) {
@@ -4622,7 +4629,7 @@ pub fn template_subdir(project: Option<&str>) -> Result<String> {
     }
 }
 
-/// Filename for a workflow (`type: template`): the ID in snake_case, with no
+/// Filename for a workflow (`type: workflow`): the ID in snake_case, with no
 /// title slug — `wf-email-sweep` -> `wf_email_sweep.md`.
 pub fn template_filename(id: &str) -> Result<String> {
     let stem = title_to_snake_case(id);
@@ -4660,12 +4667,13 @@ pub struct ConvertResult {
 
 /// Convert an existing document in place: replace its frontmatter `type`,
 /// optionally update `title`, then move and rename the same file to
-/// `<dir>/<id>_<title_or_slug>.md` (`<dir>/<snake_case id>.md` for `type: template`).
+/// `<dir>/<id>_<title_or_slug>.md` (`<dir>/<snake_case id>.md` for `type: workflow`).
 /// The ID is kept — it is written into frontmatter before the rename, so a
 /// document whose ID was only its filename stem keeps that ID afterwards.
 ///
 /// - `dir` defaults to [`default_subdir_for_type`] for `new_type`; for
-///   `template` it is [`template_subdir`] of the document's `project`.
+///   `workflow` (or legacy `template` / `work` with `genre: template`) it is
+///   [`template_subdir`] of the document's `project`.
 /// - Converting to a task type (`TASK_TYPES`) requires a valid task status:
 ///   `status` if given, else the existing status, else `inbox`. An existing
 ///   status that is not a valid task status is rejected unless `status`
@@ -4770,11 +4778,7 @@ fn convert_document_inner(
         status.map(String::from).or(old_status.clone())
     };
 
-    let is_template = effective_type == TEMPLATE_TYPE
-        || (effective_type == "work"
-            && fm_str("genre")
-                .as_deref()
-                .is_some_and(|g| g.trim().eq_ignore_ascii_case(TEMPLATE_TYPE)));
+    let is_template = is_workflow_template(&effective_type, fm_str("genre").as_deref());
     let subdir = match dir {
         Some(d) => d.to_string(),
         None if is_template => template_subdir(fm_str("project").as_deref())?,
@@ -9338,14 +9342,17 @@ pub struct MergeNodeSummary {
     pub modified_paths: Vec<PathBuf>,
 }
 
-fn frontmatter_excluded_from_consolidation(
+fn frontmatter_normalized_type(
     fm: &serde_json::Map<String, serde_json::Value>,
-) -> bool {
-    let norm_type = fm
-        .get("type")
+) -> Option<&'static str> {
+    let genre = fm
+        .get("genre")
         .and_then(|v| v.as_str())
-        .map(crate::graph::normalize_node_type);
-    crate::graph::is_excluded_from_consolidation(norm_type)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    fm.get("type")
+        .and_then(|v| v.as_str())
+        .map(|t| crate::graph::normalize_node_type_with_genre(t, genre))
 }
 
 /// Merge one or more source nodes into a canonical node.
@@ -9419,13 +9426,18 @@ pub fn merge_node(
             None => continue,
         };
 
-        let file_is_work = frontmatter_excluded_from_consolidation(fm);
+        let file_norm_type = frontmatter_normalized_type(fm);
+        let file_excluded = crate::graph::is_excluded_from_consolidation(file_norm_type);
 
         // Track source file paths for later archiving
         if let Some(file_id) = fm.get("id").and_then(|v| v.as_str()) {
             if source_set.contains(file_id) {
-                if file_is_work {
-                    anyhow::bail!("Cannot merge authored 'work' source node '{}'", file_id);
+                if file_excluded {
+                    anyhow::bail!(
+                        "Cannot merge authored '{}' source node '{}'",
+                        file_norm_type.unwrap_or("work"),
+                        file_id
+                    );
                 }
                 source_paths.insert(file_id.to_string(), file_path.clone());
                 // Don't update reference fields in source files —
@@ -9477,8 +9489,8 @@ pub fn merge_node(
             }
         }
 
-        // Redirect wikilinks (skip `work` documents so authored writing is untouched)
-        if !file_is_work {
+        // Redirect wikilinks (skip `work` and `workflow` documents so authored writing and workflows are untouched)
+        if !file_excluded {
             for source_id in source_ids {
                 let wiki_plain = format!("[[{}]]", source_id);
                 let wiki_plain_new = format!("[[{}]]", canonical_id);
@@ -10612,6 +10624,89 @@ mod additional_tests {
                 .unwrap()
                 .contains("[[canon-1]]"),
             "a retired immutable key must not block link rewriting"
+        );
+    }
+
+    #[test]
+    fn merge_node_rejects_workflow_source_and_skips_workflow_wikilinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("tasks")).unwrap();
+        std::fs::create_dir_all(root.join("workflows")).unwrap();
+
+        std::fs::write(
+            root.join("tasks/canon-1.md"),
+            "---\nid: canon-1\ntitle: Canonical\ntype: task\nstatus: ready\n---\n\nBody.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tasks/src-task.md"),
+            "---\nid: src-task\ntitle: Source Task\ntype: task\nstatus: ready\n---\n\nBody.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("workflows/src-wf.md"),
+            "---\nid: src-wf\ntitle: Reusable Workflow\ntype: workflow\n---\n\nSteps.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("workflows/src-legacy-wf.md"),
+            "---\nid: src-legacy-wf\ntitle: Legacy Workflow\ntype: work\ngenre: template\n---\n\nSteps.\n",
+        )
+        .unwrap();
+
+        let task_ref = root.join("tasks/ref-task.md");
+        std::fs::write(
+            &task_ref,
+            "---\nid: ref-task\ntitle: Task Referrer\ntype: task\nstatus: ready\n---\n\nSee [[src-task]], [[src-wf]], and [[src-legacy-wf]].\n",
+        )
+        .unwrap();
+        let wf_ref = root.join("workflows/ref-wf.md");
+        let wf_ref_orig =
+            "---\nid: ref-wf\ntitle: Workflow Referrer\ntype: workflow\n---\n\nUses [[src-task]] and [[src-task|Source]].\n";
+        std::fs::write(&wf_ref, wf_ref_orig).unwrap();
+
+        // Reject merging a canonical `workflow` source node and leave task_ref untouched
+        let err_wf = merge_node(root, &["src-wf".to_string()], "canon-1", false).unwrap_err();
+        assert!(
+            err_wf.to_string().contains("authored 'workflow'"),
+            "unexpected error for workflow source: {err_wf}"
+        );
+        assert!(
+            std::fs::read_to_string(&task_ref)
+                .unwrap()
+                .contains("[[src-wf]]"),
+            "failed merge must not mutate referrer files"
+        );
+
+        // Reject merging a legacy `type: work, genre: template` source node
+        let err_legacy =
+            merge_node(root, &["src-legacy-wf".to_string()], "canon-1", false).unwrap_err();
+        assert!(
+            err_legacy.to_string().contains("authored 'workflow'"),
+            "unexpected error for legacy workflow source: {err_legacy}"
+        );
+        assert!(
+            std::fs::read_to_string(&task_ref)
+                .unwrap()
+                .contains("[[src-legacy-wf]]"),
+            "failed merge must not mutate referrer files"
+        );
+
+        // Merging a normal task redirects wikilinks in mutable files while leaving workflow files untouched
+        let summary = merge_node(root, &["src-task".to_string()], "canon-1", false).unwrap();
+        assert_eq!(summary.files_updated, 1);
+        assert_eq!(summary.refs_redirected, 1);
+        assert!(
+            std::fs::read_to_string(&task_ref)
+                .unwrap()
+                .contains("[[canon-1]]"),
+            "mutable referrer wikilink must redirect"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&wf_ref).unwrap(),
+            wf_ref_orig,
+            "workflow file wikilinks must not be rewritten"
         );
     }
 }

@@ -2996,7 +2996,7 @@ fn test_claim_task_wrong_type_leads_with_reason() {
 
     let msg = err.message.to_string();
     assert!(
-        msg.starts_with("Failed: claim_task only works on template or task nodes"),
+        msg.starts_with("Failed: claim_task only works on workflow or task nodes"),
         "error must lead with operation and reason, got: {msg}"
     );
     assert!(
@@ -3016,7 +3016,7 @@ fn test_claim_template_wrong_type_leads_with_reason() {
 
     let msg = err.message.to_string();
     assert!(
-        msg.starts_with("Failed: claim_task only works on template nodes"),
+        msg.starts_with("Failed: claim_task only works on workflow nodes"),
         "error must lead with operation and reason, got: {msg}"
     );
     assert!(

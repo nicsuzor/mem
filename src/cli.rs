@@ -102,7 +102,7 @@ enum Commands {
         #[arg(short = 'n', long, default_value_t = 5)]
         limit: usize,
 
-        /// Filter by document type (e.g. 'task', 'template', 'note', '!task', or comma-separated)
+        /// Filter by document type (e.g. 'task', 'workflow', 'note', '!task', or comma-separated)
         #[arg(short = 'T', long = "type")]
         doc_type: Option<String>,
 

@@ -87,15 +87,15 @@ The code defines these in `src/graph.rs`:
 
 ---
 
-## Workflow `template` pattern (`type: work, genre: template`)
+## Workflow pattern (`type: workflow`)
 
-A workflow template (`type: work, genre: template`, or legacy `type: template`) holds the canonical body and metadata for a recurring workflow (daily standup, retrospective, issue sweep, etc.). Templates are **never** directly worked or completed — they are instantiated.
+A workflow (`type: workflow`, or legacy `type: template` / `type: work, genre: template`) holds the canonical body and metadata for a recurring workflow (daily standup, retrospective, issue sweep, etc.). Workflows are **never** directly worked or completed — they are instantiated.
 
-**To create an instance**: call `claim_task(id="<template-id>")`. The server creates a datestamped copy named `<slug>-<YYYYMMDD>-<HHMMSS>-<host>.md` and returns it as a normal `type: task`. The instance inherits the template body, tags, priority, project, and parent; it gets its own `id`, `status: in_progress`, and a `template_id` back-reference.
+**To create an instance**: call `claim_task(id="<workflow-id>")`. The server creates a datestamped copy named `<slug>-<YYYYMMDD>-<HHMMSS>-<host>.md` and returns it as a normal `type: task`. The instance inherits the workflow body, tags, priority, project, and parent; it gets its own `id`, `status: in_progress`, and a `template_id` back-reference.
 
-**Placement**: a template is filed as `<snake_case id>.md` (id only, no title) in `workflows/`, or in `<project>/workflows/` when it has a `project`. `create` and `convert_document` route `type: work, genre: template` there by default.
+**Placement**: a workflow is filed as `<snake_case id>.md` (id only, no title) in `workflows/`, or in `<project>/workflows/` when it has a `project`. `create` and `convert_document` route `type: workflow` there by default.
 
-The template stays untouched; each instance is worked and released normally, and the template's `parent` collects the instances as children. The template's `id` should be a short, stable slug (for example `daily`).
+The workflow stays untouched; each instance is worked and released normally, and the workflow's `parent` collects the instances as children. The workflow's `id` should be a short, stable slug (for example `daily`).
 
 ---
 

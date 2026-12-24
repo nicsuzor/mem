@@ -1852,8 +1852,10 @@ impl PkbSearchServer {
         }
         let _guard = ReconcileGuard(self.reconcile_in_flight.clone());
 
-        // 1. Brief read lock: snapshot lightweight store entries and stamps without disk I/O.
-        let (snapshot, cached_stamps) = {
+        // 1. Brief read lock (graph before store per lock ordering): snapshot lightweight
+        // store entries, graph node types, and stamps without disk I/O.
+        let (snapshot, cached_stamps, graph_types) = {
+            let graph = self.graph.read();
             let store = self.store.read();
             let entries: Vec<(
                 String,
@@ -1875,13 +1877,23 @@ impl PkbSearchServer {
                     )
                 })
                 .collect();
+            let types: HashMap<String, Option<String>> = entries
+                .iter()
+                .map(|(id, _, _, _, _, _)| {
+                    let gtype = graph
+                        .get_node(id)
+                        .or_else(|| graph.resolve(id))
+                        .map(|n| n.node_type.clone());
+                    (id.clone(), gtype.flatten())
+                })
+                .collect();
             let stamps = store.stamps_cloned();
-            (entries, stamps)
+            (entries, stamps, types)
         };
 
         // Identify known docs and orphaned entries outside all locks.
         let canon_root = std::fs::canonicalize(&self.pkb_root).ok();
-        let mut known_docs: HashMap<PathBuf, (String, Option<String>, bool)> =
+        let mut known_docs: HashMap<PathBuf, (String, Option<String>, Option<String>, bool)> =
             HashMap::with_capacity(snapshot.len());
         let mut orphans = Vec::new();
         for (id, title, doc_type, path, file_hash, is_empty_embeddings) in snapshot {
@@ -1893,11 +1905,11 @@ impl PkbSearchServer {
                 orphans.push(crate::vectordb::OrphanedIndexEntry {
                     id: id.clone(),
                     title,
-                    doc_type,
+                    doc_type: doc_type.clone(),
                     path: path.to_string_lossy().into_owned(),
                 });
             }
-            known_docs.insert(path, (id, file_hash, is_empty_embeddings));
+            known_docs.insert(path, (id, doc_type, file_hash, is_empty_embeddings));
         }
 
         // 2. Evict orphans under a brief write lock.
@@ -1923,8 +1935,15 @@ impl PkbSearchServer {
                 continue;
             };
 
-            if let Some((_id, _stored_hash, is_empty_embeddings)) = known_docs.get(&rel_path_buf) {
-                if !*is_empty_embeddings && cached_stamps.get(&rel_path_buf) == Some(&current_stamp)
+            if let Some((id, stored_doc_type, _stored_hash, is_empty_embeddings)) =
+                known_docs.get(&rel_path_buf)
+            {
+                let type_matches_graph = graph_types
+                    .get(id)
+                    .is_none_or(|gt| gt == stored_doc_type);
+                if !*is_empty_embeddings
+                    && type_matches_graph
+                    && cached_stamps.get(&rel_path_buf) == Some(&current_stamp)
                 {
                     continue;
                 }

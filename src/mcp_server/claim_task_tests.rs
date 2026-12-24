@@ -388,10 +388,42 @@ tags:
             .expect_err("should fail on non-template, non-task node");
 
         assert!(
-            err.message.contains("not 'template' or 'task'"),
-            "error should mention template type requirement; got: {}",
+            err.message.contains("not 'workflow' or 'task'"),
+            "error should mention workflow type requirement; got: {}",
             err.message
         );
+    }
+
+    #[test]
+    fn claim_task_instantiates_canonical_workflow_node() {
+        let (server, tmp) = setup_with_template();
+
+        let workflows_dir = tmp.path().join("workflows");
+        std::fs::create_dir_all(&workflows_dir).unwrap();
+        std::fs::write(
+            workflows_dir.join("wf_canonical.md"),
+            "---\nid: wf-canonical\ntitle: \"Canonical Workflow\"\ntype: workflow\nparent: proj-test\nproject: aops\n---\n\n## Steps\n- Do work\n",
+        )
+        .unwrap();
+        {
+            let graph = GraphStore::build_from_directory(tmp.path());
+            *server.graph.write() = graph;
+        }
+
+        let res = server
+            .handle_claim_task(&serde_json::json!({ "id": "wf-canonical" }))
+            .expect("claiming a canonical type: workflow node must instantiate a task copy");
+        let text = res
+            .content
+            .iter()
+            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+            .next()
+            .expect("result should have text content");
+        let json: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
+        assert_eq!(json["frontmatter"]["type"], "task");
+        assert_eq!(json["frontmatter"]["status"], "in_progress");
+        assert_eq!(json["frontmatter"]["template_id"], "wf-canonical");
+        assert_ne!(json["id"], "wf-canonical");
     }
 
     /// Regression test: `claim_task` on a regular `type:

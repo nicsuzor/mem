@@ -258,10 +258,17 @@ pub fn parse_file(path: &Path) -> Option<PkbDocument> {
 
     let tags = extract_tags(&fm_data);
 
+    let genre = fm_data.as_ref().and_then(|fm| {
+        fm.get("genre")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    });
+
     let doc_type = fm_data.as_ref().and_then(|fm| {
         fm.get("type")
             .and_then(|v| v.as_str())
-            .map(|t| crate::graph::normalize_node_type(t).to_string())
+            .map(|t| crate::graph::normalize_node_type_with_genre(t, genre).to_string())
     });
 
     let status = fm_data

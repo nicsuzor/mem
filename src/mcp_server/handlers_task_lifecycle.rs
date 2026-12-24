@@ -102,7 +102,8 @@ impl PkbSearchServer {
                 message: Cow::from(format!("Task not found: {id}")),
                 data: None,
             })?;
-            let is_tmpl = node.node_type.as_deref() == Some("template")
+            let is_tmpl = node.node_type.as_deref() == Some("workflow")
+                || node.node_type.as_deref() == Some("template")
                 || node
                     .raw_node_type
                     .as_deref()
@@ -122,7 +123,7 @@ impl PkbSearchServer {
             Some(other) => Err(McpError {
                 code: ErrorCode::INVALID_PARAMS,
                 message: Cow::from(format!(
-                    "Failed: claim_task only works on template or task nodes, got type '{other}' for '{id}' (not 'template' or 'task')"
+                    "Failed: claim_task only works on workflow or task nodes, got type '{other}' for '{id}' (not 'workflow' or 'task')"
                 )),
                 data: None,
             }),
@@ -239,7 +240,8 @@ impl PkbSearchServer {
                 data: None,
             })?;
 
-            let is_tmpl = node.node_type.as_deref() == Some("template")
+            let is_tmpl = node.node_type.as_deref() == Some("workflow")
+                || node.node_type.as_deref() == Some("template")
                 || node
                     .raw_node_type
                     .as_deref()
@@ -252,7 +254,7 @@ impl PkbSearchServer {
                 return Err(McpError {
                     code: ErrorCode::INVALID_PARAMS,
                     message: Cow::from(format!(
-                        "Failed: claim_task only works on template nodes, got type '{}' for '{}'",
+                        "Failed: claim_task only works on workflow nodes, got type '{}' for '{}'",
                         node.node_type.as_deref().unwrap_or("unknown"),
                         id
                     )),
