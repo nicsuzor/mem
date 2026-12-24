@@ -9355,13 +9355,6 @@ fn frontmatter_normalized_type(
         .map(|t| crate::graph::normalize_node_type_with_genre(t, genre))
 }
 
-#[allow(dead_code)]
-fn frontmatter_excluded_from_consolidation(
-    fm: &serde_json::Map<String, serde_json::Value>,
-) -> bool {
-    crate::graph::is_excluded_from_consolidation(frontmatter_normalized_type(fm))
-}
-
 /// Merge one or more source nodes into a canonical node.
 ///
 /// For each source ID this function:
