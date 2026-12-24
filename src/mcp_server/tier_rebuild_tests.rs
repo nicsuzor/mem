@@ -344,7 +344,7 @@ mod tier_rebuild_tests {
             "---\nid: task-tagged\ntitle: Tagged\ntype: task\nstatus: ready\ntags: []\n---\n\nBody.\n",
         )
         .unwrap();
-        server.handle_refresh_graph(&json!({})).unwrap();
+        server.rebuild_graph();
 
         // refresh_graph's own swap must reflect the removal immediately.
         {

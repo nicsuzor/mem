@@ -229,20 +229,7 @@ fn run_suite(n_tasks: usize, iters: usize, use_dummy_embedder: bool) {
             .is_ok()
     });
 
-    // complete_task — different task each iter (capped at n).
-    let complete_iters = iters.min(n);
-    time_handler("complete_task", complete_iters, |i| {
-        let id = format!("task-bench-{:05}", i);
-        server
-            .bench_complete_task(&json!({
-                "id": id,
-                "completion_evidence": "bench evidence",
-            }))
-            .is_ok()
-    });
-
-    // release_task (single) — different task, status=done.
-    // Use upper-half range to avoid collision with complete_task.
+    // release_task (single) — different task each iter, status=done.
     let release_iters = iters.min(n / 2);
     time_handler("release_task (single)", release_iters, |i| {
         let id = format!("task-bench-{:05}", n / 2 + i);

@@ -4,7 +4,7 @@
 
 | Level | Binary / surface | What it touches | Knows about the PKB? |
 |-------|------------------|-----------------|----------------------|
-| **Graph canvas** (server side) | `pkb excalidraw export\|diff\|sync`, `pkb graph --format excalidraw`, MCP tools `graph_excalidraw` / `diff_excalidraw` / `sync_excalidraw` | The knowledge graph and the markdown files behind it | Yes — the whole point |
+| **Graph canvas** (server side) | `pkb excalidraw export\|diff\|sync`, `pkb graph --format excalidraw`, retired MCP tools `graph_excalidraw` / `diff_excalidraw` / `sync_excalidraw` (see below) | The knowledge graph and the markdown files behind it | Yes — the whole point |
 | **File tooling** (companion binary) | `pkb-excalidraw FILE <command>` | One `.excalidraw` or `.excalidrawlib` file on disk | No — never reads or writes the PKB |
 
 The graph canvas turns a neighbourhood of PKB nodes into a scene of cards and arrows, lets a human (or agent) edit it in any Excalidraw editor, and writes the structural edits back into frontmatter. The companion binary is a token-cheap inspector and invariant-preserving mutator for any Excalidraw file, whether or not it came from the PKB.
@@ -25,7 +25,7 @@ Two things `mem` does **not** do, so you don't go looking for them:
 | Diff | [`diff.rs`](diff.rs) | 3-way reconciliation of base snapshot, live graph and edited canvas → `GraphDiff` ([L84-L93](diff.rs#L84-L93)) |
 | Merge | [`merge.rs`](merge.rs) | Writes a `GraphDiff` to markdown ([L515-L750](merge.rs#L515-L750)); merges live graph into an existing canvas ([L164](merge.rs#L164)); cycle detection ([L41-L107](merge.rs#L41-L107)) |
 | Entry points | [`mod.rs`](mod.rs) | `parse_canvas` ([L94-L118](mod.rs#L94-L118)), `parse_base_snapshot`, `diff_canvas`, `sync_canvas`, `merge_canvas_with_live` |
-| MCP handlers | [`../mcp_server/handlers_batch.rs`](../mcp_server/handlers_batch.rs) | `handle_graph_excalidraw` (L397), `handle_diff_excalidraw` (L455), `handle_sync_excalidraw` (L503); schemas in [`schemas.rs:587-653`](../mcp_server/schemas.rs#L587-L653) |
+| MCP handlers | *(removed)* | Graph canvas editing runs via the CLI (`pkb excalidraw`); read-only graph export is published as the `export_graph` MCP tool |
 | CLI | [`../cli.rs`](../cli.rs) | `ExcalidrawCommands` ([L653-L697](../cli.rs#L653-L697)), `handle_excalidraw_command` ([L3837-L3977](../cli.rs#L3837-L3977)), `pkb graph --format excalidraw` ([L2549-L2560](../cli.rs#L2549-L2560)) |
 | Companion binary | [`../bin/pkb_excalidraw.rs`](../bin/pkb_excalidraw.rs) | The `pkb-excalidraw` CLI (declared in [`Cargo.toml`](../../Cargo.toml) as a second `[[bin]]`) |
 
@@ -35,7 +35,7 @@ Longer reading: [`specs/excalidraw-tooling.md`](../../specs/excalidraw-tooling.m
 
 ## Install
 
-Both binaries ship together. The release tarball and `install.sh` install `pkb` and `pkb-excalidraw` side by side ([`install.sh:74-90`](../../install.sh#L74-L90)); the container image does the same ([`Dockerfile:38-39`](../../Dockerfile#L38-L39)).
+Both binaries ship together. The release tarball and `install.sh` install `pkb` and `pkb-excalidraw` side by side ([`install.sh:76-88`](../../install.sh#L76-L88)); the container image does the same ([`Dockerfile:38-39`](../../Dockerfile#L38-L39)).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nicsuzor/mem/main/install.sh | sh
@@ -132,7 +132,7 @@ pkb graph --format excalidraw [-o <path>] [-F|--focus <node>] [-H|--hops <n>] # 
 
 ### MCP tools
 
-Served over stdio or Streamable HTTP at `/mcp` ([`cli.rs:3431`](../cli.rs#L3431)); there is no other HTTP surface. Schemas: [`schemas.rs:587-653`](../mcp_server/schemas.rs#L587-L653).
+All six Excalidraw tools are retired: they are not in `tools/list` (`get_retired_tools()` in `schemas.rs`, and `specs/pkb-server-spec.md`), and still answer `tools/call` only so older callers keep working. New callers use the CLI above. They are served over stdio or Streamable HTTP at `/mcp` ([`cli.rs:3431`](../cli.rs#L3431)); there is no other HTTP surface. Schemas: `get_retired_tools()` in [`schemas.rs`](../mcp_server/schemas.rs).
 
 | Tool | Parameters | Read-only | Returns |
 |------|------------|-----------|---------|
@@ -150,7 +150,7 @@ Canvas files stored in the PKB are reached by PKB-relative path, not by graph id
 
 Paths must be relative, end in `.excalidraw`, and contain no `..` or hidden components. A path that a symlink carries outside the PKB root is rejected. `write_excalidraw` runs `content` through the same two gates as `parse_canvas` (see Validation gate below) and writes atomically, so a rejected write leaves the file untouched.
 
-Typical agent loop: `graph_excalidraw` → save the JSON as both `canvas.excalidraw` and `base.json` → human edits `canvas.excalidraw` → `diff_excalidraw(canvas, base)` to review → `sync_excalidraw(canvas, base, dry_run: true)` → `sync_excalidraw(canvas, base)`.
+Typical loop for an older caller still on these tools: `graph_excalidraw` → save the JSON as both `canvas.excalidraw` and `base.json` → human edits `canvas.excalidraw` → `diff_excalidraw(canvas, base)` to review → `sync_excalidraw(canvas, base, dry_run: true)` → `sync_excalidraw(canvas, base)`.
 
 ### Export semantics
 

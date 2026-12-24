@@ -350,16 +350,6 @@ fn test_legacy_epic_in_task_search_and_list_tasks() {
         text_task.contains("Searchable Legacy Epic"),
         "list_tasks(type=task) must include coerced legacy epic: {text_task}"
     );
-
-    // 3. task_search finds the legacy epic
-    let res_search = server
-        .dispatch_tool_sync("task_search", &json!({"query": "Searchable Legacy Epic"}))
-        .unwrap();
-    let text_search = res_search.content[0].as_text().unwrap().text.as_str();
-    assert!(
-        text_search.contains("Searchable Legacy Epic"),
-        "task_search must find legacy epic: {text_search}"
-    );
 }
 
 #[test]

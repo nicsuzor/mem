@@ -18,7 +18,6 @@ pub mod embeddings;
 pub mod eval;
 pub mod event_feed;
 pub mod excalidraw;
-pub mod facts;
 pub mod flow;
 pub mod flow_migration;
 pub mod graph;
@@ -32,7 +31,6 @@ pub mod migrations;
 pub mod model_manifest;
 pub mod path_lint;
 pub mod pkb;
-pub mod polecat_config;
 pub mod ranking;
 pub mod remote;
 pub mod rerank;
@@ -42,7 +40,6 @@ pub mod task_index;
 pub mod telemetry;
 pub mod udiff;
 pub mod vectordb;
-pub mod verifier;
 
 #[cfg(test)]
 mod edge_label_schema_tests;
@@ -58,13 +55,18 @@ use std::sync::Arc;
 /// Everything under the PKB root (except excluded root repo docs
 /// `AGENTS.md`, `GEMINI.md`, and `README.md`) is indexed — there are no
 /// document-type or `sync:` frontmatter exclusions. A document is stale
-/// (needs re-indexing) iff it is new to the store or its content hash has
-/// changed. The staleness *count* (`check_index_staleness`) and both reindex
-/// *work-list* builders (`index_pkb` here and in `cli.rs`) all route their
-/// decision through this one predicate, so the reported stale count and the set
-/// of docs reindex actually touches can never disagree.
+/// (needs re-indexing) iff it is new to the store, its content hash has
+/// changed, or its normalized `doc_type` changed (which triggers a
+/// metadata-only refresh without re-embedding). The staleness *count*
+/// (`check_index_staleness`) and both reindex *work-list* builders
+/// (`index_pkb` here and in `cli.rs`) all route their decision through this
+/// one predicate, so the reported stale count and the set of docs reindex
+/// actually touches can never disagree.
 pub fn document_needs_reindex(store: &vectordb::VectorStore, doc: &pkb::PkbDocument) -> bool {
     store.needs_update(&doc.id(), &doc.file_hash)
+        || store
+            .get_entry(&doc.id())
+            .is_some_and(|e| e.doc_type != doc.doc_type)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,12 +93,16 @@ pub fn check_index_staleness_with_stats(
         let s = store.read();
         let mut docs_by_path: std::collections::HashMap<
             std::path::PathBuf,
-            (String, Option<String>),
+            (String, Option<String>, bool),
         > = std::collections::HashMap::with_capacity(s.len());
         for entry in s.documents().map(|(_, e)| e) {
             docs_by_path.insert(
                 entry.path.clone(),
-                (entry.id.clone(), entry.file_hash.clone()),
+                (
+                    entry.id.clone(),
+                    entry.file_hash.clone(),
+                    entry.chunk_embeddings.is_empty(),
+                ),
             );
         }
         let stamps = s.stamps_cloned();
@@ -121,9 +127,10 @@ pub fn check_index_staleness_with_stats(
             continue;
         };
 
-        // If the document is already in the store and its stamp matches disk, skip reading it.
-        if let Some((_id, _stored_hash)) = known_docs.get(&rel_path_buf) {
-            if cached_stamps.get(&rel_path_buf) == Some(&current_stamp) {
+        // If the document is already in the store with non-empty embeddings and
+        // its stamp matches disk, skip reading it.
+        if let Some((_id, _stored_hash, is_empty_embeddings)) = known_docs.get(&rel_path_buf) {
+            if !*is_empty_embeddings && cached_stamps.get(&rel_path_buf) == Some(&current_stamp) {
                 continue;
             }
         }

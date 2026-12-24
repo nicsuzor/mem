@@ -66,7 +66,7 @@ pub fn type_codicon(node_type: &str) -> &'static str {
         "memory" => "$(history)",
         "project" | "epic" => "$(project)",
         "pr" => "$(git-pull-request)",
-        "spec" | "template" => "$(file-code)",
+        "spec" | "template" | "workflow" => "$(file-code)",
         _ => "$(symbol-misc)",
     }
 }
@@ -75,7 +75,6 @@ pub fn status_codicon(status: &str) -> &'static str {
     match status {
         "ready" => "$(play)",
         "in_progress" => "$(sync~spin)",
-        "settling" => "$(loading~spin)",
         "blocked" => "$(circle-slash)",
         "done" => "$(check)",
         "review" => "$(eye)",
@@ -897,7 +896,7 @@ impl LspServer {
                             Some("ready") => (0, 1 | 16),
                             Some("done") => (1, 2 | 16),
                             Some("blocked") => (2, 4 | 16),
-                            Some("in_progress") | Some("settling") => (3, 8 | 16),
+                            Some("in_progress") => (3, 8 | 16),
                             _ => (3, 16),
                         },
                         "knowledge" => (4, 32),
@@ -907,12 +906,13 @@ impl LspServer {
                             "info" | "reference" => (4, 32),
                             _ => (6, 128),
                         },
+                        "workflow" => (6, 128),
                         _ => match raw_type {
                             "subtask" | "epic" | "project" => match status {
                                 Some("ready") => (0, 1 | 16),
                                 Some("done") => (1, 2 | 16),
                                 Some("blocked") => (2, 4 | 16),
-                                Some("in_progress") | Some("settling") => (3, 8 | 16),
+                                Some("in_progress") => (3, 8 | 16),
                                 _ => (3, 16),
                             },
                             "info" | "knowledge" | "reference" => (4, 32),

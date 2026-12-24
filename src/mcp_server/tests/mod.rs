@@ -17,7 +17,6 @@ mod daily_note_tests;
 mod delete_inbound_links_tests;
 mod dependency_removal_tests;
 mod document_tools_enhancements_tests;
-mod excalidraw_files_tests;
 mod field_format_validation_tests;
 mod ghost_node_tests;
 mod index_warning_tests;
@@ -27,7 +26,6 @@ mod otel_spans_tests;
 mod output_shape_tests;
 mod part_c_contract_tests;
 mod path_lint_tests;
-mod prompt_tests;
 mod read_body_truncation_tests;
 mod salience_mcp_tests;
 mod slow_tail_tests;
@@ -144,29 +142,6 @@ pub(crate) fn make_container_doc(path: &str, title: &str, id: &str, project: &st
         content_hash: "test_hash".to_string(),
         file_hash: "test_hash".to_string(),
     }
-}
-
-/// Write a minimal polecat.yaml registering the slugs (plus title-style
-/// aliases) the tests use, so project values pass registry validation and
-/// alias filtering works.
-pub(crate) fn write_test_polecat_yaml(root: &Path) {
-    let content = "\
-projects:
-  proj-alpha:
-    aliases: [ProjectAlpha]
-  proj-beta:
-    aliases: [ProjectBeta]
-  proj-gamma:
-    aliases: [ProjectGamma]
-  proj-partial: {}
-  proj-test: {}
-  test-project: {}
-  aops: {}
-  mem: {}
-  test: {}
-  p: {}
-";
-    let _ = std::fs::write(root.join("polecat.yaml"), content);
 }
 
 /// Build a test graph with 3 project-slug containers and tasks under each,
@@ -313,7 +288,6 @@ pub(crate) fn build_test_server() -> PkbSearchServer {
     let seq = TEST_ROOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!("mem-test-pkb-{}-{}", std::process::id(), seq));
     let _ = std::fs::create_dir_all(&root);
-    write_test_polecat_yaml(&root);
     let db = root.join("db");
     PkbSearchServer::new(
         Arc::new(RwLock::new(store)),

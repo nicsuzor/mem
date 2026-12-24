@@ -522,17 +522,6 @@ fn test_contract_holds_differing_vintage_sampling() {
     assert!(s_text.contains("task-v2"));
     assert!(!s_text.contains("task-v1"));
     assert!(!s_text.contains("task-v3"));
-
-    // 4. task_search with since / before date filters
-    let ts_res = server
-        .handle_task_search(
-            &json!({"query": "vintage", "since": "2026-01-01", "include_done": true}),
-        )
-        .unwrap();
-    let ts_text = format!("{:?}", ts_res);
-    assert!(ts_text.contains("task-v3"));
-    assert!(!ts_text.contains("task-v1"));
-    assert!(!ts_text.contains("task-v2"));
 }
 
 // ── Issue #670: Date filters support RFC 3339 timestamps and fail loud on invalid inputs ──
@@ -713,19 +702,6 @@ fn test_date_filters_fail_loud_on_invalid_inputs() {
         .unwrap_err();
     assert_eq!(err_s2.code, ErrorCode::INVALID_PARAMS);
     assert!(err_s2.message.contains("Invalid date format for 'before'"));
-
-    // task_search invalid inputs
-    let err_ts1 = server
-        .handle_task_search(&json!({"query": "test", "since": "not-a-date"}))
-        .unwrap_err();
-    assert_eq!(err_ts1.code, ErrorCode::INVALID_PARAMS);
-    assert!(err_ts1.message.contains("Invalid date format for 'since'"));
-
-    let err_ts2 = server
-        .handle_task_search(&json!({"query": "test", "before": "not-a-date"}))
-        .unwrap_err();
-    assert_eq!(err_ts2.code, ErrorCode::INVALID_PARAMS);
-    assert!(err_ts2.message.contains("Invalid date format for 'before'"));
 }
 
 // ── Parent referential integrity ───────────────────────

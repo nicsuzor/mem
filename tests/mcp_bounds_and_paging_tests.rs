@@ -1,5 +1,5 @@
 //! TDD integration tests for MCP read bounds, pagination (`next_offset` / `body_offset`),
-//! batch `ids` caps, `search` rejecting `detail: "full"`, retired read shims,
+//! batch `ids` caps, `search` rejecting `detail: "full"`,
 //! uncapped `export_graph(allow_full=true)`, and removal of structured `contact` PII fields.
 
 use mem::embeddings::Embedder;
@@ -89,6 +89,20 @@ fn tool_input_schema(name: &str) -> Value {
     let tool = PkbSearchServer::lookup_tool(name)
         .unwrap_or_else(|| panic!("tool '{name}' must exist in tool registry"));
     Value::Object((*tool.input_schema).clone())
+}
+
+/// Declared schema maxima are enforced before the handler runs: an over-max
+/// value is rejected with `INVALID_PARAMS` rather than silently clamped.
+fn assert_over_max_rejected(server: &PkbSearchServer, tool: &str, args: Value) {
+    let err = server
+        .dispatch_tool_sync(tool, &args)
+        .expect_err(&format!("{tool} must reject over-max arguments: {args}"));
+    assert_eq!(err.code, ErrorCode::INVALID_PARAMS, "{tool}: {}", err.message);
+    assert!(
+        err.message.contains("must be <="),
+        "{tool} over-max error must name the bound: {}",
+        err.message
+    );
 }
 
 fn seed_search_docs(root: &Path, count: usize, token: &str) {
@@ -219,14 +233,19 @@ fn test_search_hybrid_clamps_limit_and_pages_without_overlap() {
         server
             .dispatch_tool_sync(
                 "search",
-                &json!({ "query": "quartzneedle", "limit": 200, "format": "json" }),
+                &json!({ "query": "quartzneedle", "limit": 50, "format": "json" }),
             )
             .expect("hybrid search page 1"),
+    );
+    assert_over_max_rejected(
+        &server,
+        "search",
+        json!({ "query": "quartzneedle", "limit": 200, "format": "json" }),
     );
     let r1 = page1["results"]
         .as_array()
         .expect("results must be an array");
-    assert_eq!(r1.len(), 50, "hybrid search must clamp limit=200 to 50");
+    assert_eq!(r1.len(), 50, "hybrid search must return a full page at the max limit of 50");
     assert_eq!(page1["offset"].as_u64(), Some(0));
     assert_eq!(page1["has_more"].as_bool(), Some(true));
     assert_eq!(
@@ -291,16 +310,21 @@ fn test_search_literal_clamps_limit_and_pages_without_overlap() {
                 &json!({
                     "query": "cobaltspindle",
                     "mode": "literal",
-                    "limit": 200,
+                    "limit": 50,
                     "format": "json"
                 }),
             )
             .expect("literal search page 1"),
     );
+    assert_over_max_rejected(
+        &server,
+        "search",
+        json!({ "query": "cobaltspindle", "mode": "literal", "limit": 200, "format": "json" }),
+    );
     let r1 = page1["results"]
         .as_array()
         .expect("results must be an array");
-    assert_eq!(r1.len(), 50, "literal search must clamp limit=200 to 50");
+    assert_eq!(r1.len(), 50, "literal search must return a full page at the max limit of 50");
     assert_eq!(page1["offset"].as_u64(), Some(0));
     assert_eq!(page1["has_more"].as_bool(), Some(true));
     assert_eq!(
@@ -376,11 +400,16 @@ fn test_list_documents_default_max_paging_and_schema() {
 
     let page1 = structured(
         server
-            .dispatch_tool_sync("list_documents", &json!({ "limit": 500, "format": "json" }))
-            .expect("list_documents clamped"),
+            .dispatch_tool_sync("list_documents", &json!({ "limit": 100, "format": "json" }))
+            .expect("list_documents max page"),
+    );
+    assert_over_max_rejected(
+        &server,
+        "list_documents",
+        json!({ "limit": 500, "format": "json" }),
     );
     let d1 = page1["documents"].as_array().unwrap();
-    assert_eq!(d1.len(), 100, "list_documents must clamp limit=500 to 100");
+    assert_eq!(d1.len(), 100, "list_documents must return a full page at the max limit of 100");
     assert_eq!(page1["has_more"].as_bool(), Some(true));
     assert_eq!(page1["next_offset"].as_u64(), Some(100));
 
@@ -432,11 +461,12 @@ fn test_list_tasks_default_max_paging_and_schema() {
 
     let page1 = structured(
         server
-            .dispatch_tool_sync("list_tasks", &json!({ "limit": 500, "format": "json" }))
-            .expect("list_tasks clamped"),
+            .dispatch_tool_sync("list_tasks", &json!({ "limit": 100, "format": "json" }))
+            .expect("list_tasks max page"),
     );
+    assert_over_max_rejected(&server, "list_tasks", json!({ "limit": 500, "format": "json" }));
     let t1 = page1["tasks"].as_array().unwrap();
-    assert_eq!(t1.len(), 100, "list_tasks must clamp limit=500 to 100");
+    assert_eq!(t1.len(), 100, "list_tasks must return a full page at the max limit of 100");
     assert_eq!(page1["has_more"].as_bool(), Some(true));
     assert_eq!(page1["next_offset"].as_u64(), Some(100));
 
@@ -487,11 +517,12 @@ fn test_feed_max_limit_is_100_and_schema_declares_100() {
 
     let res = structured(
         server
-            .dispatch_tool_sync("feed", &json!({ "limit": 500 }))
-            .expect("query feed with limit=500"),
+            .dispatch_tool_sync("feed", &json!({ "limit": 100 }))
+            .expect("query feed with limit=100"),
     );
+    assert_over_max_rejected(&server, "feed", json!({ "limit": 500 }));
     let events = res["events"].as_array().expect("events array");
-    assert_eq!(events.len(), 100, "feed must cap limit=500 at 100 events");
+    assert_eq!(events.len(), 100, "feed must return 100 events at the max limit");
     assert_eq!(res["count"].as_u64(), Some(100));
 }
 
@@ -576,19 +607,24 @@ fn test_get_document_default_and_max_32k_and_body_offset_paging_utf8() {
     assert!(next_off > 0 && next_off <= 32_768);
     assert!(original_body.is_char_boundary(next_off));
 
-    // Passing max_bytes > 32_768 still clamps to <= 32_768 bytes.
+    // max_bytes above the declared maximum is rejected; the maximum itself is honoured.
+    assert_over_max_rejected(
+        &server,
+        "get_document",
+        json!({ "id": "work-paged-1", "max_bytes": 100_000, "format": "json" }),
+    );
     let p1_clamped = structured(
         server
             .dispatch_tool_sync(
                 "get_document",
-                &json!({ "id": "work-paged-1", "max_bytes": 100_000, "format": "json" }),
+                &json!({ "id": "work-paged-1", "max_bytes": 32_768, "format": "json" }),
             )
-            .expect("get_document page 1 clamped"),
+            .expect("get_document page 1 at max"),
     );
     let b1_clamped = p1_clamped["body"].as_str().expect("body string");
     assert!(
         b1_clamped.len() <= 32_768,
-        "get_document with max_bytes=100000 must clamp body to <= 32768 bytes, got {}",
+        "get_document with max_bytes=32768 must keep body <= 32768 bytes, got {}",
         b1_clamped.len()
     );
     assert_eq!(p1_clamped["truncated"].as_bool(), Some(true));
@@ -652,18 +688,23 @@ fn test_get_task_default_and_max_32k_and_body_offset_paging_utf8() {
     assert!(next_off > 0 && next_off <= 32_768);
     assert!(original_body.is_char_boundary(next_off));
 
+    assert_over_max_rejected(
+        &server,
+        "get_task",
+        json!({ "id": "task-paged-1", "max_bytes": 100_000 }),
+    );
     let p1_clamped = structured(
         server
             .dispatch_tool_sync(
                 "get_task",
-                &json!({ "id": "task-paged-1", "max_bytes": 100_000 }),
+                &json!({ "id": "task-paged-1", "max_bytes": 32_768 }),
             )
-            .expect("get_task page 1 clamped"),
+            .expect("get_task page 1 at max"),
     );
     let b1_clamped = p1_clamped["body"].as_str().expect("body string");
     assert!(
         b1_clamped.len() <= 32_768,
-        "get_task with max_bytes=100000 must clamp body to <= 32768 bytes, got {}",
+        "get_task with max_bytes=32768 must keep body <= 32768 bytes, got {}",
         b1_clamped.len()
     );
     assert_eq!(p1_clamped["truncated"].as_bool(), Some(true));
@@ -714,107 +755,8 @@ fn test_resolve_batch_ids_cap_25() {
 }
 
 // =========================================================================
-// 8. Retired read shims bounded; export_graph(allow_full=true) remains unlimited
+// 8. export_graph(allow_full=true) remains unlimited
 // =========================================================================
-
-#[test]
-fn test_retrieve_memory_is_bounded_and_does_not_dump_full_bodies() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mem_dir = tmp.path().join("memories");
-    std::fs::create_dir_all(&mem_dir).unwrap();
-    let long_payload = "ambercobalt payload sentence. ".repeat(150); // ~4,500 bytes
-    for i in 0..65 {
-        let content = format!(
-            "---\nid: mem-{i:03}\ntitle: Memory Entry {i:03}\ntype: memory\nmodified: 2026-10-01T00:00:00Z\n---\n\n{long_payload}TAIL_SENTINEL_END_4KB_{i:03}\n"
-        );
-        std::fs::write(mem_dir.join(format!("mem-{i:03}.md")), content).unwrap();
-    }
-    let server = make_server(tmp.path(), true);
-
-    let res = server
-        .dispatch_tool_sync(
-            "retrieve_memory",
-            &json!({ "query": "ambercobalt", "limit": 200 }),
-        )
-        .expect("retrieve_memory call");
-    let text = full_text(&res);
-    let hit_count = if let Some(sc) = &res.structured_content {
-        sc.get("showing")
-            .and_then(Value::as_u64)
-            .map(|n| n as usize)
-            .or_else(|| sc.get("items").and_then(Value::as_array).map(Vec::len))
-            .or_else(|| sc.get("memories").and_then(Value::as_array).map(Vec::len))
-            .or_else(|| sc.get("results").and_then(Value::as_array).map(Vec::len))
-            .unwrap_or_else(|| text.lines().filter(|l| l.starts_with("### ")).count())
-    } else {
-        text.lines().filter(|l| l.starts_with("### ")).count()
-    };
-
-    assert!(
-        hit_count > 0 && hit_count <= 50,
-        "retrieve_memory must return 1..=50 hits for limit=200, got {hit_count}"
-    );
-    assert!(
-        !text.contains("TAIL_SENTINEL_END_4KB"),
-        "retrieve_memory must not dump uncapped full 4.5 KB bodies"
-    );
-    assert!(
-        text.len() <= 50 * 1_200,
-        "retrieve_memory total payload must be bounded (<= 60000 bytes), got {} bytes",
-        text.len()
-    );
-}
-
-fn count_orphan_bullets(text: &str) -> usize {
-    text.lines()
-        .take_while(|l| !l.contains("nodes with lint warnings"))
-        .filter(|l| l.starts_with("- **"))
-        .count()
-}
-
-#[test]
-fn test_pkb_orphans_default_50_max_100_and_paging_metadata() {
-    let tmp = tempfile::tempdir().unwrap();
-    seed_ready_tasks(tmp.path(), 120);
-    let server = make_server(tmp.path(), false);
-
-    let default_res = server
-        .dispatch_tool_sync("pkb_orphans", &json!({}))
-        .expect("pkb_orphans default");
-    let default_text = full_text(&default_res);
-    let default_bullets = count_orphan_bullets(&default_text);
-    let default_sc = default_res
-        .structured_content
-        .as_ref()
-        .expect("pkb_orphans must return structured paging metadata");
-    let default_showing = default_sc["showing"]
-        .as_u64()
-        .map(|n| n as usize)
-        .unwrap_or(default_bullets);
-    assert_eq!(default_showing, 50, "pkb_orphans default must show 50");
-    assert_eq!(default_sc["has_more"].as_bool(), Some(true));
-    assert_eq!(default_sc["next_offset"].as_u64(), Some(50));
-
-    let clamped_res = server
-        .dispatch_tool_sync("pkb_orphans", &json!({ "limit": 500 }))
-        .expect("pkb_orphans limit=500");
-    let clamped_text = full_text(&clamped_res);
-    let clamped_bullets = count_orphan_bullets(&clamped_text);
-    let clamped_sc = clamped_res
-        .structured_content
-        .as_ref()
-        .expect("pkb_orphans must return structured paging metadata");
-    let clamped_showing = clamped_sc["showing"]
-        .as_u64()
-        .map(|n| n as usize)
-        .unwrap_or(clamped_bullets);
-    assert_eq!(
-        clamped_showing, 100,
-        "pkb_orphans must cap limit=500 at 100"
-    );
-    assert_eq!(clamped_sc["has_more"].as_bool(), Some(true));
-    assert_eq!(clamped_sc["next_offset"].as_u64(), Some(100));
-}
 
 #[test]
 fn test_export_graph_allow_full_remains_unlimited() {
@@ -1046,186 +988,6 @@ fn test_legacy_contact_frontmatter_not_emitted_by_get_document_or_export_graph()
 // =========================================================================
 
 #[test]
-fn test_get_consolidation_cluster_bounds_exclusions_and_pii_strip() {
-    let schema = tool_input_schema("get_consolidation_cluster");
-    assert_eq!(schema["properties"]["max_nodes"]["minimum"].as_u64(), Some(1));
-    assert_eq!(schema["properties"]["max_nodes"]["maximum"].as_u64(), Some(10));
-    assert_eq!(
-        schema["properties"]["vector_top_k"]["minimum"].as_u64(),
-        Some(1)
-    );
-    assert_eq!(
-        schema["properties"]["vector_top_k"]["maximum"].as_u64(),
-        Some(50)
-    );
-
-    let tmp = tempfile::tempdir().unwrap();
-    let notes_dir = tmp.path().join("notes");
-    let works_dir = tmp.path().join("works");
-    let contacts_dir = tmp.path().join("contacts");
-    std::fs::create_dir_all(&notes_dir).unwrap();
-    std::fs::create_dir_all(&works_dir).unwrap();
-    std::fs::create_dir_all(&contacts_dir).unwrap();
-
-    // Seed node carries legacy PII keys + role + tag + long body
-    let long_body = format!("{}€€€TAIL_SENTINEL_CONSOL", "x".repeat(4_095));
-    std::fs::write(
-        notes_dir.join("seed-note.md"),
-        format!(
-            "---\nid: seed-note\ntitle: Seed Note\ntype: note\ntags: [cluster-tag]\nemail: seed@example.org\nphone: \"+1-555-0188\"\nrole: Lead Editor\n---\n\n{long_body}\n"
-        ),
-    )
-    .unwrap();
-
-    for i in 0..15 {
-        let links = if i < 12 { "depends_on: [seed-note]\n" } else { "" };
-        std::fs::write(
-            notes_dir.join(format!("cand-{i:02}.md")),
-            format!(
-                "---\nid: cand-{i:02}\ntitle: Candidate {i:02}\ntype: note\ntags: [cluster-tag]\n{links}---\n\n{long_body}\n"
-            ),
-        )
-        .unwrap();
-    }
-
-    for i in 0..2 {
-        std::fs::write(
-            works_dir.join(format!("work-ex-{i}.md")),
-            format!(
-                "---\nid: work-ex-{i}\ntitle: Work Excluded {i}\ntype: work\ntags: [cluster-tag]\ndepends_on: [seed-note]\n---\n\nAuthored work body {i}.\n"
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            contacts_dir.join(format!("contact-ex-{i}.md")),
-            format!(
-                "---\nid: contact-ex-{i}\ntitle: Contact Excluded {i}\ntype: contact\ntags: [cluster-tag]\ndepends_on: [seed-note]\nemail: cluster-contact@example.org\nphone: \"+1-555-0199\"\n---\n\nPrivate contact body {i}.\n"
-            ),
-        )
-        .unwrap();
-    }
-
-    let server = make_server(tmp.path(), false);
-    let res = server
-        .dispatch_tool_sync(
-            "get_consolidation_cluster",
-            &json!({ "seed_id": "seed-note", "max_nodes": 50, "vector_top_k": 200 }),
-        )
-        .expect("get_consolidation_cluster");
-    let text = full_text(&res);
-    let payload: Value = serde_json::from_str(&text).expect("valid consolidation JSON");
-    let nodes = payload["nodes"].as_array().expect("nodes array");
-
-    assert!(
-        nodes.len() <= 10,
-        "get_consolidation_cluster must cap total returned nodes (including seed) at 10, got {}",
-        nodes.len()
-    );
-    assert_eq!(nodes.len(), 10, "expected seed + 9 eligible candidates");
-    assert!(
-        !text.contains("cluster-contact@example.org") && !text.contains("+1-555-0199"),
-        "consolidation cluster must not dump excluded contact notes: {text}"
-    );
-    assert!(
-        !text.contains("seed@example.org") && !text.contains("+1-555-0188"),
-        "consolidation cluster must strip legacy contact PII from seed frontmatter: {text}"
-    );
-    assert!(
-        !text.contains("TAIL_SENTINEL_CONSOL"),
-        "consolidation cluster must truncate oversized node bodies"
-    );
-
-    for n in nodes {
-        let id = n["id"].as_str().unwrap_or("");
-        assert!(
-            !id.starts_with("work-ex-") && !id.starts_with("contact-ex-"),
-            "consolidation cluster must exclude work and contact candidates, got {id}"
-        );
-        if let Some(body) = n.get("body").and_then(Value::as_str) {
-            assert!(
-                body.len() <= 4_096,
-                "consolidation node '{id}' body must be <= 4096 bytes, got {}",
-                body.len()
-            );
-        }
-    }
-    assert_eq!(
-        nodes[0]["frontmatter"]["role"].as_str(),
-        Some("Lead Editor"),
-        "seed role must remain intact after PII stripping"
-    );
-
-    // max_nodes=0 clamps to 1 (seed only)
-    let res_min = server
-        .dispatch_tool_sync(
-            "get_consolidation_cluster",
-            &json!({ "seed_id": "seed-note", "max_nodes": 0 }),
-        )
-        .expect("get_consolidation_cluster max_nodes=0");
-    let payload_min: Value =
-        serde_json::from_str(&full_text(&res_min)).expect("valid consolidation JSON");
-    assert_eq!(payload_min["nodes"].as_array().unwrap().len(), 1);
-}
-
-#[test]
-fn test_graph_excalidraw_clamps_hops_and_schema() {
-    let schema = tool_input_schema("graph_excalidraw");
-    assert_eq!(schema["properties"]["hops"]["minimum"].as_u64(), Some(1));
-    assert_eq!(schema["properties"]["hops"]["maximum"].as_u64(), Some(5));
-
-    let tmp = tempfile::tempdir().unwrap();
-    let tasks_dir = tmp.path().join("tasks");
-    std::fs::create_dir_all(&tasks_dir).unwrap();
-    for i in 0..=6 {
-        let dep = if i > 0 {
-            format!("depends_on: [chain-{prev}]\n", prev = i - 1)
-        } else {
-            String::new()
-        };
-        std::fs::write(
-            tasks_dir.join(format!("chain-{i}.md")),
-            format!(
-                "---\nid: chain-{i}\ntitle: Chain Node {i}\ntype: task\nstatus: ready\n{dep}---\n\nNode {i}.\n"
-            ),
-        )
-        .unwrap();
-    }
-    let server = make_server(tmp.path(), false);
-
-    let hi_res = server
-        .dispatch_tool_sync(
-            "graph_excalidraw",
-            &json!({ "node_id": "chain-0", "hops": 999 }),
-        )
-        .expect("graph_excalidraw hops=999");
-    let hi_text = full_text(&hi_res);
-    assert!(
-        hi_text.contains("chain-5"),
-        "hops=999 clamped to 5 must include 5-hop neighbor chain-5"
-    );
-    assert!(
-        !hi_text.contains("chain-6"),
-        "hops=999 clamped to 5 must exclude 6-hop neighbor chain-6"
-    );
-
-    let lo_res = server
-        .dispatch_tool_sync(
-            "graph_excalidraw",
-            &json!({ "node_id": "chain-0", "hops": 0 }),
-        )
-        .expect("graph_excalidraw hops=0");
-    let lo_text = full_text(&lo_res);
-    assert!(
-        lo_text.contains("chain-1"),
-        "hops=0 clamped to 1 must include 1-hop neighbor chain-1"
-    );
-    assert!(
-        !lo_text.contains("chain-2"),
-        "hops=0 clamped to 1 must exclude 2-hop neighbor chain-2"
-    );
-}
-
-#[test]
 fn test_search_literal_rejects_full_detail_and_max_bytes_zero_and_huge_offset() {
     let schema = tool_input_schema("search");
     assert_eq!(schema["properties"]["max_bytes"]["minimum"].as_u64(), Some(1));
@@ -1364,80 +1126,6 @@ fn test_get_document_and_get_task_shed_huge_fan_in_under_default_cap() {
 }
 
 #[test]
-fn test_get_dependency_tree_cycle_and_row_cap() {
-    let schema = tool_input_schema("get_dependency_tree");
-    assert_eq!(schema["properties"]["max_depth"]["maximum"].as_u64(), Some(20));
-
-    let tmp = tempfile::tempdir().unwrap();
-    let tasks_dir = tmp.path().join("tasks");
-    std::fs::create_dir_all(&tasks_dir).unwrap();
-
-    // Cyclic parent pair
-    std::fs::write(
-        tasks_dir.join("cyc-a.md"),
-        "---\nid: cyc-a\ntitle: Cycle A\ntype: task\nstatus: ready\nparent: cyc-b\n---\n\nA.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        tasks_dir.join("cyc-b.md"),
-        "---\nid: cyc-b\ntitle: Cycle B\ntype: task\nstatus: ready\nparent: cyc-a\n---\n\nB.\n",
-    )
-    .unwrap();
-
-    // Wide parent with 120 children
-    std::fs::write(
-        tasks_dir.join("wide-root.md"),
-        "---\nid: wide-root\ntitle: Wide Root\ntype: task\nstatus: ready\n---\n\nRoot.\n",
-    )
-    .unwrap();
-    for i in 0..120 {
-        std::fs::write(
-            tasks_dir.join(format!("wchild-{i:03}.md")),
-            format!(
-                "---\nid: wchild-{i:03}\ntitle: Wide Child {i:03}\ntype: task\nstatus: ready\nparent: wide-root\n---\n\nChild {i:03}.\n"
-            ),
-        )
-        .unwrap();
-    }
-
-    let server = make_server(tmp.path(), false);
-
-    let cyc = structured(
-        server
-            .dispatch_tool_sync(
-                "get_dependency_tree",
-                &json!({ "id": "cyc-a", "direction": "children", "recursive": true, "max_depth": 10, "format": "json" }),
-            )
-            .expect("cyclic get_dependency_tree must terminate"),
-    );
-    assert!(cyc["tree"].as_array().unwrap().len() <= 2);
-
-    let wide = structured(
-        server
-            .dispatch_tool_sync(
-                "get_dependency_tree",
-                &json!({ "id": "wide-root", "direction": "children", "recursive": true, "format": "json" }),
-            )
-            .expect("wide get_dependency_tree json"),
-    );
-    assert_eq!(wide["tree"].as_array().unwrap().len(), 100);
-    assert_eq!(wide["truncated"].as_bool(), Some(true));
-
-    let wide_md = full_text(
-        &server
-            .dispatch_tool_sync(
-                "get_dependency_tree",
-                &json!({ "id": "wide-root", "direction": "children", "recursive": true, "format": "markdown" }),
-            )
-            .expect("wide get_dependency_tree markdown"),
-    );
-    assert!(
-        wide_md.to_ascii_lowercase().contains("truncated"),
-        "wide markdown tree must include truncation notice: {wide_md}"
-    );
-}
-
-#[test]
 fn test_resolve_prompt_caps_extracted_ids_at_25() {
     let tmp = tempfile::tempdir().unwrap();
     seed_knowledge_docs(tmp.path(), 35);
@@ -1488,66 +1176,7 @@ fn test_status_caps_stale_paths_at_100() {
 }
 
 #[test]
-fn test_detect_weight_divergence_paging_and_schema() {
-    let schema = tool_input_schema("detect_weight_divergence");
-    assert_eq!(schema["properties"]["limit"]["minimum"].as_u64(), Some(1));
-    assert_eq!(schema["properties"]["limit"]["maximum"].as_u64(), Some(100));
-    assert_eq!(schema["properties"]["offset"]["minimum"].as_u64(), Some(0));
-
-    let tmp = tempfile::tempdir().unwrap();
-    let tasks_dir = tmp.path().join("tasks");
-    std::fs::create_dir_all(&tasks_dir).unwrap();
-    std::fs::write(
-        tasks_dir.join("target-div.md"),
-        "---\nid: target-div\ntitle: Divergence Target\ntype: target\nstatus: ready\nseverity: 1\n---\n\nTarget.\n",
-    )
-    .unwrap();
-    for i in 0..60 {
-        std::fs::write(
-            tasks_dir.join(format!("div-{i:02}.md")),
-            format!(
-                "---\nid: div-{i:02}\ntitle: Divergent Task {i:02}\ntype: task\nstatus: ready\nmodified: 2020-01-01T00:00:00Z\ncontributes_to:\n  - to: target-div\n    weight: Certain\n    why: Crucial contribution\n---\n\nTask {i:02}.\n"
-            ),
-        )
-        .unwrap();
-    }
-    let server = make_server(tmp.path(), false);
-
-    let p1_res = server
-        .dispatch_tool_sync("detect_weight_divergence", &json!({ "threshold_days": 1 }))
-        .expect("detect_weight_divergence default");
-    let p1_text = full_text(&p1_res);
-    let p1 = p1_res
-        .structured_content
-        .as_ref()
-        .expect("detect_weight_divergence must return structured paging metadata");
-    assert_eq!(p1["total"].as_u64(), Some(60));
-    assert_eq!(p1["showing"].as_u64(), Some(50));
-    assert_eq!(p1["offset"].as_u64(), Some(0));
-    assert_eq!(p1["has_more"].as_bool(), Some(true));
-    assert_eq!(p1["next_offset"].as_u64(), Some(50));
-    assert!(
-        p1_text.contains("offset=50"),
-        "markdown output must include paging cue: {p1_text}"
-    );
-
-    let p2 = structured(
-        server
-            .dispatch_tool_sync(
-                "detect_weight_divergence",
-                &json!({ "threshold_days": 1, "limit": 20, "offset": 50 }),
-            )
-            .expect("detect_weight_divergence page 2"),
-    );
-    assert_eq!(p2["total"].as_u64(), Some(60));
-    assert_eq!(p2["showing"].as_u64(), Some(10));
-    assert_eq!(p2["offset"].as_u64(), Some(50));
-    assert_eq!(p2["has_more"].as_bool(), Some(false));
-    assert!(p2.get("next_offset").is_none_or(Value::is_null));
-}
-
-#[test]
-fn test_search_and_list_tasks_and_orphans_markdown_paging_cues() {
+fn test_search_and_list_tasks_markdown_paging_cues() {
     let tmp = tempfile::tempdir().unwrap();
     seed_search_docs(tmp.path(), 25, "pagingtoken");
     seed_ready_tasks(tmp.path(), 60);
@@ -1601,64 +1230,10 @@ fn test_search_and_list_tasks_and_orphans_markdown_paging_cues() {
         tasks_md.contains("offset=10"),
         "list_tasks markdown must include offset=10 cue: {tasks_md}"
     );
-
-    let orphans_md = full_text(
-        &server
-            .dispatch_tool_sync("pkb_orphans", &json!({ "limit": 10 }))
-            .expect("pkb_orphans markdown"),
-    );
-    assert!(
-        orphans_md.contains("offset=10"),
-        "pkb_orphans markdown must include offset=10 cue: {orphans_md}"
-    );
 }
 
 #[test]
-fn test_retired_and_published_schema_bounds_and_descriptions() {
-    let find_dup = tool_input_schema("find_duplicates");
-    assert_eq!(find_dup["properties"]["limit"]["minimum"].as_u64(), Some(1));
-    assert_eq!(find_dup["properties"]["limit"]["maximum"].as_u64(), Some(100));
-    let find_dup_desc = find_dup["properties"]["limit"]["description"]
-        .as_str()
-        .unwrap_or("");
-    assert!(
-        find_dup_desc.contains("default: 50") && find_dup_desc.contains("max: 100"),
-        "find_duplicates limit description must document default 50 and max 100: {find_dup_desc}"
-    );
-
-    assert_eq!(
-        tool_input_schema("top_n_by_metric")["properties"]["n"]["maximum"].as_u64(),
-        Some(100)
-    );
-    assert_eq!(
-        tool_input_schema("nested_tasks")["properties"]["limit"]["maximum"].as_u64(),
-        Some(100)
-    );
-    assert_eq!(
-        tool_input_schema("get_dependency_tree")["properties"]["max_depth"]["maximum"].as_u64(),
-        Some(20)
-    );
-    assert_eq!(
-        tool_input_schema("pkb_trace")["properties"]["max_paths"]["maximum"].as_u64(),
-        Some(20)
-    );
-    assert_eq!(
-        tool_input_schema("graph_excalidraw")["properties"]["hops"]["minimum"].as_u64(),
-        Some(1)
-    );
-    assert_eq!(
-        tool_input_schema("graph_excalidraw")["properties"]["hops"]["maximum"].as_u64(),
-        Some(5)
-    );
-    assert_eq!(
-        tool_input_schema("detect_weight_divergence")["properties"]["limit"]["maximum"].as_u64(),
-        Some(100)
-    );
-    assert_eq!(
-        tool_input_schema("detect_weight_divergence")["properties"]["offset"]["minimum"].as_u64(),
-        Some(0)
-    );
-
+fn test_published_schema_bounds_and_descriptions() {
     let search_desc = PkbSearchServer::lookup_tool("search")
         .unwrap()
         .description

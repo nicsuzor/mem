@@ -21,7 +21,6 @@ impl SpanExporter for TestSpanExporter {
 fn setup_test_server(root: &Path) -> PkbSearchServer {
     std::fs::create_dir_all(root.join("tasks")).unwrap();
     std::fs::create_dir_all(root.join("notes")).unwrap();
-    write_test_polecat_yaml(root);
 
     std::fs::write(
         root.join("tasks/task-1.md"),

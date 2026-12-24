@@ -165,14 +165,6 @@ fn prompts_list_request(id: u64) -> String {
     jsonrpc_request(id, "prompts/list", json!({ "_meta": protocol_meta() }))
 }
 
-fn prompt_get_request(id: u64, name: &str, args: Value) -> String {
-    jsonrpc_request(
-        id,
-        "prompts/get",
-        json!({"name": name, "arguments": args, "_meta": protocol_meta()}),
-    )
-}
-
 fn resources_list_request(id: u64) -> String {
     jsonrpc_request(id, "resources/list", json!({ "_meta": protocol_meta() }))
 }
@@ -669,99 +661,42 @@ fn test_stdio_stdout_purity() {
 fn test_stdio_tool_call() {
     let responses = stdio_session(&[
         discover_request(1),
-        tool_call_request(2, "graph_stats", json!({})),
+        tool_call_request(2, "status", json!({})),
     ]);
 
     // Find the tool call response (id=2)
     let tool_response = responses
         .iter()
         .find(|r| r.get("id") == Some(&json!(2)))
-        .expect("no response with id=2 for graph_stats");
+        .expect("no response with id=2 for status");
 
     assert!(
         tool_response.get("result").is_some(),
-        "graph_stats returned error: {tool_response}"
+        "status returned error: {tool_response}"
     );
     assert!(
         tool_response["result"].get("content").is_some(),
-        "graph_stats result missing 'content': {tool_response}"
+        "status result missing 'content': {tool_response}"
     );
 }
 
 #[test]
-fn test_stdio_prompts_list_and_get() {
+fn test_stdio_prompts_disabled_returns_method_not_found() {
     let responses = stdio_session(&[
         discover_request(1),
         prompts_list_request(2),
-        prompt_get_request(3, "find-task", json!({"query": "integration testing"})),
-        prompt_get_request(4, "task-status", json!({"id": "task-test-01"})),
     ]);
 
-    // 1. Verify prompts/list (id=2)
     let list_response = responses
         .iter()
         .find(|r| r.get("id") == Some(&json!(2)))
         .expect("no response with id=2 for prompts/list");
 
-    assert!(
-        list_response.get("result").is_some(),
-        "prompts/list returned error: {list_response}"
+    assert_eq!(
+        list_response["error"]["code"],
+        json!(-32601),
+        "prompts/list must return METHOD_NOT_FOUND when prompts are disabled: {list_response}"
     );
-    let prompts = list_response["result"]["prompts"]
-        .as_array()
-        .expect("prompts array in prompts/list result");
-
-    let prompt_names: Vec<&str> = prompts
-        .iter()
-        .filter_map(|p| p.get("name").and_then(|n| n.as_str()))
-        .collect();
-
-    assert!(prompt_names.contains(&"find-task"));
-    assert!(prompt_names.contains(&"explore-topic"));
-    assert!(prompt_names.contains(&"navigate-graph"));
-    assert!(prompt_names.contains(&"find-by-tag"));
-    assert!(prompt_names.contains(&"task-status"));
-    assert!(prompt_names.contains(&"ready-tasks"));
-    assert!(prompt_names.contains(&"task-dependencies"));
-    assert!(!prompt_names.contains(&"polecat-compose"));
-
-    // 2. Verify prompts/get find-task (id=3)
-    let get_find_task = responses
-        .iter()
-        .find(|r| r.get("id") == Some(&json!(3)))
-        .expect("no response with id=3 for prompts/get find-task");
-
-    assert!(
-        get_find_task.get("result").is_some(),
-        "find-task returned error: {get_find_task}"
-    );
-    let messages = get_find_task["result"]["messages"]
-        .as_array()
-        .expect("messages array in get_prompt result");
-    assert!(!messages.is_empty());
-    let text = messages[0]["content"]["text"].as_str().unwrap();
-    assert!(text.contains("I want to find a task about 'integration testing'"));
-    assert!(text.contains("search"));
-    assert!(text.contains("get_task"));
-    assert!(!text.contains("<session_id>"));
-
-    // 3. Verify prompts/get task-status (id=4)
-    let get_status = responses
-        .iter()
-        .find(|r| r.get("id") == Some(&json!(4)))
-        .expect("no response with id=4 for prompts/get task-status");
-
-    assert!(
-        get_status.get("result").is_some(),
-        "task-status returned error: {get_status}"
-    );
-    let status_messages = get_status["result"]["messages"]
-        .as_array()
-        .expect("messages array in task-status result");
-    assert!(!status_messages.is_empty());
-    let status_text = status_messages[0]["content"]["text"].as_str().unwrap();
-    assert!(status_text.contains("task-test-01"));
-    assert!(status_text.contains("get_task_status"));
 }
 
 #[test]
@@ -1061,9 +996,9 @@ fn test_http_direct_stateless_tool_call_and_headers() {
     // under stateless MCP 2026-07-28, a subsequent call without session_id still succeeds.
     let (hdr_status, hdr_headers, _) = http_post_mcp(
         server.port,
-        &tool_call_request(2, "graph_stats", json!({})),
+        &tool_call_request(2, "status", json!({})),
         "tools/call",
-        Some("graph_stats"),
+        Some("status"),
         &[("Mcp-Session-Id", "stale-client-session")],
     );
     assert_eq!(hdr_status, 200);
@@ -1073,16 +1008,16 @@ fn test_http_direct_stateless_tool_call_and_headers() {
     );
     let (unattr_status, _, unattr_body) = http_post_mcp(
         server.port,
-        &tool_call_request_with_args(3, "graph_stats", json!({})),
+        &tool_call_request_with_args(3, "status", json!({})),
         "tools/call",
-        Some("graph_stats"),
+        Some("status"),
         &[("Mcp-Session-Id", "stale-client-session")],
     );
     assert_eq!(unattr_status, 200);
     let unattr_json: Value = serde_json::from_str(&unattr_body).expect("valid JSON-RPC response");
     assert!(
         unattr_json.get("result").is_some() && unattr_json["result"]["isError"] != json!(true),
-        "graph_stats without session_id must succeed under MCP 2026-07-28: {unattr_json}"
+        "status without session_id must succeed under MCP 2026-07-28: {unattr_json}"
     );
 }
 
@@ -1091,8 +1026,8 @@ fn test_http_multiple_tools() {
     let server = HttpServer::start();
 
     let tools = [
-        ("graph_stats", json!({})),
-        ("task_summary", json!({})),
+        ("status", json!({})),
+        ("export_graph", json!({"format": "json"})),
         ("list_tasks", json!({"limit": 3})),
     ];
 
@@ -1125,8 +1060,8 @@ fn test_http_tools_list_count() {
 
     assert_eq!(
         tools.len(),
-        23,
-        "expected 23 published tools from tools/list, got {}",
+        24,
+        "expected 24 published tools from tools/list, got {}",
         tools.len()
     );
     assert_eq!(msg["result"]["ttlMs"].as_u64(), Some(300_000));
@@ -1157,10 +1092,9 @@ fn test_http_tools_list_count() {
 }
 
 #[test]
-fn test_http_prompts_list_and_get() {
+fn test_http_prompts_disabled_returns_method_not_found() {
     let server = HttpServer::start();
 
-    // 1. prompts/list over stateless HTTP
     let (status, _, body) = http_post_mcp(
         server.port,
         &prompts_list_request(2),
@@ -1168,43 +1102,9 @@ fn test_http_prompts_list_and_get() {
         None,
         &[],
     );
-    assert_eq!(status, 200, "prompts/list returned {status}: {body}");
-
+    assert_eq!(status, 404, "prompts/list returned {status}: {body}");
     let msg: Value = serde_json::from_str(&body).expect("valid JSON from prompts/list");
-    assert_eq!(msg["result"]["ttlMs"].as_u64(), Some(300_000));
-    let prompts = msg["result"]["prompts"]
-        .as_array()
-        .expect("prompts/list result missing 'prompts' array");
-
-    let prompt_names: Vec<&str> = prompts
-        .iter()
-        .filter_map(|p| p.get("name").and_then(|n| n.as_str()))
-        .collect();
-
-    assert!(prompt_names.contains(&"find-task"));
-    assert!(prompt_names.contains(&"ready-tasks"));
-    assert!(prompt_names.contains(&"task-status"));
-
-    // 2. prompts/get over stateless HTTP
-    let (status, _, body) = http_post_mcp(
-        server.port,
-        &prompt_get_request(3, "ready-tasks", json!({"limit": 5, "project": "mem"})),
-        "prompts/get",
-        Some("ready-tasks"),
-        &[],
-    );
-    assert_eq!(status, 200, "prompts/get returned {status}: {body}");
-
-    let msg: Value = serde_json::from_str(&body).expect("valid JSON from prompts/get");
-    let prompt_result = &msg["result"];
-    let prompt_messages = prompt_result["messages"]
-        .as_array()
-        .expect("messages array in prompts/get response");
-    assert!(!prompt_messages.is_empty());
-    let text = prompt_messages[0]["content"]["text"].as_str().unwrap();
-    assert!(text.contains("Find unblocked tasks ready for work in priority order"));
-    assert!(text.contains("list_tasks"));
-    assert!(text.contains("Project filter: \"mem\""));
+    assert_eq!(msg["error"]["code"], json!(-32601));
 }
 
 #[test]
@@ -1280,9 +1180,9 @@ fn test_http_error_missing_protocol_metadata_and_missing_session_id() {
     // while validation errors on missing required fields return SEP-1303 CallToolResult(isError=true).
     let (status, _, body) = http_post_mcp(
         server.port,
-        &tool_call_request_with_args(99, "graph_stats", json!({})),
+        &tool_call_request_with_args(99, "status", json!({})),
         "tools/call",
-        Some("graph_stats"),
+        Some("status"),
         &[],
     );
     assert_eq!(
@@ -1485,9 +1385,9 @@ fn test_http_concurrent_stateless_calls() {
                     port,
                     2 + i,
                     if i == 0 {
-                        "graph_stats"
+                        "status"
                     } else {
-                        "task_summary"
+                        "list_tasks"
                     },
                     json!({ "session_id": format!("concurrent-sess-{i}") }),
                 );
@@ -1802,7 +1702,7 @@ fn test_phases_1_to_3_concurrency_and_contracts() {
         let tools = list_json["result"]["tools"]
             .as_array()
             .expect("tools array");
-        assert_eq!(tools.len(), 23, "Contract: exactly 23 published tools");
+        assert_eq!(tools.len(), 24, "Contract: exactly 24 published tools");
         assert_eq!(
             list_json["result"]["ttlMs"].as_u64(),
             Some(300_000),
@@ -1894,13 +1794,13 @@ fn test_phases_1_to_3_concurrency_and_contracts() {
             "Phase 2 contract: budget_ms response returns timed_out field. Got:\n{proj_text}"
         );
 
-        // ── Phase 3 Contract: Retired tool shims under concurrency ──
-        let retired_tools = vec!["get_stats", "refresh_graph", "task_summary"];
-        let mut shim_handles = Vec::new();
-        for (idx, tool_name) in retired_tools.into_iter().enumerate() {
+        // ── Phase 3 Contract: Removed retired tools return METHOD_NOT_FOUND under concurrency ──
+        let removed_tools = vec!["get_stats", "refresh_graph", "task_summary"];
+        let mut removed_handles = Vec::new();
+        for (idx, tool_name) in removed_tools.into_iter().enumerate() {
             let client = client.clone();
             let url = url.clone();
-            shim_handles.push(tokio::spawn(async move {
+            removed_handles.push(tokio::spawn(async move {
                 let resp = client
                     .post(&url)
                     .header("Content-Type", "application/json")
@@ -1911,17 +1811,18 @@ fn test_phases_1_to_3_concurrency_and_contracts() {
                     .body(tool_call_request(200 + idx as u64, tool_name, json!({})))
                     .send()
                     .await
-                    .expect("shim request send");
-                assert_eq!(resp.status(), reqwest::StatusCode::OK);
-                let text = resp.text().await.unwrap();
-                assert!(
-                    !text.contains("Method not found"),
-                    "Shim for {tool_name} failed: {text}"
+                    .expect("removed tool request send");
+                assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
+                let body: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+                assert_eq!(
+                    body["error"]["code"],
+                    json!(-32601),
+                    "Removed tool {tool_name} must return METHOD_NOT_FOUND: {body}"
                 );
             }));
         }
 
-        for h in shim_handles {
+        for h in removed_handles {
             h.await.unwrap();
         }
     });
@@ -2469,8 +2370,8 @@ fn test_http2_stateless_protocol_version_negotiation_and_discover() {
                 serde_json::from_str(&list_resp.text().await.unwrap()).unwrap();
             assert_eq!(
                 list_body["result"]["tools"].as_array().map(|a| a.len()),
-                Some(23),
-                "tools/list for {proto_ver} must return 23 canonical tools: {list_body}"
+                Some(24),
+                "tools/list for {proto_ver} must return 24 canonical tools: {list_body}"
             );
 
             let call_legacy_resp = post_json(
@@ -2526,18 +2427,17 @@ fn test_http2_stateless_protocol_version_negotiation_and_discover() {
                 }),
             )
             .await;
-            assert_eq!(
-                prompts_resp.status(),
-                200,
-                "prompts/list failed for {proto_ver}"
+            assert!(
+                matches!(prompts_resp.status().as_u16(), 200 | 404),
+                "unexpected HTTP status for prompts/list ({proto_ver}): {}",
+                prompts_resp.status()
             );
             let prompts_body: serde_json::Value =
                 serde_json::from_str(&prompts_resp.text().await.unwrap()).unwrap();
-            assert!(
-                prompts_body["result"]["prompts"]
-                    .as_array()
-                    .is_some_and(|p| !p.is_empty()),
-                "prompts/list for {proto_ver} must return registered prompts: {prompts_body}"
+            assert_eq!(
+                prompts_body["error"]["code"],
+                json!(-32601),
+                "prompts/list for {proto_ver} must return METHOD_NOT_FOUND: {prompts_body}"
             );
         }
 

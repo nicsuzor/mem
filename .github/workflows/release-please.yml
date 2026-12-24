@@ -33,7 +33,9 @@ jobs:
       - uses: googleapis/release-please-action@v4
         id: release
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          # A PAT, not GITHUB_TOKEN: PRs opened by github-actions[bot] get CI runs that
+          # wait for manual approval and then fail with zero jobs when the PR is merged.
+          token: ${{ secrets.AOPS_RELEASE_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           release-as: ${{ inputs.release_as }}

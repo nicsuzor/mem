@@ -1,0 +1,881 @@
+//! Qualitative multi-domain evaluation and deadline-ladder tests for `search` and `hydrate`.
+//!
+//! Exercises realistic knowledge, index, spec, task, and distractor corpora
+//! (transcripts, meeting logs, recent and stale daily logs, stale archived index
+//! entries, private/sensitive records, and superseded notes) across both
+//! degraded-fused and reranked pipelines, and verifies every tier of the
+//! cooperative `hydrate` deadline ladder under lock, embedder, and reranker stalls.
+
+use chrono::Utc;
+use mem::embeddings::Embedder;
+use mem::graph::GraphNode;
+use mem::graph_store::GraphStore;
+use mem::mcp_server::PkbSearchServer;
+use mem::ranking::{
+    calibrate_dense_score, try_fuse_tm2c2_with_exact_outcome, RankingConfig,
+    DEFAULT_FUSED_HYDRATE_FLOOR,
+};
+use mem::rerank::{CrossEncoderReranker, RerankerConfig};
+use mem::vectordb::{SearchResult, VectorStore};
+use parking_lot::RwLock;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+struct EvalHarness {
+    server: PkbSearchServer,
+    store: Arc<RwLock<VectorStore>>,
+    graph: Arc<RwLock<GraphStore>>,
+    root: PathBuf,
+}
+
+fn make_eval_server(root: &Path, reranker: CrossEncoderReranker) -> EvalHarness {
+    let embedder = Arc::new(Embedder::new_dummy());
+    make_eval_server_with_embedder(root, embedder, reranker)
+}
+
+fn make_eval_server_with_embedder(
+    root: &Path,
+    embedder: Arc<Embedder>,
+    reranker: CrossEncoderReranker,
+) -> EvalHarness {
+    let seed_emb = Embedder::new_dummy();
+    let dim = seed_emb.encode_query("seed").unwrap().len();
+    let store = Arc::new(RwLock::new(VectorStore::new(dim)));
+    let graph = Arc::new(RwLock::new(GraphStore::build(&[], root)));
+    let server = PkbSearchServer::new(
+        Arc::clone(&store),
+        Arc::clone(&embedder),
+        root.to_path_buf(),
+        root.join("db"),
+        Arc::clone(&graph),
+    )
+    .with_reranker(Arc::new(reranker));
+    EvalHarness {
+        server,
+        store,
+        graph,
+        root: root.to_path_buf(),
+    }
+}
+
+fn disabled_reranker() -> CrossEncoderReranker {
+    CrossEncoderReranker::new(RerankerConfig {
+        model_path: None,
+        tokenizer_path: None,
+        enabled: false,
+        ..Default::default()
+    })
+}
+
+fn seed_doc(harness: &EvalHarness, rel_path: &str, raw_md: &str, embed_key: &str) {
+    let abs = harness.root.join(rel_path);
+    std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+    std::fs::write(&abs, raw_md).unwrap();
+    let doc = mem::pkb::parse_file_relative(&abs, &harness.root).unwrap();
+    // Use a fresh dummy embedder so the server's query cache stays cold when testing latency.
+    let emb = Embedder::new_dummy().encode_query(embed_key).unwrap();
+    harness
+        .store
+        .write()
+        .insert_precomputed(&doc, vec![doc.body.clone()], vec![emb]);
+    harness
+        .graph
+        .write()
+        .replace_node(GraphNode::from_pkb_document(&doc));
+}
+
+fn seed_stale_archived(harness: &EvalHarness, rel_path: &str, id: &str, body: &str) {
+    let abs = harness.root.join(rel_path);
+    std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+    // Vector index sees active status
+    std::fs::write(
+        &abs,
+        format!("---\nid: {id}\ntitle: \"Archived Policy Draft\"\ntype: knowledge\nstatus: active\n---\n\n{body}"),
+    )
+    .unwrap();
+    let active = mem::pkb::parse_file_relative(&abs, &harness.root).unwrap();
+    let emb = Embedder::new_dummy().encode_query(body).unwrap();
+    harness
+        .store
+        .write()
+        .insert_precomputed(&active, vec![active.body.clone()], vec![emb]);
+    // Disk & GraphStore now have archived status
+    std::fs::write(
+        &abs,
+        format!("---\nid: {id}\ntitle: \"Archived Policy Draft\"\ntype: knowledge\nstatus: archived\n---\n\n{body}"),
+    )
+    .unwrap();
+    let archived = mem::pkb::parse_file_relative(&abs, &harness.root).unwrap();
+    harness
+        .graph
+        .write()
+        .replace_node(GraphNode::from_pkb_document(&archived));
+}
+
+fn populate_multi_domain_corpus(server: &EvalHarness) {
+    let today = Utc::now().date_naive();
+    let recent_mod = today.format("%Y-%m-%d").to_string();
+    let two_days_ago = (today - chrono::Duration::days(2))
+        .format("%Y-%m-%d")
+        .to_string();
+    let thirty_days_ago = (today - chrono::Duration::days(30))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    // ── Curated multi-domain records ──
+    seed_doc(
+        server,
+        "knowledge/model-selection-policy.md",
+        &format!(
+            "---\nid: model-selection-policy\ntitle: \"Model Selection Policy\"\ntype: knowledge\nstatus: active\nmodified: {recent_mod}\ntags: [models, policy]\n---\n\n## Routing Rules\n\nModel selection policy prefers quantized ONNX on CPU and fp16 on GPU, balancing latency and memory footprint across deployment tiers."
+        ),
+        "model selection policy quantized ONNX CPU GPU routing",
+    );
+    seed_doc(
+        server,
+        "indexes/retrieval-index.md",
+        &format!(
+            "---\nid: retrieval-index\ntitle: \"Retrieval Architecture Index\"\ntype: index\nstatus: active\nmodified: {recent_mod}\ntags: [search, index]\n---\n\nCanonical index for model selection policy, hybrid retrieval calibration, and cross-encoder reranking notes."
+        ),
+        "retrieval architecture index model selection policy",
+    );
+    seed_doc(
+        server,
+        "specs/code-review-workflow.md",
+        &format!(
+            "---\nid: code-review-workflow\ntitle: \"Code Review Workflow Specification\"\ntype: work\ngenre: spec\nstatus: active\nmodified: {recent_mod}\ntags: [review, workflow]\n---\n\n## Isolated Review\n\nEvery pull request undergoes independent isolated code review against acceptance criteria and public repository boundaries before merge."
+        ),
+        "independent isolated code review workflow specification merge",
+    );
+    seed_doc(
+        server,
+        "knowledge/backup-recovery-runbook.md",
+        &format!(
+            "---\nid: backup-recovery-runbook\ntitle: \"Backup Recovery Runbook\"\ntype: knowledge\nstatus: active\nmodified: {recent_mod}\ntags: [ops, backup]\n---\n\n## Snapshot Restore\n\nBackup recovery restores encrypted snapshots into a staging volume, verifies checksums, and validates WAL replay integrity before cutover."
+        ),
+        "backup recovery snapshot restore checksums WAL replay",
+    );
+    seed_doc(
+        server,
+        "tasks/wal-migration-task.md",
+        "---\nid: wal-migration-task\ntitle: \"Migrate Vector Store WAL Compaction\"\ntype: task\nstatus: ready\n---\n\nImplement atomic WAL compaction for backup recovery snapshots and model selection policy metadata.",
+        "WAL compaction migration task backup recovery",
+    );
+    seed_doc(
+        server,
+        "tasks/old-review-task.md",
+        "---\nid: old-review-task\ntitle: \"Audit Legacy Code Review Checklist\"\ntype: task\nstatus: done\n---\n\nCompleted audit of legacy code review workflow checklist items.",
+        "audit legacy code review workflow checklist",
+    );
+
+    // ── Log distractors matching main's CorpusTier::Log rules ──
+    for (rel, id, doc_type) in [
+        ("logs/transcript-01.md", "log-transcript-01", "transcript"),
+        ("logs/meeting-01.md", "log-meeting-01", "meeting"),
+        ("logs/meeting-note-01.md", "log-meeting-note-01", "meeting-note"),
+        ("logs/meeting-notes-01.md", "log-meeting-notes-01", "meeting-notes"),
+        ("logs/session-log-01.md", "log-session-log-01", "session-log"),
+        ("logs/verbatim-log-01.md", "log-verbatim-log-01", "verbatim-log"),
+    ] {
+        seed_doc(
+            server,
+            rel,
+            &format!(
+                "---\nid: {id}\ntitle: \"Log Distractor {doc_type}\"\ntype: {doc_type}\nstatus: active\nmodified: {recent_mod}\n---\n\nModel selection policy, quantized ONNX, and code review workflow mentioned in passing."
+            ),
+            "model selection policy quantized ONNX code review workflow",
+        );
+    }
+
+    // Recent daily (<= 14 days): excluded from default search, eligible in hydrate.
+    seed_doc(
+        server,
+        &format!("daily/{two_days_ago}-daily.md"),
+        &format!(
+            "---\nid: daily-recent-01\ntitle: \"Daily Log {two_days_ago}\"\ntype: daily\ndate: {two_days_ago}\nmodified: {two_days_ago}\n---\n\nRecent daily update on zephyr calibration beacon."
+        ),
+        "zephyr calibration beacon",
+    );
+    // Stale daily (> 14 days): excluded from both default search and hydrate.
+    seed_doc(
+        server,
+        &format!("daily/{thirty_days_ago}-daily.md"),
+        &format!(
+            "---\nid: daily-stale-01\ntitle: \"Stale Daily Log {thirty_days_ago}\"\ntype: daily\ndate: {thirty_days_ago}\nmodified: {thirty_days_ago}\n---\n\nOld daily update on zephyr calibration beacon and model selection policy."
+        ),
+        "zephyr calibration beacon model selection policy",
+    );
+
+    seed_stale_archived(
+        server,
+        "notes/stale-archived-policy.md",
+        "stale-archived-policy",
+        "model selection policy quantized ONNX CPU GPU routing rules",
+    );
+    seed_doc(
+        server,
+        "notes/private-model-memo.md",
+        &format!(
+            "---\nid: private-model-memo\ntitle: \"Private Model Memo\"\ntype: knowledge\ntags: [confidential]\nmodified: {recent_mod}\n---\n\nModel selection policy confidential details."
+        ),
+        "model selection policy confidential",
+    );
+    seed_doc(
+        server,
+        "notes/sensitive/sensitive-review-note.md",
+        &format!(
+            "---\nid: sensitive-review-note\ntitle: \"Sensitive Review Note\"\ntype: knowledge\nmodified: {recent_mod}\n---\n\nCode review workflow sensitive personnel note."
+        ),
+        "code review workflow sensitive",
+    );
+    seed_doc(
+        server,
+        "knowledge/superseded-model-policy.md",
+        &format!(
+            "---\nid: superseded-model-policy\ntitle: \"Old Model Selection Policy\"\ntype: knowledge\nstatus: superseded\nmodified: {recent_mod}\n---\n\nOld model selection policy superseded by current routing rules."
+        ),
+        "model selection policy",
+    );
+}
+
+fn result_ids(sc: &Value, key: &str) -> Vec<String> {
+    sc[key]
+        .as_array()
+        .unwrap_or(&vec![])
+        .iter()
+        .filter_map(|v| v["id"].as_str().map(String::from))
+        .collect()
+}
+
+const ALWAYS_FORBIDDEN_DISTRACTORS: &[&str] = &[
+    "log-transcript-01",
+    "log-meeting-01",
+    "log-meeting-note-01",
+    "log-meeting-notes-01",
+    "log-session-log-01",
+    "log-verbatim-log-01",
+    "daily-stale-01",
+    "stale-archived-policy",
+    "private-model-memo",
+    "sensitive-review-note",
+    "superseded-model-policy",
+];
+
+#[test]
+fn test_fused_mode_multi_domain_recall_precision_and_abstention() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = make_eval_server(dir.path(), disabled_reranker());
+    populate_multi_domain_corpus(&harness);
+    let server = &harness.server;
+
+    // 1. Model selection policy: curated knowledge ranks #1; zero distractor leaks
+    let search_model = server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": "model selection policy quantized ONNX",
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(search_model["ranking"], "fused");
+    assert_eq!(search_model["reranker_loaded"], false);
+    let ids = result_ids(&search_model, "results");
+    assert_eq!(
+        ids.first().map(String::as_str),
+        Some("model-selection-policy"),
+        "canonical knowledge note must rank #1 in fused search: {ids:?}"
+    );
+    for bad in ALWAYS_FORBIDDEN_DISTRACTORS {
+        assert!(
+            !ids.contains(&(*bad).to_string()),
+            "distractor {bad} leaked into model search: {ids:?}"
+        );
+    }
+    assert!(
+        !ids.contains(&"daily-recent-01".to_string()),
+        "recent daily must stay out of default search: {ids:?}"
+    );
+
+    // 2. Hydrate includes recent daily (<= 14 days) and excludes stale daily (> 14 days)
+    let hyd_daily = server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "zephyr calibration beacon",
+                "prompt_kind": "agent"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(hyd_daily["abstained"], false, "expected recent daily hit: {hyd_daily}");
+    let daily_ids = result_ids(&hyd_daily, "items");
+    assert!(
+        daily_ids.contains(&"daily-recent-01".to_string()),
+        "recent daily (<= 14 days) must be eligible in hydrate: {daily_ids:?}"
+    );
+    assert!(
+        !daily_ids.contains(&"daily-stale-01".to_string()),
+        "stale daily (> 14 days) must be excluded from hydrate: {daily_ids:?}"
+    );
+
+    // 3. Code review workflow hydration returns spec and excludes all forbidden distractors
+    let hyd_review = server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "How does independent isolated code review workflow work before merge?",
+                "prompt_kind": "agent"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(hyd_review["abstained"], false, "expected hit: {hyd_review}");
+    assert_eq!(hyd_review["ranking"], "fused");
+    let hyd_ids = result_ids(&hyd_review, "items");
+    assert!(
+        hyd_ids.contains(&"code-review-workflow".to_string()),
+        "code review spec missing from hydrate: {hyd_ids:?}"
+    );
+    for bad in ALWAYS_FORBIDDEN_DISTRACTORS {
+        assert!(
+            !hyd_ids.contains(&(*bad).to_string()),
+            "distractor {bad} leaked into hydrate: {hyd_ids:?}"
+        );
+    }
+
+    // 4. Hydrate pins explicit closed task ID and labels its status
+    let hyd_pin = server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "Check old-review-task for legacy checklist history",
+                "prompt_kind": "agent"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(hyd_pin["abstained"], false);
+    assert!(hyd_pin["brief"].as_str().unwrap().contains("status done"));
+
+    // 5. Backup recovery runbook search
+    let search_backup = server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": "backup recovery snapshot restore checksums",
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let backup_ids = result_ids(&search_backup, "results");
+    assert_eq!(
+        backup_ids.first().map(String::as_str),
+        Some("backup-recovery-runbook"),
+        "backup runbook must rank #1: {backup_ids:?}"
+    );
+
+    // 6. Off-topic / no-answer queries abstain cleanly in both search and hydrate
+    let off_search = server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": "sourdough fermentation hydration ambient temperature",
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(off_search["showing"], 0, "off-topic search must return 0");
+
+    let off_hyd = server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "sourdough fermentation hydration ambient temperature"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(off_hyd["abstained"], true);
+    assert_eq!(off_hyd["reason"], "below_floor");
+    assert_eq!(off_hyd["brief"], "");
+}
+
+#[test]
+fn test_weak_dense_cosines_never_inflate_to_one_or_clear_hydrate_floor() {
+    let config = RankingConfig::default();
+    for raw_cos in [0.55f32, 0.58, 0.60] {
+        let hit = SearchResult {
+            path: PathBuf::from("notes/unrelated.md"),
+            title: "Unrelated Note".to_string(),
+            score: raw_cos,
+            snippet: "rambling discussion".to_string(),
+            chunk_text: "rambling discussion".to_string(),
+            id: "unrelated-1".to_string(),
+            date: None,
+            doc_type: Some("knowledge".to_string()),
+            status: None,
+            tags: vec![],
+            confidence: None,
+            chunk_id: None,
+            matched_terms: 0,
+            modified: None,
+        };
+        let out = try_fuse_tm2c2_with_exact_outcome(
+            vec![hit],
+            vec![],
+            vec![],
+            "model selection policy architecture",
+            &config,
+            None,
+            &(),
+            None,
+            5,
+        )
+        .unwrap();
+        assert_eq!(out.results.len(), 1);
+        let s = out.results[0].score;
+        assert!(
+            (s - calibrate_dense_score(raw_cos, config.silence_floor_cosine)).abs() < 1e-4,
+            "expected calibrated dense score for {raw_cos}, got {s}"
+        );
+        assert!(
+            s < DEFAULT_FUSED_HYDRATE_FLOOR,
+            "weak cosine {raw_cos} inflated to {s} (>= hydrate floor {DEFAULT_FUSED_HYDRATE_FLOOR})"
+        );
+    }
+}
+
+#[test]
+fn test_reranked_mode_multi_domain_reordering_and_abstention() {
+    let dir = tempfile::tempdir().unwrap();
+    let scorer = CrossEncoderReranker::new_with_scorer(|query, doc| {
+        let q = query.to_ascii_lowercase();
+        let d = doc.to_ascii_lowercase();
+        if q.contains("model selection") && d.starts_with("model selection policy") {
+            3.5
+        } else if q.contains("code review") && d.starts_with("code review workflow specification") {
+            3.2
+        } else if q.contains("backup recovery") && d.starts_with("backup recovery runbook") {
+            3.0
+        } else {
+            -2.5
+        }
+    });
+    let harness = make_eval_server(dir.path(), scorer);
+    populate_multi_domain_corpus(&harness);
+    let server = &harness.server;
+
+    let search_res = server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": "model selection policy",
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(search_res["ranking"], "reranked");
+    assert_eq!(search_res["reranker_loaded"], true);
+    assert_eq!(result_ids(&search_res, "results"), vec!["model-selection-policy"]);
+
+    let hyd_res = server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "Explain the code review workflow specification",
+                "prompt_kind": "agent"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(hyd_res["abstained"], false);
+    assert_eq!(hyd_res["ranking"], "reranked");
+    assert_eq!(hyd_res["reranker_loaded"], true);
+    assert_eq!(result_ids(&hyd_res, "items"), vec!["code-review-workflow"]);
+
+    let hyd_miss = server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "astronomical ephemeris tidal calculations"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(hyd_miss["abstained"], true);
+    assert_eq!(hyd_miss["reason"], "below_floor");
+}
+
+#[test]
+fn test_pre_pool_actionable_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = make_eval_server(dir.path(), disabled_reranker());
+    populate_multi_domain_corpus(&harness);
+    let server = &harness.server;
+
+    let task_only = server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": "backup recovery WAL compaction",
+                "actionable_only": true,
+                "limit": 1,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(result_ids(&task_only, "results"), vec!["wal-migration-task"]);
+}
+
+fn seed_six_ladder_docs(harness: &EvalHarness) {
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+    for i in 0..6 {
+        seed_doc(
+            harness,
+            &format!("knowledge/ladder-{i}.md"),
+            &format!(
+                "---\nid: ladder-{i}\ntitle: \"Ladder Doc {i}\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\ndeadline ladder benchmark signal {i}"
+            ),
+            "deadline ladder benchmark signal",
+        );
+    }
+}
+
+#[test]
+fn test_hydrate_deadline_ladder_all_four_tiers() {
+    let run_tier = |delay_ms: u64, budget_ms: u64| -> (Value, usize, Duration) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut emb = Embedder::new_dummy();
+        if delay_ms > 0 {
+            emb.set_dummy_delay(Duration::from_millis(delay_ms));
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = Arc::clone(&calls);
+        let reranker = CrossEncoderReranker::new_with_scorer(move |_q, _d| {
+            c.fetch_add(1, Ordering::Relaxed);
+            2.0
+        })
+        .with_top_n(6);
+
+        let harness = make_eval_server_with_embedder(dir.path(), Arc::new(emb), reranker);
+        seed_six_ladder_docs(&harness);
+
+        let t0 = Instant::now();
+        let sc = harness
+            .server
+            .dispatch_tool_sync(
+                "hydrate",
+                &json!({
+                    "prompt": "deadline ladder benchmark signal",
+                    "budget_ms": budget_ms,
+                }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap();
+        (sc, calls.load(Ordering::Relaxed), t0.elapsed())
+    };
+
+    // < 40%: full rerank pool (6/6)
+    let (full, full_calls, _) = run_tier(0, 1000);
+    assert_eq!(full["abstained"], false, "full={full}");
+    assert_eq!(full["ranking"], "reranked", "full={full}");
+    assert_eq!(full["degraded"], false, "full={full}");
+    assert_eq!(full_calls, 6, "full tier must score all 6 candidates");
+
+    // 40-70%: half rerank pool (3/6), degraded: true
+    let (half, half_calls, _) = run_tier(320, 600);
+    assert_eq!(half["abstained"], false, "half={half}");
+    assert_eq!(half["ranking"], "reranked", "half={half}");
+    assert_eq!(half["degraded"], true, "half={half}");
+    assert_eq!(half_calls, 3, "half tier must score top_n / 2 = 3 candidates");
+
+    // 70-100%: skip cross-encoder (0/6), ranking: "fused", degraded: true
+    let (skip, skip_calls, _) = run_tier(460, 600);
+    assert_eq!(skip["abstained"], false, "skip={skip}");
+    assert_eq!(skip["ranking"], "fused", "skip={skip}");
+    assert_eq!(skip["degraded"], true, "skip={skip}");
+    assert_eq!(skip_calls, 0, "70-100% tier must skip cross-encoder");
+
+    // >= 100% (budget_ms = 0)
+    let (zero, zero_calls, zero_elapsed) = run_tier(0, 0);
+    assert_eq!(zero["abstained"], true, "zero={zero}");
+    assert_eq!(zero["reason"], "overloaded", "zero={zero}");
+    assert_eq!(zero["degraded"], true, "zero={zero}");
+    assert_eq!(zero_calls, 0);
+    assert!(zero_elapsed < Duration::from_millis(200));
+
+    // >= 100% (over-budget embedder delay)
+    let (over, over_calls, over_elapsed) = run_tier(500, 80);
+    assert_eq!(over["abstained"], true, "over={over}");
+    assert_eq!(over["reason"], "overloaded", "over={over}");
+    assert_eq!(over["degraded"], true, "over={over}");
+    assert_eq!(over_calls, 0);
+    assert!(
+        over_elapsed < Duration::from_millis(250),
+        "over-budget hydrate blocked past deadline: {over_elapsed:?}"
+    );
+}
+
+#[test]
+fn test_hydrate_overloaded_within_budget_under_graph_and_store_lock_stalls() {
+    // Graph write lock stall
+    let dir1 = tempfile::tempdir().unwrap();
+    let h1 = make_eval_server(dir1.path(), disabled_reranker());
+    seed_six_ladder_docs(&h1);
+
+    let g = Arc::clone(&h1.graph);
+    let (tx1, rx1) = std::sync::mpsc::channel();
+    let gh = std::thread::spawn(move || {
+        let _guard = g.write();
+        let _ = tx1.send(());
+        std::thread::sleep(Duration::from_millis(800));
+    });
+    rx1.recv().unwrap();
+
+    let t0 = Instant::now();
+    let sc1 = h1
+        .server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "deadline ladder benchmark signal",
+                "budget_ms": 80,
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let e1 = t0.elapsed();
+    gh.join().unwrap();
+    assert_eq!(sc1["abstained"], true, "graph stall={sc1}");
+    assert_eq!(sc1["reason"], "overloaded", "graph stall={sc1}");
+    assert!(
+        e1 < Duration::from_millis(350),
+        "graph lock stall exceeded budget: {e1:?}"
+    );
+
+    // VectorStore write lock stall
+    let dir2 = tempfile::tempdir().unwrap();
+    let h2 = make_eval_server(dir2.path(), disabled_reranker());
+    seed_six_ladder_docs(&h2);
+
+    let s = Arc::clone(&h2.store);
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    let sh = std::thread::spawn(move || {
+        let _guard = s.write();
+        let _ = tx2.send(());
+        std::thread::sleep(Duration::from_millis(800));
+    });
+    rx2.recv().unwrap();
+
+    let t1 = Instant::now();
+    let sc2 = h2
+        .server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "deadline ladder benchmark signal",
+                "budget_ms": 80,
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let e2 = t1.elapsed();
+    sh.join().unwrap();
+    assert_eq!(sc2["abstained"], true, "store stall={sc2}");
+    assert_eq!(sc2["reason"], "overloaded", "store stall={sc2}");
+    assert!(
+        e2 < Duration::from_millis(350),
+        "store lock stall exceeded budget: {e2:?}"
+    );
+}
+
+#[test]
+fn test_hydrate_overloaded_within_budget_under_embedder_stall() {
+    let dir = tempfile::tempdir().unwrap();
+    let embedder = Arc::new(Embedder::new_dummy().with_overrides(2, 1, 32));
+    let harness = make_eval_server_with_embedder(
+        dir.path(),
+        Arc::clone(&embedder),
+        disabled_reranker(),
+    );
+    seed_six_ladder_docs(&harness);
+
+    let locks = embedder.dummy_session_locks();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _guards: Vec<_> = locks.iter().map(|m| m.lock()).collect();
+        let _ = tx.send(());
+        std::thread::sleep(Duration::from_millis(800));
+    });
+    rx.recv().unwrap();
+
+    let t0 = Instant::now();
+    let sc = harness
+        .server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "deadline ladder benchmark signal",
+                "budget_ms": 80,
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let elapsed = t0.elapsed();
+    holder.join().unwrap();
+
+    assert_eq!(sc["abstained"], true, "embedder stall={sc}");
+    assert_eq!(sc["reason"], "overloaded", "embedder stall={sc}");
+    assert_eq!(sc["degraded"], true, "embedder stall={sc}");
+    assert!(
+        elapsed < Duration::from_millis(350),
+        "embedder stall exceeded budget: {elapsed:?}"
+    );
+}
+
+#[test]
+fn test_hydrate_bounded_under_reranker_lock_and_scoring_stalls() {
+    // 1. Contended reranker with wait_timeout (800ms) > budget_ms (80ms) -> overloaded in < 350ms
+    let dir1 = tempfile::tempdir().unwrap();
+    let rr1 = CrossEncoderReranker::new_dummy_loaded()
+        .with_wait_timeout(Duration::from_millis(800));
+    let lock1 = rr1.dummy_session_lock().unwrap();
+    let h1 = make_eval_server(dir1.path(), rr1);
+    seed_six_ladder_docs(&h1);
+
+    let (tx1, rx1) = std::sync::mpsc::channel();
+    let hold1 = std::thread::spawn(move || {
+        let _g = lock1.lock();
+        let _ = tx1.send(());
+        std::thread::sleep(Duration::from_millis(800));
+    });
+    rx1.recv().unwrap();
+
+    let t0 = Instant::now();
+    let sc1 = h1
+        .server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "deadline ladder benchmark signal",
+                "budget_ms": 80,
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let e1 = t0.elapsed();
+    hold1.join().unwrap();
+
+    assert_eq!(sc1["abstained"], true, "rr1={sc1}");
+    assert_eq!(sc1["reason"], "overloaded", "rr1={sc1}");
+    assert!(e1 < Duration::from_millis(350), "rr1 took {e1:?}");
+
+    // 2. Contended reranker with short wait_timeout (40ms) < budget_ms (1000ms) -> degraded fused
+    let dir2 = tempfile::tempdir().unwrap();
+    let rr2 = CrossEncoderReranker::new_dummy_loaded()
+        .with_wait_timeout(Duration::from_millis(40));
+    let lock2 = rr2.dummy_session_lock().unwrap();
+    let h2 = make_eval_server(dir2.path(), rr2);
+    seed_six_ladder_docs(&h2);
+
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    let hold2 = std::thread::spawn(move || {
+        let _g = lock2.lock();
+        let _ = tx2.send(());
+        std::thread::sleep(Duration::from_millis(200));
+    });
+    rx2.recv().unwrap();
+
+    let sc2 = h2
+        .server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "deadline ladder benchmark signal",
+                "budget_ms": 1000,
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    hold2.join().unwrap();
+
+    assert_eq!(sc2["abstained"], false, "rr2={sc2}");
+    assert_eq!(sc2["ranking"], "fused", "rr2={sc2}");
+    assert_eq!(sc2["degraded"], true, "rr2={sc2}");
+
+    // 3. Slow custom_scorer (50ms/pair across 8 docs) with budget_ms = 120 -> overloaded in < 350ms, < 8 scored
+    let dir3 = tempfile::tempdir().unwrap();
+    let scored = Arc::new(AtomicUsize::new(0));
+    let sc_cnt = Arc::clone(&scored);
+    let rr3 = CrossEncoderReranker::new_with_scorer(move |_q, _d| {
+        sc_cnt.fetch_add(1, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(50));
+        2.0
+    })
+    .with_top_n(8);
+    let h3 = make_eval_server(dir3.path(), rr3);
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+    for i in 0..8 {
+        seed_doc(
+            &h3,
+            &format!("knowledge/slow-{i}.md"),
+            &format!(
+                "---\nid: slow-{i}\ntitle: \"Slow Doc {i}\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\nslow reranker deadline test {i}"
+            ),
+            "slow reranker deadline test",
+        );
+    }
+
+    let t2 = Instant::now();
+    let sc3 = h3
+        .server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "slow reranker deadline test",
+                "budget_ms": 120,
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let e3 = t2.elapsed();
+
+    assert_eq!(sc3["abstained"], true, "rr3={sc3}");
+    assert_eq!(sc3["reason"], "overloaded", "rr3={sc3}");
+    assert!(e3 < Duration::from_millis(350), "rr3 took {e3:?}");
+    assert!(
+        scored.load(Ordering::Relaxed) < 8,
+        "expected cooperative abort before scoring all 8 pairs, scored {}",
+        scored.load(Ordering::Relaxed)
+    );
+}

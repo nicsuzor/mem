@@ -2,7 +2,6 @@ use super::*;
 use std::fs;
 
 fn make_server(root: &Path) -> PkbSearchServer {
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build_from_directory(root);
     PkbSearchServer::new(
         Arc::new(RwLock::new(VectorStore::new(3))),
@@ -339,36 +338,6 @@ fn test_omitted_id_with_explicit_filename_generates_canonical_id() {
     let fm = frontmatter(&file_path);
     assert_eq!(fm["id"].as_str().unwrap(), task_id);
 
-    // 2. Memory: explicit filename, omitted id
-    let _res = server
-        .handle_create_memory(&json!({
-            "title": "Memory with explicit filename",
-            "filename": "custom_memory_file.md",
-            "slug": "mem_slug",
-        }))
-        .expect("creating memory with explicit filename must succeed");
-    let mem_file_path = root.join("memories/custom_memory_file.md");
-    assert!(
-        mem_file_path.exists(),
-        "memory file must exist at explicit filename"
-    );
-    let fm_mem = frontmatter(&mem_file_path);
-    let mem_id = fm_mem["id"].as_str().unwrap();
-
-    assert_ne!(
-        mem_id, "custom_memory_file",
-        "id must NOT be derived from filename stem"
-    );
-    assert!(
-        mem_id.starts_with("mem_"),
-        "id '{mem_id}' must start with canonical prefix 'mem_'"
-    );
-    assert_eq!(
-        mem_id.len(),
-        4 + 8,
-        "canonical id length must match 'mem_' + 8 hex chars"
-    );
-
     // 3. Work document: explicit filename, omitted id
     let _res = server
         .handle_create_document(&json!({
@@ -526,66 +495,6 @@ fn test_create_document_rejects_missing_or_overlong_slug_and_writes_nothing() {
 }
 
 #[test]
-fn test_create_memory_rejects_missing_or_overlong_slug_and_writes_nothing() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let server = make_server(root);
-
-    // 1. Missing slug rejects and writes nothing
-    let err_missing = server
-        .handle_create_memory(&json!({
-            "title": "Memory without slug",
-        }))
-        .expect_err("create_memory with no slug must be rejected");
-    assert_eq!(err_missing.code, ErrorCode::INVALID_PARAMS);
-    let msg_missing = &err_missing.message;
-    assert!(
-        msg_missing.to_lowercase().contains("slug"),
-        "error message must name 'slug', got: {msg_missing}"
-    );
-    assert!(
-        msg_missing.contains("30"),
-        "error message must state limit 30, got: {msg_missing}"
-    );
-
-    let memories_dir = root.join("memories");
-    if memories_dir.exists() {
-        assert_eq!(
-            fs::read_dir(&memories_dir).unwrap().count(),
-            0,
-            "nothing must be written on missing slug failure"
-        );
-    }
-
-    // 2. Overlong slug (> 30 characters) rejects and writes nothing
-    let overlong_slug = "c".repeat(31);
-    let err_overlong = server
-        .handle_create_memory(&json!({
-            "title": "Memory with overlong slug",
-            "slug": overlong_slug,
-        }))
-        .expect_err("create_memory with slug over 30 chars must be rejected");
-    assert_eq!(err_overlong.code, ErrorCode::INVALID_PARAMS);
-    let msg_overlong = &err_overlong.message;
-    assert!(
-        msg_overlong.to_lowercase().contains("slug"),
-        "error message must name 'slug', got: {msg_overlong}"
-    );
-    assert!(
-        msg_overlong.contains("30"),
-        "error message must state limit 30, got: {msg_overlong}"
-    );
-
-    if memories_dir.exists() {
-        assert_eq!(
-            fs::read_dir(&memories_dir).unwrap().count(),
-            0,
-            "nothing must be written on overlong slug failure"
-        );
-    }
-}
-
-#[test]
 fn test_create_task_valid_slug_builds_filename_from_slug_and_keeps_full_title() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -661,47 +570,6 @@ fn test_create_document_valid_slug_builds_filename_from_slug_and_keeps_full_titl
     assert_eq!(
         filename,
         format!("{doc_id}_{slug}.md"),
-        "filename must be built from id and slug"
-    );
-
-    assert_eq!(
-        fm["title"].as_str().unwrap(),
-        long_title,
-        "full un-truncated title must be preserved in frontmatter"
-    );
-}
-
-#[test]
-fn test_create_memory_valid_slug_builds_filename_from_slug_and_keeps_full_title() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let server = make_server(root);
-
-    let long_title = "This is an extremely long memory title well over the thirty character slug limit designed to verify that filename is built from the slug while preserving the full title";
-    let slug = "my_mem_slug";
-
-    let _res = server
-        .handle_create_memory(&json!({
-            "title": long_title,
-            "slug": slug,
-        }))
-        .expect("create_memory with valid slug must succeed");
-
-    let memories_dir = root.join("memories");
-    let mut files = fs::read_dir(&memories_dir)
-        .expect("memories directory must exist")
-        .map(|r| r.unwrap().file_name().to_string_lossy().to_string())
-        .collect::<Vec<_>>();
-    assert_eq!(files.len(), 1, "exactly one memory file must be created");
-
-    let filename = files.pop().unwrap();
-    let file_path = memories_dir.join(&filename);
-    let fm = frontmatter(&file_path);
-    let mem_id = fm["id"].as_str().unwrap();
-
-    assert_eq!(
-        filename,
-        format!("{mem_id}_{slug}.md"),
         "filename must be built from id and slug"
     );
 

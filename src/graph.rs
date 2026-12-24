@@ -387,7 +387,7 @@ pub const KNOWLEDGE_MAX_BYTES: usize = 8_000;
 /// - `status == "archived"` (case-insensitive) or raw type `"archive"` -> `CorpusTier::Archive`.
 /// - Canonical `type: log` (including normalized `daily`, `meeting`, `session-log`, `transcript`, `verbatim-log`)
 ///   -> `CorpusTier::Log`.
-/// - Otherwise (`index`, `knowledge`, `work`, `contact`, `task`, `target`) -> `CorpusTier::Knowledge`.
+/// - Otherwise (`index`, `knowledge`, `work`, `workflow`, `contact`, `task`, `target`) -> `CorpusTier::Knowledge`.
 pub fn derive_tier(doc_type: Option<&str>, status: Option<&str>) -> CorpusTier {
     if status.is_some_and(|s| s.trim().eq_ignore_ascii_case("archived")) {
         return CorpusTier::Archive;
@@ -482,6 +482,16 @@ pub fn is_private_doc(tags: &[String], path: &Path, pkb_root: &Path) -> bool {
 /// Returns true when `status` is case-insensitively `"superseded"`.
 pub fn is_superseded_status(status: Option<&str>) -> bool {
     status.is_some_and(|s| s.trim().eq_ignore_ascii_case("superseded"))
+}
+
+impl GraphNode {
+    /// True when the node is superseded: its frontmatter status is
+    /// `superseded`, or a newer node supersedes it.
+    pub fn is_superseded(&self) -> bool {
+        self.status_superseded
+            || is_superseded_status(self.status.as_deref())
+            || !self.superseded_by.is_empty()
+    }
 }
 
 /// A stored flow link on a node (pkb-flow-engine §3.1, R4).
@@ -1150,6 +1160,8 @@ pub struct GraphNode {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handled_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
@@ -1212,6 +1224,11 @@ pub struct GraphNode {
     /// `contributes_to`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub superseded_by: Vec<String>,
+    /// True when the frontmatter status is `superseded`. `status` holds the
+    /// canonical form, which folds `superseded` into `cancelled`, so this
+    /// keeps the distinction the superseded gates need.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub status_superseded: bool,
     #[serde(skip_serializing_if = "is_zero_i32")]
     pub depth: i32,
     #[serde(skip_serializing_if = "is_zero_i32")]
@@ -1400,8 +1417,8 @@ pub fn create_id_verbatim(prefix: &str) -> String {
 pub fn resolve_status_alias(status: &str) -> &str {
     match status {
         // Passthrough — canonical values
-        "inbox" | "ready" | "queued" | "in_progress" | "settling" | "review" | "done"
-        | "paused" | "someday" | "cancelled" | "partial" | "failed" => status,
+        "inbox" | "ready" | "queued" | "in_progress" | "review" | "done" | "paused"
+        | "someday" | "cancelled" | "partial" | "failed" => status,
 
         // Legacy "active" = in-flight / claimed work. The old
         // taxonomy collapsed ready/queued/in_progress into one "active" label, but
@@ -1570,7 +1587,7 @@ pub fn status_rank(status: &str) -> i32 {
         "ready" => 1,
         "queued" => 2,
         "in_progress" => 3,
-        "settling" | "review" => 4,
+        "review" => 4,
         "done" => 5,
         // Side states are generally ranked low but high enough to not flag everything.
         // `partial` is a stop-gate shape (worker paused at a seam with a live child),
@@ -1623,7 +1640,6 @@ pub const VALID_STATUSES: &[&str] = &[
     "ready",
     "queued",
     "in_progress",
-    "settling",
     "review",
     "done",
     "paused",
@@ -1644,7 +1660,6 @@ pub const ACTIVE_STATUSES: &[&str] = &[
     "ready",
     "queued",
     "in_progress",
-    "settling",
     "review",
     "paused",
     "someday",
@@ -1705,21 +1720,22 @@ pub fn is_strategic_target(node_type: Option<&str>) -> bool {
     matches!(node_type, Some(t) if STRATEGIC_TARGET_TYPES.contains(&t))
 }
 
-/// All 7 canonical primitive node types.
+/// All 8 canonical primitive node types.
 ///
 /// Legacy frontmatter types collapse deterministically at load time via [`normalize_node_type`].
 pub const VALID_NODE_TYPES: &[&str] = &[
     "index",
     "knowledge",
     "work",
+    "workflow",
     "contact",
     "task",
     "target",
     "log",
 ];
 
-/// Map a canonical primitive or recognized legacy/alias frontmatter type to one of the 7
-/// mechanical primitives (`index`, `knowledge`, `work`, `contact`, `task`, `target`, `log`).
+/// Map a canonical primitive or recognized legacy/alias frontmatter type to one of the 8
+/// mechanical primitives (`index`, `knowledge`, `work`, `workflow`, `contact`, `task`, `target`, `log`).
 ///
 /// Returns `None` for unrecognized type names.
 pub fn try_normalize_node_type(raw: &str) -> Option<&'static str> {
@@ -1728,8 +1744,9 @@ pub fn try_normalize_node_type(raw: &str) -> Option<&'static str> {
         "knowledge" | "note" | "notes" | "memory" | "insight" | "observation" | "exploration"
         | "reference" | "article" | "reading-guide" | "talk" | "prototype" => Some("knowledge"),
         "work" | "document" | "review" | "review-notes" | "peer-review" | "case" | "spec"
-        | "design" | "audit-report" | "audit" | "template" | "instructions" | "role" | "agent"
-        | "bundle" | "manuscript" | "grant" | "paper" => Some("work"),
+        | "design" | "audit-report" | "audit" | "instructions" | "role" | "agent" | "bundle"
+        | "manuscript" | "grant" | "paper" => Some("work"),
+        "workflow" | "template" => Some("workflow"),
         "contact" | "person" | "org" | "organization" | "organisation" => Some("contact"),
         "task" | "pr" | "learn" | "epic" | "bug" | "feature" | "action" | "subproject"
         | "milestone" | "project" | "subtask" => Some("task"),
@@ -1741,12 +1758,23 @@ pub fn try_normalize_node_type(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Deterministically normalize any frontmatter `type` string into one of the 7 canonical
+/// Deterministically normalize any frontmatter `type` string into one of the 8 canonical
 /// mechanical primitives, defaulting unrecognized strings to `"work"` (uncapped, and
 /// left out of automatic consolidation) so legacy corpus files never fail load or
 /// falsely hit size caps.
 pub fn normalize_node_type(raw: &str) -> &'static str {
     try_normalize_node_type(raw).unwrap_or("work")
+}
+
+/// Normalize a frontmatter `(type, genre)` pair to one of the 8 canonical primitives.
+/// Legacy `type: work` with `genre: template` normalizes to `"workflow"`.
+pub fn normalize_node_type_with_genre(raw: &str, genre: Option<&str>) -> &'static str {
+    let canonical = normalize_node_type(raw);
+    if canonical == "work" && genre.is_some_and(|g| g.trim().eq_ignore_ascii_case("template")) {
+        "workflow"
+    } else {
+        canonical
+    }
 }
 
 /// Infer an optional `genre` when a legacy type collapses into `"work"`.
@@ -1756,7 +1784,6 @@ pub fn infer_work_genre(raw: &str) -> Option<&'static str> {
         "case" => Some("case"),
         "spec" | "design" => Some("spec"),
         "audit-report" | "audit" => Some("audit-report"),
-        "template" => Some("template"),
         "manuscript" => Some("manuscript"),
         "grant" => Some("grant"),
         "paper" => Some("paper"),
@@ -1764,11 +1791,11 @@ pub fn infer_work_genre(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Returns `true` for authored `work` notes, which automatic consolidation and
-/// merging leave alone so the author's own writing is never rewritten by tidying.
+/// Returns `true` for authored `work` and `workflow` notes, which automatic consolidation and
+/// merging leave alone so authored writing and reusable workflows are never rewritten by tidying.
 /// Ordinary edits are unaffected.
 pub fn is_excluded_from_consolidation(node_type: Option<&str>) -> bool {
-    matches!(node_type, Some("work"))
+    matches!(node_type, Some("work" | "workflow"))
 }
 
 /// Parse a string array from a JSON frontmatter value.
@@ -2200,13 +2227,19 @@ impl GraphNode {
 
         let mut parse_warnings: Vec<ParseWarning> = Vec::new();
 
-        // Raw frontmatter type before clean-break 7-primitive normalization.
+        // Raw frontmatter type before clean-break 8-primitive normalization.
         let raw_node_type = fm
             .as_ref()
             .and_then(|f| f.get("type").and_then(|v| v.as_str()).map(String::from));
+        let raw_genre = fm.as_ref().and_then(|f| {
+            f.get("genre")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
         let node_type = match raw_node_type.as_deref() {
             Some(t) => {
-                let canonical = normalize_node_type(t);
+                let canonical = normalize_node_type_with_genre(t, raw_genre);
                 if try_normalize_node_type(t).is_none() {
                     parse_warnings.push(ParseWarning {
                         field: "type".to_string(),
@@ -2232,6 +2265,9 @@ impl GraphNode {
             f.get("status")
                 .and_then(|v| v.as_str())
                 .map(|s| resolve_status_alias(s).to_string())
+        });
+        let status_superseded = fm.as_ref().is_some_and(|f| {
+            is_superseded_status(f.get("status").and_then(|v| v.as_str()))
         });
         let intent = fm.as_ref().and_then(|f| {
             f.get("intent")
@@ -2600,6 +2636,7 @@ impl GraphNode {
         let released_at = fm_nonempty_str("released_at");
         let handled_at = fm_nonempty_str("handled_at");
         let handled_by = fm_nonempty_str("handled_by");
+        let verdict_id = fm_nonempty_str("verdict_id");
         let pr_url = fm_nonempty_str("pr_url");
         let branch = fm_nonempty_str("branch");
         let release_summary = fm_nonempty_str("release_summary");
@@ -3352,6 +3389,7 @@ impl GraphNode {
             released_at,
             handled_at,
             handled_by,
+            verdict_id,
             pr_url,
             branch,
             release_summary,
@@ -3373,6 +3411,7 @@ impl GraphNode {
             confidence,
             supersedes,
             superseded_by,
+            status_superseded,
             depth,
             word_count,
             leaf,
@@ -3929,6 +3968,7 @@ Just prose and notes.
         );
         assert_eq!(derive_tier(Some("daily"), None), CorpusTier::Log);
         assert_eq!(derive_tier(Some("template"), None), CorpusTier::Knowledge);
+        assert_eq!(derive_tier(Some("workflow"), None), CorpusTier::Knowledge);
         assert_eq!(derive_tier(None, None), CorpusTier::Knowledge);
 
         assert_eq!(derive_tier(Some("log"), None), CorpusTier::Log);
@@ -3973,77 +4013,5 @@ Just prose and notes.
         assert!(is_superseded_status(Some(" Superseded ")));
         assert!(!is_superseded_status(Some("cancelled")));
         assert!(!is_superseded_status(None));
-    }
-
-    #[test]
-    fn test_settling_status_semantics_and_blocking() {
-        use crate::display_rank::{classify_tasks, DisplayTask};
-        use chrono::NaiveDate;
-
-        assert!(
-            VALID_STATUSES.contains(&"settling"),
-            "settling must be present in VALID_STATUSES"
-        );
-        assert!(
-            ACTIVE_STATUSES.contains(&"settling"),
-            "settling must be present in ACTIVE_STATUSES"
-        );
-        assert!(
-            !COMPLETED_STATUSES.contains(&"settling"),
-            "settling must not be treated as a completed status"
-        );
-        assert_eq!(resolve_status_alias("settling"), "settling");
-        assert_eq!(status_rank("settling"), 4);
-        assert!(!is_completed(Some("settling")));
-        assert!(!crate::graph_store::is_ready_status("settling", true));
-
-        let mut tasks = HashMap::new();
-        tasks.insert(
-            "t-up".to_string(),
-            DisplayTask {
-                id: "t-up".to_string(),
-                node_type: Some("task".to_string()),
-                status: Some("settling".to_string()),
-                is_leaf: true,
-                has_acceptance_criteria: true,
-                depends_on: Vec::new(),
-                blocks: vec!["t-down".to_string()],
-                parent: None,
-                due: None,
-                deadline_class: None,
-                effort_days: 1,
-                flow: None,
-                uncertainty: 0.0,
-            },
-        );
-        tasks.insert(
-            "t-down".to_string(),
-            DisplayTask {
-                id: "t-down".to_string(),
-                node_type: Some("task".to_string()),
-                status: Some("ready".to_string()),
-                is_leaf: true,
-                has_acceptance_criteria: true,
-                depends_on: vec!["t-up".to_string()],
-                blocks: Vec::new(),
-                parent: None,
-                due: None,
-                deadline_class: None,
-                effort_days: 1,
-                flow: None,
-                uncertainty: 0.0,
-            },
-        );
-
-        let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
-        let (ready_ids, blocked_ids, _) = classify_tasks(&tasks, today, 7);
-        assert!(
-            !ready_ids.contains(&"t-down".to_string()),
-            "downstream depends_on task must not be ready while upstream is settling: ready={ready_ids:?}"
-        );
-        assert!(
-            blocked_ids.contains(&"t-down".to_string()),
-            "downstream depends_on task must stay blocked while upstream is settling: blocked={blocked_ids:?}"
-        );
     }
 }

@@ -15,7 +15,6 @@ fn setup_server_with_ghost() -> (tempfile::TempDir, PkbSearchServer) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
 
     // Create a live task that references a ghost parent and depends on a ghost task
     let live_task = root.join("tasks/task-live.md");

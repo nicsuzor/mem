@@ -20,11 +20,6 @@ fn setup_server() -> (PkbSearchServer, TempDir) {
 
     fs::create_dir_all(root.join("tasks")).unwrap();
     fs::create_dir_all(root.join("projects")).unwrap();
-    fs::write(
-        root.join("polecat.yaml"),
-        "projects:\n  proj-a: {}\n  proj-b: {}\n",
-    )
-    .unwrap();
 
     let graph = GraphStore::build_from_directory(root);
     let store = VectorStore::new(3);
@@ -48,9 +43,7 @@ fn write_task_md(root: &Path, filename: &str, frontmatter: &str, body: &str) {
 }
 
 fn rebuild_from_disk(server: &PkbSearchServer, _root: &Path) {
-    server
-        .dispatch_tool_sync("refresh_graph", &json!({}))
-        .expect("refresh_graph must succeed");
+    server.rebuild_graph();
 }
 
 fn response_text(res: &rmcp::model::CallToolResult) -> String {
@@ -465,7 +458,7 @@ fn test_list_tasks_unhandled_filter_and_composed_feed_query() {
 
     rebuild_from_disk(&server, root);
 
-    // Canonical pull-on-timer query
+    // Canonical pull-on-timer query (cancelled is excluded from unhandled: true)
     let res = server
         .dispatch_tool_sync(
             "list_tasks",
@@ -484,11 +477,10 @@ fn test_list_tasks_unhandled_filter_and_composed_feed_query() {
             "t-done-unhandled",
             "t-partial-unhandled",
             "t-failed-unhandled",
-            "t-cancelled-unhandled",
         ]
     );
 
-    // Without status/include_done, unhandled=true still surfaces released terminal tasks
+    // Without status/include_done, unhandled=true still surfaces released stopped tasks
     let bare = server
         .dispatch_tool_sync(
             "list_tasks",
@@ -505,7 +497,6 @@ fn test_list_tasks_unhandled_filter_and_composed_feed_query() {
             "t-done-unhandled",
             "t-partial-unhandled",
             "t-failed-unhandled",
-            "t-cancelled-unhandled",
         ]
     );
 
@@ -558,11 +549,7 @@ fn test_list_tasks_unhandled_filter_and_composed_feed_query() {
         .unwrap();
     assert_eq!(
         task_ids(&after_handle),
-        vec![
-            "t-partial-unhandled",
-            "t-failed-unhandled",
-            "t-cancelled-unhandled",
-        ]
+        vec!["t-partial-unhandled", "t-failed-unhandled"]
     );
 
     // Clearing handled_at with null restores it to unhandled: true

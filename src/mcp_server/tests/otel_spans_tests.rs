@@ -31,7 +31,6 @@ async fn test_named_spans_emitted() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     std::fs::write(
         root.join("tasks/task1.md"),
         "---\nid: task1\ntype: task\ntitle: Searchable task\nstatus: active\n---\nBody content for search.\n",
@@ -111,7 +110,6 @@ async fn test_traceparent_parents_mcp_and_internal_spans() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     std::fs::write(
         root.join("tasks/task1.md"),
         "---\nid: task1\ntype: task\ntitle: Searchable task\nstatus: active\n---\nBody content for search.\n",
@@ -217,7 +215,6 @@ async fn test_mcp_span_per_call_attributes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     std::fs::write(
         root.join("tasks/task1.md"),
         "---\nid: task1\ntype: task\ntitle: Searchable task\nstatus: active\n---\nBody content for search.\n",
@@ -341,7 +338,6 @@ async fn test_meta_traceparent_parents_mcp_and_internal_spans() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     std::fs::write(
         root.join("tasks/task1.md"),
         "---\nid: task1\ntype: task\ntitle: Searchable task\nstatus: active\n---\nBody content for search.\n",
@@ -419,7 +415,6 @@ async fn test_get_task_mcp_span_attributes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     std::fs::write(
         root.join("tasks/task1.md"),
         "---\nid: task1\ntype: task\ntitle: Sample task\nstatus: active\n---\nBody content.\n",
@@ -499,7 +494,6 @@ async fn test_search_and_hydrate_otel_span_untruncated_ids_and_timings() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("notes")).unwrap();
-    write_test_polecat_yaml(root);
 
     let embedder = Arc::new(Embedder::new_dummy());
     let query_vec = embedder.encode_query("telemetry lattice signal").unwrap();
@@ -552,7 +546,7 @@ async fn test_search_and_hydrate_otel_span_untruncated_ids_and_timings() {
             "search",
             &json!({
                 "query": "telemetry lattice signal",
-                "limit": 200,
+                "limit": 50,
                 "ids_only": true,
                 "format": "json",
                 "caller": "hook",
@@ -680,7 +674,6 @@ async fn test_unsampled_and_sampled_traceparent_keep_spans_and_set_parent_sample
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     std::fs::write(
         root.join("tasks/task1.md"),
         "---\nid: task1\ntype: task\ntitle: Sample task\nstatus: active\n---\nBody content.\n",
@@ -784,7 +777,6 @@ async fn test_call_tool_merges_request_meta_overlaid_with_context_meta() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     std::fs::write(
         root.join("tasks/task1.md"),
         "---\nid: task1\ntype: task\ntitle: Sample task\nstatus: active\n---\nBody.\n",
@@ -888,7 +880,6 @@ async fn test_spawn_blocking_and_thread_span_parenting_no_orphan_children() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     let docs = crate::pkb::scan_directory(root)
         .iter()
         .filter_map(|p| crate::pkb::parse_file_relative(p, root))
@@ -1085,7 +1076,6 @@ async fn test_dual_tag_semantic_conventions_single_counted_bytes_and_truncation(
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     let large_body = "Long body line — § ".repeat(600);
     std::fs::write(
         root.join("tasks/task1.md"),
@@ -1280,7 +1270,6 @@ async fn test_edit_alias_validates_unknown_params_and_tags_edit_body_span() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("notes")).unwrap();
-    write_test_polecat_yaml(root);
     std::fs::write(
         root.join("notes/note1.md"),
         "---\nid: note1\ntype: note\ntitle: Note One\n---\nHello world\n",
@@ -1314,7 +1303,7 @@ async fn test_edit_alias_validates_unknown_params_and_tags_edit_body_span() {
 
     let err_res = server
         .execute_tool_call(
-            "edit",
+            "edit_body",
             &json!({
                 "id": "note1",
                 "old_str": "Hello",

@@ -8,7 +8,6 @@ use super::*;
 const CAPTURE_STEM: &str = "20261003-0912-ring-the-registrar";
 
 fn make_server(root: &Path) -> PkbSearchServer {
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build_from_directory(root);
     let store = VectorStore::new(3);
     let embedder = Embedder::new_dummy();
@@ -225,7 +224,6 @@ fn git_records_the_move_as_a_rename() {
     git(&["config", "user.email", "test@example.com"]);
     git(&["config", "user.name", "test"]);
     write_capture(root, "");
-    write_test_polecat_yaml(root);
     git(&["add", "-A"]);
     git(&["commit", "-qm", "capture"]);
 
@@ -384,7 +382,6 @@ async fn mcp_catalog_lists_convert_document_and_dispatches_mobile_capture_conver
 fn convert_document_rename_adds_old_stem_alias_and_resolves_via_old_name() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write_test_polecat_yaml(root);
     let server = make_server(root);
 
     // 1. Create a note via handle_create_document — must have no alias or permalink

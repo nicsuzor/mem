@@ -1,14 +1,13 @@
 use super::*;
 use crate::mcp_server::tests::otel_spans_tests::{InMemorySpanExporter, OTEL_TEST_MUTEX};
 use opentelemetry_sdk::trace::SdkTracerProvider;
-use rmcp::model::{GetPromptRequestParams, ServerConfig};
+use rmcp::model::ServerConfig;
 use rmcp::ServerHandler;
 use std::collections::BTreeSet;
 
 fn make_part_c_server(root: &Path) -> PkbSearchServer {
     std::fs::create_dir_all(root.join("tasks")).unwrap();
     std::fs::create_dir_all(root.join("notes")).unwrap();
-    write_test_polecat_yaml(root);
 
     std::fs::write(
         root.join("tasks/proj-test.md"),
@@ -65,7 +64,7 @@ fn make_part_c_server(root: &Path) -> PkbSearchServer {
 #[test]
 fn test_item6_all_22_published_input_schemas_have_additional_properties_false() {
     let tools = PkbSearchServer::get_published_tools();
-    assert_eq!(tools.len(), 23, "expected 23 published tools");
+    assert_eq!(tools.len(), 24, "expected 24 published tools");
 
     for tool in &tools {
         let schema = serde_json::to_value(tool.input_schema.as_ref()).unwrap();
@@ -322,7 +321,7 @@ async fn test_item6_structured_mcp_error_data_preserved_in_call_tool_result() {
             &json!({
                 "title": "Machine Path Note",
                 "slug": "machine-path-note",
-                "type": "note",
+                "type": "knowledge",
                 "body": "See ~/brain/knowledge/secret.md for details."
             }),
             None,
@@ -431,7 +430,7 @@ fn test_item7_compact_json_and_structured_outputs_for_status_resolve_decompose_a
 #[test]
 fn test_item7_typed_schemas_and_draft_2020_12_contract_all_22_tools() {
     let tools = PkbSearchServer::get_published_tools();
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 24);
 
     // Check typed inner input/output schemas
     let tool_map: std::collections::HashMap<String, Tool> = tools
@@ -970,7 +969,7 @@ fn test_served_guides_readable_by_id_and_workflows_not_intercepted() {
 }
 
 #[test]
-fn test_item9_static_get_info_and_prompts_omit_deprecated_session_id() {
+fn test_item9_static_get_info_omits_deprecated_session_id() {
     let tmp = tempfile::tempdir().unwrap();
     let fresh = make_part_c_server(tmp.path());
     let stale = make_part_c_server(tmp.path()).with_stale_count(17);
@@ -984,45 +983,7 @@ fn test_item9_static_get_info_and_prompts_omit_deprecated_session_id() {
     let instr = fresh_info.instructions.unwrap_or_default();
     assert!(!instr.contains("WARNING: Index is stale"));
     assert!(!instr.contains("need re-indexing"));
-
-    let prompt_cases: Vec<(&str, serde_json::Map<String, serde_json::Value>)> = vec![
-        (
-            "find-task",
-            serde_json::Map::from_iter([("query".into(), json!("alpha"))]),
-        ),
-        (
-            "explore-topic",
-            serde_json::Map::from_iter([("query".into(), json!("alpha"))]),
-        ),
-        (
-            "navigate-graph",
-            serde_json::Map::from_iter([("id".into(), json!("task-alpha"))]),
-        ),
-        (
-            "find-by-tag",
-            serde_json::Map::from_iter([("tag".into(), json!("alpha"))]),
-        ),
-        (
-            "task-status",
-            serde_json::Map::from_iter([("id".into(), json!("task-alpha"))]),
-        ),
-        ("ready-tasks", serde_json::Map::new()),
-        (
-            "task-dependencies",
-            serde_json::Map::from_iter([("id".into(), json!("task-alpha"))]),
-        ),
-    ];
-    for (prompt_name, args) in prompt_cases {
-        let req = GetPromptRequestParams::new(prompt_name).with_arguments(args);
-        let prompt = fresh
-            .handle_get_prompt(req)
-            .unwrap_or_else(|e| panic!("prompt '{prompt_name}' failed: {e:?}"));
-        let rendered = serde_json::to_string(&prompt.messages).unwrap();
-        assert!(
-            !rendered.contains("session_id"),
-            "prompt '{prompt_name}' must not emit deprecated session_id examples:\n{rendered}"
-        );
-    }
+    assert!(fresh_info.capabilities.prompts.is_none());
 }
 
 #[test]
@@ -1294,6 +1255,10 @@ fn test_item7_export_graph_strict_input_and_typed_output_schema() {
             "export_graph edges.items.properties missing '{key}'"
         );
     }
+    assert!(
+        !edge_props.contains_key("set_by"),
+        "export_graph edges.items.properties must omit retired 'set_by'"
+    );
 
     let tmp = tempfile::tempdir().unwrap();
     let server = make_part_c_server(tmp.path());
@@ -1428,10 +1393,6 @@ fn test_read_resource_valid_and_unknown_uris() {
 
     let list_res = server.handle_list_resources().unwrap();
     assert_eq!(server.list_tools_result().ttl_ms, Some(300_000));
-    assert_eq!(
-        server.handle_list_prompts().unwrap().ttl_ms,
-        Some(300_000)
-    );
     for resource in &list_res.resources {
         let read_res = server
             .handle_read_resource(&resource.uri)
@@ -1718,7 +1679,6 @@ fn test_get_task_and_get_document_draft_2020_12_output_schema_with_warnings_and_
     let root = tmp.path();
     std::fs::create_dir_all(root.join("tasks")).unwrap();
     std::fs::create_dir_all(root.join("notes")).unwrap();
-    write_test_polecat_yaml(root);
 
     // Ready task with NO project triggers a real `parse_warnings` object `{field, message}`!
     std::fs::write(

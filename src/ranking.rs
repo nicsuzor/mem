@@ -26,6 +26,33 @@ use crate::vectordb::SearchResult;
 /// Silence floor cosine threshold (tau_cos = 0.55).
 pub const SILENCE_FLOOR_COSINE: f32 = 0.55;
 
+/// Absolute dense cosine calibration range `[base, ceiling]` mapping raw cosines
+/// into `[0, 1]` without stretching weak `0.55-0.60` matches to `1.0`.
+pub const DENSE_CALIBRATION_BASE: f32 = 0.52;
+pub const DENSE_CALIBRATION_CEILING: f32 = 0.90;
+
+/// Damping factor applied to single-term lexical matches on queries with >= 3 content terms.
+pub const SINGLE_TERM_LEX_DAMPING: f32 = 0.35;
+
+/// Default relevance and relative drop-off floors for `hydrate` and `search`.
+pub const DEFAULT_FUSED_HYDRATE_FLOOR: f32 = 0.28;
+pub const DEFAULT_FUSED_SEARCH_FLOOR: f32 = 0.20;
+pub const DEFAULT_RERANK_SEARCH_FLOOR: f32 = 0.30;
+pub const DEFAULT_RERANK_DROPOFF_RATIO: f32 = 0.45;
+pub const DEFAULT_FUSED_DROPOFF_RATIO: f32 = 0.45;
+
+/// Calibrate a raw dense cosine score onto `[0.0, 1.0]` so weak matches right
+/// above `silence_floor` (e.g. `0.55-0.60`) stay low instead of inflating to `1.0`.
+#[inline]
+pub fn calibrate_dense_score(raw_dense: f32, silence_floor: f32) -> f32 {
+    if raw_dense < silence_floor {
+        return 0.0;
+    }
+    let base = DENSE_CALIBRATION_BASE.min(silence_floor);
+    let span = (DENSE_CALIBRATION_CEILING - base).max(EPSILON);
+    ((raw_dense - base) / span).clamp(0.0, 1.0)
+}
+
 /// Candidate pool size for dense vector retrieval (K_vec = 100).
 pub const POOL_SIZE_DENSE: usize = 100;
 
@@ -75,6 +102,9 @@ pub trait GraphStructuralLookup {
         None
     }
     fn node_type(&self, _id: &str) -> Option<&str> {
+        None
+    }
+    fn status(&self, _id: &str) -> Option<&str> {
         None
     }
     fn modified(&self, _id: &str) -> Option<&str> {
@@ -138,6 +168,12 @@ impl GraphStructuralLookup for crate::graph_store::GraphStore {
             .and_then(|n| n.node_type.as_deref())
     }
 
+    fn status(&self, id: &str) -> Option<&str> {
+        self.get_node(id)
+            .or_else(|| self.resolve(id))
+            .and_then(|n| n.status.as_deref())
+    }
+
     fn modified(&self, id: &str) -> Option<&str> {
         self.get_node(id)
             .or_else(|| self.resolve(id))
@@ -160,6 +196,10 @@ pub struct RankingConfig {
     pub apply_type_boost: bool,
     pub floor: f64,
     pub proximity_boosts: Option<HashMap<String, f32>>,
+    /// Optional request start time for cooperative deadline-ladder enforcement (e.g. `hydrate`).
+    pub deadline_start: Option<std::time::Instant>,
+    /// Optional end-to-end request budget paired with `deadline_start`.
+    pub deadline_budget: Option<std::time::Duration>,
 }
 
 impl Default for RankingConfig {
@@ -177,6 +217,8 @@ impl Default for RankingConfig {
             apply_type_boost: false,
             floor: 0.0,
             proximity_boosts: None,
+            deadline_start: None,
+            deadline_budget: None,
         }
     }
 }
@@ -430,7 +472,7 @@ pub fn compute_m_status_for_query(status: Option<&str>, include_done: bool) -> f
     match s.as_str() {
         "ready" | "in_progress" | "active" => 1.05,
         "inbox" | "queued" => 1.00,
-        "review" | "paused" | "someday" | "partial" | "settling" => 0.85,
+        "review" | "paused" | "someday" | "partial" => 0.85,
         "done" | "complete" | "completed" => {
             if include_done {
                 1.00
@@ -440,6 +482,20 @@ pub fn compute_m_status_for_query(status: Option<&str>, include_done: bool) -> f
         }
         "cancelled" | "failed" | "archived" | "superseded" => 0.30,
         _ => 1.00,
+    }
+}
+
+/// Relevance before the status prior: divides `compute_m_status_for_query`
+/// back out of a final score, so default absolute floors judge how well a
+/// record matches rather than its lifecycle state. Without this, records a
+/// caller opted into (archived via `tiers`, superseded, cancelled) would need
+/// a far stronger match than active ones to clear the same floor.
+pub fn relevance_before_status(score: f32, status: Option<&str>, include_done: bool) -> f32 {
+    let m = compute_m_status_for_query(status, include_done);
+    if m > 0.0 {
+        score / m
+    } else {
+        score
     }
 }
 
@@ -533,11 +589,13 @@ pub fn try_fuse_tm2c2<G: GraphStructuralLookup>(
 }
 
 /// Outcome of [`try_fuse_tm2c2_with_exact_outcome`], preserving whether the cross-encoder
-/// reranker degraded due to session contention.
+/// reranker degraded due to session contention or cooperative deadline enforcement.
 #[derive(Debug, Clone)]
 pub struct FusionOutcome {
     pub results: Vec<SearchResult>,
     pub reranker_degraded: bool,
+    pub rerank_halved: bool,
+    pub deadline_exceeded: bool,
 }
 
 /// Fuse vector, BM25, and direct exact-identity search results in a single unified pass
@@ -584,6 +642,21 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
     temporal_hook: Option<&TemporalAccessHook>,
     limit: usize,
 ) -> std::result::Result<FusionOutcome, crate::rerank::RerankerError> {
+    let is_deadline_exceeded = || {
+        matches!(
+            (config.deadline_start, config.deadline_budget),
+            (Some(s), Some(b)) if b.is_zero() || s.elapsed() >= b
+        )
+    };
+    if is_deadline_exceeded() {
+        return Ok(FusionOutcome {
+            results: Vec::new(),
+            reranker_degraded: true,
+            rerank_halved: false,
+            deadline_exceeded: true,
+        });
+    }
+
     // 1. Candidate pool union: P = P_dense (top 100) union P_lex (top 100) union direct exact-ID matches
     let mut map: HashMap<String, Candidate> = HashMap::new();
 
@@ -638,6 +711,8 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
         return Ok(FusionOutcome {
             results: Vec::new(),
             reranker_degraded: false,
+            rerank_halved: false,
+            deadline_exceeded: false,
         });
     }
 
@@ -667,6 +742,8 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
             return Ok(FusionOutcome {
                 results: Vec::new(),
                 reranker_degraded: false,
+                rerank_halved: false,
+                deadline_exceeded: false,
             });
         }
         let query_content_tokens = crate::bm25::content_terms_v2(&clean_query).len();
@@ -678,6 +755,8 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                 return Ok(FusionOutcome {
                     results: Vec::new(),
                     reranker_degraded: false,
+                    rerank_halved: false,
+                    deadline_exceeded: false,
                 });
             }
         }
@@ -686,72 +765,78 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
     let mut candidates: Vec<Candidate> = map.into_values().collect();
     let p_len = candidates.len();
 
-    // 3. Query-local min-max normalisation & single-candidate rule
+    // 3. Calibrated dense scoring + ratio-to-max-non-exact lexical normalisation
     let alpha = compute_alpha(query, config);
+    let query_content_tokens = crate::bm25::content_terms_v2(&clean_query).len();
 
     if p_len == 1 {
         let c = &mut candidates[0];
-        let s_norm_dense = if !dense_below_floor && c.in_dense && c.s_raw_dense > 0.0 {
+        let s_norm_dense = if !dense_below_floor && c.in_dense {
+            calibrate_dense_score(c.s_raw_dense, config.silence_floor_cosine)
+        } else {
+            0.0
+        };
+        let mut s_norm_lex = if c.in_lex && c.s_raw_lex > 0.0 {
             1.0
         } else {
             0.0
         };
-        let s_norm_lex = if c.in_lex && c.s_raw_lex > 0.0 {
-            1.0
-        } else {
-            0.0
-        };
+        if query_content_tokens >= 3 && c.result.matched_terms == 1 {
+            s_norm_lex *= SINGLE_TERM_LEX_DAMPING;
+        }
         let s_fused = if s_norm_dense > 0.0 && s_norm_lex > 0.0 {
             alpha * s_norm_dense + (1.0 - alpha) * s_norm_lex
-        } else if s_norm_dense > 0.0 || s_norm_lex > 0.0 {
-            1.0
+        } else if s_norm_dense > 0.0 {
+            s_norm_dense
+        } else if s_norm_lex > 0.0 {
+            s_norm_lex
         } else {
             0.0
         };
         c.result.score = s_fused;
     } else {
-        let min_dense = candidates
-            .iter()
-            .map(|c| c.s_raw_dense)
-            .fold(f32::INFINITY, f32::min);
-        let max_dense = candidates
-            .iter()
-            .map(|c| c.s_raw_dense)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let range_dense = max_dense - min_dense;
-
-        let min_lex = candidates
-            .iter()
-            .map(|c| c.s_raw_lex)
-            .fold(f32::INFINITY, f32::min);
         let max_lex = candidates
             .iter()
+            .filter(|c| c.in_lex && c.s_raw_lex > 0.0)
             .map(|c| c.s_raw_lex)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let range_lex = max_lex - min_lex;
+            .fold(0.0f32, f32::max);
+        let max_lex_non_exact = {
+            let m = candidates
+                .iter()
+                .filter(|c| {
+                    c.in_lex
+                        && c.s_raw_lex > 0.0
+                        && !is_exact_id_match(
+                            query,
+                            &c.result.id,
+                            &c.result.path,
+                            &graph_lookup.aliases(&c.result.id),
+                        )
+                })
+                .map(|c| c.s_raw_lex)
+                .fold(0.0f32, f32::max);
+            if m > 0.0 {
+                m
+            } else {
+                max_lex
+            }
+        };
 
         for c in &mut candidates {
-            let s_norm_dense = if dense_below_floor {
+            let s_norm_dense = if dense_below_floor || !c.in_dense {
                 0.0
-            } else if range_dense.abs() < config.epsilon {
-                if max_dense > 0.0 {
-                    1.0
-                } else {
-                    0.0
-                }
             } else {
-                ((c.s_raw_dense - min_dense) / (range_dense + config.epsilon)).clamp(0.0, 1.0)
+                calibrate_dense_score(c.s_raw_dense, config.silence_floor_cosine)
             };
 
-            let s_norm_lex = if range_lex.abs() < config.epsilon {
-                if max_lex > 0.0 {
-                    1.0
-                } else {
-                    0.0
-                }
+            let mut s_norm_lex = if !c.in_lex || c.s_raw_lex <= 0.0 || max_lex_non_exact <= 0.0 {
+                0.0
             } else {
-                ((c.s_raw_lex - min_lex) / (range_lex + config.epsilon)).clamp(0.0, 1.0)
+                (c.s_raw_lex / max_lex_non_exact).clamp(0.0, 1.0)
             };
+            if query_content_tokens >= 3 && c.result.matched_terms == 1 {
+                s_norm_lex *= SINGLE_TERM_LEX_DAMPING;
+            }
 
             c.result.score = alpha * s_norm_dense + (1.0 - alpha) * s_norm_lex;
         }
@@ -768,23 +853,75 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
             .then_with(|| a.chunk_id.cmp(&b.chunk_id))
     });
 
+    // Re-evaluate the cooperative deadline ladder immediately before reranking.
     let mut reranker_degraded = false;
-    if let Some(r) = reranker {
-        match r.rerank(&clean_query, &mut intermediate, config.rerank_top_n) {
-            Ok(()) => {}
-            Err(crate::rerank::RerankerError::Contended(reason)) => {
-                tracing::warn!(
-                    "CrossEncoderReranker contended ({reason}); degrading gracefully to fused scores"
-                );
-                reranker_degraded = true;
+    let mut rerank_halved = false;
+    let mut effective_rerank_top_n = config.rerank_top_n;
+    let mut run_reranker = reranker.is_some();
+    let mut rerank_deadline = None;
+
+    if let (Some(start), Some(budget)) = (config.deadline_start, config.deadline_budget) {
+        let budget_ms = budget.as_millis() as u64;
+        let elapsed = start.elapsed();
+        let elapsed_ms = elapsed.as_millis() as u64;
+        if budget_ms == 0 || elapsed >= budget {
+            return Ok(FusionOutcome {
+                results: Vec::new(),
+                reranker_degraded: true,
+                rerank_halved: false,
+                deadline_exceeded: true,
+            });
+        } else if elapsed_ms.saturating_mul(10) >= budget_ms.saturating_mul(7) {
+            run_reranker = false;
+            reranker_degraded = true;
+        } else if elapsed_ms.saturating_mul(10) >= budget_ms.saturating_mul(4) {
+            effective_rerank_top_n = (config.rerank_top_n / 2).max(1);
+            rerank_halved = reranker.is_some();
+            rerank_deadline = Some(start + budget);
+        } else {
+            effective_rerank_top_n = config.rerank_top_n.max(1);
+            rerank_deadline = Some(start + budget);
+        }
+    }
+
+    if run_reranker {
+        if let Some(r) = reranker {
+            match r.rerank_with_deadline(
+                &clean_query,
+                &mut intermediate,
+                effective_rerank_top_n,
+                rerank_deadline,
+            ) {
+                Ok(()) => {}
+                Err(crate::rerank::RerankerError::Contended(reason)) => {
+                    tracing::warn!(
+                        "CrossEncoderReranker contended ({reason}); degrading gracefully to fused scores"
+                    );
+                    reranker_degraded = true;
+                    if is_deadline_exceeded() {
+                        return Ok(FusionOutcome {
+                            results: Vec::new(),
+                            reranker_degraded: true,
+                            rerank_halved,
+                            deadline_exceeded: true,
+                        });
+                    }
+                }
+                Err(err) => return Err(err),
             }
-            Err(err) => return Err(err),
         }
     }
 
     // 5. Single-pass post-fusion priors: M_struct, title_match_boost, type_boost,
     // proximity_boost, temporal/access hook, floor invariance, and single soft_knee_ceiling.
-    let floor = config.floor.clamp(0.0, 1.0);
+    let floor = if reranker_degraded {
+        config
+            .floor
+            .clamp(0.0, 1.0)
+            .min(DEFAULT_FUSED_HYDRATE_FLOOR as f64)
+    } else {
+        config.floor.clamp(0.0, 1.0)
+    };
     let max_pagerank = graph_lookup.max_pagerank();
     for r in &mut intermediate {
         let outdegree = graph_lookup.outdegree(&r.id);
@@ -796,13 +933,15 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
             continue;
         }
 
+        let fresh_status = graph_lookup.status(&r.id).or(r.status.as_deref());
+        let fresh_type = graph_lookup.node_type(&r.id).or(r.doc_type.as_deref());
         let m_graph = compute_m_graph_with_pagerank(outdegree, pagerank, max_pagerank);
         let m_struct = compute_m_id(query, &r.id, &r.path, &aliases)
-            * compute_m_status_for_query(r.status.as_deref(), config.include_done)
+            * compute_m_status_for_query(fresh_status, config.include_done)
             * m_graph;
         let title_boost = title_match_boost(query, &r.title);
         let type_boost = if config.apply_type_boost {
-            type_boost_for(r.doc_type.as_deref())
+            type_boost_for(fresh_type)
         } else {
             0.0
         };
@@ -879,6 +1018,8 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
     Ok(FusionOutcome {
         results: intermediate,
         reranker_degraded,
+        rerank_halved,
+        deadline_exceeded: false,
     })
 }
 
@@ -1077,16 +1218,7 @@ pub fn type_filter_explicitly_requests(type_filter: Option<&str>, target_type: &
         let bare = trimmed.strip_prefix('=').unwrap_or(trimmed).trim();
         bare.eq_ignore_ascii_case(target_type)
             || (target_type.eq_ignore_ascii_case("log")
-                && matches!(
-                    bare.to_ascii_lowercase().as_str(),
-                    "daily"
-                        | "transcript"
-                        | "session-log"
-                        | "session_log"
-                        | "verbatim-log"
-                        | "verbatim_log"
-                        | "meeting"
-                ))
+                && crate::graph::derive_tier(Some(bare), None) == crate::graph::CorpusTier::Log)
     })
 }
 
@@ -1266,11 +1398,131 @@ mod tests {
             10,
         );
         assert_eq!(fused.len(), 1);
-        // Single candidate with surviving dense modality sets s_norm = 1.0
-        // s_fused = 1.0 (surviving modality), M_struct = 1.0, then soft-knee ceiling
-        // A normalised 1.0 is a non-identity hit, so it passes through the
-        // soft-knee ceiling (search.md §7.1): never 1.000.
-        assert!((fused[0].score as f64 - crate::salience::soft_knee_ceiling(1.0)).abs() < 1e-4);
+        // Single candidate with raw dense 0.75 uses absolute calibration rather than inflating to 1.0
+        let expected = calibrate_dense_score(0.75, config.silence_floor_cosine);
+        assert!(
+            (fused[0].score - expected).abs() < 1e-4,
+            "expected calibrated score {expected}, got {}",
+            fused[0].score
+        );
+        assert!(fused[0].score < 0.75);
+    }
+
+    #[test]
+    fn test_weak_dense_cosines_do_not_inflate_to_one() {
+        let config = RankingConfig::default();
+        for weak in [0.55f32, 0.58, 0.60] {
+            let fused = fuse_tm2c2(
+                vec![make_result("doc_weak", "Weak Match", weak, None)],
+                vec![],
+                "prose query about policy",
+                &config,
+                None,
+                &(),
+                None,
+                10,
+            );
+            assert_eq!(fused.len(), 1);
+            assert!(
+                fused[0].score < DEFAULT_FUSED_HYDRATE_FLOOR,
+                "weak cosine {weak} inflated to {} (>= hydrate floor {})",
+                fused[0].score,
+                DEFAULT_FUSED_HYDRATE_FLOOR
+            );
+        }
+    }
+
+    #[test]
+    fn test_single_term_lex_damping() {
+        let config = RankingConfig::default();
+        let mut one_term = make_result("doc_one_term", "One Term", 10.0, None);
+        one_term.matched_terms = 1;
+        let mut three_term = make_result("doc_three_term", "Three Terms", 10.0, None);
+        three_term.matched_terms = 3;
+
+        let fused = fuse_tm2c2(
+            vec![],
+            vec![one_term, three_term],
+            "model selection policy architecture",
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+        assert_eq!(fused[0].id, "doc_three_term");
+        assert!(
+            fused[1].score < fused[0].score * 0.5,
+            "single-term incidental match ({}) must be heavily damped vs multi-term ({})",
+            fused[1].score,
+            fused[0].score
+        );
+    }
+
+    #[test]
+    fn test_pre_rerank_deadline_ladder_transitions() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let run_case = |elapsed_frac_ms: u64, budget_ms: u64| -> (FusionOutcome, usize) {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let c = Arc::clone(&calls);
+            let reranker = crate::rerank::CrossEncoderReranker::new_with_scorer(move |_q, _d| {
+                c.fetch_add(1, Ordering::Relaxed);
+                1.5
+            })
+            .with_top_n(6);
+
+            let vec_res: Vec<SearchResult> = (0..6)
+                .map(|i| make_result(&format!("d{i}"), &format!("Doc {i}"), 0.85, None))
+                .collect();
+            let config = RankingConfig {
+                rerank_top_n: 6,
+                deadline_start: Some(Instant::now() - Duration::from_millis(elapsed_frac_ms)),
+                deadline_budget: Some(Duration::from_millis(budget_ms)),
+                ..Default::default()
+            };
+            let out = try_fuse_tm2c2_with_exact_outcome(
+                vec_res,
+                vec![],
+                vec![],
+                "deadline ladder query",
+                &config,
+                Some(&reranker),
+                &(),
+                None,
+                10,
+            )
+            .unwrap();
+            (out, calls.load(Ordering::Relaxed))
+        };
+
+        // < 40%: full pool
+        let (full, full_calls) = run_case(100, 1000);
+        assert!(!full.deadline_exceeded);
+        assert!(!full.reranker_degraded);
+        assert!(!full.rerank_halved);
+        assert_eq!(full_calls, 6);
+
+        // 40-70%: half pool
+        let (half, half_calls) = run_case(500, 1000);
+        assert!(!half.deadline_exceeded);
+        assert!(!half.reranker_degraded);
+        assert!(half.rerank_halved);
+        assert_eq!(half_calls, 3);
+
+        // 70-100%: skip reranker, degraded fused
+        let (skip, skip_calls) = run_case(800, 1000);
+        assert!(!skip.deadline_exceeded);
+        assert!(skip.reranker_degraded);
+        assert!(!skip.rerank_halved);
+        assert_eq!(skip_calls, 0);
+
+        // >= 100%: deadline_exceeded
+        let (over, over_calls) = run_case(1050, 1000);
+        assert!(over.deadline_exceeded);
+        assert!(over.reranker_degraded);
+        assert_eq!(over_calls, 0);
     }
 
     #[test]
@@ -1314,9 +1566,14 @@ mod tests {
             10,
         );
         assert_eq!(fused.len(), 1);
-        // A normalised 1.0 is a non-identity hit, so it passes through the
-        // soft-knee ceiling (search.md §7.1): never 1.000.
-        assert!((fused[0].score as f64 - crate::salience::soft_knee_ceiling(1.0)).abs() < 1e-4);
+        let expected_fused = ALPHA_PROSE * calibrate_dense_score(0.85, config.silence_floor_cosine)
+            + (1.0 - ALPHA_PROSE) * 1.0;
+        let expected = crate::salience::soft_knee_ceiling(expected_fused as f64) as f32;
+        assert!(
+            (fused[0].score - expected).abs() < 1e-4,
+            "expected calibrated fused score {expected}, got {}",
+            fused[0].score
+        );
     }
 
     #[test]
@@ -1343,11 +1600,15 @@ mod tests {
         );
         assert_eq!(fused.len(), 2);
         // doc_a has max in both (s_norm_dense=1.0, s_norm_lex=1.0) -> fused = 1.0 before the soft-knee ceiling
-        // doc_b has min in both (s_norm_dense=0.0, s_norm_lex=0.0) -> fused = 0.0
+        // doc_b has sub-floor dense (0.0) and ratio lex (2.0 / 10.0 = 0.20) -> 0.35 * 0.20 = 0.07
         assert_eq!(fused[0].id, "doc_a");
         assert!((fused[0].score as f64 - crate::salience::soft_knee_ceiling(1.0)).abs() < 1e-3);
         assert_eq!(fused[1].id, "doc_b");
-        assert!(fused[1].score < 1e-3);
+        assert!(
+            (fused[1].score - 0.07).abs() < 1e-3 && fused[1].score < 0.15,
+            "expected doc_b ratio-normalized score ~0.07, got {}",
+            fused[1].score
+        );
     }
 
     // ── AC3: Adaptive convex combination alpha(q) ──
@@ -1506,7 +1767,6 @@ mod tests {
         assert_eq!(compute_m_status(Some("paused")), 0.85);
         assert_eq!(compute_m_status(Some("someday")), 0.85);
         assert_eq!(compute_m_status(Some("partial")), 0.85);
-        assert_eq!(compute_m_status(Some("settling")), 0.85);
         assert_eq!(compute_m_status(Some("done")), 0.60);
         assert_eq!(compute_m_status(Some("completed")), 0.60);
         assert_eq!(compute_m_status(Some("cancelled")), 0.30);

@@ -6,7 +6,7 @@
 use super::*;
 use crate::mcp_server::handlers_document::{GET_DOCUMENT_FIELDS, LIST_DOCUMENTS_FIELDS};
 use crate::mcp_server::handlers_task::{
-    GET_TASK_FIELDS, LIST_TASKS_FIELDS, NESTED_TASKS_JSON_FIELDS,
+    GET_TASK_FIELDS, LIST_TASKS_FIELDS, TREE_TASKS_JSON_FIELDS as NESTED_TASKS_JSON_FIELDS,
 };
 
 fn seed_file(root: &Path, rel: &str, contents: &str) -> PathBuf {
@@ -22,7 +22,6 @@ fn make_server_with_fixtures(root: &Path) -> PkbSearchServer {
     std::fs::create_dir_all(root.join("tasks")).unwrap();
     std::fs::create_dir_all(root.join("notes")).unwrap();
     std::fs::create_dir_all(root.join("contacts")).unwrap();
-    write_test_polecat_yaml(root);
 
     seed_file(
         root,

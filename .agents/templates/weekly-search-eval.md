@@ -1,7 +1,7 @@
 ---
 id: weekly-search-eval
 title: PKB search weekly evaluation
-type: template
+type: workflow
 alias: [wf-pkb-search-eval]
 description: 'Weekly: sample, rubric and cost lines for rating in-situ knowledge-base retrieval and search cost -- run with the wf-empirical-review method.'
 ---

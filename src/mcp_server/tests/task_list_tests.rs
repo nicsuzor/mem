@@ -28,91 +28,6 @@ fn assert_in_display_order(server: &PkbSearchServer, ids: &[String]) {
     );
 }
 
-#[test]
-fn test_top_n_by_metric() {
-    let server = build_test_server();
-
-    // 1. Test PageRank top 5
-    let res_pr = server
-        .handle_top_n_by_metric(&json!({
-            "metric": "pagerank",
-            "n": 5
-        }))
-        .unwrap();
-    let pr_text = res_pr.content[0].as_text().unwrap().text.as_str();
-    let pr_val: serde_json::Value = serde_json::from_str(pr_text).unwrap();
-    let pr_arr = pr_val.as_array().unwrap();
-    assert_eq!(pr_arr.len(), 5);
-    // Assert sorting descending
-    let mut prev_val = f64::MAX;
-    for item in pr_arr {
-        let m_val = item.get("metric_value").unwrap().as_f64().unwrap();
-        assert!(
-            m_val <= prev_val,
-            "pagerank must be sorted descending, saw {} then {}",
-            prev_val,
-            m_val
-        );
-        prev_val = m_val;
-        assert!(item.get("id").is_some());
-        assert!(item.get("title").is_some());
-    }
-
-    // 2. Test Betweenness top 3
-    let res_bt = server
-        .handle_top_n_by_metric(&json!({
-            "metric": "betweenness",
-            "n": 3
-        }))
-        .unwrap();
-    let bt_text = res_bt.content[0].as_text().unwrap().text.as_str();
-    let bt_val: serde_json::Value = serde_json::from_str(bt_text).unwrap();
-    let bt_arr = bt_val.as_array().unwrap();
-    assert_eq!(bt_arr.len(), 3);
-    let mut prev_val = f64::MAX;
-    for item in bt_arr {
-        let m_val = item.get("metric_value").unwrap().as_f64().unwrap();
-        assert!(m_val <= prev_val, "betweenness must be sorted descending");
-        prev_val = m_val;
-    }
-
-    // 3. Test Degree top 3
-    let res_deg = server
-        .handle_top_n_by_metric(&json!({
-            "metric": "degree",
-            "n": 3
-        }))
-        .unwrap();
-    let deg_text = res_deg.content[0].as_text().unwrap().text.as_str();
-    let deg_val: serde_json::Value = serde_json::from_str(deg_text).unwrap();
-    let deg_arr = deg_val.as_array().unwrap();
-    assert_eq!(deg_arr.len(), 3);
-    let mut prev_val = f64::MAX;
-    for item in deg_arr {
-        let m_val = item.get("metric_value").unwrap().as_f64().unwrap();
-        assert!(m_val <= prev_val, "degree must be sorted descending");
-        prev_val = m_val;
-    }
-
-    // 4. Test Node type filter (node_type = "epic" — the fixture's 3 containers)
-    let res_proj = server
-        .handle_top_n_by_metric(&json!({
-            "metric": "degree",
-            "node_type": "epic",
-            "n": 10
-        }))
-        .unwrap();
-    let proj_text = res_proj.content[0].as_text().unwrap().text.as_str();
-    let proj_val: serde_json::Value = serde_json::from_str(proj_text).unwrap();
-    let proj_arr = proj_val.as_array().unwrap();
-    // build_project_test_graph has exactly 3 epic containers: proj-alpha, proj-beta, proj-gamma
-    assert_eq!(proj_arr.len(), 3);
-    for item in proj_arr {
-        let id = item.get("id").unwrap().as_str().unwrap();
-        assert!(id.starts_with("proj-"));
-    }
-}
-
 /// AC1: the DEFAULT list_tasks output (no sort arg) follows the flow
 /// display order (`display_cmp`).
 #[test]
@@ -226,7 +141,7 @@ fn test_list_tasks_explicit_markdown_format_honoured() {
 fn test_list_tasks_project_filter_returns_only_matching() {
     let server = build_test_server();
     let result = server
-        .handle_list_tasks(&json!({"project": "ProjectAlpha", "format": "json"}))
+        .handle_list_tasks(&json!({"project": "proj-alpha", "format": "json"}))
         .unwrap();
     let ids = extract_task_ids(&result);
     // Default hides done/cancelled tasks — task-a3 (done) and task-a4 (archived) should not appear
@@ -271,7 +186,7 @@ fn test_list_tasks_include_done_surfaces_terminal_tasks() {
     // With include_done=true, done tasks should appear
     let result = server
         .handle_list_tasks(
-            &json!({"project": "ProjectAlpha", "include_done": true, "format": "json"}),
+            &json!({"project": "proj-alpha", "include_done": true, "format": "json"}),
         )
         .unwrap();
     let ids = extract_task_ids(&result);
@@ -317,13 +232,13 @@ fn test_list_tasks_explicit_status_done_overrides_default_filter() {
 fn test_list_tasks_project_filter_case_insensitive() {
     let server = build_test_server();
     let lower = server
-        .handle_list_tasks(&json!({"project": "projectalpha", "format": "json"}))
+        .handle_list_tasks(&json!({"project": "proj-alpha", "format": "json"}))
         .unwrap();
     let upper = server
-        .handle_list_tasks(&json!({"project": "PROJECTALPHA", "format": "json"}))
+        .handle_list_tasks(&json!({"project": "PROJ-ALPHA", "format": "json"}))
         .unwrap();
     let mixed = server
-        .handle_list_tasks(&json!({"project": "ProjectAlpha", "format": "json"}))
+        .handle_list_tasks(&json!({"project": "Proj-Alpha", "format": "json"}))
         .unwrap();
     let ids_lower = extract_task_ids(&lower);
     let ids_upper = extract_task_ids(&upper);
@@ -340,7 +255,7 @@ fn test_list_tasks_project_composes_with_other_filters() {
     let server = build_test_server();
     let result = server
         .handle_list_tasks(&json!({
-            "project": "ProjectAlpha",
+            "project": "Proj-Alpha",
             "status": "ready",
             "priority": 1,
             "assignee": "alice",
@@ -405,13 +320,13 @@ fn test_list_tasks_project_filter_multiple_projects() {
     let server = build_test_server();
 
     let alpha = server
-        .handle_list_tasks(&json!({"project": "ProjectAlpha", "format": "json"}))
+        .handle_list_tasks(&json!({"project": "proj-alpha", "format": "json"}))
         .unwrap();
     let beta = server
-        .handle_list_tasks(&json!({"project": "ProjectBeta", "format": "json"}))
+        .handle_list_tasks(&json!({"project": "proj-beta", "format": "json"}))
         .unwrap();
     let gamma = server
-        .handle_list_tasks(&json!({"project": "ProjectGamma", "format": "json"}))
+        .handle_list_tasks(&json!({"project": "proj-gamma", "format": "json"}))
         .unwrap();
 
     let alpha_ids = extract_task_ids(&alpha);
@@ -950,7 +865,6 @@ fn test_list_tasks_has_superseded_by_filter() {
 fn test_untyped_node_with_id_is_indexed_in_list_tasks_and_emits_parse_warning() {
     let temp_dir = tempfile::tempdir().unwrap();
     let root = temp_dir.path();
-    write_test_polecat_yaml(root);
 
     let mut fm_untyped = serde_json::Map::new();
     fm_untyped.insert("id".to_string(), json!("aops-untyped-test"));
@@ -1028,220 +942,6 @@ fn test_untyped_node_with_id_is_indexed_in_list_tasks_and_emits_parse_warning() 
         .and_then(|m| m.as_str())
         .unwrap()
         .contains("missing 'type' field"));
-}
-
-#[test]
-fn test_task_summary_global_and_project_scoping_regression() {
-    let docs = vec![
-        make_container_doc("projects/p1.md", "Project One", "p1", "proj-one"),
-        make_container_doc("projects/p2.md", "Project Two", "p2", "proj-two"),
-        // proj-one: 3 ready tasks, 0 blocked
-        make_doc_with_priority(
-            "tasks/t1.md",
-            "T1",
-            "task",
-            "ready",
-            "t1",
-            Some("p1"),
-            &[],
-            1,
-            None,
-        ),
-        make_doc_with_priority(
-            "tasks/t2.md",
-            "T2",
-            "task",
-            "ready",
-            "t2",
-            Some("p1"),
-            &[],
-            2,
-            None,
-        ),
-        make_doc_with_priority(
-            "tasks/t3.md",
-            "T3",
-            "task",
-            "ready",
-            "t3",
-            Some("p1"),
-            &[],
-            3,
-            None,
-        ),
-        // proj-two: 1 ready task, 1 blocked task
-        make_doc_with_priority(
-            "tasks/t4.md",
-            "T4",
-            "task",
-            "ready",
-            "t4",
-            Some("p2"),
-            &[],
-            1,
-            None,
-        ),
-        make_doc_with_priority(
-            "tasks/t5.md",
-            "T5",
-            "task",
-            "blocked",
-            "t5",
-            Some("p2"),
-            &["t4"],
-            2,
-            None,
-        ),
-    ];
-    let graph = GraphStore::build(&docs, Path::new("/tmp/test-pkb-summary"));
-    let store = VectorStore::new(3);
-    let embedder = Embedder::new_dummy();
-    let root = std::env::temp_dir().join(format!("mem-test-summary-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&root);
-    let polecat = "projects:\n  proj-one:\n    aliases: [ProjectOne]\n  proj-two:\n    aliases: [ProjectTwo]\n";
-    let _ = std::fs::write(root.join("polecat.yaml"), polecat);
-    let db = root.join("db");
-    let server = PkbSearchServer::new(
-        Arc::new(RwLock::new(store)),
-        Arc::new(embedder),
-        root,
-        db,
-        Arc::new(RwLock::new(graph)),
-    );
-
-    // 1. Global summary (no project parameter)
-    let global_res = server.handle_task_summary(&json!({})).unwrap();
-    let global_text = global_res.content[0].as_text().unwrap().text.as_str();
-    let global_val: serde_json::Value = serde_json::from_str(global_text).unwrap();
-
-    let global_ready = global_val.get("ready").unwrap().as_u64().unwrap();
-    let global_blocked = global_val.get("blocked").unwrap().as_u64().unwrap();
-    assert_eq!(global_ready, 4, "global ready count matches test graph");
-    assert_eq!(
-        global_blocked, 1,
-        "global blocked count matches test graph (t5)"
-    );
-
-    // 2. Project-scoped summary for proj-one (3 ready, 0 blocked)
-    let p1_res = server
-        .handle_task_summary(&json!({"project": "proj-one"}))
-        .unwrap();
-    let p1_text = p1_res.content[0].as_text().unwrap().text.as_str();
-    let p1_val: serde_json::Value = serde_json::from_str(p1_text).unwrap();
-    let p1_ready = p1_val.get("ready").unwrap().as_u64().unwrap();
-    let p1_blocked = p1_val.get("blocked").unwrap().as_u64().unwrap();
-    assert_eq!(p1_ready, 3);
-    assert_eq!(p1_blocked, 0);
-
-    // Check against list_tasks for proj-one
-    let p1_list_res = server
-        .handle_list_tasks(&json!({"project": "proj-one", "status": "ready", "format": "json"}))
-        .unwrap();
-    let p1_list_text = p1_list_res.content[0].as_text().unwrap().text.as_str();
-    let p1_list_val: serde_json::Value = serde_json::from_str(p1_list_text).unwrap();
-    let p1_list_total = p1_list_val.get("total").unwrap().as_u64().unwrap();
-    assert_eq!(
-        p1_ready, p1_list_total,
-        "task_summary(proj-one).ready == list_tasks(proj-one, ready).total"
-    );
-
-    // Check alias resolution: ProjectOne alias matches proj-one
-    let p1_alias_res = server
-        .handle_task_summary(&json!({"project": "ProjectOne"}))
-        .unwrap();
-    let p1_alias_text = p1_alias_res.content[0].as_text().unwrap().text.as_str();
-    let p1_alias_val: serde_json::Value = serde_json::from_str(p1_alias_text).unwrap();
-    assert_eq!(
-        p1_alias_val.get("ready").unwrap().as_u64().unwrap(),
-        p1_ready,
-        "alias ProjectOne must match proj-one"
-    );
-
-    // 3. Project-scoped summary for proj-two (1 ready, 1 blocked)
-    let p2_res = server
-        .handle_task_summary(&json!({"project": "proj-two"}))
-        .unwrap();
-    let p2_text = p2_res.content[0].as_text().unwrap().text.as_str();
-    let p2_val: serde_json::Value = serde_json::from_str(p2_text).unwrap();
-    let p2_ready = p2_val.get("ready").unwrap().as_u64().unwrap();
-    let p2_blocked = p2_val.get("blocked").unwrap().as_u64().unwrap();
-    assert_eq!(p2_ready, 1);
-    assert_eq!(p2_blocked, 1);
-
-    let p2_list_res = server
-        .handle_list_tasks(&json!({"project": "proj-two", "status": "ready", "format": "json"}))
-        .unwrap();
-    let p2_list_text = p2_list_res.content[0].as_text().unwrap().text.as_str();
-    let p2_list_val: serde_json::Value = serde_json::from_str(p2_list_text).unwrap();
-    let p2_list_total = p2_list_val.get("total").unwrap().as_u64().unwrap();
-    assert_eq!(
-        p2_ready, p2_list_total,
-        "task_summary(proj-two).ready == list_tasks(proj-two, ready).total"
-    );
-
-    // Assert that the two projects have differing counts (3 vs 1)
-    assert_ne!(
-        p1_ready, p2_ready,
-        "proj-one and proj-two have differing ready counts"
-    );
-    assert_ne!(
-        p1_val, p2_val,
-        "task_summary for proj-one and proj-two produce different summaries"
-    );
-
-    // 4. Non-existent project returns zeros
-    let nonexist_res = server
-        .handle_task_summary(&json!({"project": "does-not-exist"}))
-        .unwrap();
-    let nonexist_text = nonexist_res.content[0].as_text().unwrap().text.as_str();
-    let nonexist_val: serde_json::Value = serde_json::from_str(nonexist_text).unwrap();
-    assert_eq!(nonexist_val.get("ready").unwrap().as_u64().unwrap(), 0);
-    assert_eq!(nonexist_val.get("blocked").unwrap().as_u64().unwrap(), 0);
-}
-
-#[test]
-fn test_task_summary_unsupported_parameters_rejected() {
-    let server = build_test_server();
-
-    // 1. Unsupported parameter status
-    let err = server
-        .handle_task_summary(&json!({"status": "ready"}))
-        .unwrap_err();
-    assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
-    assert!(
-        err.message
-            .contains("Unsupported parameter(s) for task_summary: status"),
-        "Error message must name unsupported parameter: {}",
-        err.message
-    );
-    assert!(
-        err.message.contains("task_summary only accepts 'project'"),
-        "Error message must state allowed parameter: {}",
-        err.message
-    );
-
-    // 2. Unsupported parameter foo
-    let err2 = server
-        .handle_task_summary(&json!({"foo": "bar"}))
-        .unwrap_err();
-    assert_eq!(err2.code, ErrorCode::INVALID_PARAMS);
-    assert!(
-        err2.message
-            .contains("Unsupported parameter(s) for task_summary: foo"),
-        "Error message must name unsupported parameter: {}",
-        err2.message
-    );
-
-    // 3. Non-string project parameter
-    let err3 = server
-        .handle_task_summary(&json!({"project": 123}))
-        .unwrap_err();
-    assert_eq!(err3.code, ErrorCode::INVALID_PARAMS);
-    assert!(
-        err3.message.contains("must be a string"),
-        "Error message must indicate project must be string: {}",
-        err3.message
-    );
 }
 
 #[test]
@@ -1551,89 +1251,6 @@ fn test_list_tasks_nested_json_brief_metadata() {
 }
 
 #[test]
-fn test_nested_tasks_tool_ascii_tree_and_json_options() {
-    let server = build_test_server();
-
-    // 1. nested_tasks defaults to ascii_tree
-    let res_default = server.handle_nested_tasks(&json!({})).unwrap();
-    let text_default = res_default.content[0].as_text().unwrap().text.as_str();
-    assert!(
-        text_default.contains("▌"),
-        "nested_tasks default must be ascii tree with ▌ context indicators"
-    );
-    assert!(text_default.contains("├── ") || text_default.contains("└── "));
-    assert!(
-        !text_default.contains("\x1b["),
-        "nested_tasks ascii tree must not contain ANSI escapes"
-    );
-
-    // 2. nested_tasks with format="json"
-    let res_json = server
-        .handle_nested_tasks(&json!({"format": "json"}))
-        .unwrap();
-    let text_json = res_json.content[0].as_text().unwrap().text.as_str();
-    let val_json: serde_json::Value =
-        serde_json::from_str(text_json).expect("nested_tasks json must be valid JSON");
-    assert!(val_json.get("tasks").is_some());
-
-    // 3. nested_tasks with filters: project="proj-alpha", status="ready"
-    let res_filtered = server
-        .handle_nested_tasks(&json!({
-            "project": "proj-alpha",
-            "status": "ready",
-            "format": "json"
-        }))
-        .unwrap();
-    let val_filtered: serde_json::Value =
-        serde_json::from_str(res_filtered.content[0].as_text().unwrap().text.as_str()).unwrap();
-    let tasks_filtered = val_filtered["tasks"].as_array().unwrap();
-    assert_eq!(
-        tasks_filtered.len(),
-        1,
-        "only proj-alpha container should be returned"
-    );
-    let children = tasks_filtered[0]["children"].as_array().unwrap();
-    for child in children {
-        assert_eq!(child["status"], "ready");
-    }
-
-    // 4. dispatch_tool_sync for "nested_tasks"
-    let res_dispatch = server
-        .dispatch_tool_sync("nested_tasks", &json!({"format": "tree"}))
-        .expect("dispatch_tool_sync for nested_tasks must succeed");
-    let text_dispatch = res_dispatch.content[0].as_text().unwrap().text.as_str();
-    assert!(text_dispatch.contains("▌"));
-}
-
-#[test]
-fn test_nested_tasks_null_or_non_object_args_defaults_to_ascii_tree() {
-    let server = build_test_server();
-
-    // Calling nested_tasks with null or non-object args must NOT fall back to flat markdown table.
-    // It must enforce nested=true and default format="ascii_tree".
-    let res_null = server.handle_nested_tasks(&json!(null)).unwrap();
-    let text_null = res_null.content[0].as_text().unwrap().text.as_str();
-    assert!(
-        text_null.contains("▌"),
-        "nested_tasks with null args must output ascii tree with ▌ indicators: {text_null}"
-    );
-    assert!(
-        text_null.contains("├── ") || text_null.contains("└── "),
-        "nested_tasks with null args must contain tree connectors: {text_null}"
-    );
-    assert!(
-        !text_null.contains("| PRI |") && !text_null.contains("| :---"),
-        "nested_tasks with null args must not fall back to flat markdown table: {text_null}"
-    );
-
-    let res_str = server
-        .handle_nested_tasks(&json!("invalid_scalar"))
-        .unwrap();
-    let text_str = res_str.content[0].as_text().unwrap().text.as_str();
-    assert!(text_str.contains("▌"));
-}
-
-#[test]
 fn test_list_tasks_json_tree_alias_and_schema() {
     let server = build_test_server();
 
@@ -1663,66 +1280,4 @@ fn test_list_tasks_json_tree_alias_and_schema() {
         enum_values.contains(&"json_tree"),
         "list_tasks schema format enum must include 'json_tree', got: {enum_values:?}"
     );
-}
-
-#[test]
-fn test_nested_tasks_schema_format_enum_excludes_markdown() {
-    let tools = PkbSearchServer::get_all_tools();
-    let nested_tool = tools
-        .iter()
-        .find(|t| t.name.as_ref() == "nested_tasks")
-        .expect("nested_tasks must exist");
-    let schema = serde_json::to_value(&nested_tool.input_schema).unwrap();
-    let format_prop = schema
-        .pointer("/properties/format/enum")
-        .and_then(|v| v.as_array())
-        .expect("format enum must exist in nested_tasks");
-    let enum_values: Vec<&str> = format_prop.iter().filter_map(|v| v.as_str()).collect();
-
-    assert!(
-        !enum_values.contains(&"markdown"),
-        "nested_tasks schema must not list misleading 'markdown' format enum: {enum_values:?}"
-    );
-    assert!(
-        enum_values.contains(&"ascii_tree"),
-        "nested_tasks schema must contain 'ascii_tree': {enum_values:?}"
-    );
-    assert!(
-        enum_values.contains(&"json"),
-        "nested_tasks schema must contain 'json': {enum_values:?}"
-    );
-    assert!(
-        enum_values.contains(&"nested_json"),
-        "nested_tasks schema must contain 'nested_json': {enum_values:?}"
-    );
-}
-
-#[test]
-fn test_nested_tasks_fields_filtering() {
-    let server = build_test_server();
-
-    let res = server
-        .handle_nested_tasks(&json!({
-            "format": "json",
-            "fields": ["id", "title"]
-        }))
-        .unwrap();
-    let text = res.content[0].as_text().unwrap().text.as_str();
-    let val: serde_json::Value = serde_json::from_str(text).unwrap();
-    let tasks = val.get("tasks").and_then(|v| v.as_array()).unwrap();
-
-    for node in tasks {
-        let obj = node.as_object().unwrap();
-        assert!(obj.contains_key("id"));
-        assert!(obj.contains_key("title"));
-        assert!(obj.contains_key("children"));
-        assert!(
-            !obj.contains_key("status"),
-            "unrequested field 'status' should be filtered out"
-        );
-        assert!(
-            !obj.contains_key("intent"),
-            "unrequested field 'intent' should be filtered out"
-        );
-    }
 }

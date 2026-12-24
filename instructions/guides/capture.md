@@ -15,7 +15,7 @@ When cleaning mixed records, extract durable domain or user facts into their own
 
 ## Writing a note
 
-- Search first (`search`, `locate`) and extend the owning note; create a `type: knowledge` note (or `log` for dated records such as meetings) only when none exists. Use only the seven types: `knowledge`, `index`, `log`, `contact`, `work` (authored writing, workflows, specs), `task`, `target`. A spec (`work`, `genre: spec`) states the current intended design only: no history, proposals or decision narrative.
+- Search first (`search`, `locate`) and extend the owning note; create a `type: knowledge` note (or `log` for dated records such as meetings) only when none exists. Use only the eight types: `knowledge`, `index`, `log`, `contact`, `work` (authored writing, specs), `workflow`, `task`, `target`. A spec (`work`, `genre: spec`) states the current intended design only: no history, proposals or decision narrative.
 - Keep each primitive strictly in its role: `type: contact` holds people and organisations (never topic notes), and `type: index` holds clean thematic routing lists of annotated links without third-person dossier prose, raw tables, scope or maintenance boilerplate, telemetry counters, or missing-note tombstones.
 - Rewrite the affected section whole instead of adding a contradicting fact with `edit_body` or `append`. Update linked notes affected by the change in the same pass.
 - Delete what is no longer true rather than marking it old. Omit changelogs, update notes, appended log, report or verdict sections, and extra frontmatter keys (`sources:`, `consolidated:`, `last_reviewed:`); git keeps history.

@@ -15,6 +15,7 @@ fn type_to_dir(doc_type: &str) -> &str {
         "log" => "logs",
         "index" | "knowledge" => "notes",
         "work" => "works",
+        "workflow" => "workflows",
         _ => "notes",
     }
 }

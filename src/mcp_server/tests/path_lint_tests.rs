@@ -9,7 +9,6 @@ use super::*;
 
 fn make_server(root: &Path) -> PkbSearchServer {
     std::fs::create_dir_all(root.join("tasks")).unwrap();
-    write_test_polecat_yaml(root);
     let graph = GraphStore::build(&[], root);
     let store = VectorStore::new(3);
     let embedder = Embedder::new_dummy();
@@ -111,20 +110,6 @@ fn create_task_rejects_machine_path() {
 }
 
 #[test]
-fn create_memory_rejects_machine_path() {
-    let tmp = tempfile::tempdir().unwrap();
-    let server = make_server(tmp.path());
-    let err = server
-        .handle_create_memory(&json!({
-            "title": "Memory",
-            "slug": "memory",
-            "body": format!("Read /Users/bob/brain/{RELATIVE}"),
-        }))
-        .unwrap_err();
-    assert_rejected(err, &format!("/Users/bob/brain/{RELATIVE}"));
-}
-
-#[test]
 fn create_rejects_path_under_the_servers_own_root() {
     let tmp = tempfile::tempdir().unwrap();
     let server = make_server(tmp.path());
@@ -143,7 +128,7 @@ fn prose_naming_the_mount_points_is_not_a_path() {
     create_task(&server, body).expect("prose about the roots must pass");
 }
 
-// ── append / add_observations ────────────────────────────────────────────
+// ── append ───────────────────────────────────────────────────────────────
 
 #[test]
 fn append_rejects_machine_path_and_leaves_document_unchanged() {
@@ -205,20 +190,6 @@ fn append_passes_relative_path_and_wikilink() {
         .unwrap();
     let doc = text_of(&server.handle_get_document(&json!({"id": id})).unwrap());
     assert!(doc.contains(RELATIVE) && doc.contains(WIKILINK));
-}
-
-#[test]
-fn add_observations_rejects_machine_path() {
-    let tmp = tempfile::tempdir().unwrap();
-    let server = make_server(tmp.path());
-    let id = create_task(&server, "Clean body.").unwrap();
-    let err = server
-        .handle_add_observations(&json!({
-            "id": id,
-            "lines": ["fine", format!("bad {OFFENDING}")],
-        }))
-        .unwrap_err();
-    assert_rejected(err, OFFENDING);
 }
 
 // ── update_body ──────────────────────────────────────────────────────────
@@ -452,93 +423,5 @@ fn release_task_adhoc_body_passes_relative_path_and_wikilink() {
     let json = json_of(&res);
     let id = json["id"].as_str().unwrap();
     let doc = text_of(&server.handle_get_document(&json!({"id": id})).unwrap());
-    assert!(doc.contains(RELATIVE) && doc.contains(WIKILINK));
-}
-
-// ── batch tools ──────────────────────────────────────────────────────────
-
-#[test]
-fn batch_update_body_rejects_machine_path_and_leaves_documents_unchanged() {
-    let tmp = tempfile::tempdir().unwrap();
-    let server = make_server(tmp.path());
-    let id = create_task(&server, "Original body.").unwrap();
-    let err = server
-        .handle_batch_update(&json!({
-            "ids": [id],
-            "updates": {
-                "body": format!("Batch updated body mentioning {OFFENDING}"),
-            },
-            "dry_run": false,
-        }))
-        .unwrap_err();
-    assert_rejected(err, OFFENDING);
-    let doc = text_of(&server.handle_get_document(&json!({"id": id})).unwrap());
-    assert!(doc.contains("Original body."));
-    assert!(!doc.contains(OFFENDING));
-}
-
-#[test]
-fn batch_update_body_passes_relative_path_and_wikilink() {
-    let tmp = tempfile::tempdir().unwrap();
-    let server = make_server(tmp.path());
-    let id = create_task(&server, "Original body.").unwrap();
-    let res = server
-        .handle_batch_update(&json!({
-            "ids": [id],
-            "updates": {
-                "body": format!("Batch updated body mentioning `{RELATIVE}` and {WIKILINK}"),
-            },
-            "dry_run": false,
-        }))
-        .unwrap();
-    let json = json_of(&res);
-    assert_eq!(json["changed"], 1);
-    let doc = text_of(&server.handle_get_document(&json!({"id": id})).unwrap());
-    assert!(doc.contains(RELATIVE) && doc.contains(WIKILINK));
-}
-
-#[test]
-fn batch_create_epics_body_rejects_machine_path_and_writes_nothing() {
-    let tmp = tempfile::tempdir().unwrap();
-    let server = make_server(tmp.path());
-    let id = create_task(&server, "Child task.").unwrap();
-    let before_count = server.graph.read().node_count();
-    let err = server
-        .handle_batch_create_epics(&json!({
-            "epics": [
-                {
-                    "title": "New Epic",
-                    "task_ids": [id],
-                    "body": format!("Epic body with {OFFENDING}"),
-                }
-            ],
-            "dry_run": false,
-        }))
-        .unwrap_err();
-    assert_rejected(err, OFFENDING);
-    assert_eq!(server.graph.read().node_count(), before_count);
-}
-
-#[test]
-fn batch_create_epics_body_passes_relative_path_and_wikilink() {
-    let tmp = tempfile::tempdir().unwrap();
-    let server = make_server(tmp.path());
-    let id = create_task(&server, "Child task.").unwrap();
-    let res = server
-        .handle_batch_create_epics(&json!({
-            "epics": [
-                {
-                    "title": "New Epic",
-                    "task_ids": [&id],
-                    "body": format!("Epic body with `{RELATIVE}` and {WIKILINK}"),
-                }
-            ],
-            "dry_run": false,
-        }))
-        .unwrap();
-    let json = json_of(&res);
-    assert_eq!(json["changed"], 1);
-    let epic_id = json["tasks"][0]["id"].as_str().unwrap();
-    let doc = text_of(&server.handle_get_document(&json!({"id": epic_id})).unwrap());
     assert!(doc.contains(RELATIVE) && doc.contains(WIKILINK));
 }

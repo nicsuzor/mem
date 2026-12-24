@@ -5,6 +5,61 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.17](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.16...mem-v2.0.0-pre.17) (2026-12-24)
+
+
+### Features
+
+* **taxonomy:** add workflow as a canonical node type ([#969](https://github.com/nicsuzor/mem/issues/969)) ([4aa7558](https://github.com/nicsuzor/mem/commit/4aa7558389d3cd31f167568b339d24cb7270f42c))
+
+## [2.0.0-pre.16](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.15...mem-v2.0.0-pre.16) (2026-12-23)
+
+
+### Bug Fixes
+
+* **instructions:** open a likely record before relying on or ruling out a snippet ([#967](https://github.com/nicsuzor/mem/issues/967)) ([6150757](https://github.com/nicsuzor/mem/commit/6150757760190e69ce6cfcb3a5bad2340f71dfa0))
+
+## [2.0.0-pre.15](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.14...mem-v2.0.0-pre.15) (2026-12-23)
+
+
+### Bug Fixes
+
+* **ci:** open release PRs with a PAT so their CI runs instead of failing with zero jobs ([#964](https://github.com/nicsuzor/mem/issues/964)) ([f12797f](https://github.com/nicsuzor/mem/commit/f12797ff9aa468c6cb440ec3050f77fe118ff94f))
+* **guides:** say workflow templates live in the PKB, as pkb-rules.md does ([#965](https://github.com/nicsuzor/mem/issues/965)) ([064c062](https://github.com/nicsuzor/mem/commit/064c062a7fa737bff56ae3d802b4de21e669eca9))
+
+## [2.0.0-pre.14](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.13...mem-v2.0.0-pre.14) (2026-12-23)
+
+
+### Bug Fixes
+
+* correct misleading agent instructions, specs and installer; bound hydrate when the embedder is down ([#962](https://github.com/nicsuzor/mem/issues/962)) ([bee76c3](https://github.com/nicsuzor/mem/commit/bee76c3ceda20909fd9fe327af7688d7a8f04062))
+
+## [2.0.0-pre.13](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.12...mem-v2.0.0-pre.13) (2026-12-23)
+
+
+### Bug Fixes
+
+* **mcp:** reconcile vector index, graph-back list_documents, harden lookup, enforce schema validation, and bound hydrate ([#956](https://github.com/nicsuzor/mem/issues/956)) ([63d1e70](https://github.com/nicsuzor/mem/commit/63d1e70208e606faa03f580c4b4a3e8e7a1e001a))
+* **search:** calibrate fusion, enforce fresh graph gates and relevance floors, and bound hydrate latency ([#957](https://github.com/nicsuzor/mem/issues/957)) ([bd627db](https://github.com/nicsuzor/mem/commit/bd627db37cb30510de28889bf05af2ef68011ea4))
+
+## [2.0.0-pre.12](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.11...mem-v2.0.0-pre.12) (2026-12-23)
+
+
+### Features
+
+* **delete:** report records still linking to a deleted node ([#939](https://github.com/nicsuzor/mem/issues/939)) ([0bb6f6a](https://github.com/nicsuzor/mem/commit/0bb6f6a415f9728301daeeca1b375893f379bce5))
+
+
+### Bug Fixes
+
+* **verifier:** align release verification with claim-checker contract ([#955](https://github.com/nicsuzor/mem/issues/955)) ([eeb45a2](https://github.com/nicsuzor/mem/commit/eeb45a2c964eb06cf1393b7b40a5af8c3d05b18a))
+* **vscode:** eliminate extension host freezes from synchronous PKB index rebuilds ([0ffb87a](https://github.com/nicsuzor/mem/commit/0ffb87ae8644f7a3c3720a4857a410d30b791223))
+
+
+### Documentation
+
+* **pkb:** codify capture and curation hygiene invariants ([#948](https://github.com/nicsuzor/mem/issues/948)) ([a79bf37](https://github.com/nicsuzor/mem/commit/a79bf37aaffb5a27422a72b4e7c5697ab396c325))
+
 ## [2.0.0-pre.11](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.10...mem-v2.0.0-pre.11) (2026-12-22)
 
 

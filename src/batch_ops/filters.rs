@@ -70,8 +70,7 @@ impl FilterSet {
     }
 
     /// Resolve against graph, return matching node IDs.
-    /// `pkb_root` locates polecat.yaml for project-alias resolution.
-    pub fn resolve(&self, graph: &GraphStore, pkb_root: &std::path::Path) -> Vec<String> {
+    pub fn resolve(&self, graph: &GraphStore, _pkb_root: &std::path::Path) -> Vec<String> {
         // Start with candidate set
         let candidates: Vec<&GraphNode> = if let Some(ref ids) = self.ids {
             // Explicit IDs — resolve each flexibly
@@ -89,27 +88,9 @@ impl FilterSet {
 
         let now = Utc::now().date_naive();
 
-        // Resolve the project filter through the polecat.yaml registry once, not
-        // per-candidate, so an alias (e.g. `ao`) matches tasks stored with the
-        // canonical slug. Missing/unregistered values fall back to literal match.
-        let resolved_project_slug: Option<String> = self.project.as_ref().and_then(|project| {
-            crate::polecat_config::PolecatRegistry::load(pkb_root)
-                .ok()
-                .flatten()
-                .and_then(|reg| reg.resolve(project))
-        });
-
         candidates
             .into_iter()
-            .filter(|node| {
-                self.matches_node(
-                    node,
-                    graph,
-                    subtree_ids.as_ref(),
-                    resolved_project_slug.as_deref(),
-                    now,
-                )
-            })
+            .filter(|node| self.matches_node(node, graph, subtree_ids.as_ref(), now))
             .map(|node| node.id.clone())
             .collect()
     }
@@ -178,7 +159,6 @@ impl FilterSet {
         node: &GraphNode,
         graph: &GraphStore,
         subtree_ids: Option<&HashSet<String>>,
-        resolved_project_slug: Option<&str>,
         now: NaiveDate,
     ) -> bool {
         // Parent filter (direct children only)
@@ -253,13 +233,11 @@ impl FilterSet {
         }
 
         if let Some(ref project) = self.project {
-            let matches_project = node.project.as_deref().is_some_and(|p| {
-                if let Some(slug) = resolved_project_slug {
-                    p.eq_ignore_ascii_case(slug) || p.eq_ignore_ascii_case(project)
-                } else {
-                    p.eq_ignore_ascii_case(project)
-                }
-            });
+            let trimmed = project.trim();
+            let matches_project = node
+                .project
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(trimmed));
 
             let include_untagged = self.include_untagged.unwrap_or(false);
             if !(matches_project || (include_untagged && node.project.is_none())) {

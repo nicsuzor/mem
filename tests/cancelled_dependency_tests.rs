@@ -20,8 +20,6 @@ fn seed_pkb_with_cancelled_dep() -> (tempfile::TempDir, std::path::PathBuf) {
     fs::create_dir_all(root.join("tasks")).unwrap();
     fs::create_dir_all(root.join("projects")).unwrap();
 
-    fs::write(root.join("polecat.yaml"), "projects:\n  aops: {}\n").unwrap();
-
     let proj_path = root.join("projects/proj-root.md");
     fs::write(
         &proj_path,
@@ -161,75 +159,6 @@ fn test_list_tasks_reports_unblocked_and_ready_for_cancelled_dep() {
 }
 
 #[test]
-fn test_nested_tasks_reports_unblocked_for_cancelled_dep() {
-    let (tmp, db_path) = seed_pkb_with_cancelled_dep();
-    let (server, _graph) = build_server(tmp.path(), &db_path);
-
-    let res = server
-        .dispatch_tool_sync("nested_tasks", &json!({ "format": "json" }))
-        .expect("nested_tasks should succeed");
-
-    let text = res.content[0].as_text().unwrap().text.as_str();
-    let val: serde_json::Value = serde_json::from_str(text).unwrap();
-
-    fn find_in_tree(val: &serde_json::Value, id: &str) -> Option<serde_json::Value> {
-        if val.get("id").and_then(|v| v.as_str()) == Some(id) {
-            return Some(val.clone());
-        }
-        if let Some(children) = val.get("children").and_then(|v| v.as_array()) {
-            for c in children {
-                if let Some(found) = find_in_tree(c, id) {
-                    return Some(found);
-                }
-            }
-        }
-        None
-    }
-
-    let tasks = val
-        .get("tasks")
-        .and_then(|v| v.as_array())
-        .expect("tasks array must exist");
-    let mut found_node = None;
-    for root in tasks {
-        if let Some(found) = find_in_tree(root, "task-dep") {
-            found_node = Some(found);
-            break;
-        }
-    }
-    let node = found_node.expect("task-dep must be in nested_tasks tree");
-    assert_eq!(
-        node.get("blocked").and_then(|v| v.as_bool()),
-        Some(false),
-        "task-dep.blocked must be false in nested_tasks"
-    );
-}
-
-#[test]
-fn test_task_summary_counts_cancelled_dep_as_ready_not_blocked() {
-    let (tmp, db_path) = seed_pkb_with_cancelled_dep();
-    let (server, _graph) = build_server(tmp.path(), &db_path);
-
-    let res = server
-        .dispatch_tool_sync("task_summary", &json!({}))
-        .expect("task_summary should succeed");
-
-    let text = res.content[0].as_text().unwrap().text.as_str();
-    let val: serde_json::Value = serde_json::from_str(text).unwrap();
-
-    assert_eq!(
-        val.get("ready").and_then(|v| v.as_u64()),
-        Some(1),
-        "task_summary ready count must be 1 (task-dep is ready)"
-    );
-    assert_eq!(
-        val.get("blocked").and_then(|v| v.as_u64()),
-        Some(0),
-        "task_summary blocked count must be 0"
-    );
-}
-
-#[test]
 fn test_export_graph_reports_unblocked_and_ready_for_cancelled_dep() {
     let (tmp, db_path) = seed_pkb_with_cancelled_dep();
     let (server, _graph) = build_server(tmp.path(), &db_path);
@@ -266,7 +195,6 @@ fn test_release_task_to_cancelled_unblocks_dependent() {
     let root = tmp.path().to_path_buf();
     fs::create_dir_all(root.join("tasks")).unwrap();
     fs::create_dir_all(root.join("projects")).unwrap();
-    fs::write(root.join("polecat.yaml"), "projects:\n  aops: {}\n").unwrap();
 
     fs::write(
         root.join("projects/proj-root.md"),
@@ -384,7 +312,6 @@ fn test_transitive_blocking_does_not_propagate_through_cancelled_task() {
     let root = tmp.path().to_path_buf();
     fs::create_dir_all(root.join("tasks")).unwrap();
     fs::create_dir_all(root.join("projects")).unwrap();
-    fs::write(root.join("polecat.yaml"), "projects:\n  aops: {}\n").unwrap();
 
     fs::write(
         root.join("projects/proj-root.md"),

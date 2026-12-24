@@ -5,11 +5,11 @@ description: Schema and lifecycle for finding, using, creating, editing, and ret
 
 # Workflow templates
 
-A workflow template holds the steps of a recurring job. Project workflows live as workflow files in their project repositories; shared PKB templates are `type: work` with `genre: template` (`type: template` normalizes the same) and file under `workflows/` or `<project>/workflows/`.
+A workflow holds the steps of a recurring job. Workflows, project-specific ones included, live in the PKB as `type: workflow` (legacy `type: template` and `type: work` with `genre: template` normalize to `workflow`) and file under `workflows/` or `<project>/workflows/`.
 
-- **Fields**: `id` (short and stable), `parent` (where tasks are filed), `project` (omit when cross-project), and `alias` (ids of retired templates folded into it).
-- **Use**: call `claim_task(id="<template-id>")` (or read with `get_document` first). The server creates a datestamped `type: task` instance (`status: in_progress`, `template_id` back-reference) and leaves the template untouched.
-- **Find**: `list_documents` with `genre: "template"` (or `type: "template"` / `"workflow"`), optional `project`, excluding `cancelled`.
-- **Create**: search first, then call `create` with `type: "work"`, `genre: "template"`, a short `slug`, `parent`, and optional `project`. State each stage's inputs, steps and completion condition.
+- **Fields**: `id` (short and stable), `parent` (where tasks are filed), `project` (omit when cross-project), and `alias` (ids of retired workflows folded into it).
+- **Use**: read the workflow with `get_document(id="<workflow-id>")` and create a new task with `create_task`, copying the relevant body, tags, `project`, `parent`, `assignee`, and `depends_on` / `serves` links. Work and release that task as usual; the workflow is left untouched. (`claim_task` only claims `type: task` nodes in place.)
+- **Find**: `list_documents` with `type: "workflow"` (legacy `type: "template"` or `genre: "template"` also match), optional `project`. The listing includes `cancelled` workflows; skip them.
+- **Create**: search first, then call `create` with `type: "workflow"`, a short `slug`, `parent`, and optional `project`. State each stage's inputs, steps and completion condition.
 - **Edit**: `update_body` or `upsert_section`, passing the body only.
 - **Retire**: confirm no open task needs it, add its id to the replacement template's `alias`, then `delete` it.

@@ -24,7 +24,7 @@ Other specs hold the mechanisms these rules sit on, and this one does not restat
 | Node types, `classification`, size limits, the `work` consolidation rule | `specs/pkb-type-taxonomy.md` |
 | Status values, transitions, edge semantics | `references/TAXONOMY.md` |
 | MCP tools and write-path mechanics | `specs/pkb-server-spec.md`, `AGENTS.md` |
-| CRUD, capture, search, and task-graph guides | `instructions/` (workflows live in PKB `genre: template` notes) |
+| CRUD, capture, search, and task-graph guides | `instructions/` (workflows live in PKB `type: workflow` notes) |
 
 Where a PKB note and this repository disagree, the repository wins.
 
@@ -40,7 +40,7 @@ The PKB holds what is true now: one canonical document per topic, densely linked
 - **event records**: what happened, when, in what order;
 - **narration of work done**: "we tried X, then Y, then discovered Z". The finding is durable; the story of arriving at it is not;
 - **rules about how the PKB or its agents work**. Those live in specs, agent definitions and the always-on axioms. A rule copied into the PKB cannot be kept in step with its source, so it becomes drift with a delay on it. Never file behavioural rules or operational constraints as standing-decision or `memory` nodes;
-- **procedures**: how to do a job that applies to any project is a workflow (`type: work, genre: template`); knowledge or procedure for one codebase lives in that repository's docs.
+- **procedures**: how to do a job that applies to any project is a workflow (`type: workflow`); knowledge or procedure for one codebase lives in that repository's docs.
 
 That material belongs in audit logs, session transcripts and git history. Episodic material in the PKB displaces what a reader came for.
 
@@ -57,10 +57,10 @@ Session transcripts are never PKB nodes. A task quotes only the user's words tha
 **Corpus tier** is derived from metadata and location; there is no `tier:` field.
 
 - `archive`: any document with `status: archived` (case-insensitive), and any document inside a folder named `archive` or `archived` (case-insensitive, at any depth; the file name never counts). Archive overrides `log`.
-- `log`: any non-archived document whose canonical type is `log` (including `daily`, `meeting`, `session-log`, `transcript`, `verbatim-log`; `template` is never `log`).
+- `log`: any non-archived document whose canonical type is `log` (including `daily`, `meeting`, `session-log`, `transcript`, `verbatim-log`; `workflow` / legacy `template` is never `log`).
 - `knowledge`: everything else, including active and closed tasks.
 
-These are the only two archive markers; no parallel archive fields exist. Archived and log material stays in place, hidden from hydration and default search, reachable on request via `tiers`. Nothing is moved out of the PKB by an archive script. `pkb lint --fix` migrates retired marker tags into this scheme and fills a missing `date` on `daily` notes (`doc-tier-legacy-marker`, `doc-daily-no-date`).
+These are the only two archive markers; no parallel archive fields exist. Archived and log material stays in place, hidden from default search and hydration (except `type: daily` entries within 14 days in `hydrate`), and reachable on request via `tiers`. Nothing is moved out of the PKB by an archive script. `pkb lint --fix` migrates retired marker tags into this scheme and fills a missing `date` on `daily` notes (`doc-tier-legacy-marker`, `doc-daily-no-date`).
 
 Documents tagged `confidential`, `private` or `sensitive`, or stored in a folder named `sensitive`, stay in the corpus but are excluded from retrieval unless `include_private: true` is passed to `search`, and are never surfaced by `hydrate`.
 
@@ -252,14 +252,14 @@ A success response from a write means the write landed; do not read the node bac
 ### 4.3. Index lag, orphans and reindexing
 
 - A write is not searchable when it lands: embedding is deferred (`AGENTS.md`, "Working Rules"), and a retitled node surfaces under its old title until re-embedded. So a search miss on a fresh write is not evidence of loss, and workers launch against a node by id, not after a search confirms it.
-- A search hit is not proof a node exists: the vector index can serve a deleted document. Resolve an id through `get_document` or `get_task` before citing it.
-- A delete is not finished until `repair_index_orphans` reports zero orphans (dry run first). `refresh_graph` does not touch the vector index.
-- A by-id "not found" is identical for a deleted, never-existing or invented id. Before reporting a record missing, probe a deliberately fabricated id as a control.
+- A search hit is not proof a node exists: search and hydrate check hits against the graph, which can lag a change made outside the server. Resolve an id through `get_document` or `get_task` before citing it.
+- The server removes a deleted document's index entry itself: at once for a delete through the server, and by background reconciliation for a file removed outside it (`specs/pkb-server-spec.md`, "Freshness & background reconciliation"). No manual repair step is needed.
+- A `get_document` or `get_task` "not found" is identical for a deleted, never-existing or invented id (`resolve` reports `deleted` only for a while after a file is removed outside the server; after a delete through the server it reports `unknown` at once). Before reporting a record missing, probe a deliberately fabricated id as a control.
 - **Never run a forced full re-embed of the store without explicit user approval.** Incremental reindexing of named files is fine. A banner recommending a rebuild is not authority to run one.
 
 ### 4.4. Closing a parent
 
-Closing a parent with open child tasks is refused. The check counts only `type: task` descendants (`graph_store.rs`, `open_descendants`): `knowledge`, `work`, `index`, `contact` and `log` children neither block closing nor get cascade-stamped `done`. Use `recursive=true` only when every open task descendant is genuinely finished: the cascade writes `status: done` on child tasks with no evidence, because the evidence requirement guards only the parent. A refusal naming a child already deleted is index lag; confirm the child is gone by id before closing with `recursive=true`, and do not re-create it.
+Closing a parent with open child tasks is refused. The check counts only `type: task` descendants (`graph_store.rs`, `open_descendants`): `knowledge`, `work`, `workflow`, `index`, `contact` and `log` children neither block closing nor get cascade-stamped `done`. Use `recursive=true` only when every open task descendant is genuinely finished: the cascade writes `status: done` on child tasks with no evidence, because the evidence requirement guards only the parent. A refusal naming a child already deleted is index lag; confirm the child is gone by id before closing with `recursive=true`, and do not re-create it.
 
 ### 4.5. A PKB note versus the primary source
 

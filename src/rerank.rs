@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_RERANK_TOP_N: usize = 40;
 pub const DEFAULT_QUERY_TOKEN_CAP: usize = 160;
 pub const DEFAULT_CHUNK_TOKEN_CAP: usize = 352;
+pub const DEFAULT_MAX_PAIR_TOKENS: usize = 512;
 pub const DEFAULT_TAU_H: f32 = 0.50;
 pub const DEFAULT_TAU_COS: f32 = 0.65;
 pub const DEFAULT_TAU_S: f32 = 0.40;
@@ -304,6 +305,7 @@ pub struct CrossEncoderReranker {
     uses_token_type_ids: bool,
     status: RerankerLoadStatus,
     dummy_session: Option<Arc<Mutex<()>>>,
+    custom_scorer: Option<Arc<dyn Fn(&str, &str) -> f32 + Send + Sync>>,
     wait_timeout: Duration,
     active_waiters: AtomicUsize,
     active_holds: Mutex<HashMap<u64, Instant>>,
@@ -320,6 +322,7 @@ impl CrossEncoderReranker {
             uses_token_type_ids: false,
             status,
             dummy_session: None,
+            custom_scorer: None,
             wait_timeout: default_wait_timeout(),
             active_waiters: AtomicUsize::new(0),
             active_holds: Mutex::new(HashMap::new()),
@@ -420,6 +423,7 @@ impl CrossEncoderReranker {
             uses_token_type_ids,
             status: RerankerLoadStatus::Loaded,
             dummy_session: None,
+            custom_scorer: None,
             wait_timeout: default_wait_timeout(),
             active_waiters: AtomicUsize::new(0),
             active_holds: Mutex::new(HashMap::new()),
@@ -444,12 +448,49 @@ impl CrossEncoderReranker {
             uses_token_type_ids: false,
             status: RerankerLoadStatus::Loaded,
             dummy_session: Some(Arc::new(Mutex::new(()))),
+            custom_scorer: None,
             wait_timeout: default_wait_timeout(),
             active_waiters: AtomicUsize::new(0),
             active_holds: Mutex::new(HashMap::new()),
             max_hold_ms: AtomicU64::new(0),
             next_hold_id: AtomicU64::new(1),
         }
+    }
+
+    /// Create an enabled, loaded reranker backed by a deterministic `(query, doc) -> logit`
+    /// scorer for hermetic evaluation of the reranked search and hydration pipelines.
+    #[doc(hidden)]
+    pub fn new_with_scorer<F>(scorer: F) -> Self
+    where
+        F: Fn(&str, &str) -> f32 + Send + Sync + 'static,
+    {
+        let config = RerankerConfig {
+            model_path: None,
+            tokenizer_path: None,
+            enabled: true,
+            ..Default::default()
+        };
+        Self {
+            config,
+            session: None,
+            tokenizer: None,
+            uses_token_type_ids: false,
+            status: RerankerLoadStatus::Loaded,
+            dummy_session: None,
+            custom_scorer: Some(Arc::new(scorer)),
+            wait_timeout: default_wait_timeout(),
+            active_waiters: AtomicUsize::new(0),
+            active_holds: Mutex::new(HashMap::new()),
+            max_hold_ms: AtomicU64::new(0),
+            next_hold_id: AtomicU64::new(1),
+        }
+    }
+
+    /// Override `top_n_candidates` for hermetic deadline-ladder tests.
+    #[doc(hidden)]
+    pub fn with_top_n(mut self, top_n: usize) -> Self {
+        self.config.top_n_candidates = top_n;
+        self
     }
 
     pub fn with_wait_timeout(mut self, timeout: Duration) -> Self {
@@ -515,6 +556,21 @@ impl CrossEncoderReranker {
         candidates: &mut [SearchResult],
         top_k: usize,
     ) -> Result<(), RerankerError> {
+        self.rerank_with_deadline(query, candidates, top_k, None)
+    }
+
+    /// Cooperative deadline-bounded variant of [`Self::rerank`].
+    ///
+    /// When `deadline` is provided, session mutex waits are clamped to `min(wait_timeout, remaining)`
+    /// and scoring checks `deadline` between pairs/mini-batches, returning `Err(RerankerError::Contended(_))`
+    /// without mutating candidate scores if the deadline expires.
+    pub fn rerank_with_deadline(
+        &self,
+        query: &str,
+        candidates: &mut [SearchResult],
+        top_k: usize,
+        deadline: Option<Instant>,
+    ) -> Result<(), RerankerError> {
         if candidates.is_empty() || !self.config.enabled || top_k == 0 {
             return Ok(());
         }
@@ -525,13 +581,69 @@ impl CrossEncoderReranker {
             ));
         }
 
+        let bounded_wait = || -> Result<Duration, RerankerError> {
+            match deadline {
+                Some(dl) => {
+                    let rem = dl.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        Err(RerankerError::Contended(
+                            "reranker deadline exhausted".to_string(),
+                        ))
+                    } else {
+                        Ok(self.wait_timeout.min(rem))
+                    }
+                }
+                None => Ok(self.wait_timeout),
+            }
+        };
+
         if let Some(ref dummy_lock) = self.dummy_session {
+            let wait = bounded_wait()?;
             let _waiter = WaiterGuard::new(&self.active_waiters);
-            let _guard = dummy_lock.try_lock_for(self.wait_timeout).ok_or_else(|| {
+            let _guard = dummy_lock.try_lock_for(wait).ok_or_else(|| {
                 RerankerError::Contended("reranker session contended".to_string())
             })?;
             drop(_waiter);
             let _hold = HoldGuard::new(&self.active_holds, &self.max_hold_ms, &self.next_hold_id);
+            return Ok(());
+        }
+
+        if let Some(ref scorer) = self.custom_scorer {
+            let n = candidates
+                .len()
+                .min(self.config.top_n_candidates)
+                .min(top_k);
+            let (to_rerank, _remainder) = candidates.split_at_mut(n);
+            let mut scores = Vec::with_capacity(to_rerank.len());
+            for r in to_rerank.iter() {
+                if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    return Err(RerankerError::Contended(
+                        "reranker deadline exhausted".to_string(),
+                    ));
+                }
+                let body_chunk = if !r.chunk_text.is_empty() {
+                    &r.chunk_text
+                } else {
+                    &r.snippet
+                };
+                let doc_text = build_title_heading_chunk(&r.title, body_chunk);
+                let logit = scorer(query, &doc_text);
+                if logit.is_nan() {
+                    return Err(RerankerError::Inference(
+                        "model produced NaN logit".to_string(),
+                    ));
+                }
+                scores.push(sigmoid(logit));
+            }
+            for (r, score) in to_rerank.iter_mut().zip(scores) {
+                r.score = score;
+            }
+            to_rerank.sort_by(|a, b| {
+                ordered_float::OrderedFloat(b.score)
+                    .cmp(&ordered_float::OrderedFloat(a.score))
+                    .then_with(|| a.id.cmp(&b.id))
+                    .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+            });
             return Ok(());
         }
 
@@ -550,20 +662,34 @@ impl CrossEncoderReranker {
             return Ok(());
         }
 
-        // Cap query tokens
+        // Cap query tokens and reserve room for 3 BERT special tokens ([CLS], [SEP], [SEP])
+        // so the combined sequence never exceeds max_position_embeddings (512).
         let query_truncated = truncate_to_tokens(tokenizer, query, self.config.query_token_cap);
+        let query_tok_len = tokenizer
+            .encode(query_truncated.as_str(), false)
+            .map(|e| e.get_ids().len())
+            .unwrap_or(0)
+            .min(DEFAULT_MAX_PAIR_TOKENS.saturating_sub(3));
+        let effective_chunk_cap = self
+            .config
+            .chunk_token_cap
+            .min(DEFAULT_MAX_PAIR_TOKENS.saturating_sub(3).saturating_sub(query_tok_len));
 
         // Native pair encoding for each candidate in to_rerank
         let mut encodings = Vec::with_capacity(to_rerank.len());
         for r in to_rerank.iter() {
+            if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                return Err(RerankerError::Contended(
+                    "reranker deadline exhausted".to_string(),
+                ));
+            }
             let body_chunk = if !r.chunk_text.is_empty() {
                 &r.chunk_text
             } else {
                 &r.snippet
             };
             let doc_text = build_title_heading_chunk(&r.title, body_chunk);
-            let doc_truncated =
-                truncate_to_tokens(tokenizer, &doc_text, self.config.chunk_token_cap);
+            let doc_truncated = truncate_to_tokens(tokenizer, &doc_text, effective_chunk_cap);
 
             // Native pair encoding: (query, doc)
             let encoding = tokenizer
@@ -572,94 +698,122 @@ impl CrossEncoderReranker {
             encodings.push(encoding);
         }
 
-        let batch_size = encodings.len();
-        let max_seq_len = encodings
-            .iter()
-            .map(|e| e.get_ids().len())
-            .max()
-            .unwrap_or(0);
-        if max_seq_len == 0 {
-            return Ok(());
-        }
-
-        let total_tokens = batch_size * max_seq_len;
-        let mut input_ids = vec![0i64; total_tokens];
-        let mut attention_mask = vec![0i64; total_tokens];
-        let mut token_type_ids = vec![0i64; total_tokens];
-
-        for (b, enc) in encodings.iter().enumerate() {
-            let offset = b * max_seq_len;
-            let ids = enc.get_ids();
-            let mask = enc.get_attention_mask();
-            let type_ids = enc.get_type_ids();
-
-            for (i, &id) in ids.iter().enumerate() {
-                input_ids[offset + i] = id as i64;
-            }
-            for (i, &m) in mask.iter().enumerate() {
-                attention_mask[offset + i] = m as i64;
-            }
-            for (i, &t) in type_ids.iter().enumerate() {
-                token_type_ids[offset + i] = t as i64;
-            }
-        }
-
-        let shape = [batch_size, max_seq_len];
-        let input_ids_tensor = TensorRef::from_array_view((shape, input_ids.as_slice()))
-            .map_err(|e| RerankerError::Inference(format!("tensor input_ids failed: {e}")))?;
-        let attention_tensor = TensorRef::from_array_view((shape, attention_mask.as_slice()))
-            .map_err(|e| RerankerError::Inference(format!("tensor attention_mask failed: {e}")))?;
-
-        let mut logits = Vec::with_capacity(batch_size);
+        let wait = bounded_wait()?;
+        let mut logits = Vec::with_capacity(encodings.len());
         {
             let mut sess = {
                 let _waiter = WaiterGuard::new(&self.active_waiters);
-                sess_mutex.try_lock_for(self.wait_timeout).ok_or_else(|| {
+                sess_mutex.try_lock_for(wait).ok_or_else(|| {
                     RerankerError::Contended("reranker session contended".to_string())
                 })?
             };
             let _hold = HoldGuard::new(&self.active_holds, &self.max_hold_ms, &self.next_hold_id);
-            let outputs = if self.uses_token_type_ids {
-                let token_types_tensor =
-                    TensorRef::from_array_view((shape, token_type_ids.as_slice())).map_err(
-                        |e| RerankerError::Inference(format!("tensor token_type_ids failed: {e}")),
-                    )?;
-                sess.run(ort::inputs![
-                    input_ids_tensor,
-                    attention_tensor,
-                    token_types_tensor
-                ])
-                .map_err(|e| RerankerError::Inference(format!("session run failed: {e}")))?
+
+            const COOPERATIVE_MINI_BATCH: usize = 4;
+            let chunk_size = if deadline.is_some() {
+                COOPERATIVE_MINI_BATCH
             } else {
-                sess.run(ort::inputs![input_ids_tensor, attention_tensor])
-                    .map_err(|e| RerankerError::Inference(format!("session run failed: {e}")))?
+                encodings.len().max(1)
             };
 
-            let tensor = outputs
-                .get("logits")
-                .or_else(|| outputs.get("output"))
-                .ok_or_else(|| {
-                    RerankerError::Inference(
-                        "model output has no logits or output tensor".to_string(),
-                    )
-                })?;
-
-            let (extracted_shape, extracted_data) = tensor
-                .try_extract_tensor::<f32>()
-                .map_err(|e| RerankerError::Inference(format!("tensor extraction failed: {e}")))?;
-
-            if extracted_data.len() == batch_size {
-                logits.extend_from_slice(extracted_data);
-            } else if extracted_data.len() >= batch_size {
-                let stride = extracted_data.len() / batch_size;
-                for b in 0..batch_size {
-                    logits.push(extracted_data[b * stride]);
+            for batch in encodings.chunks(chunk_size) {
+                if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    return Err(RerankerError::Contended(
+                        "reranker deadline exhausted".to_string(),
+                    ));
                 }
-            } else {
-                return Err(RerankerError::Inference(format!(
-                    "unexpected output shape {:?} for batch_size {}",
-                    extracted_shape, batch_size
-                )));
+                let batch_size = batch.len();
+                let max_seq_len = batch
+                    .iter()
+                    .map(|e| e.get_ids().len())
+                    .max()
+                    .unwrap_or(0)
+                    .min(DEFAULT_MAX_PAIR_TOKENS);
+                if max_seq_len == 0 {
+                    logits.extend(std::iter::repeat_n(0.0f32, batch_size));
+                    continue;
+                }
+
+                let total_tokens = batch_size * max_seq_len;
+                let mut input_ids = vec![0i64; total_tokens];
+                let mut attention_mask = vec![0i64; total_tokens];
+                let mut token_type_ids = vec![0i64; total_tokens];
+
+                for (b, enc) in batch.iter().enumerate() {
+                    let offset = b * max_seq_len;
+                    let ids = enc.get_ids();
+                    let mask = enc.get_attention_mask();
+                    let type_ids = enc.get_type_ids();
+                    let seq_len = ids.len().min(max_seq_len);
+
+                    for (i, &id) in ids.iter().take(seq_len).enumerate() {
+                        input_ids[offset + i] = id as i64;
+                    }
+                    for (i, &m) in mask.iter().take(seq_len).enumerate() {
+                        attention_mask[offset + i] = m as i64;
+                    }
+                    for (i, &t) in type_ids.iter().take(seq_len).enumerate() {
+                        token_type_ids[offset + i] = t as i64;
+                    }
+                }
+
+                let shape = [batch_size, max_seq_len];
+                let input_ids_tensor = TensorRef::from_array_view((shape, input_ids.as_slice()))
+                    .map_err(|e| {
+                        RerankerError::Inference(format!("tensor input_ids failed: {e}"))
+                    })?;
+                let attention_tensor = TensorRef::from_array_view((shape, attention_mask.as_slice()))
+                    .map_err(|e| {
+                        RerankerError::Inference(format!("tensor attention_mask failed: {e}"))
+                    })?;
+
+                let outputs = if self.uses_token_type_ids {
+                    let token_types_tensor =
+                        TensorRef::from_array_view((shape, token_type_ids.as_slice())).map_err(
+                            |e| {
+                                RerankerError::Inference(format!(
+                                    "tensor token_type_ids failed: {e}"
+                                ))
+                            },
+                        )?;
+                    sess.run(ort::inputs![
+                        input_ids_tensor,
+                        attention_tensor,
+                        token_types_tensor
+                    ])
+                    .map_err(|e| RerankerError::Inference(format!("session run failed: {e}")))?
+                } else {
+                    sess.run(ort::inputs![input_ids_tensor, attention_tensor])
+                        .map_err(|e| RerankerError::Inference(format!("session run failed: {e}")))?
+                };
+
+                let tensor = outputs
+                    .get("logits")
+                    .or_else(|| outputs.get("output"))
+                    .ok_or_else(|| {
+                        RerankerError::Inference(
+                            "model output has no logits or output tensor".to_string(),
+                        )
+                    })?;
+
+                let (extracted_shape, extracted_data) =
+                    tensor.try_extract_tensor::<f32>().map_err(|e| {
+                        RerankerError::Inference(format!("tensor extraction failed: {e}"))
+                    })?;
+
+                if extracted_data.len() == batch_size {
+                    logits.extend_from_slice(extracted_data);
+                } else if extracted_data.len() >= batch_size {
+                    let stride = extracted_data.len() / batch_size;
+                    for b in 0..batch_size {
+                        logits.push(extracted_data[b * stride]);
+                    }
+                } else {
+                    return Err(RerankerError::Inference(format!(
+                        "unexpected output shape {:?} for batch_size {}",
+                        extracted_shape, batch_size
+                    )));
+                }
             }
         }
 
@@ -681,10 +835,6 @@ impl CrossEncoderReranker {
                 .then_with(|| a.id.cmp(&b.id))
                 .then_with(|| a.chunk_id.cmp(&b.chunk_id))
         });
-
-        if candidates.len() > top_k {
-            // caller may truncate
-        }
 
         Ok(())
     }
@@ -1120,5 +1270,139 @@ mod tests {
             score, 0.75,
             "fused score must remain untouched on contention"
         );
+    }
+
+    #[test]
+    fn test_custom_scorer_reranks_and_applies_sigmoid() {
+        let reranker = CrossEncoderReranker::new_with_scorer(|_q, doc| {
+            if doc.contains("Canonical") {
+                3.0
+            } else {
+                -3.0
+            }
+        });
+        assert!(reranker.is_enabled());
+        assert!(reranker.is_model_loaded());
+        assert_eq!(reranker.absent_reason(), None);
+
+        let mut results = vec![
+            SearchResult {
+                path: PathBuf::from("notes/noise.md"),
+                title: "Noise".to_string(),
+                score: 0.90,
+                snippet: "unrelated".to_string(),
+                chunk_text: "unrelated".to_string(),
+                id: "noise".to_string(),
+                date: None,
+                doc_type: Some("note".to_string()),
+                status: None,
+                tags: vec![],
+                confidence: None,
+                chunk_id: None,
+                matched_terms: 1,
+                modified: None,
+            },
+            SearchResult {
+                path: PathBuf::from("notes/canon.md"),
+                title: "Canonical Guide".to_string(),
+                score: 0.40,
+                snippet: "target guide".to_string(),
+                chunk_text: "target guide".to_string(),
+                id: "canon".to_string(),
+                date: None,
+                doc_type: Some("knowledge".to_string()),
+                status: None,
+                tags: vec![],
+                confidence: None,
+                chunk_id: None,
+                matched_terms: 1,
+                modified: None,
+            },
+        ];
+
+        reranker.rerank("guide", &mut results, 10).unwrap();
+        assert_eq!(results[0].id, "canon");
+        assert!(results[0].score > 0.9);
+        assert_eq!(results[1].id, "noise");
+        assert!(results[1].score < 0.1);
+    }
+
+    #[test]
+    fn test_rerank_with_deadline_clamps_wait_and_preserves_scores_on_abort() {
+        // 1. Dummy session lock wait is clamped to remaining deadline (< wait_timeout)
+        let reranker = Arc::new(
+            CrossEncoderReranker::new_dummy_loaded()
+                .with_wait_timeout(Duration::from_millis(800)),
+        );
+        let lock = reranker.dummy_session_lock().expect("dummy lock");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _g = lock.lock();
+            let _ = tx.send(());
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        rx.recv().unwrap();
+
+        let mut single = vec![SearchResult {
+            path: PathBuf::from("notes/a.md"),
+            title: "A".to_string(),
+            score: 0.62,
+            snippet: "body".to_string(),
+            chunk_text: "body".to_string(),
+            id: "a".to_string(),
+            date: None,
+            doc_type: Some("note".to_string()),
+            status: None,
+            tags: vec![],
+            confidence: None,
+            chunk_id: None,
+            matched_terms: 1,
+            modified: None,
+        }];
+        let t0 = Instant::now();
+        let err = reranker
+            .rerank_with_deadline("q", &mut single, 10, Some(t0 + Duration::from_millis(60)))
+            .expect_err("must abort before 800ms wait_timeout");
+        let elapsed = t0.elapsed();
+        holder.join().unwrap();
+        assert!(matches!(err, RerankerError::Contended(_)));
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "wait exceeded deadline clamp: {elapsed:?}"
+        );
+        assert_eq!(single[0].score, 0.62);
+
+        // 2. Cooperative abort during slow custom_scorer preserves all original fused scores
+        let slow = CrossEncoderReranker::new_with_scorer(|_q, _doc| {
+            std::thread::sleep(Duration::from_millis(45));
+            5.0
+        });
+        let mut results: Vec<SearchResult> = (0..5)
+            .map(|i| SearchResult {
+                path: PathBuf::from(format!("notes/{i}.md")),
+                title: format!("Doc {i}"),
+                score: 0.50 - i as f32 * 0.05,
+                snippet: "text".to_string(),
+                chunk_text: "text".to_string(),
+                id: format!("d{i}"),
+                date: None,
+                doc_type: Some("knowledge".to_string()),
+                status: None,
+                tags: vec![],
+                confidence: None,
+                chunk_id: None,
+                matched_terms: 1,
+                modified: None,
+            })
+            .collect();
+        let expected_scores: Vec<f32> = results.iter().map(|r| r.score).collect();
+        let t1 = Instant::now();
+        let err2 = slow
+            .rerank_with_deadline("q", &mut results, 5, Some(t1 + Duration::from_millis(80)))
+            .expect_err("slow scorer must abort on deadline");
+        assert!(matches!(err2, RerankerError::Contended(_)));
+        assert!(t1.elapsed() < Duration::from_millis(220));
+        let actual_scores: Vec<f32> = results.iter().map(|r| r.score).collect();
+        assert_eq!(actual_scores, expected_scores);
     }
 }
