@@ -12,7 +12,7 @@ if it were never done, assuming everything else gets done.
     phi_e(y) = 1 - s_e * y           effect = harms
     s_e = quantum_e * probability_e
 
-y_v is how far v is realised; for a target Nic wants to avoid (worth < 0) it is
+y_v is how far v is realised; for a target the owner wants to avoid (worth < 0) it is
 how far v is avoided, and every edge touching it has its effect read reversed.
 
     delta_t(u) = y_t(baseline) - y_t(u never done)

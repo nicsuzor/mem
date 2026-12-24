@@ -404,9 +404,7 @@ impl ClientContext {
             .or(arg_obj_caller)
             .or(legacy_arg_caller);
         let client_name = meta_fields.client_name.or(header_client);
-        let client_version = meta_fields
-            .client_version
-            .or(args_meta_fields.client_version);
+        let client_version = meta_fields.client_version;
         let mcp_protocol_version = meta_fields
             .mcp_protocol_version
             .or(args_meta_fields.mcp_protocol_version)
@@ -445,10 +443,8 @@ impl ClientContext {
             };
 
         let task_id = merged_baggage.get("task.id").cloned().or_else(|| {
-            std::env::var("GENAI_ENGINE_TASK_ID")
-                .or_else(|_| std::env::var("AOPS_TASK_ID"))
-                .ok()
-                .filter(|s| !s.is_empty())
+            crate::otel::config::non_empty_env("GENAI_ENGINE_TASK_ID")
+                .or_else(|| crate::otel::config::non_empty_env("AOPS_TASK_ID"))
         });
 
         let baggage_entries = merged_baggage.into_iter().collect();
@@ -807,7 +803,10 @@ mod tests {
             cx2.client_name, None,
             "arguments['_meta'] must never set trusted client_name"
         );
-        assert_eq!(cx2.client_version.as_deref(), Some("2.0.0"));
+        assert_eq!(
+            cx2.client_version, None,
+            "arguments['_meta'] must never set trusted client_version"
+        );
         assert_eq!(cx2.mcp_protocol_version.as_deref(), Some("2026-07-28"));
 
         // 3. When protocol meta only has protocolVersion, args["_meta"].traceparent + args["_session"] still extract
@@ -842,5 +841,34 @@ mod tests {
                 .to_string(),
             "55555555555555555555555555555555"
         );
+    }
+
+    #[test]
+    fn test_task_id_env_fallback_skips_empty_and_trims() {
+        let _lock = crate::cf_access::ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::cf_access::EnvGuard::capture(&["GENAI_ENGINE_TASK_ID", "AOPS_TASK_ID"]);
+
+        std::env::set_var("GENAI_ENGINE_TASK_ID", "");
+        std::env::set_var("AOPS_TASK_ID", "  task-fallback  ");
+        let cx = ClientContext::extract(None, None, &json!({}));
+        assert_eq!(cx.task_id.as_deref(), Some("task-fallback"));
+
+        std::env::set_var("GENAI_ENGINE_TASK_ID", "   ");
+        let cx = ClientContext::extract(None, None, &json!({}));
+        assert_eq!(cx.task_id.as_deref(), Some("task-fallback"));
+
+        std::env::set_var("GENAI_ENGINE_TASK_ID", "  task-primary  ");
+        let cx = ClientContext::extract(None, None, &json!({}));
+        assert_eq!(cx.task_id.as_deref(), Some("task-primary"));
+
+        let req = Request::builder()
+            .header("baggage", "task.id=baggage-task")
+            .body(())
+            .unwrap();
+        let (parts, _) = req.into_parts();
+        let cx = ClientContext::extract(Some(&parts), None, &json!({}));
+        assert_eq!(cx.task_id.as_deref(), Some("baggage-task"));
     }
 }

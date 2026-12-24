@@ -5,16 +5,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 fn pkb_binary() -> PathBuf {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let release = manifest.join("target/release/pkb");
-    if release.exists() {
-        return release;
-    }
-    let debug = manifest.join("target/debug/pkb");
-    if debug.exists() {
-        return debug;
-    }
-    PathBuf::from("pkb")
+    PathBuf::from(env!("CARGO_BIN_EXE_pkb"))
 }
 
 fn seed_pkb() -> tempfile::TempDir {
