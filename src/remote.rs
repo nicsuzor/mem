@@ -76,6 +76,23 @@ pub(crate) fn sanitize_url_for_log(raw: &str) -> String {
     }
 }
 
+/// Format a `ureq::Transport` error without leaking its embedded raw URL
+/// (which may contain userinfo, passwords, tokens, or query strings).
+pub(crate) fn format_transport_error(err: &ureq::Transport) -> String {
+    use std::error::Error as _;
+
+    let mut out = err.kind().to_string();
+    if let Some(msg) = err.message() {
+        out.push_str(": ");
+        out.push_str(msg);
+    }
+    if let Some(src) = err.source() {
+        out.push_str(": ");
+        out.push_str(&src.to_string());
+    }
+    out
+}
+
 /// Sanitize a redirect `Location` header for error output.
 pub(crate) fn sanitize_location_for_log(location: &str) -> String {
     let trimmed = location.trim();
@@ -498,7 +515,12 @@ fn call_tool_with_headers(
                 "PKB server at {display_url} returned HTTP {code} (Content-Type: {ct_display}{hint})\nResponse snippet: {snippet}"
             );
         }
-        Err(e) => return Err(anyhow!("cannot reach PKB server at {display_url}: {e}")),
+        Err(ureq::Error::Transport(t)) => {
+            return Err(anyhow!(
+                "cannot reach PKB server at {display_url}: {}",
+                format_transport_error(&t)
+            ));
+        }
     };
     let response =
         parse_response_body(&text).map_err(|e| anyhow!("PKB server at {display_url}: {e}"))?;
@@ -1100,5 +1122,43 @@ pub(crate) mod tests {
             "http://127.0.0.1:8026/mcp"
         );
         assert_eq!(sanitize_url_for_log("not a url"), "<invalid-url>");
+    }
+
+    #[test]
+    fn call_tool_connection_error_sanitizes_url_credentials_and_query() {
+        let _lock = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = EnvGuard::capture(&["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"]);
+        std::env::remove_var("CF_ACCESS_CLIENT_ID");
+        std::env::remove_var("CF_ACCESS_CLIENT_SECRET");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let url = format!("http://alice:super-secret-pass@{addr}/mcp?token=secret-query-token#frag");
+        let msg = call_tool(&url, "search", json!({"query": "x"}))
+            .expect_err("connection to closed port must fail")
+            .to_string();
+
+        assert!(
+            msg.contains(&format!("http://{addr}/mcp")),
+            "expected sanitized URL in error: {msg}"
+        );
+        assert!(
+            msg.contains("Connection Failed"),
+            "expected transport error kind in error: {msg}"
+        );
+        for secret in [
+            "alice",
+            "super-secret-pass",
+            "token=",
+            "secret-query-token",
+            "#frag",
+        ] {
+            assert!(
+                !msg.contains(secret),
+                "connection error leaked {secret:?}: {msg}"
+            );
+        }
     }
 }

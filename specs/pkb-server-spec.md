@@ -146,6 +146,13 @@ On success it updates `status`, sets `released_at`, clears `handled_at` and `han
 
 `GET /events` and the `feed` tool read the same chronological event log (`task.created`, `task.claimed`, `task.ready`, `task.released`, `knowledge.updated`, `comment.posted`). `/events` subscribes before replaying from SQLite, so a client that reconnects with `since_seq` or `Last-Event-ID` misses nothing and sees no duplicates. In `feed`, omitting `since_seq` returns the newest `limit` (default `50`, max `100`; values outside `1..=100` rejected with `INVALID_PARAMS`) matching events in chronological (ascending `seq`) order, passing `since_seq` catches up ascending on `seq > since_seq`, and every response includes `next_seq` and `latest_seq` (the current head sequence number across the event log, even when the page is empty or filtered). The nullable `verdict_id` column remains in `.events.db` for backward compatibility with historical rows; new events emitted by `mem` always set it to `null`.
 
+### Outbound HTTP and CLI telemetry
+
+- **No redirect following.** All outbound HTTP clients — remote CLI MCP calls (`PKB_MCP_URL` / `--server`) and the OTLP HTTP trace exporter (`OTEL_EXPORTER_OTLP_*` / `GENAI_ENGINE_TRACE_ENDPOINT`) — never follow HTTP `3xx` redirects (`.redirects(0)` for `ureq` clients; `reqwest::redirect::Policy::none()` for OTLP export). `CF-Access-Client-Id`, `CF-Access-Client-Secret`, and other custom headers are therefore never forwarded to redirect targets.
+- **Redirect and transport error sanitisation.** Remote CLI calls fail on `3xx` responses with the HTTP status, a sanitised `Location` header (userinfo, query string, and fragment stripped), and an authentication hint. Connection and transport errors also sanitise URLs (stripping userinfo/password, query string, and fragment).
+- **CLI root span and flushing.** Every non-server CLI subcommand (all `pkb` commands other than `pkb mcp` and `pkb lsp`) runs inside a root OpenTelemetry span named `pkb.cli` with `command` and `surface = "cli"` attributes. The span ends before process exit so an RAII guard flushes and shuts down the tracer provider cleanly.
+- **Trace-parent propagation and filtering.** When `TRACEPARENT` is set to a valid W3C traceparent, `pkb.cli` extracts it alongside optional `TRACESTATE` and `BAGGAGE` as its parent trace context. Remote CLI calls (`pkb.remote.call_tool`) propagate the active trace context (falling back to a valid `TRACEPARENT` when tracing is inactive) in both HTTP headers (`traceparent`, `tracestate`, `baggage`) and JSON-RPC `params._meta`. The OpenTelemetry tracing layer filters using `RUST_LOG` when set, defaulting to `info,rmcp=warn`.
+
 ## HTTP Routes
 
 When the MCP server runs over Streamable HTTP (`pkb mcp --http`):
@@ -185,8 +192,11 @@ Behaviour that matters to callers:
 | `PKB_DB_PATH` | `<pkb_root>/pkb_vectors.bin` | Vector store path |
 | `PKB_MCP_URL` | unset | Remote PKB MCP server URL used by CLI commands such as `pkb search` |
 | `PKB_MCP_TOOL_PREFIX` | `pkb_` | Tool-name prefix sent by the remote CLI; set to `""` for unprefixed endpoints |
-| `CF_ACCESS_CLIENT_ID` | unset | Optional Cloudflare Access service-token client ID sent only to `https://` endpoints (never plaintext `http://`); must be paired with `CF_ACCESS_CLIENT_SECRET` (partial pair fails fast for remote CLI calls; warns on stderr and skips headers for OTLP export) |
-| `CF_ACCESS_CLIENT_SECRET` | unset | Optional Cloudflare Access service-token client secret sent only to `https://` endpoints (never plaintext `http://`); must be paired with `CF_ACCESS_CLIENT_ID` (partial pair fails fast for remote CLI calls; warns on stderr and skips headers for OTLP export) |
+| `CF_ACCESS_CLIENT_ID` | unset | Optional Cloudflare Access service-token client ID sent only to `https://` endpoints (never plaintext `http://`); outbound clients do not follow `3xx` redirects; must be paired with `CF_ACCESS_CLIENT_SECRET` (partial pair fails fast for remote CLI calls; warns on stderr and skips headers for OTLP export) |
+| `CF_ACCESS_CLIENT_SECRET` | unset | Optional Cloudflare Access service-token client secret sent only to `https://` endpoints (never plaintext `http://`); outbound clients do not follow `3xx` redirects; must be paired with `CF_ACCESS_CLIENT_ID` (partial pair fails fast for remote CLI calls; warns on stderr and skips headers for OTLP export) |
+| `TRACEPARENT` | unset | Optional W3C `traceparent` extracted as the parent context for the `pkb.cli` span and used as a fallback by remote CLI calls (`pkb.remote.call_tool`) when tracing is inactive |
+| `TRACESTATE` | unset | Optional W3C `tracestate` extracted alongside `TRACEPARENT` for the `pkb.cli` span |
+| `BAGGAGE` | unset | Optional W3C `baggage` extracted alongside `TRACEPARENT` for the `pkb.cli` span |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Base OTLP endpoint for OpenTelemetry trace export (`/v1/traces` appended) |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset | Explicit OTLP traces endpoint (used verbatim; overrides `OTEL_EXPORTER_OTLP_ENDPOINT`) |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | OTLP transport protocol (only `http/protobuf` is compiled in; other values warn on stderr and still attempt HTTP/protobuf) |

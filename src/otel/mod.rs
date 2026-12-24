@@ -50,6 +50,32 @@ pub fn init_telemetry_with_service(default_service_name: &str) -> Option<SdkTrac
     init_telemetry_with_config(&config, default_service_name)
 }
 
+fn resolve_otlp_timeout() -> std::time::Duration {
+    let parse_ms = |name: &str| {
+        config::non_empty_env(name)
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(std::time::Duration::from_millis)
+    };
+    parse_ms(opentelemetry_otlp::OTEL_EXPORTER_OTLP_TRACES_TIMEOUT)
+        .or_else(|| parse_ms(opentelemetry_otlp::OTEL_EXPORTER_OTLP_TIMEOUT))
+        .unwrap_or(opentelemetry_otlp::OTEL_EXPORTER_OTLP_TIMEOUT_DEFAULT)
+}
+
+fn build_otlp_http_client() -> Result<reqwest::blocking::Client, String> {
+    let timeout = resolve_otlp_timeout();
+    std::thread::Builder::new()
+        .spawn(move || {
+            reqwest::blocking::Client::builder()
+                .timeout(timeout)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+        })
+        .map_err(|e| format!("failed to spawn thread for OTLP HTTP client: {e}"))?
+        .join()
+        .map_err(|_| "thread creating OTLP HTTP client panicked".to_string())?
+        .map_err(|e| format!("failed to build OTLP HTTP client: {e}"))
+}
+
 fn init_telemetry_with_config(
     config: &OtelConfig,
     default_service_name: &str,
@@ -67,8 +93,20 @@ fn init_telemetry_with_config(
         Box::new(BaggagePropagator::new()),
     ]));
 
+    let http_client = match build_otlp_http_client() {
+        Ok(client) => client,
+        Err(e) => {
+            let display_endpoint = crate::remote::sanitize_url_for_log(&config.endpoint);
+            eprintln!(
+                "Warning: failed to initialize OTLP span exporter for {display_endpoint}: {e}"
+            );
+            return None;
+        }
+    };
+
     let exporter = match opentelemetry_otlp::SpanExporter::builder()
         .with_http()
+        .with_http_client(http_client)
         .with_endpoint(config.endpoint.clone())
         .with_headers(config.headers.clone())
         .build()
@@ -669,6 +707,150 @@ mod tests {
         assert_eq!(
             headers_http.get("x-otlp-generic").map(String::as_str),
             Some("from-generic")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_otlp_exporter_does_not_follow_redirects_or_leak_cf_access_headers() {
+        use opentelemetry::trace::{Span, Tracer, TracerProvider};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+
+        let _guard = GLOBAL_OTEL_TEST_MUTEX.lock().await;
+
+        type CapturedReq = (String, HashMap<String, String>);
+        let spawn_server = |response: String| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_srv = Arc::clone(&stop);
+            let received: Arc<Mutex<Vec<CapturedReq>>> = Arc::new(Mutex::new(Vec::new()));
+            let received_srv = Arc::clone(&received);
+
+            let handle = std::thread::spawn(move || {
+                let _ = listener.set_nonblocking(true);
+                while !stop_srv.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            let _ =
+                                stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                            let mut raw = Vec::new();
+                            let mut buf = [0u8; 4096];
+                            let mut header_end = None;
+                            while header_end.is_none() {
+                                match stream.read(&mut buf) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => {
+                                        raw.extend_from_slice(&buf[..n]);
+                                        header_end = raw.windows(4).position(|w| w == b"\r\n\r\n");
+                                    }
+                                }
+                            }
+                            if let Some(hend) = header_end {
+                                let body_start = hend + 4;
+                                let header_str = String::from_utf8_lossy(&raw[..hend]).to_string();
+                                let mut lines = header_str.lines();
+                                let req_line = lines.next().unwrap_or("").to_string();
+                                let mut headers = HashMap::new();
+                                for line in lines {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        headers.insert(
+                                            k.trim().to_ascii_lowercase(),
+                                            v.trim().to_string(),
+                                        );
+                                    }
+                                }
+                                let content_len = headers
+                                    .get("content-length")
+                                    .and_then(|v| v.parse::<usize>().ok())
+                                    .unwrap_or(0);
+                                while raw.len() < body_start + content_len {
+                                    match stream.read(&mut buf) {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                                    }
+                                }
+                                received_srv.lock().unwrap().push((req_line, headers));
+                                let _ = stream.write_all(response.as_bytes());
+                                let _ = stream.flush();
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            (addr, stop, received, handle)
+        };
+
+        let (target_addr, stop_target, target_reqs, target_handle) = spawn_server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+        );
+        let (redirect_addr, stop_redirect, redirect_reqs, redirect_handle) = spawn_server(format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/stolen/v1/traces\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ));
+
+        let cfg = OtelConfig {
+            endpoint: format!("http://{redirect_addr}/v1/traces"),
+            protocol: "http/protobuf".to_string(),
+            task_id: None,
+            project_name: Some("test_proj".to_string()),
+            headers: HashMap::from([
+                (
+                    "CF-Access-Client-Id".to_string(),
+                    "redirect-test-id".to_string(),
+                ),
+                (
+                    "CF-Access-Client-Secret".to_string(),
+                    "redirect-test-secret".to_string(),
+                ),
+            ]),
+        };
+
+        let provider = {
+            let _env_lock = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _env_guard = EnvGuard::capture(&["OTEL_SERVICE_NAME"]);
+            env::remove_var("OTEL_SERVICE_NAME");
+            init_telemetry_with_config(&cfg, "pkb-cli")
+                .expect("init_telemetry_with_config should return provider")
+        };
+
+        let tracer = provider.tracer("mem");
+        let mut span = tracer.start("otlp-no-redirect-test");
+        span.end();
+
+        let _ = provider.force_flush();
+        let _ = provider.shutdown();
+        drop(provider);
+
+        stop_redirect.store(true, Ordering::Relaxed);
+        stop_target.store(true, Ordering::Relaxed);
+        let _ = redirect_handle.join();
+        let _ = target_handle.join();
+
+        let initial_reqs = redirect_reqs.lock().unwrap();
+        assert!(
+            initial_reqs
+                .iter()
+                .any(|(req_line, headers)| req_line.starts_with("POST /v1/traces ")
+                    && headers.get("cf-access-client-id").map(String::as_str)
+                        == Some("redirect-test-id")
+                    && headers.get("cf-access-client-secret").map(String::as_str)
+                        == Some("redirect-test-secret")),
+            "expected initial POST /v1/traces with CF Access headers at redirect server, got: {initial_reqs:?}"
+        );
+
+        let redirected_reqs = target_reqs.lock().unwrap();
+        assert!(
+            redirected_reqs.is_empty(),
+            "OTLP exporter must NOT follow 307 redirects or forward headers to target, got: {redirected_reqs:?}"
         );
     }
 }

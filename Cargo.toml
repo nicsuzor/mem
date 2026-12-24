@@ -112,6 +112,7 @@ serde_yaml = "0.9"
 opentelemetry = "0.33"
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.33", features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "trace"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 tracing-opentelemetry = "0.34"
 notify = "9"
 http = "1"
@@ -149,7 +150,7 @@ serde_yaml = "0.9"
 
 [dev-dependencies]
 tempfile = "3"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 jsonschema = "0.66"
 opentelemetry_sdk = { version = "0.33", features = ["testing"] }
 
