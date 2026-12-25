@@ -2064,7 +2064,7 @@ impl PkbSearchServer {
         let files = crate::pkb::scan_directory(&self.pkb_root);
         let failed_paths: std::collections::HashSet<PathBuf> = self.embed_failures.lock().clone();
         let mut queued_count = 0usize;
-        let mut failures_cleared = false;
+        let mut failures_changed = false;
         let mut new_stamps: HashMap<PathBuf, crate::vectordb::FileStamp> = HashMap::new();
 
         for file_path in &files {
@@ -2098,11 +2098,17 @@ impl PkbSearchServer {
             let Some(doc) = crate::pkb::parse_file_relative(file_path, &self.pkb_root) else {
                 continue;
             };
-            let needs_reindex = {
+            let (needs_reindex, duplicate_id_err) = {
                 let store = self.store.read();
-                crate::document_needs_reindex(&store, &doc)
+                (
+                    crate::document_needs_reindex(&store, &doc),
+                    store.check_duplicate_id(&doc.id(), &doc.path).err(),
+                )
             };
-            if needs_reindex {
+            if let Some(e) = duplicate_id_err {
+                tracing::error!("reconcile_vector_store: duplicate ID check failed: {e}");
+                failures_changed |= self.embed_failures.lock().insert(rel_path_buf);
+            } else if needs_reindex {
                 self.recently_evicted_orphans.lock().remove(&doc.id());
                 let path_key = doc.path.to_string_lossy().to_string();
                 if self.embed_pending.lock().contains_key(&path_key) {
@@ -2111,7 +2117,7 @@ impl PkbSearchServer {
                 self.schedule_embed(doc);
                 queued_count += 1;
             } else {
-                failures_cleared |= self.embed_failures.lock().remove(&rel_path_buf);
+                failures_changed |= self.embed_failures.lock().remove(&rel_path_buf);
                 new_stamps.insert(rel_path_buf, current_stamp);
             }
         }
@@ -2132,7 +2138,7 @@ impl PkbSearchServer {
             crate::vectordb::VectorStore::save_stamps_to_path(&self.db_path, &stamps_snapshot);
         }
 
-        if queued_count == 0 && (evicted_count > 0 || failures_pruned || failures_cleared) {
+        if queued_count == 0 && (evicted_count > 0 || failures_pruned || failures_changed) {
             self.refresh_reindex_outcome();
         }
 
@@ -2624,10 +2630,11 @@ impl PkbSearchServer {
                         tracing::error!("background embed: Failed to append to WAL: {e}");
                     }
                     let aliases = doc.extract_aliases();
-                    if let Err(e) = store
+                    // Bind apply_res so the RwLockWriteGuard drops immediately before locking embed_failures.
+                    let apply_res = store
                         .write()
-                        .apply_prepared_with_aliases_checked(prepared, &doc_id, aliases)
-                    {
+                        .apply_prepared_with_aliases_checked(prepared, &doc_id, aliases);
+                    if let Err(e) = apply_res {
                         tracing::error!("background embed: duplicate ID check failed: {e}");
                         embed_failures.lock().insert(doc.path.clone());
                     } else {
@@ -5258,6 +5265,87 @@ mod index_integrity_and_health_tests {
         let (queued, evicted) = server.reconcile_vector_store();
         assert_eq!(queued, 0);
         assert_eq!(evicted, 0);
+        assert!(server.embed_failures.lock().is_empty());
+        assert_eq!(server.last_reindex.read().outcome, "ok");
+    }
+
+    #[test]
+    fn reconcile_vector_store_preserves_exact_copy_duplicate_id_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+
+        let contents =
+            "---\nid: shared-id\ntitle: Original Note\ntype: knowledge\n---\nExact copy body.\n";
+        let orig_path = root.join("notes/orig.md");
+        std::fs::write(&orig_path, contents).unwrap();
+        let orig_doc = crate::pkb::parse_file_relative(&orig_path, root).unwrap();
+
+        let store = Arc::new(RwLock::new(VectorStore::new(3)));
+        let server = PkbSearchServer::new(
+            Arc::clone(&store),
+            Arc::new(Embedder::new_dummy()),
+            root.to_path_buf(),
+            root.join("db.bin"),
+            Arc::new(RwLock::new(GraphStore::build_from_directory(root))),
+        );
+        server.try_upsert_document(&orig_doc);
+        server.rebuild_graph();
+        assert_eq!(server.last_reindex.read().outcome, "ok");
+
+        // Write a byte-identical copy declaring the same explicit ID
+        let dup_path = root.join("notes/dup.md");
+        std::fs::write(&dup_path, contents).unwrap();
+        let dup_doc = crate::pkb::parse_file_relative(&dup_path, root).unwrap();
+        server.try_upsert_document(&dup_doc);
+        assert!(server
+            .embed_failures
+            .lock()
+            .contains(&PathBuf::from("notes/dup.md")));
+        assert_eq!(
+            server.last_reindex.read().outcome,
+            "partial: 1 embed failure(s)"
+        );
+
+        // Reconcile must keep the recorded failure and must not stamp the duplicate copy
+        let (queued, evicted) = server.reconcile_vector_store();
+        assert_eq!((queued, evicted), (0, 0));
+        assert!(server
+            .embed_failures
+            .lock()
+            .contains(&PathBuf::from("notes/dup.md")));
+        assert!(!store
+            .read()
+            .stamps_cloned()
+            .contains_key(&PathBuf::from("notes/dup.md")));
+        assert_eq!(
+            server.last_reindex.read().outcome,
+            "partial: 1 embed failure(s)"
+        );
+
+        // Reconcile must also detect and record an exact-copy duplicate on disk even if not yet tracked
+        server.embed_failures.lock().clear();
+        server.refresh_reindex_outcome();
+        assert_eq!(server.last_reindex.read().outcome, "ok");
+        let (queued, evicted) = server.reconcile_vector_store();
+        assert_eq!((queued, evicted), (0, 0));
+        assert!(server
+            .embed_failures
+            .lock()
+            .contains(&PathBuf::from("notes/dup.md")));
+        assert!(!store
+            .read()
+            .stamps_cloned()
+            .contains_key(&PathBuf::from("notes/dup.md")));
+        assert_eq!(
+            server.last_reindex.read().outcome,
+            "partial: 1 embed failure(s)"
+        );
+
+        // Removing the duplicate copy clears the failure and restores "ok"
+        std::fs::remove_file(&dup_path).unwrap();
+        let (queued, evicted) = server.reconcile_vector_store();
+        assert_eq!((queued, evicted), (0, 0));
         assert!(server.embed_failures.lock().is_empty());
         assert_eq!(server.last_reindex.read().outcome, "ok");
     }
