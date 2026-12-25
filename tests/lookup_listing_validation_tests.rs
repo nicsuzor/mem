@@ -768,6 +768,22 @@ async fn test_hydrate_execute_tool_call_outer_budget_timeout_returns_overloaded(
         "hydrate should abort near 60ms budget instead of waiting for lock release, took {elapsed:?}"
     );
     assert_ne!(res.is_error, Some(true));
+    let text: String = res
+        .content
+        .iter()
+        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
+        .collect();
+    assert!(
+        !text.is_empty(),
+        "outer-timeout abstaining hydrate must emit non-empty JSON text"
+    );
+    let text_json: serde_json::Value =
+        serde_json::from_str(&text).expect("valid abstention JSON text");
+    assert_eq!(text_json["abstained"], true);
+    assert_eq!(text_json["reason"], "overloaded");
+    assert_eq!(text_json["reranker_loaded"], false);
+    assert!(text_json.get("reranker_reason").is_some());
+
     let payload = structured(res);
     assert_valid_output_schema("hydrate", &payload);
     assert_eq!(payload["abstained"], true);
@@ -778,6 +794,7 @@ async fn test_hydrate_execute_tool_call_outer_budget_timeout_returns_overloaded(
     assert_eq!(payload["items"], json!([]));
     assert_eq!(payload["ranking"], "none");
     assert_eq!(payload["prompt_kind"], "user");
+    assert!(payload.get("reranker_reason").is_some());
 }
 
 #[test]

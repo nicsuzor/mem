@@ -534,6 +534,7 @@ fn test_reranked_mode_multi_domain_reordering_and_abstention() {
     assert_eq!(hyd_res["abstained"], false);
     assert_eq!(hyd_res["ranking"], "reranked");
     assert_eq!(hyd_res["reranker_loaded"], true);
+    assert!(hyd_res.get("reranker_reason").is_none());
     assert_eq!(result_ids(&hyd_res, "items"), vec!["code-review-workflow"]);
 
     let hyd_miss = server
@@ -1585,4 +1586,253 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         sem_out.results[1].score, 0.0,
         "sub-floor dense distractor must stay at 0.0"
     );
+}
+
+#[test]
+fn test_espresso_grinder_offtopic_and_weak_dense_outlier_abstention() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = make_eval_server(dir.path(), disabled_reranker());
+    populate_multi_domain_corpus(&harness);
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+    for (id, title, body, anchor) in [
+        (
+            "workshop-grinder-note",
+            "Workshop Bench Grinder Setup",
+            "Mount the bench grinder on the heavy steel plate and give clear eye protection rules.",
+            "unrelated grinder anchor 001",
+        ),
+        (
+            "three-way-comparison-note",
+            "Three-Way Model Comparison",
+            "Give a three-way comparison of scoring models across latency and accuracy.",
+            "unrelated comparison anchor 002",
+        ),
+        (
+            "three-way-unhyphen-note",
+            "Three Way Policy Comparison",
+            "Give a three way comparison across budget, storage, and compute allocations.",
+            "unrelated comparison anchor 003",
+        ),
+    ] {
+        seed_doc(
+            &harness,
+            &format!("knowledge/{id}.md"),
+            &format!(
+                "---\nid: {id}\ntitle: \"{title}\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\n{body}"
+            ),
+            anchor,
+        );
+    }
+
+    let query = "Give me a three-way comparison of espresso grinders";
+    let search_call = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": query,
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap();
+    let search_text: String = search_call
+        .content
+        .iter()
+        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
+        .collect();
+    assert!(
+        !search_text.is_empty(),
+        "zero-hit format=json search must emit JSON in content[0].text"
+    );
+    let search_wire: Value = serde_json::from_str(&search_text).expect("valid JSON text");
+    assert_eq!(search_wire["showing"], 0, "got {search_wire}");
+    assert_eq!(search_wire["reranker_reason"], "disabled by configuration");
+    let search_sc = search_call.structured_content.unwrap();
+    assert_eq!(search_sc["showing"], 0, "got {search_sc}");
+
+    let hyd_call = harness
+        .server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": query
+            }),
+        )
+        .unwrap();
+    let hyd_text: String = hyd_call
+        .content
+        .iter()
+        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
+        .collect();
+    assert!(
+        !hyd_text.is_empty(),
+        "abstaining hydrate must emit JSON in content[0].text"
+    );
+    let hyd_wire: Value = serde_json::from_str(&hyd_text).expect("valid JSON text");
+    assert_eq!(hyd_wire["abstained"], true, "got {hyd_wire}");
+    assert_eq!(hyd_wire["reason"], "below_floor");
+    assert_eq!(hyd_wire["brief"], "");
+    assert_eq!(hyd_wire["reranker_reason"], "disabled by configuration");
+
+    let hyd_sc = hyd_call.structured_content.unwrap();
+    assert_eq!(hyd_sc["abstained"], true);
+    assert_eq!(hyd_sc["reason"], "below_floor");
+    assert_eq!(hyd_sc["brief"], "");
+    assert_eq!(hyd_sc["reranker_reason"], "disabled by configuration");
+
+    // Replicate weak dense outlier (0.56-0.59) + dense-silent partial BM25 (0.40, 4/6 terms).
+    let cfg = RankingConfig {
+        apply_type_boost: true,
+        ..Default::default()
+    };
+    let make_hit = |id: &str, title: &str, score: f32, matched_terms: usize| SearchResult {
+        path: PathBuf::from(format!("knowledge/{id}.md")),
+        title: title.to_string(),
+        score,
+        snippet: String::new(),
+        chunk_text: String::new(),
+        id: id.to_string(),
+        date: None,
+        doc_type: Some("knowledge".to_string()),
+        status: Some("active".to_string()),
+        tags: vec![],
+        confidence: None,
+        chunk_id: None,
+        matched_terms,
+        matched_lexical_anchor: false,
+        modified: Some(today.clone()),
+    };
+    let out = try_fuse_tm2c2_with_exact_outcome(
+        vec![
+            make_hit("weak-grinder", "Workshop Grinder", 0.59, 0),
+            make_hit("weak-comp", "Model Comparison", 0.56, 0),
+            make_hit("silent-partial", "Long Table", 0.40, 0),
+        ],
+        vec![
+            make_hit("weak-grinder", "Workshop Grinder", 8.0, 1),
+            make_hit("weak-comp", "Model Comparison", 7.0, 2),
+            make_hit("silent-partial", "Long Table", 11.0, 4),
+        ],
+        vec![],
+        query,
+        &cfg,
+        None,
+        &(),
+        None,
+        10,
+    )
+    .unwrap();
+    for hit in &out.results {
+        assert!(
+            hit.score < mem::ranking::DEFAULT_FUSED_SEARCH_FLOOR,
+            "hit {} scored {} (>= search floor)",
+            hit.id,
+            hit.score
+        );
+        assert!(
+            hit.score < DEFAULT_FUSED_HYDRATE_FLOOR,
+            "hit {} scored {} (>= hydrate floor)",
+            hit.id,
+            hit.score
+        );
+    }
+    assert_eq!(
+        out.results
+            .iter()
+            .find(|r| r.id == "silent-partial")
+            .unwrap()
+            .score,
+        0.0
+    );
+
+    // Moderate-dense real query (cos=0.66 + 2/5 terms) and pure-semantic (cos=0.70) still clear both floors.
+    let real_out = try_fuse_tm2c2_with_exact_outcome(
+        vec![
+            make_hit("real-mod", "Deployment Policy", 0.66, 0),
+            make_hit("real-sem", "Paraphrase Note", 0.70, 0),
+        ],
+        vec![make_hit("real-mod", "Deployment Policy", 9.0, 2)],
+        vec![],
+        "how does deployment policy handle rollbacks",
+        &cfg,
+        None,
+        &(),
+        None,
+        5,
+    )
+    .unwrap();
+    for id in ["real-mod", "real-sem"] {
+        let s = real_out.results.iter().find(|r| r.id == id).unwrap().score;
+        assert!(
+            s >= DEFAULT_FUSED_HYDRATE_FLOOR,
+            "real hit {id} scored {s} (< hydrate floor {DEFAULT_FUSED_HYDRATE_FLOOR})"
+        );
+    }
+}
+
+#[test]
+fn test_exact_id_with_trailing_question_or_bang_pins_in_search_and_hydrate() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = make_eval_server(dir.path(), disabled_reranker());
+    populate_multi_domain_corpus(&harness);
+
+    seed_doc(
+        &harness,
+        "tasks/task_9911aabb.md",
+        "---\nid: task_9911aabb\ntitle: \"Synthetic Pinning Check\"\ntype: task\nstatus: done\n---\n\nUnrelated body text about widgets.",
+        "completely unrelated embedding anchor zzz99",
+    );
+
+    for prompt in [
+        "What is the status and goal of task_9911aabb?",
+        "Check task_9911aabb!",
+    ] {
+        let s = harness
+            .server
+            .dispatch_tool_sync(
+                "search",
+                &json!({
+                    "query": prompt,
+                    "limit": 5,
+                    "format": "json"
+                }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap();
+        let results = s["results"].as_array().unwrap();
+        assert_eq!(
+            results[0]["id"], "task_9911aabb",
+            "expected task_9911aabb #1 for {prompt:?}, got {s}"
+        );
+        assert!(
+            (results[0]["score"].as_f64().unwrap() - 1.0).abs() < 1e-4,
+            "expected score 1.0 for {prompt:?}, got {}",
+            results[0]["score"]
+        );
+
+        let h = harness
+            .server
+            .dispatch_tool_sync(
+                "hydrate",
+                &json!({
+                    "prompt": prompt
+                }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(h["abstained"], false, "prompt={prompt:?}: {h}");
+        assert_eq!(h["reranker_reason"], "disabled by configuration");
+        let items = h["items"].as_array().unwrap();
+        assert_eq!(items[0]["id"], "task_9911aabb", "prompt={prompt:?}: {h}");
+        assert_eq!(items[0]["pinned"], true, "prompt={prompt:?}: {h}");
+        assert!(
+            (items[0]["score"].as_f64().unwrap() - 1.0).abs() < 1e-4,
+            "expected hydrate score 1.0 for {prompt:?}, got {}",
+            items[0]["score"]
+        );
+    }
 }
