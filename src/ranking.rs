@@ -2680,7 +2680,8 @@ mod tests {
             .is_empty(),
             "3-word query with dense < 0.55 and 2 matched terms must be silenced"
         );
-        let mut three_q_three = make_result("doc_three_q_three", "Chocolate Cake Recipe", 8.0, None);
+        let mut three_q_three =
+            make_result("doc_three_q_three", "Chocolate Cake Recipe", 8.0, None);
         three_q_three.matched_terms = 3;
         assert_eq!(
             fuse_tm2c2(
@@ -2717,7 +2718,8 @@ mod tests {
         assert_eq!(surviving[0].id, "doc_real_lex");
         // Since doc_partial_rider is excluded from max_lex_non_exact, doc_real_lex normalises
         // to s_norm_lex = 1.0 -> (1 - ALPHA_PROSE) * 1.0 * (1 + title_match_boost) = 0.35 * 1.10 = 0.385.
-        let expected_score = (1.0 - ALPHA_PROSE) * (1.0 + title_match_boost(query_5, "Quantum Lattice"));
+        let expected_score =
+            (1.0 - ALPHA_PROSE) * (1.0 + title_match_boost(query_5, "Quantum Lattice"));
         assert!(
             (surviving[0].score - expected_score).abs() < 1e-4,
             "qualifying dense-silent hit should not be skewed by sub-threshold rider: expected {expected_score}, got {}",

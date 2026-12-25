@@ -741,10 +741,16 @@ project: aops
         assert!(parsed.get("git_hash").is_some());
         assert!(parsed.get("build_profile").is_some());
 
-        // 2. Index state
+        // 2. Index state (0 vectors with 1 file-backed doc must report error, not "ok")
         assert_eq!(parsed["index"]["document_count"], 1);
         assert_eq!(parsed["index"]["vector_count"], 0);
-        assert_eq!(parsed["index"]["last_reindex"]["outcome"], "ok");
+        let outcome = parsed["index"]["last_reindex"]["outcome"]
+            .as_str()
+            .expect("outcome string");
+        assert!(
+            outcome.starts_with("error:"),
+            "expected error outcome when vector_count is 0 for file-backed doc, got: {outcome}"
+        );
         assert!(parsed["index"]["last_reindex"]["timestamp"].is_string());
 
         // 3. Queue state

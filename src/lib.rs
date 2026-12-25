@@ -219,6 +219,7 @@ pub fn index_pkb(
     );
 
     let mut valid_ids: HashSet<String> = HashSet::new();
+    let mut parsed_paths: HashSet<std::path::PathBuf> = HashSet::new();
     let mut docs_to_index: Vec<pkb::PkbDocument> = Vec::new();
     let mut metadata_only_updates: Vec<pkb::PkbDocument> = Vec::new();
     let mut all_chunks: Vec<String> = Vec::new();
@@ -232,6 +233,7 @@ pub fn index_pkb(
 
         let id = doc.id();
         valid_ids.insert(id.clone());
+        parsed_paths.insert(doc.path.clone());
 
         let needs_update = force_all || {
             let store = store.read();
@@ -299,8 +301,11 @@ pub fn index_pkb(
     }
 
     if docs_to_index.is_empty() {
-        // Record filesystem stamps for all scanned files even when no chunk re-embeddings were needed
-        let initial_stamps = collect_file_stamps(&files, pkb_root);
+        // Record filesystem stamps for all parsed files even when no chunk re-embeddings were needed
+        let initial_stamps: std::collections::HashMap<_, _> = collect_file_stamps(&files, pkb_root)
+            .into_iter()
+            .filter(|(rel_path, _)| parsed_paths.contains(rel_path))
+            .collect();
         store.read().set_stamps(initial_stamps);
         store.read().save_stamps();
         if indexed > 0 || removed > 0 {
@@ -322,7 +327,8 @@ pub fn index_pkb(
 
     // Process in batches of 20 docs with incremental saves for recoverability
     let batch_size = 20;
-    let mut indexed = 0;
+    let mut embedded_docs = 0;
+    let mut failed_paths: HashSet<std::path::PathBuf> = HashSet::new();
     let total_docs = docs_to_index.len();
 
     for batch_start_idx in (0..chunk_map.len()).step_by(batch_size) {
@@ -339,7 +345,7 @@ pub fn index_pkb(
             .collect();
 
         match embedder.encode_batch(&batch_chunks) {
-            Ok(batch_embeddings) => {
+            Ok(batch_embeddings) if batch_embeddings.len() >= batch_chunks.len() => {
                 let mut s = store.write();
                 for &(doc_idx, chunk_start, chunk_count) in batch_entries {
                     let doc = &docs_to_index[doc_idx];
@@ -349,10 +355,24 @@ pub fn index_pkb(
                     let chunks = all_chunks[chunk_start..chunk_start + chunk_count].to_vec();
                     s.insert_precomputed(doc, chunks, embeddings);
                     indexed += 1;
+                    embedded_docs += 1;
+                }
+            }
+            Ok(batch_embeddings) => {
+                tracing::error!(
+                    "Batch embedding returned {} vector(s) for {} chunk(s)",
+                    batch_embeddings.len(),
+                    batch_chunks.len()
+                );
+                for &(doc_idx, _, _) in batch_entries {
+                    failed_paths.insert(docs_to_index[doc_idx].path.clone());
                 }
             }
             Err(e) => {
                 tracing::error!("Batch embedding failed: {e}");
+                for &(doc_idx, _, _) in batch_entries {
+                    failed_paths.insert(docs_to_index[doc_idx].path.clone());
+                }
             }
         }
 
@@ -361,16 +381,26 @@ pub fn index_pkb(
             tracing::error!("Incremental save failed: {e}");
         }
 
-        tracing::info!("Progress: {indexed}/{total_docs} documents embedded");
+        tracing::info!("Progress: {embedded_docs}/{total_docs} documents embedded");
     }
 
-    // Record filesystem stamps for all scanned files that are now up to date
-    let initial_stamps = collect_file_stamps(&files, pkb_root);
-    store.read().set_stamps(initial_stamps);
-    store.read().save_stamps();
+    // Record filesystem stamps only for parsed files whose embedding succeeded (or did not need re-embedding)
+    let initial_stamps: std::collections::HashMap<_, _> = collect_file_stamps(&files, pkb_root)
+        .into_iter()
+        .filter(|(rel_path, _)| parsed_paths.contains(rel_path) && !failed_paths.contains(rel_path))
+        .collect();
+    {
+        let s = store.read();
+        s.remove_stamps(&failed_paths);
+        s.set_stamps(initial_stamps);
+        s.save_stamps();
+    }
 
     let total = store.read().len();
-    tracing::info!("Indexing complete: {indexed} indexed, {removed} removed, {total} total");
+    tracing::info!(
+        "Indexing complete: {indexed} indexed, {} failed, {removed} removed, {total} total",
+        failed_paths.len()
+    );
 
     (indexed, removed, total)
 }
@@ -802,5 +832,90 @@ mod tests {
             std::fs::read_to_string(pkb_root.join("README.md")).unwrap(),
             readme_content
         );
+    }
+
+    #[test]
+    fn index_pkb_failed_embed_does_not_poison_stamps_or_shadow_metadata_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkb_root = tmp.path();
+        let db_path = pkb_root.join("test_vectors.bin");
+        std::fs::create_dir_all(pkb_root.join("notes")).unwrap();
+
+        let modified_file = pkb_root.join("notes/modified.md");
+        let meta_file = pkb_root.join("notes/meta.md");
+        let new_file = pkb_root.join("notes/new.md");
+
+        std::fs::write(
+            &modified_file,
+            "---\nid: modified\ntitle: Modified\ntype: knowledge\n---\nInitial body.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &meta_file,
+            "---\nid: meta\ntitle: Old Title\ntype: knowledge\n---\nStable body.\n",
+        )
+        .unwrap();
+
+        let store = Arc::new(RwLock::new(
+            vectordb::VectorStore::load_or_create(&db_path, EMBEDDING_DIM).unwrap(),
+        ));
+        store.read().set_db_path(db_path.clone());
+        let dummy = embeddings::Embedder::new_dummy();
+        let (init_indexed, _, init_total) = index_pkb(pkb_root, &db_path, &store, &dummy, false);
+        assert_eq!(init_indexed, 2);
+        assert_eq!(init_total, 2);
+
+        // Modify body of modified.md, edit only title of meta.md, and add new.md
+        std::fs::write(
+            &modified_file,
+            "---\nid: modified\ntitle: Modified\ntype: knowledge\n---\nChanged body content.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &meta_file,
+            "---\nid: meta\ntitle: New Title\ntype: knowledge\n---\nStable body.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &new_file,
+            "---\nid: new\ntitle: New Doc\ntype: knowledge\n---\nNew body content.\n",
+        )
+        .unwrap();
+
+        let missing_dir = pkb_root.join("missing_models");
+        let failing_embedder = embeddings::Embedder::from_config(
+            embeddings::EmbeddingConfig::for_dir(&missing_dir, embeddings::ModelVariant::Fp32),
+        );
+        let (indexed, removed, _total) =
+            index_pkb(pkb_root, &db_path, &store, &failing_embedder, false);
+        assert_eq!(
+            indexed, 1,
+            "metadata-only update count must not be shadowed when batch embed fails"
+        );
+        assert_eq!(removed, 0);
+
+        // Stamps must NOT be recorded for failed modified.md or new.md
+        let stamps = store.read().stamps_cloned();
+        assert!(
+            !stamps.contains_key(std::path::Path::new("notes/modified.md")),
+            "failed modified doc must not keep a fresh stamp: {stamps:?}"
+        );
+        assert!(
+            !stamps.contains_key(std::path::Path::new("notes/new.md")),
+            "failed new doc must not receive a stamp: {stamps:?}"
+        );
+        assert!(
+            stamps.contains_key(std::path::Path::new("notes/meta.md")),
+            "metadata-only doc should retain its fresh stamp: {stamps:?}"
+        );
+
+        let staleness = check_index_staleness_with_stats(pkb_root, &store);
+        assert_eq!(staleness.stale_count, 2, "staleness={staleness:?}");
+        assert!(staleness
+            .stale_documents
+            .contains(&"notes/modified.md".to_string()));
+        assert!(staleness
+            .stale_documents
+            .contains(&"notes/new.md".to_string()));
     }
 }

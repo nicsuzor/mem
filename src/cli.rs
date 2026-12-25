@@ -4632,6 +4632,8 @@ fn index_pkb(
 
     vectordb::VectorStore::validate_unique_document_ids(&all_docs)?;
 
+    let parsed_paths: std::collections::HashSet<std::path::PathBuf> =
+        all_docs.iter().map(|d| d.path.clone()).collect();
     let existing_ids: std::collections::HashSet<String> = all_docs.iter().map(|d| d.id()).collect();
 
     let removed = {
@@ -4709,6 +4711,10 @@ fn index_pkb(
     pb.enable_steady_tick(std::time::Duration::from_millis(100));
 
     let mut indexed = 0;
+    let mut failed_docs = 0usize;
+    let mut failed_paths: std::collections::HashSet<std::path::PathBuf> =
+        std::collections::HashSet::new();
+    let mut first_error: Option<String> = None;
     let mut last_save = std::time::Instant::now();
     let save_interval = std::time::Duration::from_secs(30);
 
@@ -4727,7 +4733,7 @@ fn index_pkb(
         let batch_chunks_len = all_chunks.len();
 
         match embedder.encode_batch(&all_chunks) {
-            Ok(all_embeddings) => {
+            Ok(all_embeddings) if all_embeddings.len() >= batch_chunks_len => {
                 let mut emb_offset = 0;
                 let mut s = store.write();
                 for (i, (doc, chunks)) in batch.iter().enumerate() {
@@ -4738,8 +4744,26 @@ fn index_pkb(
                     indexed += 1;
                 }
             }
+            Ok(all_embeddings) => {
+                let msg = format!(
+                    "batch embed returned {} vector(s) for {} chunk(s)",
+                    all_embeddings.len(),
+                    batch_chunks_len
+                );
+                pb.suspend(|| eprintln!("  ✗ {msg}"));
+                failed_docs += batch.len();
+                first_error.get_or_insert(msg);
+                for (doc, _) in &batch {
+                    failed_paths.insert(doc.path.clone());
+                }
+            }
             Err(e) => {
                 pb.suspend(|| eprintln!("  ✗ batch embed failed: {e}"));
+                failed_docs += batch.len();
+                first_error.get_or_insert_with(|| e.to_string());
+                for (doc, _) in &batch {
+                    failed_paths.insert(doc.path.clone());
+                }
             }
         }
         pb.inc(batch_chunks_len as u64);
@@ -4753,10 +4777,13 @@ fn index_pkb(
         }
     }
 
-    // Record filesystem stamps for all scanned files that are now up to date
+    // Record filesystem stamps only for parsed files whose embedding succeeded (or did not need re-embedding)
     let mut initial_stamps = std::collections::HashMap::with_capacity(files.len());
     for file_path in &files {
         if let Ok(rel_path) = file_path.strip_prefix(pkb_root) {
+            if !parsed_paths.contains(rel_path) || failed_paths.contains(rel_path) {
+                continue;
+            }
             if let Ok(meta) = file_path.metadata() {
                 if let Some(stamp) = vectordb::FileStamp::from_metadata(&meta) {
                     initial_stamps.insert(rel_path.to_path_buf(), stamp);
@@ -4764,14 +4791,23 @@ fn index_pkb(
             }
         }
     }
-    store.read().set_stamps(initial_stamps);
-
-    // Final save to guarantee everything is written to disk
-    if let Err(e) = store.read().save(db_path) {
-        eprintln!("  ✗ final save failed: {e}");
+    {
+        let s = store.read();
+        s.remove_stamps(&failed_paths);
+        s.set_stamps(initial_stamps);
     }
 
+    // Final save to guarantee successful batches and clean stamps are written to disk
+    store.read().save(db_path)?;
+
     pb.finish_and_clear();
+
+    if failed_docs > 0 {
+        anyhow::bail!(
+            "Reindex failed: {failed_docs} document(s) failed to embed ({indexed} indexed, {removed} removed): {}",
+            first_error.unwrap_or_else(|| "unknown error".to_string())
+        );
+    }
 
     let total = store.read().len();
     Ok((indexed, removed, total))

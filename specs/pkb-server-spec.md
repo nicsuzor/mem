@@ -182,6 +182,7 @@ Behaviour that matters to callers:
 - **One writer.** `pkb mcp` and the CLI write commands take an exclusive advisory lock (`<db_stem>.lock`, e.g. `pkb_vectors.lock`, matching `path.with_extension("lock")` in `src/vectordb.rs`) and fail fast if another writer holds it.
 - **Duplicate IDs.** Creating a document whose explicit frontmatter `id` is already used by another file is rejected before anything is written, and a full reindex fails if two files declare the same `id`.
 - **Empty index.** If the graph has documents but the vector store is empty, `search` fails with `INTERNAL_ERROR` (`index_empty`) rather than returning no hits. A populated index with no match returns an empty result normally.
+- **Reindex reporting.** `status.index.last_reindex.outcome` uses `"ok"`, `"partial: ..."`, and `"error: ..."` to reflect parse failures, empty or missing embeddings, unindexed documents, and unresolved background embed failures (cleared when a document embeds or is removed). Offline `pkb reindex` exits non-zero on batch embed failures and does not write file stamps for failed or unparseable documents.
 - **Format changes.** The vector store is a rebuildable cache, so a format change discards it and re-embeds instead of migrating, and ships in one pull request with its handling. A migration is written only with a version marker checked before decoding, a dimension check, an immediate save, and a test against a checked-in old file.
 
 ## Environment
