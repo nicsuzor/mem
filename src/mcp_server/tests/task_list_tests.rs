@@ -367,21 +367,19 @@ fn test_list_tasks_project_filter_nonexistent_returns_empty() {
     let result = server
         .handle_list_tasks(&json!({"project": "NonExistentProject", "format": "json"}))
         .unwrap();
-    // Should succeed (not error), and return empty or "no tasks found" message
     let text = result
         .content
         .iter()
         .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
         .collect::<String>();
-    // Either empty JSON tasks array or "No tasks found" message
-    let is_empty = text.contains("No tasks found")
-        || text.contains("\"tasks\":[]")
-        || text.contains("\"tasks\": []");
-    assert!(
-        is_empty,
-        "non-existent project should return empty: {}",
-        text
-    );
+    let parsed: serde_json::Value = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("empty format=json response must be valid JSON ({e}): {text}"));
+    assert_eq!(parsed["total"], 0);
+    assert_eq!(parsed["showing"], 0);
+    assert_eq!(parsed["offset"], 0);
+    assert_eq!(parsed["has_more"], false);
+    assert_eq!(parsed["next_offset"], serde_json::Value::Null);
+    assert_eq!(parsed["tasks"], json!([]));
 }
 
 // ── partial status: live round-trip (create → release partial → list partial → appears) ──
@@ -812,12 +810,12 @@ fn test_list_tasks_has_superseded_by_filter() {
         )
         .unwrap();
     let text_empty = res_empty.content[0].as_text().unwrap().text.as_str();
-    assert!(
-        text_empty.contains("No tasks found matching filters.")
-            || text_empty.contains("\"total\": 0"),
-        "empty result set must be reported cleanly, got: {}",
-        text_empty
-    );
+    let parsed_empty: serde_json::Value = serde_json::from_str(text_empty).unwrap_or_else(|e| {
+        panic!("empty format=json result must be valid JSON ({e}): {text_empty}")
+    });
+    assert_eq!(parsed_empty["total"], 0);
+    assert_eq!(parsed_empty["showing"], 0);
+    assert_eq!(parsed_empty["tasks"], json!([]));
 
     // E. Markdown format with has_superseded_by: true includes Superseded By column
     let res_filtered_md = server
@@ -1280,4 +1278,166 @@ fn test_list_tasks_json_tree_alias_and_schema() {
         enum_values.contains(&"json_tree"),
         "list_tasks schema format enum must include 'json_tree', got: {enum_values:?}"
     );
+}
+
+#[test]
+fn test_list_tasks_empty_results_return_valid_json_in_json_formats() {
+    let server = build_test_server();
+
+    // Flat JSON modes (explicit format="json", ready/queued status filters, offset,
+    // and implicit JSON default when `fields` or `budget_ms` is supplied).
+    let flat_cases = [
+        (
+            "tag + open statuses",
+            json!({"tags": ["nonexistent-tag"], "status": ["ready", "in_progress"], "format": "json"}),
+            0usize,
+            false,
+        ),
+        (
+            "status=ready no matches",
+            json!({"status": "ready", "project": "NonExistentProject", "format": "json"}),
+            0usize,
+            false,
+        ),
+        (
+            "status=queued no matches",
+            json!({"status": "queued", "project": "NonExistentProject", "format": "json"}),
+            0usize,
+            false,
+        ),
+        (
+            "non-zero offset",
+            json!({"project": "NonExistentProject", "offset": 20, "format": "json"}),
+            20usize,
+            false,
+        ),
+        (
+            "implicit json via fields",
+            json!({"project": "NonExistentProject", "fields": ["id", "title"]}),
+            0usize,
+            false,
+        ),
+        (
+            "implicit json via budget_ms",
+            json!({"project": "NonExistentProject", "budget_ms": 500}),
+            0usize,
+            true,
+        ),
+    ];
+
+    for (label, args, expected_offset, expect_timed_out) in flat_cases {
+        let res = server
+            .handle_list_tasks(&args)
+            .unwrap_or_else(|e| panic!("{label}: list_tasks failed: {e:?}"));
+        let text = res.content[0].as_text().unwrap().text.as_str();
+        let parsed: serde_json::Value = serde_json::from_str(text).unwrap_or_else(|e| {
+            panic!("{label}: expected valid JSON in content[0].text ({e}), got: {text}")
+        });
+        assert_eq!(parsed["total"], 0, "{label}");
+        assert_eq!(parsed["showing"], 0, "{label}");
+        assert_eq!(parsed["offset"], expected_offset, "{label}");
+        assert_eq!(parsed["has_more"], false, "{label}");
+        assert_eq!(parsed["next_offset"], serde_json::Value::Null, "{label}");
+        assert_eq!(parsed["tasks"], json!([]), "{label}");
+        if expect_timed_out {
+            assert_eq!(parsed["timed_out"], json!([]), "{label}");
+        } else {
+            assert!(parsed.get("timed_out").is_none(), "{label}");
+        }
+        assert_eq!(
+            Some(&parsed),
+            res.structured_content.as_ref(),
+            "{label}: content[0].text JSON must match structured_content"
+        );
+    }
+
+    // Nested JSON modes (`nested_json`, `json_tree`, and `nested`/`view=tree` with JSON).
+    let nested_cases = [
+        (
+            "nested=true + format=json",
+            json!({"project": "NonExistentProject", "nested": true, "format": "json"}),
+        ),
+        (
+            "view=tree + format=json",
+            json!({"project": "NonExistentProject", "view": "tree", "format": "json"}),
+        ),
+        (
+            "format=nested_json",
+            json!({"project": "NonExistentProject", "format": "nested_json"}),
+        ),
+        (
+            "format=json_tree",
+            json!({"project": "NonExistentProject", "format": "json_tree"}),
+        ),
+        (
+            "nested=true + implicit json via fields",
+            json!({"project": "NonExistentProject", "nested": true, "fields": ["id", "title"]}),
+        ),
+    ];
+
+    for (label, args) in nested_cases {
+        let res = server
+            .handle_list_tasks(&args)
+            .unwrap_or_else(|e| panic!("{label}: list_tasks failed: {e:?}"));
+        let text = res.content[0].as_text().unwrap().text.as_str();
+        let parsed: serde_json::Value = serde_json::from_str(text).unwrap_or_else(|e| {
+            panic!("{label}: expected valid JSON in content[0].text ({e}), got: {text}")
+        });
+        assert_eq!(parsed["total"], 0, "{label}");
+        assert_eq!(parsed["showing"], 0, "{label}");
+        assert_eq!(parsed["offset"], 0, "{label}");
+        assert_eq!(parsed["has_more"], false, "{label}");
+        assert_eq!(parsed["next_offset"], serde_json::Value::Null, "{label}");
+        assert_eq!(parsed["tasks"], json!([]), "{label}");
+        assert_eq!(parsed["tree"], "", "{label}");
+        assert_eq!(
+            Some(&parsed),
+            res.structured_content.as_ref(),
+            "{label}: content[0].text JSON must match structured_content"
+        );
+    }
+}
+
+#[test]
+fn test_list_tasks_empty_results_preserve_plain_text_in_non_json_formats() {
+    let server = build_test_server();
+
+    let cases = [
+        (
+            json!({"project": "NonExistentProject"}),
+            "No tasks found matching filters.",
+        ),
+        (
+            json!({"project": "NonExistentProject", "format": "markdown"}),
+            "No tasks found matching filters.",
+        ),
+        (
+            json!({"status": "ready", "project": "NonExistentProject", "format": "markdown"}),
+            "No ready tasks found.",
+        ),
+        (
+            json!({"status": "queued", "project": "NonExistentProject", "format": "markdown"}),
+            "No tasks found matching filters.",
+        ),
+        (
+            json!({"project": "NonExistentProject", "format": "tree"}),
+            "No tasks found matching filters.",
+        ),
+        (
+            json!({"project": "NonExistentProject", "format": "ascii_tree"}),
+            "No tasks found matching filters.",
+        ),
+    ];
+
+    for (args, expected_text) in cases {
+        let res = server.handle_list_tasks(&args).unwrap();
+        let text = res.content[0].as_text().unwrap().text.as_str();
+        assert_eq!(text, expected_text, "args={args}");
+        let sc = res
+            .structured_content
+            .as_ref()
+            .expect("structured_content present");
+        assert_eq!(sc["total"], 0, "args={args}");
+        assert_eq!(sc["tasks"], json!([]), "args={args}");
+    }
 }

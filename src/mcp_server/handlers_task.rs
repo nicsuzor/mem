@@ -2012,14 +2012,7 @@ impl PkbSearchServer {
         }
 
         if tasks.is_empty() {
-            let label = if is_ready {
-                "No ready tasks found."
-            } else if is_blocked {
-                "No blocked tasks."
-            } else {
-                "No tasks found matching filters."
-            };
-            let zero = serde_json::json!({
+            let mut zero = serde_json::json!({
                 "total": 0,
                 "showing": 0,
                 "offset": offset,
@@ -2027,7 +2020,21 @@ impl PkbSearchServer {
                 "next_offset": serde_json::Value::Null,
                 "tasks": [],
             });
-            return Ok(Self::structured_result(label.to_string(), zero));
+            if is_nested_json {
+                zero["tree"] = serde_json::json!("");
+            } else if !is_ascii_tree && budget_ms.is_some() {
+                zero["timed_out"] = serde_json::json!([]);
+            }
+            let text = if is_nested_json || format.eq_ignore_ascii_case("json") {
+                serde_json::to_string(&zero).unwrap_or_default()
+            } else if is_ready {
+                "No ready tasks found.".to_string()
+            } else if is_blocked {
+                "No blocked tasks.".to_string()
+            } else {
+                "No tasks found matching filters.".to_string()
+            };
+            return Ok(Self::structured_result(text, zero));
         }
 
         // Ordering (AC1/AC6): flow display order (`display_cmp`), or the
