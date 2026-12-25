@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.24](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.23...mem-v2.0.0-pre.24) (2026-12-25)
+
+
+### Bug Fixes
+
+* **locate:** tokenize index traversal and gate abstention on coverage or dense support ([#951](https://github.com/nicsuzor/mem/issues/951)) ([#992](https://github.com/nicsuzor/mem/issues/992)) ([f916b2a](https://github.com/nicsuzor/mem/commit/f916b2aec06607402b221372da225f142ff5d49d))
+
 ## [2.0.0-pre.23](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.22...mem-v2.0.0-pre.23) (2026-12-25)
 
 
