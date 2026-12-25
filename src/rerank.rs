@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_RERANK_TOP_N: usize = 40;
 pub const DEFAULT_QUERY_TOKEN_CAP: usize = 160;
-pub const DEFAULT_CHUNK_TOKEN_CAP: usize = 352;
+pub const DEFAULT_CHUNK_TOKEN_CAP: usize = 256;
 pub const DEFAULT_MAX_PAIR_TOKENS: usize = 512;
 pub const DEFAULT_TAU_H: f32 = 0.50;
 pub const DEFAULT_TAU_COS: f32 = 0.65;
 pub const DEFAULT_TAU_S: f32 = 0.35;
-pub const DEFAULT_RERANK_WAIT_TIMEOUT: Duration = Duration::from_millis(225);
+pub const DEFAULT_RERANK_WAIT_TIMEOUT: Duration = Duration::from_millis(2500);
 
 /// Errors produced during reranking.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -309,19 +309,17 @@ fn reranker_intra_threads() -> usize {
         })
 }
 
-fn detect_pad_id(tokenizer: &tokenizers::Tokenizer) -> i64 {
-    tokenizer
-        .get_padding()
-        .map(|p| p.pad_id as i64)
-        .or_else(|| tokenizer.token_to_id("<pad>").map(|id| id as i64))
-        .or_else(|| tokenizer.token_to_id("[PAD]").map(|id| id as i64))
-        .unwrap_or(0)
-}
-
 fn detect_pair_special_tokens(tokenizer: &tokenizers::Tokenizer) -> usize {
     tokenizer
         .encode(("", ""), true)
-        .map(|e| e.get_ids().len())
+        .map(|e| {
+            let unpadded = e.get_attention_mask().iter().filter(|&&m| m != 0).count();
+            if unpadded > 0 {
+                unpadded
+            } else {
+                e.get_ids().len()
+            }
+        })
         .unwrap_or(3)
         .clamp(3, DEFAULT_MAX_PAIR_TOKENS.saturating_sub(2))
 }
@@ -332,7 +330,6 @@ pub struct CrossEncoderReranker {
     session: Option<Arc<Mutex<ort::session::Session>>>,
     tokenizer: Option<tokenizers::Tokenizer>,
     uses_token_type_ids: bool,
-    pad_id: i64,
     pair_special_tokens: usize,
     status: RerankerLoadStatus,
     dummy_session: Option<Arc<Mutex<()>>>,
@@ -351,7 +348,6 @@ impl CrossEncoderReranker {
             session: None,
             tokenizer: None,
             uses_token_type_ids: false,
-            pad_id: 0,
             pair_special_tokens: 3,
             status,
             dummy_session: None,
@@ -431,7 +427,6 @@ impl CrossEncoderReranker {
             }
         };
 
-        let pad_id = detect_pad_id(&tokenizer);
         let pair_special_tokens = detect_pair_special_tokens(&tokenizer);
 
         if let Err(e) = crate::embeddings::ensure_ort_from_env() {
@@ -440,7 +435,6 @@ impl CrossEncoderReranker {
                 RerankerLoadStatus::Failed(format!("Failed to initialize ONNX Runtime: {e}")),
             );
             r.tokenizer = Some(tokenizer);
-            r.pad_id = pad_id;
             r.pair_special_tokens = pair_special_tokens;
             return r;
         }
@@ -463,7 +457,6 @@ impl CrossEncoderReranker {
                     RerankerLoadStatus::Failed(format!("Failed to load session: {e}")),
                 );
                 r.tokenizer = Some(tokenizer);
-                r.pad_id = pad_id;
                 r.pair_special_tokens = pair_special_tokens;
                 return r;
             }
@@ -479,7 +472,6 @@ impl CrossEncoderReranker {
             session: Some(Arc::new(Mutex::new(session))),
             tokenizer: Some(tokenizer),
             uses_token_type_ids,
-            pad_id,
             pair_special_tokens,
             status: RerankerLoadStatus::Loaded,
             dummy_session: None,
@@ -506,7 +498,6 @@ impl CrossEncoderReranker {
             session: None,
             tokenizer: None,
             uses_token_type_ids: false,
-            pad_id: 0,
             pair_special_tokens: 3,
             status: RerankerLoadStatus::Loaded,
             dummy_session: Some(Arc::new(Mutex::new(()))),
@@ -537,10 +528,9 @@ impl CrossEncoderReranker {
             session: None,
             tokenizer: None,
             uses_token_type_ids: false,
-            pad_id: 0,
             pair_special_tokens: 3,
             status: RerankerLoadStatus::Loaded,
-            dummy_session: None,
+            dummy_session: Some(Arc::new(Mutex::new(()))),
             custom_scorer: Some(Arc::new(scorer)),
             wait_timeout: default_wait_timeout(),
             active_waiters: AtomicUsize::new(0),
@@ -661,23 +651,22 @@ impl CrossEncoderReranker {
             }
         };
 
-        if let Some(ref dummy_lock) = self.dummy_session {
-            let wait = bounded_wait()?;
-            let _waiter = WaiterGuard::new(&self.active_waiters);
-            let _guard = dummy_lock.try_lock_for(wait).ok_or_else(|| {
-                RerankerError::Contended("reranker session contended".to_string())
-            })?;
-            drop(_waiter);
-            let _hold = HoldGuard::new(&self.active_holds, &self.max_hold_ms, &self.next_hold_id);
-            return Ok(());
-        }
-
         if let Some(ref scorer) = self.custom_scorer {
             let n = candidates
                 .len()
                 .min(self.config.top_n_candidates)
                 .min(top_k);
             let (to_rerank, _remainder) = candidates.split_at_mut(n);
+            let wait = bounded_wait()?;
+            let _session_guard = if let Some(ref dummy_lock) = self.dummy_session {
+                let _waiter = WaiterGuard::new(&self.active_waiters);
+                Some(dummy_lock.try_lock_for(wait).ok_or_else(|| {
+                    RerankerError::Contended("reranker session contended".to_string())
+                })?)
+            } else {
+                None
+            };
+            let _hold = HoldGuard::new(&self.active_holds, &self.max_hold_ms, &self.next_hold_id);
             let mut scores = Vec::with_capacity(to_rerank.len());
             for r in to_rerank.iter() {
                 if deadline.is_some_and(|dl| Instant::now() >= dl) {
@@ -711,6 +700,17 @@ impl CrossEncoderReranker {
             return Ok(());
         }
 
+        if let Some(ref dummy_lock) = self.dummy_session {
+            let wait = bounded_wait()?;
+            let _waiter = WaiterGuard::new(&self.active_waiters);
+            let _guard = dummy_lock.try_lock_for(wait).ok_or_else(|| {
+                RerankerError::Contended("reranker session contended".to_string())
+            })?;
+            drop(_waiter);
+            let _hold = HoldGuard::new(&self.active_holds, &self.max_hold_ms, &self.next_hold_id);
+            return Ok(());
+        }
+
         let (Some(sess_mutex), Some(ref tokenizer)) = (&self.session, &self.tokenizer) else {
             return Err(RerankerError::Unavailable(
                 "reranker_unavailable".to_string(),
@@ -729,7 +729,11 @@ impl CrossEncoderReranker {
         // Cap query tokens and reserve room for the tokenizer's pair special tokens
         // (3 for BERT, 4 for RoBERTa/XLM-R) so combined sequences never exceed 512.
         let special_tokens = self.pair_special_tokens;
-        let query_truncated = truncate_to_tokens(tokenizer, query, self.config.query_token_cap);
+        let max_query_tokens = self
+            .config
+            .query_token_cap
+            .min(DEFAULT_MAX_PAIR_TOKENS.saturating_sub(special_tokens));
+        let query_truncated = truncate_to_tokens(tokenizer, query, max_query_tokens);
         let query_tok_len = tokenizer
             .encode(query_truncated.as_str(), false)
             .map(|e| e.get_ids().len())
@@ -740,8 +744,21 @@ impl CrossEncoderReranker {
                 .saturating_sub(special_tokens)
                 .saturating_sub(query_tok_len),
         );
+        let max_pair_len = (query_tok_len + effective_chunk_cap + special_tokens)
+            .min(DEFAULT_MAX_PAIR_TOKENS)
+            .max(special_tokens);
 
-        // Native pair encoding for each candidate in to_rerank
+        let mut pair_tokenizer = tokenizer.clone();
+        let _ = pair_tokenizer.with_padding(None);
+        let single_pass_trunc = pair_tokenizer
+            .with_truncation(Some(tokenizers::TruncationParams {
+                max_length: max_pair_len,
+                strategy: tokenizers::TruncationStrategy::OnlySecond,
+                ..Default::default()
+            }))
+            .is_ok();
+
+        // Native single-pass pair encoding for each candidate in to_rerank
         let mut encodings = Vec::with_capacity(to_rerank.len());
         for r in to_rerank.iter() {
             if deadline.is_some_and(|dl| Instant::now() >= dl) {
@@ -755,12 +772,20 @@ impl CrossEncoderReranker {
                 &r.snippet
             };
             let doc_text = build_title_heading_chunk(&r.title, body_chunk);
-            let doc_truncated = truncate_to_tokens(tokenizer, &doc_text, effective_chunk_cap);
-
-            // Native pair encoding: (query, doc)
-            let encoding = tokenizer
-                .encode((query_truncated.as_str(), doc_truncated.as_str()), true)
-                .map_err(|e| RerankerError::Inference(format!("pair encoding failed: {e}")))?;
+            let encoding = if effective_chunk_cap == 0 {
+                pair_tokenizer
+                    .encode((query_truncated.as_str(), ""), true)
+                    .map_err(|e| RerankerError::Inference(format!("pair encoding failed: {e}")))?
+            } else if single_pass_trunc {
+                pair_tokenizer
+                    .encode((query_truncated.as_str(), doc_text.as_str()), true)
+                    .map_err(|e| RerankerError::Inference(format!("pair encoding failed: {e}")))?
+            } else {
+                let doc_truncated = truncate_to_tokens(tokenizer, &doc_text, effective_chunk_cap);
+                tokenizer
+                    .encode((query_truncated.as_str(), doc_truncated.as_str()), true)
+                    .map_err(|e| RerankerError::Inference(format!("pair encoding failed: {e}")))?
+            };
             encodings.push(encoding);
         }
 
@@ -775,55 +800,37 @@ impl CrossEncoderReranker {
             };
             let _hold = HoldGuard::new(&self.active_holds, &self.max_hold_ms, &self.next_hold_id);
 
-            const COOPERATIVE_MINI_BATCH: usize = 4;
-            let chunk_size = if deadline.is_some() {
-                COOPERATIVE_MINI_BATCH
-            } else {
-                encodings.len().max(1)
-            };
+            let mut input_ids = Vec::with_capacity(DEFAULT_MAX_PAIR_TOKENS);
+            let mut attention_mask = Vec::with_capacity(DEFAULT_MAX_PAIR_TOKENS);
+            let mut token_type_ids = Vec::with_capacity(DEFAULT_MAX_PAIR_TOKENS);
 
-            for batch in encodings.chunks(chunk_size) {
+            // Score one pair at a time (`batch_size = 1`): eliminates cross-candidate
+            // padding overhead, keeps quantized activations L2-resident, checks deadlines
+            // at per-candidate granularity, and guarantees identical batch-independent
+            // scores between `search` and `hydrate`.
+            for enc in &encodings {
                 if deadline.is_some_and(|dl| Instant::now() >= dl) {
                     return Err(RerankerError::Contended(
                         "reranker deadline exhausted".to_string(),
                     ));
                 }
-                let batch_size = batch.len();
-                let max_seq_len = batch
-                    .iter()
-                    .map(|e| e.get_ids().len())
-                    .max()
-                    .unwrap_or(0)
-                    .min(DEFAULT_MAX_PAIR_TOKENS);
-                if max_seq_len == 0 {
-                    logits.extend(std::iter::repeat_n(0.0f32, batch_size));
+                let ids = enc.get_ids();
+                let mask = enc.get_attention_mask();
+                let type_ids = enc.get_type_ids();
+                let seq_len = ids.len().min(DEFAULT_MAX_PAIR_TOKENS);
+                if seq_len == 0 {
+                    logits.push(0.0f32);
                     continue;
                 }
 
-                let total_tokens = batch_size * max_seq_len;
-                let mut input_ids = vec![self.pad_id; total_tokens];
-                let mut attention_mask = vec![0i64; total_tokens];
-                let mut token_type_ids = vec![0i64; total_tokens];
+                input_ids.clear();
+                attention_mask.clear();
+                token_type_ids.clear();
+                input_ids.extend(ids.iter().take(seq_len).map(|&id| id as i64));
+                attention_mask.extend(mask.iter().take(seq_len).map(|&m| m as i64));
+                token_type_ids.extend(type_ids.iter().take(seq_len).map(|&t| t as i64));
 
-                for (b, enc) in batch.iter().enumerate() {
-                    let offset = b * max_seq_len;
-                    let ids = enc.get_ids();
-                    let mask = enc.get_attention_mask();
-                    let type_ids = enc.get_type_ids();
-                    let seq_len = ids.len().min(max_seq_len);
-
-                    for (i, &id) in ids.iter().take(seq_len).enumerate() {
-                        input_ids[offset + i] = id as i64;
-                    }
-                    for (i, &m) in mask.iter().take(seq_len).enumerate() {
-                        attention_mask[offset + i] = m as i64;
-                    }
-                    for (i, &t) in type_ids.iter().take(seq_len).enumerate() {
-                        token_type_ids[offset + i] = t as i64;
-                    }
-                }
-
-                let shape = [batch_size, max_seq_len];
+                let shape = [1usize, seq_len];
                 let input_ids_tensor = TensorRef::from_array_view((shape, input_ids.as_slice()))
                     .map_err(|e| {
                         RerankerError::Inference(format!("tensor input_ids failed: {e}"))
@@ -866,17 +873,12 @@ impl CrossEncoderReranker {
                         RerankerError::Inference(format!("tensor extraction failed: {e}"))
                     })?;
 
-                if extracted_data.len() == batch_size {
-                    logits.extend_from_slice(extracted_data);
-                } else if extracted_data.len() >= batch_size {
-                    let stride = extracted_data.len() / batch_size;
-                    for b in 0..batch_size {
-                        logits.push(extracted_data[b * stride]);
-                    }
+                if let Some(&first_logit) = extracted_data.first() {
+                    logits.push(first_logit);
                 } else {
                     return Err(RerankerError::Inference(format!(
-                        "unexpected output shape {:?} for batch_size {}",
-                        extracted_shape, batch_size
+                        "unexpected empty output shape {:?} for batch_size 1",
+                        extracted_shape
                     )));
                 }
             }
@@ -1288,13 +1290,15 @@ mod tests {
 
     #[test]
     fn test_reranker_contended_times_out_within_bounded_window() {
-        let reranker = Arc::new(CrossEncoderReranker::new_dummy_loaded());
+        let reranker = Arc::new(
+            CrossEncoderReranker::new_dummy_loaded().with_wait_timeout(Duration::from_millis(120)),
+        );
         let lock = reranker.dummy_session_lock().expect("dummy lock");
         let (tx_locked, rx_locked) = std::sync::mpsc::channel();
         let hold_guard = std::thread::spawn(move || {
             let _g = lock.lock();
             let _ = tx_locked.send(());
-            std::thread::sleep(std::time::Duration::from_millis(450));
+            std::thread::sleep(std::time::Duration::from_millis(350));
         });
         rx_locked.recv().unwrap();
 
@@ -1332,12 +1336,58 @@ mod tests {
             "contended reranker must return Contended error instead of blocking indefinitely, got Ok in {elapsed:?}"
         );
         assert!(
-            elapsed < std::time::Duration::from_millis(380),
-            "contended reranker wait must be bounded (~225ms), took {elapsed:?}"
+            elapsed < std::time::Duration::from_millis(280),
+            "contended reranker wait must be bounded (~120ms), took {elapsed:?}"
         );
         assert_eq!(
             score, 0.75,
             "fused score must remain untouched on contention"
+        );
+    }
+
+    #[test]
+    fn test_default_wait_timeout_absorbs_overlapping_rerank_hold() {
+        assert_eq!(DEFAULT_RERANK_WAIT_TIMEOUT, Duration::from_millis(2500));
+        let reranker = Arc::new(
+            CrossEncoderReranker::new_with_scorer(|_q, _doc| 3.0)
+                .with_wait_timeout(DEFAULT_RERANK_WAIT_TIMEOUT),
+        );
+        let lock = reranker.dummy_session_lock().expect("scorer session lock");
+        let (tx_locked, rx_locked) = std::sync::mpsc::channel();
+        let hold_guard = std::thread::spawn(move || {
+            let _g = lock.lock();
+            let _ = tx_locked.send(());
+            std::thread::sleep(Duration::from_millis(350));
+        });
+        rx_locked.recv().unwrap();
+
+        let mut results = vec![SearchResult {
+            path: PathBuf::from("notes/n1.md"),
+            title: "Overlap Test".to_string(),
+            score: 0.40,
+            snippet: "body".to_string(),
+            chunk_text: "body".to_string(),
+            id: "n1".to_string(),
+            date: None,
+            doc_type: Some("knowledge".to_string()),
+            status: Some("ready".to_string()),
+            tags: vec![],
+            confidence: None,
+            chunk_id: None,
+            matched_terms: 1,
+            matched_lexical_anchor: false,
+            modified: None,
+        }];
+        let res = reranker.rerank("query", &mut results, 10);
+        hold_guard.join().unwrap();
+        assert!(
+            res.is_ok(),
+            "default wait timeout must absorb a 350ms overlapping hold, got {res:?}"
+        );
+        assert!(
+            results[0].score > 0.9,
+            "overlapping call must receive cross-encoder score after wait, got {}",
+            results[0].score
         );
     }
 

@@ -5711,10 +5711,13 @@ mod part_b_concurrency_and_freshness_tests {
     }
 
     #[test]
-    fn item_4c_search_and_hydrate_degrade_gracefully_when_reranker_contended() {
+    fn item_4c_search_and_hydrate_fail_closed_when_reranker_contended() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let reranker = Arc::new(crate::rerank::CrossEncoderReranker::new_dummy_loaded());
+        let reranker = Arc::new(
+            crate::rerank::CrossEncoderReranker::new_dummy_loaded()
+                .with_wait_timeout(std::time::Duration::from_millis(120)),
+        );
         let server = PkbSearchServer::new(
             Arc::new(RwLock::new(VectorStore::new(
                 crate::embeddings::EMBEDDING_DIM,
@@ -5734,38 +5737,56 @@ mod part_b_concurrency_and_freshness_tests {
             "reranker degradation signal lattice",
         );
 
-        // Hold reranker session lock on another thread for 500ms (> ~225ms timeout)
+        // Hold reranker session lock on another thread for 600ms (> 120ms wait timeout)
         let lock = reranker.dummy_session_lock().expect("dummy lock");
         let (tx_locked, rx_locked) = std::sync::mpsc::channel();
         let hold_thread = std::thread::spawn(move || {
             let _g = lock.lock();
             let _ = tx_locked.send(());
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            std::thread::sleep(std::time::Duration::from_millis(600));
         });
         rx_locked.recv().unwrap();
 
+        // Non-exact search must withhold un-reranked fused hits rather than leaking them
         let search_res = server
             .handle_pkb_search(&serde_json::json!({
                 "query": "reranker degradation signal",
                 "format": "json",
             }))
-            .expect("contended reranker on search must degrade gracefully, not fail");
+            .expect("contended reranker on search must fail closed without erroring");
         let search_sc = search_res.structured_content.unwrap();
         assert_eq!(search_sc["reranker_loaded"], true);
         assert_eq!(search_sc["reranker_degraded"], true);
-        assert_eq!(search_sc["ranking"], "fused");
-        assert!(search_sc["total"].as_u64().unwrap_or(0) >= 1);
+        assert_eq!(search_sc["ranking"], "none");
+        assert_eq!(search_sc["total"], 0);
+        assert_eq!(search_sc["results"], serde_json::json!([]));
 
+        // Exact-ID search still returns its pinned 1.000 hit under contention
+        let exact_res = server
+            .handle_pkb_search(&serde_json::json!({
+                "query": "rerank-degrade-1",
+                "format": "json",
+            }))
+            .expect("exact-ID search must still return pinned hit under contention");
+        let exact_sc = exact_res.structured_content.unwrap();
+        assert_eq!(exact_sc["reranker_loaded"], true);
+        assert_eq!(exact_sc["reranker_degraded"], true);
+        assert_eq!(exact_sc["ranking"], "none");
+        assert_eq!(exact_sc["total"], 1);
+        assert_eq!(exact_sc["results"][0]["id"], "rerank-degrade-1");
+
+        // Hydrate must abstain overloaded rather than injecting un-reranked fused hits
         let hydrate_res = server
             .handle_hydrate(&serde_json::json!({
                 "prompt": "reranker degradation signal",
             }))
-            .expect("contended reranker on hydrate must degrade gracefully, not fail");
+            .expect("contended reranker on hydrate must abstain overloaded, not fail");
         let hydrate_sc = hydrate_res.structured_content.unwrap();
         assert_eq!(hydrate_sc["reranker_loaded"], true);
         assert_eq!(hydrate_sc["degraded"], true);
-        assert_eq!(hydrate_sc["ranking"], "fused");
-        assert_eq!(hydrate_sc["abstained"], false);
+        assert_eq!(hydrate_sc["ranking"], "none");
+        assert_eq!(hydrate_sc["abstained"], true);
+        assert_eq!(hydrate_sc["reason"], "overloaded");
 
         hold_thread.join().unwrap();
     }
