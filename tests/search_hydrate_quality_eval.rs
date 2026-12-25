@@ -936,9 +936,82 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
     seed_doc(
         &harness,
         "tasks/search-env-config.md",
-        "---\nid: search-env-config\ntitle: \"Configure Search Environment Variables\"\ntype: task\nstatus: ready\n---\n\nReference PR #520, env var AOPS_MODEL_PATH, and helper matches_type_filter when configuring lexical retrieval.",
+        "---\nid: search-env-config\ntitle: \"Configure Search Environment Variables\"\ntype: task\nstatus: ready\n---\n\nReference PR #520, env var AOPS_MODEL_PATH, path src/ranking.rs, and helper matches_type_filter when configuring lexical retrieval.",
         "completely unrelated embedding anchor zzz",
     );
+    // Ordinary hyphenated/unhyphenated modifier distractors and an all-stopword slash distractor
+    // (all with unrelated embeddings so dense cosine stays below the silence floor).
+    for (id, title, body, anchor) in [
+        (
+            "three-way-budget",
+            "Three-Way Funding Split",
+            "The lab uses a three-way split across compute, storage, and travel grants.",
+            "unrelated modifier anchor 001",
+        ),
+        (
+            "three-way-unhyphen",
+            "Department Funding Split",
+            "The lab uses a three way funding split across operating accounts.",
+            "unrelated modifier anchor 002",
+        ),
+        (
+            "long-term-strategy",
+            "Long-Term Capacity Plan",
+            "Our long-term capacity plan spans three budget cycles.",
+            "unrelated modifier anchor 003",
+        ),
+        (
+            "long-term-unhyphen",
+            "Multiyear Capacity Plan",
+            "Our long term capacity plan tracks cluster growth.",
+            "unrelated modifier anchor 004",
+        ),
+        (
+            "real-time-telemetry",
+            "Real-Time Telemetry Notes",
+            "Metrics ingest in real-time across edge collectors.",
+            "unrelated modifier anchor 005",
+        ),
+        (
+            "real-time-unhyphen",
+            "Collector Telemetry Notes",
+            "Metrics ingest in real time across edge collectors.",
+            "unrelated modifier anchor 006",
+        ),
+        (
+            "well-known-endpoint",
+            "Well-Known Endpoint Notes",
+            "Discovery serves metadata at a well-known endpoint.",
+            "unrelated modifier anchor 007",
+        ),
+        (
+            "well-known-unhyphen",
+            "Service Discovery Notes",
+            "Discovery uses a well known convention for health checks.",
+            "unrelated modifier anchor 008",
+        ),
+        (
+            "and-or-policy",
+            "Submission Policy",
+            "Attach notes and/or checklists before closing milestones.",
+            "unrelated modifier anchor 009",
+        ),
+        (
+            "prose-sota-note",
+            "Quantization Benchmark Notes",
+            "Our benchmark evaluates state-of-the-art quantization schedules.",
+            "unrelated modifier anchor 010",
+        ),
+    ] {
+        seed_doc(
+            &harness,
+            &format!("knowledge/{id}.md"),
+            &format!(
+                "---\nid: {id}\ntitle: \"{title}\"\ntype: knowledge\nstatus: active\nmodified: {today}\n---\n\n{body}"
+            ),
+            anchor,
+        );
+    }
     // Hyphenated and unhyphenated cross-encoder records plus a single-part distractor
     // (all with unrelated embeddings so dense cosine stays below the silence floor).
     seed_doc(
@@ -983,11 +1056,15 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         "Give me a chocolate cake recipe",
         "How do I make a cake recipe?",
         "Give me a step-by-step chocolate cake recipe",
+        "Give me a well-known chocolate cake recipe",
         "Explain the TCP three-way handshake",
         "How does the TCP handshake work?",
         "Suggest a yoga routine for lower back pain",
+        "Suggest a long-term yoga routine for lower back pain",
+        "Suggest a state-of-the-art yoga routine for lower back pain",
         "How do I make a lasagne recipe?",
         "How do I make a sourdough starter?",
+        "Give me a real-time sourdough starter schedule",
         "How many legs does a spider have?",
     ] {
         let bm25_hits = harness.store.read().search_bm25(
@@ -1009,11 +1086,79 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         );
     }
 
+    // Explicitly verify each seeded hyphenated/unhyphenated modifier distractor hits BM25
+    // with >= 2 terms and no lexical anchor.
+    for (prompt, expected_distractors) in [
+        (
+            "Explain the TCP three-way handshake",
+            &["three-way-budget", "three-way-unhyphen"][..],
+        ),
+        (
+            "Suggest a long-term yoga routine for lower back pain",
+            &["long-term-strategy", "long-term-unhyphen"][..],
+        ),
+        (
+            "Give me a real-time sourdough starter schedule",
+            &["real-time-telemetry", "real-time-unhyphen"][..],
+        ),
+        (
+            "Give me a well-known chocolate cake recipe",
+            &["well-known-endpoint", "well-known-unhyphen"][..],
+        ),
+        (
+            "Suggest a state-of-the-art yoga routine for lower back pain",
+            &["prose-sota-note"][..],
+        ),
+    ] {
+        let bm25_hits = harness.store.read().search_bm25(
+            prompt,
+            20,
+            &harness.root,
+            None,
+            None,
+            None,
+            None,
+        );
+        for id in expected_distractors {
+            let hit = bm25_hits
+                .iter()
+                .find(|h| h.id == *id)
+                .unwrap_or_else(|| panic!("expected BM25 hit {id} for {prompt:?}, got {bm25_hits:?}"));
+            assert!(
+                hit.matched_terms >= 2 && !hit.matched_lexical_anchor,
+                "expected >=2 terms and no anchor on {id} for {prompt:?}, got {hit:?}"
+            );
+        }
+    }
+    let and_or_bm25 = harness.store.read().search_bm25(
+        "Give me a chocolate cake recipe and/or frosting",
+        20,
+        &harness.root,
+        None,
+        None,
+        None,
+        None,
+    );
+    let and_or_hit = and_or_bm25
+        .iter()
+        .find(|h| h.id == "and-or-policy")
+        .unwrap_or_else(|| panic!("expected BM25 hit and-or-policy, got {and_or_bm25:?}"));
+    assert!(
+        !and_or_hit.matched_lexical_anchor,
+        "and/or distractor must not trigger a lexical anchor: {and_or_hit:?}"
+    );
+    assert!(
+        and_or_bm25.iter().all(|h| !h.matched_lexical_anchor),
+        "and/or off-topic prompt must not trigger any lexical anchor: {and_or_bm25:?}"
+    );
+
     // 1. All seven off-topic prompts (and natural phrasings) must return 0 in search and abstain in hydrate.
     let offtopic_prompts = [
         "Give me a chocolate cake recipe",
         "How do I make a cake recipe?",
         "Give me a step-by-step chocolate cake recipe",
+        "Give me a well-known chocolate cake recipe",
+        "Give me a chocolate cake recipe and/or frosting",
         "a cake recipe",
         "chocolate cake recipe",
         "What is the capital of Mongolia?",
@@ -1021,11 +1166,14 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         "the TCP handshake",
         "How does the TCP handshake work?",
         "Suggest a yoga routine for lower back pain",
+        "Suggest a long-term yoga routine for lower back pain",
+        "Suggest a state-of-the-art yoga routine for lower back pain",
         "a yoga routine for back pain",
         "a yoga routine",
         "How do I make a lasagne recipe?",
         "a lasagne recipe",
         "How do I make a sourdough starter?",
+        "Give me a real-time sourdough starter schedule",
         "a sourdough starter",
         "How many legs does a spider have?",
     ];
@@ -1129,6 +1277,11 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         ("Why did we revert PR #520 last week?", "search-env-config", &[][..]),
         ("Why did we revert PR 520 last week?", "search-env-config", &[][..]),
         ("Why did we revert #520 last week?", "search-env-config", &[][..]),
+        (
+            "Check src/ranking.rs for the silence floor setting",
+            "search-env-config",
+            &[][..],
+        ),
         ("When is the 2026J milestone scheduled?", "cohort-2026j", &[][..]),
     ] {
         let s = server
@@ -1184,67 +1337,141 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         }
     }
 
-    // 3b. Bare and wrapped hyphenated term ("cross-encoder") finds both hyphenated and
-    // unhyphenated records while excluding a single-part ("cross"-only) distractor.
-    for query in [
-        "cross-encoder",
-        "Where is cross-encoder configured in staging deployment?",
-    ] {
-        let s = server
-            .dispatch_tool_sync(
-                "search",
-                &json!({
-                    "query": query,
-                    "limit": 5,
-                    "format": "json"
-                }),
-            )
-            .unwrap()
-            .structured_content
-            .unwrap();
-        let s_ids = result_ids(&s, "results");
-        assert!(
-            s_ids.contains(&"cross-encoder-config".to_string()),
-            "missing hyphenated cross-encoder hit in search for {query:?}: {s_ids:?}"
-        );
-        assert!(
-            s_ids.contains(&"cross-encoder-notes".to_string()),
-            "missing unhyphenated cross-encoder hit in search for {query:?}: {s_ids:?}"
-        );
-        assert!(
-            !s_ids.contains(&"cross-team-note".to_string()),
-            "single-part distractor leaked into search for {query:?}: {s_ids:?}"
-        );
+    // 3b. Bare hyphenated term ("cross-encoder") finds both hyphenated and unhyphenated
+    // records via coverage_terms_v2 (2/2) while excluding a single-part ("cross"-only) distractor.
+    // A multi-term dense-silent query meeting ceil(0.75 * Q) also recalls cross-encoder-config.
+    let bare_s = server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": "cross-encoder",
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let bare_s_ids = result_ids(&bare_s, "results");
+    assert!(
+        bare_s_ids.contains(&"cross-encoder-config".to_string()),
+        "missing hyphenated cross-encoder hit in search: {bare_s_ids:?}"
+    );
+    assert!(
+        bare_s_ids.contains(&"cross-encoder-notes".to_string()),
+        "missing unhyphenated cross-encoder hit in search: {bare_s_ids:?}"
+    );
+    assert!(
+        !bare_s_ids.contains(&"cross-team-note".to_string()),
+        "single-part distractor leaked into search: {bare_s_ids:?}"
+    );
 
-        let h = server
-            .dispatch_tool_sync(
-                "hydrate",
-                &json!({
-                    "prompt": query,
-                    "prompt_kind": "agent"
-                }),
-            )
-            .unwrap()
-            .structured_content
-            .unwrap();
-        assert_eq!(
-            h["abstained"], false,
-            "cross-encoder hydrate abstained for {query:?}: {h}"
-        );
-        let h_ids = result_ids(&h, "items");
-        assert!(
-            h_ids.contains(&"cross-encoder-config".to_string()),
-            "missing hyphenated cross-encoder hit in hydrate for {query:?}: {h_ids:?}"
-        );
-        assert!(
-            h_ids.contains(&"cross-encoder-notes".to_string()),
-            "missing unhyphenated cross-encoder hit in hydrate for {query:?}: {h_ids:?}"
-        );
-        assert!(
-            !h_ids.contains(&"cross-team-note".to_string()),
-            "single-part distractor leaked into hydrate for {query:?}: {h_ids:?}"
-        );
-    }
+    let bare_h = server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "cross-encoder",
+                "prompt_kind": "agent"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(bare_h["abstained"], false, "cross-encoder hydrate abstained: {bare_h}");
+    let bare_h_ids = result_ids(&bare_h, "items");
+    assert!(
+        bare_h_ids.contains(&"cross-encoder-config".to_string()),
+        "missing hyphenated cross-encoder hit in hydrate: {bare_h_ids:?}"
+    );
+    assert!(
+        bare_h_ids.contains(&"cross-encoder-notes".to_string()),
+        "missing unhyphenated cross-encoder hit in hydrate: {bare_h_ids:?}"
+    );
+    assert!(
+        !bare_h_ids.contains(&"cross-team-note".to_string()),
+        "single-part distractor leaked into hydrate: {bare_h_ids:?}"
+    );
+
+    let covered_query = "cross-encoder reranker ONNX sessions";
+    let cov_s = server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": covered_query,
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let cov_s_ids = result_ids(&cov_s, "results");
+    assert!(
+        cov_s_ids.contains(&"cross-encoder-config".to_string()),
+        "missing cross-encoder-config in search for {covered_query:?}: {cov_s_ids:?}"
+    );
+    assert!(
+        !cov_s_ids.contains(&"cross-team-note".to_string()),
+        "single-part distractor leaked into search for {covered_query:?}: {cov_s_ids:?}"
+    );
+    let cov_h = server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": covered_query,
+                "prompt_kind": "agent"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(cov_h["abstained"], false, "covered cross-encoder hydrate abstained: {cov_h}");
+    let cov_h_ids = result_ids(&cov_h, "items");
+    assert!(
+        cov_h_ids.contains(&"cross-encoder-config".to_string()),
+        "missing cross-encoder-config in hydrate for {covered_query:?}: {cov_h_ids:?}"
+    );
+    assert!(
+        !cov_h_ids.contains(&"cross-team-note".to_string()),
+        "single-part distractor leaked into hydrate for {covered_query:?}: {cov_h_ids:?}"
+    );
+
+    // Documented trade-off: a plain hyphenated compound wrapped in longer dense-silent prose
+    // (2/5 < ceil(0.75 * 5) = 4, no lexical anchor) abstains so ordinary hyphenated modifiers
+    // in off-topic prompts do not bypass the dense-silent gate.
+    let wrapped_cross = "Where is cross-encoder configured in staging deployment?";
+    let wrapped_s = server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": wrapped_cross,
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        wrapped_s["showing"], 0,
+        "expected dense-silent wrapped plain hyphenated query to abstain in search, got {wrapped_s}"
+    );
+    let wrapped_h = server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": wrapped_cross,
+                "prompt_kind": "agent"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        wrapped_h["abstained"], true,
+        "expected dense-silent wrapped plain hyphenated query to abstain in hydrate, got {wrapped_h}"
+    );
+    assert_eq!(wrapped_h["reason"], "below_floor");
 
     // 4. Exact-ID pin still returns 1.000 even when dense is below the silence floor.
     let exact_search = server

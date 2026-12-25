@@ -527,13 +527,15 @@ fn canonical_v2_term(token: &str, stemmer: &rust_stemmers::Stemmer) -> Option<St
 }
 
 /// Query lexical analysis for dense-silent gating: non-double-counted coverage terms
-/// and specific lexical anchors (identifiers, `#`/`PR`/`issue` numeric references, and
-/// multi-part hyphenated compounds matched hyphenated or as adjacent unhyphenated words).
+/// and specific lexical anchors (§5.1 identifiers excluding all-stopword slash tokens,
+/// `#`/`PR`/`issue` numeric references, and multi-hyphen kebab-case slugs matching a
+/// candidate's document `id`). Ordinary hyphenated prose compounds are not anchors.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct QueryLexicalPlan {
     pub(crate) coverage_terms: HashSet<String>,
     pub(crate) exact_anchor_terms: HashSet<String>,
     pub(crate) anchor_phrases: Vec<Vec<String>>,
+    pub(crate) id_slug_anchors: HashSet<String>,
 }
 
 /// Build the v2 [`QueryLexicalPlan`] for `text` using the exact same token preprocessing
@@ -617,8 +619,12 @@ pub(crate) fn query_lexical_plan_v2(text: &str) -> QueryLexicalPlan {
         }
 
         // (b) Specific lexical anchors
+        let is_slash_path = clean_token.contains('/')
+            && clean_token
+                .split('/')
+                .any(|part| !part.is_empty() && !is_stopword(part));
         let is_id_token = clean_token.contains('_')
-            || clean_token.contains('/')
+            || is_slash_path
             || clean_token.contains('\\')
             || (clean_token.chars().any(|c| c.is_ascii_alphabetic())
                 && clean_token.chars().any(|c| c.is_ascii_digit()));
@@ -652,18 +658,14 @@ pub(crate) fn query_lexical_plan_v2(text: &str) -> QueryLexicalPlan {
             }
         }
 
-        if !is_id_token && clean_token.contains('-') {
-            let sub_seq: Vec<String> = clean_token
+        if !is_id_token && clean_token.matches('-').count() >= 2 {
+            let distinct: HashSet<String> = clean_token
                 .split('-')
                 .filter(|p| !p.is_empty())
                 .filter_map(|p| canonical_v2_term(p, &stemmer))
                 .collect();
-            let distinct: HashSet<&str> = sub_seq.iter().map(String::as_str).collect();
             if distinct.len() >= 2 {
-                if let Some(term) = canonical_v2_term(&clean_token, &stemmer) {
-                    plan.exact_anchor_terms.insert(term);
-                }
-                plan.anchor_phrases.push(sub_seq);
+                plan.id_slug_anchors.insert(clean_token.clone());
             }
         }
 
@@ -1204,13 +1206,16 @@ impl Bm25Index {
 
             if !m_anchor {
                 m_anchor = lex_plan.as_ref().is_some_and(|p| {
-                    p.anchor_phrases.iter().any(|phrase| {
-                        !phrase.is_empty()
-                            && chunk
-                                .ordered_tokens
-                                .windows(phrase.len())
-                                .any(|w| w == phrase.as_slice())
-                    })
+                    p.id_slug_anchors
+                        .iter()
+                        .any(|slug| chunk.id.eq_ignore_ascii_case(slug))
+                        || p.anchor_phrases.iter().any(|phrase| {
+                            !phrase.is_empty()
+                                && chunk
+                                    .ordered_tokens
+                                    .windows(phrase.len())
+                                    .any(|w| w == phrase.as_slice())
+                        })
                 });
             }
 
@@ -1835,7 +1840,7 @@ mod tests {
             &mut idx,
             "doc_env_pr",
             "Search Config",
-            "Set AOPS_MODEL_PATH after reverting PR #520 in staging.",
+            "Set AOPS_MODEL_PATH in src/ranking.rs after reverting PR #520 in staging.",
         );
         seed(
             &mut idx,
@@ -1861,8 +1866,38 @@ mod tests {
             "Checklist",
             "Follow-up notes using a step-by-step template.",
         );
+        seed(
+            &mut idx,
+            "doc_three_way_hyphen",
+            "Three-Way Funding Split",
+            "The lab uses a three-way split across compute, storage, and travel grants.",
+        );
+        seed(
+            &mut idx,
+            "doc_three_way_unhyphen",
+            "Department Funding Split",
+            "The lab uses a three way funding split across departments.",
+        );
+        seed(
+            &mut idx,
+            "doc_and_or",
+            "Submission Policy",
+            "Attach notes and/or checklists before closing milestones.",
+        );
+        seed(
+            &mut idx,
+            "old-review-task",
+            "Audit Legacy Checklist",
+            "Completed legacy checklist audit.",
+        );
+        seed(
+            &mut idx,
+            "doc_prose_slug",
+            "Mention Notes",
+            "Compare old-review-task and state-of-the-art designs.",
+        );
 
-        // Bare "cross-encoder": both hyphenated and unhyphenated match 2/2 + anchor;
+        // Bare "cross-encoder": both hyphenated and unhyphenated match 2/2 with no anchor;
         // "cross"-only gets 1 term and no anchor.
         let cross_hits = idx.search("cross-encoder", 10, root, None, None, None, None);
         fn find_hit<'a>(
@@ -1875,10 +1910,10 @@ mod tests {
         }
         let h_hy = find_hit(&cross_hits, "doc_hyphen");
         assert_eq!(h_hy.matched_terms, 2);
-        assert!(h_hy.matched_lexical_anchor);
+        assert!(!h_hy.matched_lexical_anchor);
         let h_un = find_hit(&cross_hits, "doc_unhyphen");
         assert_eq!(h_un.matched_terms, 2);
-        assert!(h_un.matched_lexical_anchor);
+        assert!(!h_un.matched_lexical_anchor);
         let h_co = find_hit(&cross_hits, "doc_cross_only");
         assert_eq!(h_co.matched_terms, 1);
         assert!(!h_co.matched_lexical_anchor);
@@ -1920,6 +1955,17 @@ mod tests {
         assert!(find_hit(&pr_plain_hits, "doc_env_pr").matched_lexical_anchor);
         assert!(find_hit(&pr_plain_hits, "doc_pr_unprefixed").matched_lexical_anchor);
 
+        let slash_hits = idx.search(
+            "Check src/ranking.rs for the floor constant",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(find_hit(&slash_hits, "doc_env_pr").matched_lexical_anchor);
+
         let cross_wrapped = idx.search(
             "Where is cross-encoder configured in staging?",
             10,
@@ -1929,11 +1975,11 @@ mod tests {
             None,
             None,
         );
-        assert!(find_hit(&cross_wrapped, "doc_hyphen").matched_lexical_anchor);
-        assert!(find_hit(&cross_wrapped, "doc_unhyphen").matched_lexical_anchor);
+        assert!(!find_hit(&cross_wrapped, "doc_hyphen").matched_lexical_anchor);
+        assert!(!find_hit(&cross_wrapped, "doc_unhyphen").matched_lexical_anchor);
         assert!(!find_hit(&cross_wrapped, "doc_cross_only").matched_lexical_anchor);
 
-        // Plain acronym TCP + "way" does not trigger a lexical anchor.
+        // Plain acronym TCP + "way" and hyphenated/unhyphenated "three-way" do not trigger anchors.
         let tcp_hits = idx.search(
             "Explain the TCP three-way handshake",
             10,
@@ -1944,13 +1990,64 @@ mod tests {
             None,
         );
         assert!(!find_hit(&tcp_hits, "doc_tcp_way").matched_lexical_anchor);
+        assert!(!find_hit(&tcp_hits, "doc_three_way_hyphen").matched_lexical_anchor);
+        assert!(!find_hit(&tcp_hits, "doc_three_way_unhyphen").matched_lexical_anchor);
 
-        // Non-distinct hyphenated fillers ("follow-up", "step-by-step") produce no anchors.
-        for filler in ["follow-up", "step-by-step"] {
-            let plan = query_lexical_plan_v2(filler);
+        // All-stopword slash token ("and/or") does not trigger an anchor.
+        let and_or_hits = idx.search(
+            "Give me a chocolate cake recipe and/or frosting",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(!find_hit(&and_or_hits, "doc_and_or").matched_lexical_anchor);
+
+        // Multi-hyphen kebab-case slug matches only its own document id, never prose mentions.
+        let slug_hits = idx.search(
+            "Check old-review-task for legacy checklist history",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(find_hit(&slug_hits, "old-review-task").matched_lexical_anchor);
+        assert!(!find_hit(&slug_hits, "doc_prose_slug").matched_lexical_anchor);
+
+        let sota_hits = idx.search(
+            "Suggest a state-of-the-art yoga routine",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(!find_hit(&sota_hits, "doc_prose_slug").matched_lexical_anchor);
+
+        // Plain hyphenated compounds, stopword/repeated multi-hyphen fillers, and all-stopword slash tokens produce no anchors.
+        for non_anchor in [
+            "follow-up",
+            "step-by-step",
+            "end-to-end",
+            "up-to-date",
+            "three-way",
+            "long-term",
+            "real-time",
+            "well-known",
+            "cross-encoder",
+            "and/or",
+        ] {
+            let plan = query_lexical_plan_v2(non_anchor);
             assert!(
-                plan.exact_anchor_terms.is_empty() && plan.anchor_phrases.is_empty(),
-                "{filler} must not produce lexical anchors: {plan:?}"
+                plan.exact_anchor_terms.is_empty()
+                    && plan.anchor_phrases.is_empty()
+                    && plan.id_slug_anchors.is_empty(),
+                "{non_anchor} must not produce lexical anchors: {plan:?}"
             );
         }
     }
