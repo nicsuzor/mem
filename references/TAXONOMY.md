@@ -123,7 +123,7 @@ By defining required steps (including verification), workflows ensure that work 
 
 ### Step
 
-One unit within a workflow. Has a clear purpose, an expected output, and may specify which skill is needed to execute it.
+One unit within a workflow. Has a clear purpose and an expected output.
 
 ### Skill
 
