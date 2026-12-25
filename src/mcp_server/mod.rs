@@ -2062,7 +2062,9 @@ impl PkbSearchServer {
 
         // 3. Scan disk outside locks and enqueue new/changed/empty-embedding docs.
         let files = crate::pkb::scan_directory(&self.pkb_root);
+        let failed_paths: std::collections::HashSet<PathBuf> = self.embed_failures.lock().clone();
         let mut queued_count = 0usize;
+        let mut failures_cleared = false;
         let mut new_stamps: HashMap<PathBuf, crate::vectordb::FileStamp> = HashMap::new();
 
         for file_path in &files {
@@ -2086,6 +2088,7 @@ impl PkbSearchServer {
                 let type_matches_graph = graph_types.get(id).is_none_or(|gt| gt == stored_doc_type);
                 if !*is_empty_embeddings
                     && type_matches_graph
+                    && !failed_paths.contains(&rel_path_buf)
                     && cached_stamps.get(&rel_path_buf) == Some(&current_stamp)
                 {
                     continue;
@@ -2108,7 +2111,7 @@ impl PkbSearchServer {
                 self.schedule_embed(doc);
                 queued_count += 1;
             } else {
-                self.embed_failures.lock().remove(&rel_path_buf);
+                failures_cleared |= self.embed_failures.lock().remove(&rel_path_buf);
                 new_stamps.insert(rel_path_buf, current_stamp);
             }
         }
@@ -2129,7 +2132,7 @@ impl PkbSearchServer {
             crate::vectordb::VectorStore::save_stamps_to_path(&self.db_path, &stamps_snapshot);
         }
 
-        if queued_count == 0 && (evicted_count > 0 || failures_pruned) {
+        if queued_count == 0 && (evicted_count > 0 || failures_pruned || failures_cleared) {
             self.refresh_reindex_outcome();
         }
 
@@ -2310,8 +2313,13 @@ impl PkbSearchServer {
 
         match (entry_exists, body_unchanged) {
             (true, true) => {
-                if let Err(e) = self.store.read().check_duplicate_id(&doc_id, &doc.path) {
-                    tracing::error!("try_upsert_document duplicate ID check failed: {e}; skipping vector store update");
+                let dup_check = self.store.read().check_duplicate_id(&doc_id, &doc.path);
+                if let Err(e) = dup_check {
+                    tracing::error!(
+                        "try_upsert_document duplicate ID check failed: {e}; skipping vector store update"
+                    );
+                    self.embed_failures.lock().insert(doc.path.clone());
+                    self.refresh_reindex_outcome();
                     return;
                 }
                 // Body unchanged: just patch metadata fields (cheap).
@@ -2327,6 +2335,10 @@ impl PkbSearchServer {
                     store_write.set_doc_aliases_map_only(&doc_id, aliases);
                     store_write
                         .apply_prepared(crate::vectordb::PreparedUpsert::MetadataOnly(patch));
+                }
+                let cleared_failure = self.embed_failures.lock().remove(&doc.path);
+                if cleared_failure {
+                    self.refresh_reindex_outcome();
                 }
                 tracing::debug!(
                     target: "perf::vector",
@@ -2348,8 +2360,13 @@ impl PkbSearchServer {
                 }
 
                 // Fallback: patch metadata now, queue re-embed for later.
-                if let Err(e) = self.store.read().check_duplicate_id(&doc_id, &doc.path) {
-                    tracing::error!("try_upsert_document duplicate ID check failed: {e}; skipping metadata patch and embed queue");
+                let dup_check = self.store.read().check_duplicate_id(&doc_id, &doc.path);
+                if let Err(e) = dup_check {
+                    tracing::error!(
+                        "try_upsert_document duplicate ID check failed: {e}; skipping metadata patch and embed queue"
+                    );
+                    self.embed_failures.lock().insert(doc.path.clone());
+                    self.refresh_reindex_outcome();
                     return;
                 }
                 let patch = crate::vectordb::VectorStore::prepare_metadata_patch(doc);
@@ -2362,6 +2379,8 @@ impl PkbSearchServer {
                     tracing::error!(
                         "Duplicate ID check failed on metadata patch: {e}; skipping embed queue"
                     );
+                    self.embed_failures.lock().insert(doc.path.clone());
+                    self.refresh_reindex_outcome();
                     return;
                 }
                 if let Err(e) = crate::vectordb::VectorStore::append_wal_record(
@@ -5003,6 +5022,244 @@ mod index_integrity_and_health_tests {
         healthy_server.schedule_embed(changed_seed);
         healthy_server.schedule_embed(skel_doc);
         assert_eq!(healthy_server.last_reindex.read().outcome, "ok");
+    }
+
+    #[test]
+    fn try_upsert_document_duplicate_id_records_and_clears_embed_failures_across_branches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+
+        let orig_path = root.join("notes/orig.md");
+        std::fs::write(
+            &orig_path,
+            "---\nid: shared-id\ntitle: Original Note\ntype: knowledge\n---\nInitial body.\n",
+        )
+        .unwrap();
+        let orig_doc = crate::pkb::parse_file_relative(&orig_path, root).unwrap();
+
+        let store = Arc::new(RwLock::new(VectorStore::new(3)));
+        let server = PkbSearchServer::new(
+            Arc::clone(&store),
+            Arc::new(Embedder::new_dummy()),
+            root.to_path_buf(),
+            root.join("db.bin"),
+            Arc::new(RwLock::new(GraphStore::build_from_directory(root))),
+        );
+        server.try_upsert_document(&orig_doc);
+        server.rebuild_graph();
+        assert_eq!(server.last_reindex.read().outcome, "ok");
+
+        // Subcase A: (true, false) fallback via body > INLINE_EMBED_MAX_BYTES
+        let large_body = "x".repeat(PkbSearchServer::INLINE_EMBED_MAX_BYTES + 128);
+        let dup_fallback_path = root.join("notes/dup-fallback.md");
+        std::fs::write(
+            &dup_fallback_path,
+            format!(
+                "---\nid: shared-id\ntitle: Dup Fallback\ntype: knowledge\n---\n{large_body}\n"
+            ),
+        )
+        .unwrap();
+        let dup_fallback = crate::pkb::parse_file_relative(&dup_fallback_path, root).unwrap();
+        server.try_upsert_document(&dup_fallback);
+        assert!(
+            server.embed_pending.lock().is_empty(),
+            "rejected duplicate ID must not queue async schedule_embed"
+        );
+        assert!(
+            server
+                .embed_failures
+                .lock()
+                .contains(&PathBuf::from("notes/dup-fallback.md")),
+            "fallback duplicate ID failure must be recorded in embed_failures"
+        );
+        let fallback_outcome = server.last_reindex.read().outcome.clone();
+        assert!(
+            fallback_outcome.starts_with("partial:")
+                && fallback_outcome.contains("1 embed failure(s)"),
+            "expected partial outcome naming 1 embed failure, got: {fallback_outcome}"
+        );
+
+        // Resolve Subcase A by giving the file a unique ID
+        std::fs::write(
+            &dup_fallback_path,
+            format!(
+                "---\nid: unique-fallback\ntitle: Resolved Fallback\ntype: knowledge\n---\n{large_body}\n"
+            ),
+        )
+        .unwrap();
+        let resolved_fallback = crate::pkb::parse_file_relative(&dup_fallback_path, root).unwrap();
+        server.rebuild_graph();
+        server.try_upsert_document(&resolved_fallback);
+        assert!(server.embed_failures.lock().is_empty());
+        assert_eq!(server.last_reindex.read().outcome, "ok");
+
+        // Subcase B: (true, false) fallback via broken inline embedder on <= 4 KB doc
+        let missing_embedder = Arc::new(Embedder::from_config(
+            crate::embeddings::EmbeddingConfig::for_dir(
+                &root.join("missing-models"),
+                crate::embeddings::ModelVariant::Fp32,
+            ),
+        ));
+        let broken_server = PkbSearchServer::new(
+            Arc::clone(&store),
+            missing_embedder,
+            root.to_path_buf(),
+            root.join("db.bin"),
+            Arc::new(RwLock::new(GraphStore::build_from_directory(root))),
+        );
+        let dup_broken_inline = crate::pkb::PkbDocument {
+            path: PathBuf::from("notes/dup-broken-inline.md"),
+            title: "Dup Broken Inline".to_string(),
+            doc_type: Some("knowledge".to_string()),
+            status: None,
+            tags: Vec::new(),
+            modified: None,
+            consolidated: None,
+            consolidated_at: None,
+            body: "Small colliding body.".to_string(),
+            content_hash: "broken-inline-body-hash".to_string(),
+            file_hash: "broken-inline-file-hash".to_string(),
+            frontmatter: Some(serde_json::json!({ "id": "shared-id" })),
+        };
+        broken_server.try_upsert_document(&dup_broken_inline);
+        assert!(
+            broken_server.embed_pending.lock().is_empty(),
+            "rejected duplicate ID must not queue async schedule_embed"
+        );
+        assert!(
+            broken_server
+                .embed_failures
+                .lock()
+                .contains(&PathBuf::from("notes/dup-broken-inline.md")),
+            "broken inline fallback duplicate ID failure must be recorded in embed_failures"
+        );
+        let broken_outcome = broken_server.last_reindex.read().outcome.clone();
+        assert!(
+            broken_outcome.starts_with("partial:") && broken_outcome.contains("1 embed failure(s)"),
+            "expected partial outcome naming 1 embed failure, got: {broken_outcome}"
+        );
+
+        // Subcase C: (true, true) metadata-only branch — record on collision and clear on resolution
+        let dup_meta_path = root.join("notes/dup-meta.md");
+        std::fs::write(
+            &dup_meta_path,
+            "---\nid: shared-id\ntitle: Duplicate Meta\ntype: knowledge\n---\nInitial body.\n",
+        )
+        .unwrap();
+        let dup_meta = crate::pkb::parse_file_relative(&dup_meta_path, root).unwrap();
+        server.try_upsert_document(&dup_meta);
+        assert!(
+            server
+                .embed_failures
+                .lock()
+                .contains(&PathBuf::from("notes/dup-meta.md")),
+            "metadata-only duplicate ID failure must be recorded in embed_failures"
+        );
+        let meta_outcome = server.last_reindex.read().outcome.clone();
+        assert!(
+            meta_outcome.starts_with("partial:") && meta_outcome.contains("1 embed failure(s)"),
+            "expected partial outcome naming 1 embed failure, got: {meta_outcome}"
+        );
+
+        // Resolve dup-meta by assigning a unique ID
+        std::fs::write(
+            &dup_meta_path,
+            "---\nid: unique-meta\ntitle: Resolved Meta\ntype: knowledge\n---\nInitial body.\n",
+        )
+        .unwrap();
+        let resolved_meta = crate::pkb::parse_file_relative(&dup_meta_path, root).unwrap();
+        server.rebuild_graph();
+        server.try_upsert_document(&resolved_meta);
+        assert!(server.embed_failures.lock().is_empty());
+        assert_eq!(server.last_reindex.read().outcome, "ok");
+
+        // Directly verify (true, true) clears a previously recorded failure when metadata patch succeeds
+        server
+            .embed_failures
+            .lock()
+            .insert(PathBuf::from("notes/orig.md"));
+        server.refresh_reindex_outcome();
+        assert_eq!(
+            server.last_reindex.read().outcome,
+            "partial: 1 embed failure(s)"
+        );
+        std::fs::write(
+            &orig_path,
+            "---\nid: shared-id\ntitle: Original Note Updated\ntype: knowledge\n---\nInitial body.\n",
+        )
+        .unwrap();
+        let updated_orig_meta = crate::pkb::parse_file_relative(&orig_path, root).unwrap();
+        server.try_upsert_document(&updated_orig_meta);
+        assert!(
+            !server
+                .embed_failures
+                .lock()
+                .contains(&PathBuf::from("notes/orig.md")),
+            "successful metadata-only upsert must clear prior failure"
+        );
+        assert_eq!(server.last_reindex.read().outcome, "ok");
+    }
+
+    #[test]
+    fn reconcile_vector_store_refreshes_outcome_when_failed_file_reverted_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+
+        let seed_contents =
+            "---\nid: seed\ntitle: Seed\ntype: knowledge\n---\nInitial seed body.\n";
+        let seed_path = root.join("notes/seed.md");
+        std::fs::write(&seed_path, seed_contents).unwrap();
+        let seed_doc = crate::pkb::parse_file_relative(&seed_path, root).unwrap();
+        let seed_stamp = crate::vectordb::FileStamp::from_path(&seed_path).unwrap();
+
+        let mut store = VectorStore::new(3);
+        store.insert_precomputed(&seed_doc, vec![seed_doc.body.clone()], vec![vec![0.1; 3]]);
+        let mut stamps = HashMap::new();
+        stamps.insert(PathBuf::from("notes/seed.md"), seed_stamp);
+        store.set_stamps(stamps);
+        let store = Arc::new(RwLock::new(store));
+
+        let missing_embedder = Arc::new(Embedder::from_config(
+            crate::embeddings::EmbeddingConfig::for_dir(
+                &root.join("missing-models"),
+                crate::embeddings::ModelVariant::Fp32,
+            ),
+        ));
+        let server = PkbSearchServer::new(
+            Arc::clone(&store),
+            missing_embedder,
+            root.to_path_buf(),
+            root.join("db.bin"),
+            Arc::new(RwLock::new(GraphStore::build_from_directory(root))),
+        );
+        assert_eq!(server.last_reindex.read().outcome, "ok");
+
+        // Modify seed on disk and fail background embedding
+        std::fs::write(
+            &seed_path,
+            "---\nid: seed\ntitle: Seed\ntype: knowledge\n---\nChanged seed body.\n",
+        )
+        .unwrap();
+        let changed_seed = crate::pkb::parse_file_relative(&seed_path, root).unwrap();
+        server.schedule_embed(changed_seed);
+        assert!(server
+            .embed_failures
+            .lock()
+            .contains(&PathBuf::from("notes/seed.md")));
+        assert_eq!(
+            server.last_reindex.read().outcome,
+            "partial: 1 embed failure(s)"
+        );
+
+        // Revert seed on disk back to its indexed contents and reconcile
+        std::fs::write(&seed_path, seed_contents).unwrap();
+        let (queued, evicted) = server.reconcile_vector_store();
+        assert_eq!(queued, 0);
+        assert_eq!(evicted, 0);
+        assert!(server.embed_failures.lock().is_empty());
+        assert_eq!(server.last_reindex.read().outcome, "ok");
     }
 
     #[test]
