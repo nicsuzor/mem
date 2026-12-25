@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.20](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.19...mem-v2.0.0-pre.20) (2026-12-25)
+
+
+### Bug Fixes
+
+* **search:** tighten dense-silent lexical coverage and document retrieval purpose ([#951](https://github.com/nicsuzor/mem/issues/951)) ([#975](https://github.com/nicsuzor/mem/issues/975)) ([455f0c4](https://github.com/nicsuzor/mem/commit/455f0c44a8ced03b2203091bbd8564577e2aa71e))
+
 ## [2.0.0-pre.19](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.18...mem-v2.0.0-pre.19) (2026-12-24)
 
 
