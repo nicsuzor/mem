@@ -687,6 +687,253 @@ fn test_locate_strictly_enforces_domain_and_abstains_cleanly() {
     assert_eq!(unrelated["candidates"].as_array().unwrap().len(), 0);
 }
 
+#[test]
+fn test_locate_abstains_on_incidental_body_overlaps_and_substrings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::create_dir_all(root.join("contacts")).unwrap();
+
+    // Index router linking to a large inventory note and a contact record that each share
+    // only incidental tokens or partial substrings with an off-topic multi-word query.
+    std::fs::write(
+        root.join("notes/idx-supplies.md"),
+        "---\nid: idx-supplies\ntitle: Workshop Supplies Index\ntype: index\n---\n\n## Inventory\n- Hardware and fasteners -> [[inv-hardware]]\n- Vendor directory -> [[contact-vendor]]\n- Calibration manual -> [[doc-calibration]]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/inv-hardware.md"),
+        "---\nid: inv-hardware\ntitle: Workshop Inventory 2024\ntype: work\n---\n\n| Item | Notes |\n|---|---|\n| Heavy brass bolt M8 | Drawer 2 |\n| Canvas apron | Bench |\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("contacts/contact-vendor.md"),
+        "---\nid: contact-vendor\ntitle: Sam Rivera\ntype: contact\n---\n\nSupplies compassionate support for local clubs.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/doc-calibration.md"),
+        "---\nid: doc-calibration\ntitle: Optical Bench Alignment Guide\ntype: knowledge\n---\n\n## Laser Zeroing\nAlign the optical bench mirror axis and verify alignment tolerances.\n",
+    )
+    .unwrap();
+
+    let server = make_server(root, true);
+
+    // 1. Off-topic 5-word query where two tokens ("heavy", "brass") appear incidentally in an
+    //    indexed inventory body (2/5 < ceil(0.75 * 5) = 4) must abstain cleanly.
+    let off_topic = structured(
+        server
+            .dispatch_tool_sync(
+                "locate",
+                &json!({"query": "maritime astrolabe heavy brass bezel"}),
+            )
+            .unwrap(),
+    );
+    assert_valid_output_schema("locate", &off_topic);
+    assert!(off_topic["canonical_id"].is_null(), "got: {off_topic}");
+    assert_eq!(off_topic["abstained"], true);
+    assert!(
+        off_topic["candidates"].as_array().unwrap().is_empty(),
+        "incidental 2/5 body overlap must not defeat abstention: {off_topic}"
+    );
+
+    // 2. Single-term substring-only collision ("compass" inside "compassionate") must not match.
+    let substring_only = structured(
+        server
+            .dispatch_tool_sync("locate", &json!({"query": "compass"}))
+            .unwrap(),
+    );
+    assert_valid_output_schema("locate", &substring_only);
+    assert_eq!(substring_only["abstained"], true, "got: {substring_only}");
+    assert!(substring_only["candidates"].as_array().unwrap().is_empty());
+
+    // 3. Genuine multi-term query still routes cleanly through the index router to the canonical doc.
+    let on_topic = structured(
+        server
+            .dispatch_tool_sync(
+                "locate",
+                &json!({"query": "optical bench alignment calibration"}),
+            )
+            .unwrap(),
+    );
+    assert_valid_output_schema("locate", &on_topic);
+    assert_eq!(on_topic["abstained"], false, "got: {on_topic}");
+    assert_eq!(on_topic["canonical_id"], "doc-calibration");
+    let routed: Vec<&str> = on_topic["routed_through"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(routed.contains(&"idx-supplies"), "got: {on_topic}");
+
+    // 4. Exact document ID lookup continues to resolve cleanly.
+    let by_id = structured(
+        server
+            .dispatch_tool_sync("locate", &json!({"query": "inv-hardware"}))
+            .unwrap(),
+    );
+    assert_valid_output_schema("locate", &by_id);
+    assert_eq!(by_id["abstained"], false, "got: {by_id}");
+    assert_eq!(by_id["canonical_id"], "inv-hardware");
+
+    // 5. Stopword-only queries (`Q == 0`) abstain cleanly instead of matching body stopwords.
+    for stopword_q in ["what is it", "how to", "a"] {
+        let res = structured(
+            server
+                .dispatch_tool_sync("locate", &json!({"query": stopword_q}))
+                .unwrap(),
+        );
+        assert_valid_output_schema("locate", &res);
+        assert_eq!(res["abstained"], true, "query={stopword_q} got: {res}");
+        assert!(res["candidates"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn test_locate_multi_router_route_gating_pre_status_floor_and_edge_cases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+
+    // Two routers linking to the same target `doc-target`:
+    // - `idx-noisy` has a much higher `router_score` (matches all 4 query words elsewhere in
+    //   its body) but links to `doc-target` with a non-qualifying 2/4 route (`ctx = {alpha}`).
+    // - `idx-precise` has a lower `router_score`, yet its link context supplies `gamma` so the
+    //   route reaches 3/4 >= ceil(0.75 * 4) = 3.
+    // Per-route gating must retain `doc-target` routed through `idx-precise` rather than letting
+    // `idx-noisy` win `cand_map` and get evicted.
+    std::fs::write(
+        root.join("notes/idx-noisy.md"),
+        "---\nid: idx-noisy\ntitle: Broad Hub\ntype: index\n---\n\n## Overview\nAlpha beta gamma delta summary notes.\n\n## Links\n- Alpha reference -> [[doc-target]]\n- Beta reference -> [[doc-target]]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/idx-precise.md"),
+        "---\nid: idx-precise\ntitle: Focused Hub\ntype: index\n---\n\n## Links\n- Gamma protocol -> [[doc-target]]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/doc-target.md"),
+        "---\nid: doc-target\ntitle: Target Note\ntype: knowledge\nalias: [target-canon]\n---\n\nAlpha and beta specifications.\n",
+    )
+    .unwrap();
+
+    // Two-term hyphenated compound doc + non-ASCII case variant doc + `done` unindexed doc
+    // for Phase B pre-status floor check.
+    std::fs::write(
+        root.join("notes/doc-hyphen.md"),
+        "---\nid: doc-hyphen\ntitle: Cross Encoder Notes\ntype: knowledge\n---\n\nCross encoder scoring rules and café diagnostics.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/doc-done-phase-b.md"),
+        "---\nid: doc-done-phase-b\ntitle: Quartz Prism Spectrometer Calibration\ntype: task\nstatus: done\n---\n\nQuartz prism spectrometer calibration quartz prism spectrometer calibration.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/doc-done-phase-b-secondary.md"),
+        "---\nid: doc-done-phase-b-secondary\ntitle: Lab Log Entry\ntype: task\nstatus: done\n---\n\nRecorded one quartz prism spectrometer calibration run.\n",
+    )
+    .unwrap();
+
+    let server = make_server(root, true);
+
+    // 1. Multi-router per-route gating retains `doc-target` via `idx-precise`.
+    let multi = structured(
+        server
+            .dispatch_tool_sync("locate", &json!({"query": "alpha beta gamma delta"}))
+            .unwrap(),
+    );
+    assert_valid_output_schema("locate", &multi);
+    assert_eq!(multi["abstained"], false, "got: {multi}");
+    assert_eq!(multi["canonical_id"], "doc-target", "got: {multi}");
+    let routed: Vec<&str> = multi["routed_through"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(
+        routed,
+        vec!["idx-precise"],
+        "qualifying route must survive and carry idx-precise provenance: {multi}"
+    );
+
+    // 2. Alias lookup resolves cleanly.
+    let by_alias = structured(
+        server
+            .dispatch_tool_sync("locate", &json!({"query": "target-canon"}))
+            .unwrap(),
+    );
+    assert_eq!(by_alias["abstained"], false, "got: {by_alias}");
+    assert_eq!(by_alias["canonical_id"], "doc-target");
+
+    // 3. Hyphenated compound matches spaced variant (2/2) while rejecting partial (1/2) dense-silent.
+    let hyphen_hit = structured(
+        server
+            .dispatch_tool_sync("locate", &json!({"query": "cross-encoder"}))
+            .unwrap(),
+    );
+    assert_eq!(hyphen_hit["abstained"], false, "got: {hyphen_hit}");
+    assert_eq!(hyphen_hit["canonical_id"], "doc-hyphen");
+
+    let hyphen_partial = structured(
+        server
+            .dispatch_tool_sync("locate", &json!({"query": "cross submarine"}))
+            .unwrap(),
+    );
+    assert_eq!(hyphen_partial["abstained"], true, "got: {hyphen_partial}");
+
+    // 4. Non-ASCII case variant ("Café diagnostics") matches and receives the +0.5 whole-phrase bonus
+    //    (compare against reversed word order "diagnostics Café" which shares both terms without the phrase).
+    let unicode_hit = structured(
+        server
+            .dispatch_tool_sync("locate", &json!({"query": "Café diagnostics"}))
+            .unwrap(),
+    );
+    let unicode_non_phrase = structured(
+        server
+            .dispatch_tool_sync("locate", &json!({"query": "diagnostics Café"}))
+            .unwrap(),
+    );
+    assert_eq!(unicode_hit["abstained"], false, "got: {unicode_hit}");
+    assert_eq!(unicode_hit["canonical_id"], "doc-hyphen");
+    assert_eq!(unicode_non_phrase["canonical_id"], "doc-hyphen");
+    let phrase_score = unicode_hit["candidates"][0]["score"].as_f64().unwrap();
+    let non_phrase_score = unicode_non_phrase["candidates"][0]["score"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        phrase_score > non_phrase_score + 0.4,
+        "Unicode case-folded exact phrase must earn +0.5 bonus: phrase={phrase_score} vs non_phrase={non_phrase_score}"
+    );
+
+    // 5. Phase B pre-status floor: `done` tasks (`m_status = 0.60`, not linked by any index)
+    //    matching all 4 terms survive on pre-status >= DEFAULT_FUSED_SEARCH_FLOOR (0.20) even
+    //    when a secondary `done` match sits below 0.20 post-status.
+    let done_phase_b = structured(
+        server
+            .dispatch_tool_sync(
+                "locate",
+                &json!({"query": "quartz prism spectrometer calibration"}),
+            )
+            .unwrap(),
+    );
+    assert_eq!(done_phase_b["abstained"], false, "got: {done_phase_b}");
+    assert_eq!(done_phase_b["canonical_id"], "doc-done-phase-b");
+    let done_ids: Vec<&str> = done_phase_b["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    assert!(
+        done_ids.contains(&"doc-done-phase-b-secondary"),
+        "secondary done doc clearing pre-status floor must not be dropped by post-status 0.20 check: {done_phase_b}"
+    );
+}
+
 #[tokio::test]
 async fn test_hydrate_execute_tool_call_outer_budget_timeout_returns_overloaded() {
     let tmp = tempfile::tempdir().unwrap();

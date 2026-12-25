@@ -2339,28 +2339,11 @@ impl PkbSearchServer {
             .filter(|s| !s.is_empty());
         let domain_canonical = self.canonicalize_project_opt(domain);
 
-        const STOPWORDS: &[&str] = &[
-            "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "in", "into",
-            "is", "it", "of", "on", "or", "that", "the", "this", "to", "what", "when", "where",
-            "which", "who", "why", "with", "do", "does", "did", "can", "could", "should", "would",
-            "about", "have", "has", "had", "not", "no", "my", "our", "your", "their",
-        ];
-        let query_lower = query.to_ascii_lowercase();
-        let all_tokens: Vec<String> = query_lower
-            .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
-            .filter(|t| t.len() >= 2)
-            .map(String::from)
-            .collect();
-        let meaningful_tokens: Vec<String> = all_tokens
-            .iter()
-            .filter(|t| !STOPWORDS.contains(&t.as_str()))
-            .cloned()
-            .collect();
-        let tokens: Vec<String> = if meaningful_tokens.is_empty() {
-            all_tokens
-        } else {
-            meaningful_tokens
-        };
+        let query_lower = query.to_lowercase();
+        let query_terms = crate::bm25::coverage_terms_v2(query);
+        let query_term_count = query_terms.len();
+        let min_dense_silent_terms =
+            crate::ranking::required_dense_silent_lex_terms(query_term_count);
 
         // Precompute query embedding outside `graph` / `store` locks so ONNX
         // inference never runs while holding any read lock.
@@ -2388,14 +2371,19 @@ impl PkbSearchServer {
             via_index: bool,
             routed_through: Vec<String>,
             score: f64,
+            matched_terms: usize,
+            id_exact: bool,
         }
 
+        let mut phase_a_cands: Vec<LocateCand> = Vec::new();
         let mut cand_map: std::collections::HashMap<String, LocateCand> =
             std::collections::HashMap::new();
 
         struct CachedLocateFile {
             raw: String,
             body: String,
+            body_lower: String,
+            body_terms: std::collections::HashSet<String>,
             headings: Vec<String>,
         }
         let mut file_cache: std::collections::HashMap<PathBuf, Option<CachedLocateFile>> =
@@ -2419,6 +2407,41 @@ impl PkbSearchServer {
             headings
         }
 
+        fn contains_whole_phrase(haystack_lower: &str, needle_lower: &str) -> bool {
+            if needle_lower.is_empty() {
+                return false;
+            }
+            let bytes = haystack_lower.as_bytes();
+            let mut start = 0;
+            while let Some(pos) = haystack_lower[start..].find(needle_lower) {
+                let abs_start = start + pos;
+                let abs_end = abs_start + needle_lower.len();
+                let left_ok = abs_start == 0
+                    || !haystack_lower[..abs_start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_alphanumeric());
+                let right_ok = abs_end == bytes.len()
+                    || !haystack_lower[abs_end..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphanumeric());
+                if left_ok && right_ok {
+                    return true;
+                }
+                let next_step = haystack_lower[abs_start..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8);
+                start = abs_start + next_step;
+            }
+            false
+        }
+
+        fn extract_locate_terms(text: &str) -> std::collections::HashSet<String> {
+            crate::bm25::tokenize_v2(text).into_iter().collect()
+        }
+
         fn get_file_data<'a>(
             cache: &'a mut std::collections::HashMap<PathBuf, Option<CachedLocateFile>>,
             abs_path: &Path,
@@ -2426,10 +2449,14 @@ impl PkbSearchServer {
             if !cache.contains_key(abs_path) {
                 let entry = std::fs::read_to_string(abs_path).ok().map(|raw| {
                     let body = crate::document_crud::extract_body_content(&raw).to_string();
+                    let body_lower = body.to_lowercase();
+                    let body_terms = extract_locate_terms(&body);
                     let headings = parse_atx_headings_from_body(&body);
                     CachedLocateFile {
                         raw,
                         body,
+                        body_lower,
+                        body_terms,
                         headings,
                     }
                 });
@@ -2553,22 +2580,53 @@ impl PkbSearchServer {
                     .is_some_and(|canon| matches_single_domain(node, canon))
         };
 
-        let keyword_match_score = |text: &str| -> f64 {
-            if tokens.is_empty() && query_lower.is_empty() {
-                return 0.0;
+        let match_terms_text = |text: &str| -> (std::collections::HashSet<String>, f64) {
+            if query_terms.is_empty() {
+                return (std::collections::HashSet::new(), 0.0);
             }
-            let lower = text.to_ascii_lowercase();
-            let exact_sub = if lower.contains(&query_lower) {
+            let lower = text.to_lowercase();
+            let exact_sub = if contains_whole_phrase(&lower, &query_lower) {
                 0.5
             } else {
                 0.0
             };
-            if tokens.is_empty() {
-                return exact_sub;
-            }
-            let hits = tokens.iter().filter(|t| lower.contains(t.as_str())).count();
-            (hits as f64 / tokens.len() as f64) + exact_sub
+            let text_terms = extract_locate_terms(text);
+            let matched: std::collections::HashSet<String> = query_terms
+                .iter()
+                .filter(|t| text_terms.contains(*t))
+                .cloned()
+                .collect();
+            let score = (matched.len() as f64 / query_term_count as f64) + exact_sub;
+            (matched, score)
         };
+
+        let match_terms_with_body =
+            |meta_text: &str,
+             body_lower: &str,
+             body_terms: Option<&std::collections::HashSet<String>>|
+             -> (std::collections::HashSet<String>, f64) {
+                if query_terms.is_empty() {
+                    return (std::collections::HashSet::new(), 0.0);
+                }
+                let meta_lower = meta_text.to_lowercase();
+                let exact_sub = if contains_whole_phrase(&meta_lower, &query_lower)
+                    || contains_whole_phrase(body_lower, &query_lower)
+                {
+                    0.5
+                } else {
+                    0.0
+                };
+                let meta_terms = extract_locate_terms(meta_text);
+                let matched: std::collections::HashSet<String> = query_terms
+                    .iter()
+                    .filter(|t| {
+                        meta_terms.contains(*t) || body_terms.is_some_and(|bt| bt.contains(*t))
+                    })
+                    .cloned()
+                    .collect();
+                let score = (matched.len() as f64 / query_term_count as f64) + exact_sub;
+                (matched, score)
+            };
 
         let abs_for = |node: &crate::graph::GraphNode| -> Option<PathBuf> {
             let p = if node.path.is_absolute() {
@@ -2618,32 +2676,27 @@ impl PkbSearchServer {
                     router_node.tags.join(" "),
                     router_raw
                 );
-                let router_score = keyword_match_score(&router_base_text);
+                let (router_matched, router_score) = match_terms_text(&router_base_text);
                 let index_refs = extract_index_refs_from_body(router_body, router_node);
 
                 // Include matched index router itself (scored below specific targets unless exact ID match)
                 if domain.is_none() || matches_domain(router_node) {
                     let id_exact = router_node.id.eq_ignore_ascii_case(query);
                     if id_exact || router_score > 0.0 {
-                        let headings = router_headings;
                         let sc = if id_exact { 50.0 } else { 2.0 + router_score };
-                        let entry =
-                            cand_map
-                                .entry(router_node.id.clone())
-                                .or_insert_with(|| LocateCand {
-                                    id: router_node.id.clone(),
-                                    title: router_node.label.clone(),
-                                    node_type: router_node.node_type.clone(),
-                                    domain: node_domain(router_node),
-                                    modified: router_node.modified.clone(),
-                                    headings: headings.clone(),
-                                    via_index: false,
-                                    routed_through: Vec::new(),
-                                    score: sc,
-                                });
-                        if sc > entry.score {
-                            entry.score = sc;
-                        }
+                        phase_a_cands.push(LocateCand {
+                            id: router_node.id.clone(),
+                            title: router_node.label.clone(),
+                            node_type: router_node.node_type.clone(),
+                            domain: node_domain(router_node),
+                            modified: router_node.modified.clone(),
+                            headings: router_headings,
+                            via_index: false,
+                            routed_through: Vec::new(),
+                            score: sc,
+                            matched_terms: router_matched.len(),
+                            id_exact,
+                        });
                     }
                 }
 
@@ -2671,21 +2724,26 @@ impl PkbSearchServer {
                     let Some(target_abs) = abs_for(target) else {
                         continue;
                     };
-                    let (target_headings, target_body) =
+                    let (target_headings, target_body_lower, target_body_terms) =
                         match get_file_data(&mut file_cache, &target_abs) {
-                            Some(d) => (d.headings.clone(), d.body.as_str()),
-                            None => (Vec::new(), ""),
+                            Some(d) => (
+                                d.headings.clone(),
+                                d.body_lower.as_str(),
+                                Some(&d.body_terms),
+                            ),
+                            None => (Vec::new(), "", None),
                         };
-                    let target_text = format!(
-                        "{} {} {} {} {}",
+                    let target_meta = format!(
+                        "{} {} {} {}",
                         target.id,
                         target.label,
                         target.tags.join(" "),
                         target_headings.join(" "),
-                        target_body
                     );
-                    let ctx_score = keyword_match_score(&line_ctx);
-                    let target_score = keyword_match_score(&target_text);
+                    let (ctx_matched, ctx_score) = match_terms_text(&line_ctx);
+                    let (target_matched, target_score) =
+                        match_terms_with_body(&target_meta, target_body_lower, target_body_terms);
+                    let combined_matched_terms = ctx_matched.union(&target_matched).count();
                     let id_exact = target.id.eq_ignore_ascii_case(query);
                     if !id_exact && ctx_score == 0.0 && target_score == 0.0 {
                         continue;
@@ -2696,31 +2754,77 @@ impl PkbSearchServer {
                         10.0 + ctx_score * 3.0 + target_score * 2.0 + router_score * 0.5
                     };
 
-                    let replace = cand_map
-                        .get(&target.id)
-                        .is_none_or(|prev| (!prev.via_index) || (total_score > prev.score));
-                    if replace {
-                        cand_map.insert(
-                            target.id.clone(),
-                            LocateCand {
-                                id: target.id.clone(),
-                                title: target.label.clone(),
-                                node_type: target.node_type.clone(),
-                                domain: node_domain(target),
-                                modified: target.modified.clone(),
-                                headings: target_headings,
-                                via_index: true,
-                                routed_through: chain.clone(),
-                                score: total_score,
-                            },
-                        );
-                    }
+                    phase_a_cands.push(LocateCand {
+                        id: target.id.clone(),
+                        title: target.label.clone(),
+                        node_type: target.node_type.clone(),
+                        domain: node_domain(target),
+                        modified: target.modified.clone(),
+                        headings: target_headings,
+                        via_index: true,
+                        routed_through: chain.clone(),
+                        score: total_score,
+                        matched_terms: combined_matched_terms,
+                        id_exact,
+                    });
                 }
             }
         }
 
         // Phase B: Acquire VectorStore read lock AFTER GraphStore read lock for exact/hybrid fallback.
         let store = self.acquire_store_read();
+
+        let is_dummy_embedder = self.embedder.is_dummy();
+        let mut raw_cos_cache: std::collections::HashMap<String, Option<f32>> =
+            std::collections::HashMap::new();
+        let mut raw_cos_for = |id: &str| -> Option<f32> {
+            if is_dummy_embedder {
+                return None;
+            }
+            let q_emb = query_embedding.as_ref()?;
+            if let Some(&cached) = raw_cos_cache.get(id) {
+                return cached;
+            }
+            let cos = store.max_cosine_for_id(id, q_emb);
+            raw_cos_cache.insert(id.to_string(), cos);
+            cos
+        };
+
+        // Evaluate the Phase A gate per route BEFORE collapsing by target ID, so a
+        // non-qualifying route (even with a higher `router_score` or tied score) can
+        // never evict or mask a qualifying route to the same target.
+        for cand in phase_a_cands {
+            let raw_cos = if cand.id_exact
+                || query_term_count == 0
+                || cand.matched_terms >= min_dense_silent_terms
+            {
+                None
+            } else {
+                raw_cos_for(&cand.id)
+            };
+            if !locate_candidate_qualifies(
+                cand.id_exact,
+                query_term_count,
+                cand.matched_terms,
+                raw_cos,
+            ) {
+                continue;
+            }
+            let replace = match cand_map.get(&cand.id) {
+                None => true,
+                Some(prev) => {
+                    (!prev.via_index && cand.via_index)
+                        || (prev.via_index == cand.via_index
+                            && (cand.score > prev.score
+                                || ((cand.score - prev.score).abs() <= f64::EPSILON
+                                    && cand.matched_terms > prev.matched_terms)))
+                }
+            };
+            if replace {
+                cand_map.insert(cand.id.clone(), cand);
+            }
+        }
+
         if let Some(exact) = graph.resolve(query) {
             if is_eligible_node(exact) && matches_domain(exact) {
                 if let Some(abs) = abs_for(exact) {
@@ -2739,10 +2843,13 @@ impl PkbSearchServer {
                             via_index: false,
                             routed_through: Vec::new(),
                             score: 90.0,
+                            matched_terms: query_term_count,
+                            id_exact: true,
                         });
                     if entry.score < 90.0 {
                         entry.score = 90.0;
                     }
+                    entry.id_exact = true;
                 }
             }
         }
@@ -2775,27 +2882,55 @@ impl PkbSearchServer {
                         if cand_map.contains_key(&node.id) {
                             continue;
                         }
+                        let is_exact_hit =
+                            (hit.score - crate::ranking::EXACT_ID_HYBRID_BOOST).abs() < 1e-5;
+                        let pre_status = crate::ranking::relevance_before_status(
+                            hit.score,
+                            node.status.as_deref(),
+                            false,
+                        );
+                        if !is_exact_hit && pre_status < crate::ranking::DEFAULT_FUSED_SEARCH_FLOOR
+                        {
+                            continue;
+                        }
                         if let Some(abs) = abs_for(node) {
-                            let (headings, hit_body) = match get_file_data(&mut file_cache, &abs) {
-                                Some(d) => (d.headings.clone(), d.body.as_str()),
-                                None => (Vec::new(), ""),
-                            };
-                            let kw = keyword_match_score(&format!(
+                            let (headings, hit_body_lower, hit_body_terms) =
+                                match get_file_data(&mut file_cache, &abs) {
+                                    Some(d) => (
+                                        d.headings.clone(),
+                                        d.body_lower.as_str(),
+                                        Some(&d.body_terms),
+                                    ),
+                                    None => (Vec::new(), "", None),
+                                };
+                            let hit_meta = format!(
                                 "{} {} {} {}",
                                 node.id,
                                 node.label,
+                                node.tags.join(" "),
                                 headings.join(" "),
-                                hit_body
-                            ));
-                            if kw == 0.0 && hit.matched_terms == 0 {
-                                if self.embedder.is_dummy() {
-                                    continue;
-                                }
-                                let raw_cos =
-                                    store.max_cosine_for_id(&node.id, q_emb).unwrap_or(0.0);
-                                if raw_cos < 0.72 {
-                                    continue;
-                                }
+                            );
+                            let (kw_matched, kw) = match_terms_with_body(
+                                &hit_meta,
+                                hit_body_lower,
+                                hit_body_terms,
+                            );
+                            let effective_matched = kw_matched.len().max(hit.matched_terms);
+                            let raw_cos = if is_exact_hit
+                                || query_term_count == 0
+                                || effective_matched >= min_dense_silent_terms
+                            {
+                                None
+                            } else {
+                                raw_cos_for(&node.id)
+                            };
+                            if !locate_candidate_qualifies(
+                                is_exact_hit,
+                                query_term_count,
+                                effective_matched,
+                                raw_cos,
+                            ) {
+                                continue;
                             }
                             cand_map.insert(
                                 node.id.clone(),
@@ -2809,6 +2944,8 @@ impl PkbSearchServer {
                                     via_index: false,
                                     routed_through: Vec::new(),
                                     score: (hit.score as f64) + kw,
+                                    matched_terms: effective_matched,
+                                    id_exact: is_exact_hit,
                                 },
                             );
                         }
@@ -2943,4 +3080,85 @@ fn still_linked_sentence(ids: &[String], pronoun: &str) -> String {
         },
         ids.join(", ")
     )
+}
+
+/// Dense cosine floor for `locate` candidates matching `[50%, 75%)` of query coverage terms.
+const LOCATE_PARTIAL_DENSE_COSINE_FLOOR: f32 = 0.65;
+
+/// Dense cosine floor for `locate` candidates matching `< 50%` of query coverage terms.
+const LOCATE_DENSE_ONLY_COSINE_FLOOR: f32 = 0.72;
+
+/// Monotonic relevance gate shared by `handle_locate` Phase A (index traversal) and
+/// Phase B (hybrid fallback), per `specs/search.md` §9.7:
+/// - Exact ID matches always pass.
+/// - Stopword-only queries (`query_term_count == 0`) fail for non-exact candidates.
+/// - Candidates matching `>= ceil(0.75 * Q)` query coverage terms pass without dense support.
+/// - Otherwise, with a real dense cosine `Some(cos)`: `[50%, 75%)` coverage requires
+///   `cos >= 0.65`, and `< 50%` coverage requires `cos >= 0.72`.
+fn locate_candidate_qualifies(
+    id_exact: bool,
+    query_term_count: usize,
+    matched_terms: usize,
+    raw_cos: Option<f32>,
+) -> bool {
+    if id_exact {
+        return true;
+    }
+    if query_term_count == 0 {
+        return false;
+    }
+    if matched_terms >= crate::ranking::required_dense_silent_lex_terms(query_term_count) {
+        return true;
+    }
+    let Some(cos) = raw_cos else {
+        return false;
+    };
+    if matched_terms * 2 >= query_term_count {
+        cos >= LOCATE_PARTIAL_DENSE_COSINE_FLOOR
+    } else {
+        cos >= LOCATE_DENSE_ONLY_COSINE_FLOOR
+    }
+}
+
+#[cfg(test)]
+mod locate_gate_tests {
+    use super::*;
+
+    #[test]
+    fn test_locate_candidate_qualifies_stopword_only_abstain_even_with_high_cosine() {
+        assert!(!locate_candidate_qualifies(false, 0, 0, Some(0.99)));
+        assert!(!locate_candidate_qualifies(false, 0, 0, None));
+        assert!(locate_candidate_qualifies(true, 0, 0, None));
+    }
+
+    #[test]
+    fn test_locate_candidate_qualifies_monotonic_in_coverage_and_cosine() {
+        for q in 1..=6 {
+            for cos_opt in [None, Some(0.55), Some(0.649), Some(0.65), Some(0.719), Some(0.72), Some(0.95)] {
+                let mut prev = false;
+                for m in 0..=q {
+                    let ok = locate_candidate_qualifies(false, q, m, cos_opt);
+                    assert!(
+                        !prev || ok,
+                        "non-monotonic in matched_terms: q={q} cos={cos_opt:?} m={m} dropped after m-1 passed"
+                    );
+                    prev = ok;
+                }
+            }
+        }
+        // Specific Q=4 boundaries: 0/4 and 1/4 need >= 0.72; 2/4 needs >= 0.65; 3/4 passes dense-silent.
+        assert!(!locate_candidate_qualifies(false, 4, 0, Some(0.71)));
+        assert!(locate_candidate_qualifies(false, 4, 0, Some(0.72)));
+        assert!(!locate_candidate_qualifies(false, 4, 1, Some(0.71)));
+        assert!(locate_candidate_qualifies(false, 4, 1, Some(0.72)));
+        assert!(locate_candidate_qualifies(false, 4, 1, Some(0.95)));
+        assert!(!locate_candidate_qualifies(false, 4, 2, Some(0.64)));
+        assert!(locate_candidate_qualifies(false, 4, 2, Some(0.65)));
+        assert!(!locate_candidate_qualifies(false, 4, 2, None));
+        assert!(locate_candidate_qualifies(false, 4, 3, None));
+        // Q=2: 1/2 needs >= 0.65, rejected at 0.58 (weak-dense off-topic guard).
+        assert!(!locate_candidate_qualifies(false, 2, 1, Some(0.58)));
+        assert!(locate_candidate_qualifies(false, 2, 1, Some(0.65)));
+        assert!(locate_candidate_qualifies(false, 2, 2, None));
+    }
 }
