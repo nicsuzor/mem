@@ -486,6 +486,8 @@ pub struct PkbSearchServer {
     pub(crate) embed_pending: Arc<Mutex<HashMap<String, crate::pkb::PkbDocument>>>,
     /// Single-worker gate for the embed queue (mirrors `graph_rebuild_pending`).
     pub(crate) embed_worker_running: Arc<std::sync::atomic::AtomicBool>,
+    /// Relative paths whose most recent embed attempt failed (cleared on success or deletion).
+    pub(crate) embed_failures: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
     /// Single-flight gate for background vector-store reconciliation.
     pub(crate) reconcile_in_flight: Arc<std::sync::atomic::AtomicBool>,
     /// Bounded cache of recently evicted vector orphans so `resolve` keeps
@@ -565,6 +567,7 @@ impl PkbSearchServer {
             initial_file_backed,
             initial_vector_count,
             initial_empty_embeddings,
+            0,
         );
         {
             let g = graph.read();
@@ -613,6 +616,7 @@ impl PkbSearchServer {
             tier2_executions: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             embed_pending: Arc::new(Mutex::new(HashMap::new())),
             embed_worker_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            embed_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
             reconcile_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             recently_evicted_orphans: Arc::new(Mutex::new(HashMap::new())),
             last_reindex: Arc::new(RwLock::new(ReindexStatus {
@@ -687,21 +691,103 @@ impl PkbSearchServer {
         self.owns_index_lock.store(owns, Ordering::SeqCst);
     }
 
-    /// Derive an honest `last_reindex.outcome` from scan/parse counts.
+    /// Derive an honest `last_reindex.outcome` from scan, parse, vector, and embed-failure counts.
     fn compute_reindex_outcome(
         scanned: usize,
         parsed: usize,
-        _file_backed: usize,
-        _vector_count: usize,
-        _empty_embeddings: usize,
+        file_backed: usize,
+        vector_count: usize,
+        empty_embeddings: usize,
+        embed_failures: usize,
     ) -> String {
         if scanned > 0 && parsed == 0 {
-            format!("error: all {scanned} file(s) unparseable")
-        } else if parsed < scanned {
-            format!("partial: {} unparseable file(s)", scanned - parsed)
-        } else {
-            "ok".to_string()
+            return format!("error: all {scanned} file(s) unparseable");
         }
+        if file_backed > 0 && vector_count == 0 {
+            return if embed_failures > 0 {
+                format!(
+                    "error: 0 of {file_backed} document(s) indexed ({embed_failures} embed failure(s))"
+                )
+            } else {
+                format!("error: 0 of {file_backed} document(s) indexed")
+            };
+        }
+        if vector_count > 0 && empty_embeddings >= vector_count {
+            return if embed_failures > 0 {
+                format!(
+                    "error: all {vector_count} indexed document(s) missing embeddings ({embed_failures} embed failure(s))"
+                )
+            } else {
+                format!("error: all {vector_count} indexed document(s) missing embeddings")
+            };
+        }
+
+        let mut issues = Vec::new();
+        if parsed < scanned {
+            issues.push(format!("{} unparseable file(s)", scanned - parsed));
+        }
+        if embed_failures > 0 {
+            issues.push(format!("{embed_failures} embed failure(s)"));
+        }
+        if empty_embeddings > 0 {
+            issues.push(format!("{empty_embeddings} missing embedding(s)"));
+        }
+        let unindexed = file_backed.saturating_sub(vector_count);
+        if unindexed > 0 {
+            issues.push(format!("{unindexed} unindexed document(s)"));
+        }
+
+        if issues.is_empty() {
+            "ok".to_string()
+        } else {
+            format!("partial: {}", issues.join(", "))
+        }
+    }
+
+    fn refresh_reindex_outcome_from_parts(
+        graph: &InstrumentedGraphStore,
+        store: &Arc<RwLock<VectorStore>>,
+        last_rebuild_stats: &Arc<RwLock<RebuildStats>>,
+        embed_failures: &Arc<Mutex<std::collections::HashSet<PathBuf>>>,
+        last_reindex: &Arc<RwLock<ReindexStatus>>,
+    ) {
+        let file_backed = graph
+            .read()
+            .nodes_map()
+            .values()
+            .filter(|n| !n.path.as_os_str().is_empty())
+            .count();
+        let unparseable = {
+            let stats = last_rebuild_stats.read();
+            stats.scanned_files.saturating_sub(stats.parsed_documents)
+        };
+        let (vector_count, empty_embeddings) = {
+            let s = store.read();
+            (s.len(), s.count_docs_missing_embeddings())
+        };
+        let embed_failure_count = embed_failures.lock().len();
+        let outcome = Self::compute_reindex_outcome(
+            file_backed + unparseable,
+            file_backed,
+            file_backed,
+            vector_count,
+            empty_embeddings,
+            embed_failure_count,
+        );
+        *last_reindex.write() = ReindexStatus {
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            outcome,
+        };
+    }
+
+    fn refresh_reindex_outcome(&self) {
+        Self::refresh_reindex_outcome_from_parts(
+            &self.graph,
+            &self.store,
+            &self.last_rebuild_stats,
+            &self.embed_failures,
+            &self.last_reindex,
+        );
     }
 
     /// Aggregate ONNX session liveness telemetry across embedder and reranker.
@@ -1052,12 +1138,23 @@ impl PkbSearchServer {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             count
         };
+        let embed_failure_count = {
+            let mut failures = self.embed_failures.lock();
+            failures.retain(|p| self.pkb_root.join(p).exists());
+            failures.len()
+        };
         let (vector_count, empty_embeddings) = {
             let s = self.acquire_store_read();
             (s.len(), s.count_docs_missing_embeddings())
         };
-        let outcome =
-            Self::compute_reindex_outcome(scanned, parsed, parsed, vector_count, empty_embeddings);
+        let outcome = Self::compute_reindex_outcome(
+            scanned,
+            parsed,
+            parsed,
+            vector_count,
+            empty_embeddings,
+            embed_failure_count,
+        );
         *self.last_reindex.write() = ReindexStatus {
             timestamp: chrono::Utc::now().to_rfc3339(),
             outcome,
@@ -1320,6 +1417,8 @@ impl PkbSearchServer {
         let patched = self.patched_during_rebuild.clone();
         let executions = self.tier2_executions.clone();
         let last_reindex = self.last_reindex.clone();
+        let last_rebuild_stats = self.last_rebuild_stats.clone();
+        let embed_failures = self.embed_failures.clone();
         let full_rebuild_epoch = self.full_rebuild_epoch.clone();
         // `dirty` itself is still needed by the `worker` loop below (to
         // decide whether to run another iteration); clone a handle for the
@@ -1467,16 +1566,22 @@ impl PkbSearchServer {
             let n_merged = initial_patched.len() + late.len();
             let _ = reclassified;
 
+            let unparseable = {
+                let stats = last_rebuild_stats.read();
+                stats.scanned_files.saturating_sub(stats.parsed_documents)
+            };
             let (vector_count, empty_embeddings) = {
                 let s = store.read();
                 (s.len(), s.count_docs_missing_embeddings())
             };
+            let embed_failure_count = embed_failures.lock().len();
             let outcome = Self::compute_reindex_outcome(
-                file_backed,
+                file_backed + unparseable,
                 file_backed,
                 file_backed,
                 vector_count,
                 empty_embeddings,
+                embed_failure_count,
             );
             *last_reindex.write() = ReindexStatus {
                 timestamp: chrono::Utc::now().to_rfc3339(),
@@ -2003,9 +2108,17 @@ impl PkbSearchServer {
                 self.schedule_embed(doc);
                 queued_count += 1;
             } else {
+                self.embed_failures.lock().remove(&rel_path_buf);
                 new_stamps.insert(rel_path_buf, current_stamp);
             }
         }
+
+        let failures_pruned = {
+            let mut failures = self.embed_failures.lock();
+            let before = failures.len();
+            failures.retain(|p| self.pkb_root.join(p).exists());
+            failures.len() < before
+        };
 
         if !new_stamps.is_empty() {
             let stamps_snapshot = {
@@ -2014,6 +2127,10 @@ impl PkbSearchServer {
                 store.stamps_cloned()
             };
             crate::vectordb::VectorStore::save_stamps_to_path(&self.db_path, &stamps_snapshot);
+        }
+
+        if queued_count == 0 && (evicted_count > 0 || failures_pruned) {
+            self.refresh_reindex_outcome();
         }
 
         if queued_count > 0 || evicted_count > 0 {
@@ -2079,6 +2196,17 @@ impl PkbSearchServer {
                 }
                 recent.insert(o.id.clone(), o.clone());
             }
+        }
+        let removed_failures = {
+            let mut failures = self.embed_failures.lock();
+            let before = failures.len();
+            for o in &removed {
+                failures.remove(Path::new(&o.path));
+            }
+            failures.len() < before
+        };
+        if removed_failures {
+            self.refresh_reindex_outcome();
         }
         self.save_store();
         removed.len()
@@ -2299,6 +2427,8 @@ impl PkbSearchServer {
                     tracing::error!(
                         "Duplicate ID check failed on skeleton insert: {e}; skipping embed queue"
                     );
+                    self.embed_failures.lock().insert(doc.path.clone());
+                    self.refresh_reindex_outcome();
                     return;
                 }
                 if let Err(e) =
@@ -2362,12 +2492,19 @@ impl PkbSearchServer {
                     tracing::error!(
                         "try_upsert_document duplicate ID check failed: {e}; skipping vector store update and embed queue"
                     );
+                    self.embed_failures.lock().insert(doc.path.clone());
+                    self.refresh_reindex_outcome();
                     return InlineEmbedOutcome::DuplicateIdRejected;
                 }
                 if let Err(e) =
                     crate::vectordb::VectorStore::append_wal_record(&self.wal_path(), &wal_record)
                 {
                     tracing::error!("Failed to append to WAL: {e}");
+                }
+                let cleared_failure = self.embed_failures.lock().remove(&doc.path);
+                let outcome_not_ok = self.last_reindex.read().outcome != "ok";
+                if cleared_failure || outcome_not_ok {
+                    self.refresh_reindex_outcome();
                 }
                 tracing::debug!(
                     target: "perf::vector",
@@ -2409,6 +2546,10 @@ impl PkbSearchServer {
         let running = self.embed_worker_running.clone();
         let store = self.store.clone();
         let embedder = self.embedder.clone();
+        let graph = self.graph.clone();
+        let last_rebuild_stats = self.last_rebuild_stats.clone();
+        let last_reindex = self.last_reindex.clone();
+        let embed_failures = self.embed_failures.clone();
         let save_pending = self.save_pending.clone();
         let save_in_flight = self.save_in_flight.clone();
         let db_path = self.db_path.clone();
@@ -2441,6 +2582,7 @@ impl PkbSearchServer {
                                 "background embed: prepare_upsert failed for {}: {e}",
                                 doc.path.display()
                             );
+                            embed_failures.lock().insert(doc.path.clone());
                             continue;
                         }
                     };
@@ -2468,6 +2610,9 @@ impl PkbSearchServer {
                         .apply_prepared_with_aliases_checked(prepared, &doc_id, aliases)
                     {
                         tracing::error!("background embed: duplicate ID check failed: {e}");
+                        embed_failures.lock().insert(doc.path.clone());
+                    } else {
+                        embed_failures.lock().remove(&doc.path);
                     }
                     tracing::debug!(
                         target: "perf::vector",
@@ -2488,6 +2633,14 @@ impl PkbSearchServer {
                     // We re-claimed; continue the loop to drain new items.
                 }
             }
+
+            Self::refresh_reindex_outcome_from_parts(
+                &graph,
+                &store,
+                &last_rebuild_stats,
+                &embed_failures,
+                &last_reindex,
+            );
 
             // Schedule a save so the embedded entries hit disk. Coalesces
             // with the foreground save trigger.
@@ -2557,7 +2710,16 @@ impl PkbSearchServer {
         ) {
             tracing::error!("try_remove_document: Failed to append remove to WAL: {e}");
         }
+        let rel_path = abs_path
+            .and_then(|p| p.strip_prefix(&self.pkb_root).ok())
+            .map(Path::to_path_buf)
+            .or_else(|| self.graph.read().resolve(id).map(|n| n.path.clone()));
         self.acquire_store_write().remove(id);
+        if let Some(rel) = rel_path {
+            if self.embed_failures.lock().remove(&rel) {
+                self.refresh_reindex_outcome();
+            }
+        }
         self.save_store();
     }
 
@@ -4657,6 +4819,190 @@ mod index_integrity_and_health_tests {
             outcome.starts_with("partial:"),
             "expected partial outcome on unparseable file, got: {outcome}"
         );
+    }
+
+    #[test]
+    fn compute_reindex_outcome_reports_all_failure_classes() {
+        assert_eq!(
+            PkbSearchServer::compute_reindex_outcome(0, 0, 0, 0, 0, 0),
+            "ok"
+        );
+        assert_eq!(
+            PkbSearchServer::compute_reindex_outcome(3, 3, 3, 3, 0, 0),
+            "ok"
+        );
+
+        let all_unparseable = PkbSearchServer::compute_reindex_outcome(2, 0, 0, 0, 0, 0);
+        assert_eq!(all_unparseable, "error: all 2 file(s) unparseable");
+
+        let empty_vectors = PkbSearchServer::compute_reindex_outcome(3, 3, 3, 0, 0, 0);
+        assert_eq!(empty_vectors, "error: 0 of 3 document(s) indexed");
+
+        let empty_vectors_fail = PkbSearchServer::compute_reindex_outcome(3, 3, 3, 0, 0, 2);
+        assert_eq!(
+            empty_vectors_fail,
+            "error: 0 of 3 document(s) indexed (2 embed failure(s))"
+        );
+
+        let all_missing_emb = PkbSearchServer::compute_reindex_outcome(2, 2, 2, 2, 2, 0);
+        assert_eq!(
+            all_missing_emb,
+            "error: all 2 indexed document(s) missing embeddings"
+        );
+
+        let all_missing_emb_fail = PkbSearchServer::compute_reindex_outcome(2, 2, 2, 2, 2, 1);
+        assert_eq!(
+            all_missing_emb_fail,
+            "error: all 2 indexed document(s) missing embeddings (1 embed failure(s))"
+        );
+
+        let partial_all = PkbSearchServer::compute_reindex_outcome(5, 4, 4, 3, 1, 2);
+        assert_eq!(
+            partial_all,
+            "partial: 1 unparseable file(s), 2 embed failure(s), 1 missing embedding(s), 1 unindexed document(s)"
+        );
+    }
+
+    #[test]
+    fn background_embed_failure_surfaces_in_last_reindex_outcome_and_recovers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+
+        let seed_path = root.join("notes/seed.md");
+        std::fs::write(
+            &seed_path,
+            "---\nid: seed\ntitle: Seed\ntype: knowledge\n---\nInitial seed body.\n",
+        )
+        .unwrap();
+        let seed_doc = crate::pkb::parse_file_relative(&seed_path, root).unwrap();
+
+        let mut store = VectorStore::new(3);
+        store.insert_precomputed(&seed_doc, vec![seed_doc.body.clone()], vec![vec![0.1; 3]]);
+        let store = Arc::new(RwLock::new(store));
+
+        let missing_embedder = Arc::new(Embedder::from_config(
+            crate::embeddings::EmbeddingConfig::for_dir(
+                &root.join("missing-models"),
+                crate::embeddings::ModelVariant::Fp32,
+            ),
+        ));
+        let server = PkbSearchServer::new(
+            Arc::clone(&store),
+            missing_embedder,
+            root.to_path_buf(),
+            root.join("db.bin"),
+            Arc::new(RwLock::new(GraphStore::build_from_directory(root))),
+        );
+        assert_eq!(server.last_reindex.read().outcome, "ok");
+
+        // Case 1: New doc fails background embed (vector_count < file_backed)
+        let new_path = root.join("notes/added.md");
+        std::fs::write(
+            &new_path,
+            "---\nid: added\ntitle: Added\ntype: knowledge\n---\nAdded body.\n",
+        )
+        .unwrap();
+        let added_doc = crate::pkb::parse_file_relative(&new_path, root).unwrap();
+        server.rebuild_graph();
+        let unindexed_outcome = server.last_reindex.read().outcome.clone();
+        assert_eq!(unindexed_outcome, "partial: 1 unindexed document(s)");
+
+        server.schedule_embed(added_doc.clone());
+        let outcome_new_fail = server.last_reindex.read().outcome.clone();
+        assert!(
+            outcome_new_fail.starts_with("partial:")
+                && outcome_new_fail.contains("1 embed failure(s)")
+                && outcome_new_fail.contains("1 unindexed document(s)"),
+            "expected partial outcome naming embed failure and unindexed doc, got: {outcome_new_fail}"
+        );
+        // Must persist across rebuild_graph
+        server.rebuild_graph();
+        assert_eq!(server.last_reindex.read().outcome, outcome_new_fail);
+
+        // Removing the failed doc clears its failure and recovers to "ok"
+        std::fs::remove_file(&new_path).unwrap();
+        server.rebuild_graph();
+        assert_eq!(server.last_reindex.read().outcome, "ok");
+
+        // Case 2: Modified existing doc fails background embed (vector_count == file_backed)
+        std::fs::write(
+            &seed_path,
+            "---\nid: seed\ntitle: Seed\ntype: knowledge\n---\nChanged seed body.\n",
+        )
+        .unwrap();
+        let changed_seed = crate::pkb::parse_file_relative(&seed_path, root).unwrap();
+        server.schedule_embed(changed_seed.clone());
+        assert_eq!(
+            server.last_reindex.read().outcome,
+            "partial: 1 embed failure(s)"
+        );
+        // Must persist across rebuild_graph even though vector_count == file_backed
+        server.rebuild_graph();
+        assert_eq!(
+            server.last_reindex.read().outcome,
+            "partial: 1 embed failure(s)"
+        );
+
+        // Case 3: Skeleton entry with empty embeddings + failed embed
+        let skel_path = root.join("notes/skel.md");
+        std::fs::write(
+            &skel_path,
+            "---\nid: skel\ntitle: Skel\ntype: knowledge\n---\nSkeleton body.\n",
+        )
+        .unwrap();
+        let skel_doc = crate::pkb::parse_file_relative(&skel_path, root).unwrap();
+        let skel_entry = crate::vectordb::DocumentEntry {
+            path: skel_doc.path.clone(),
+            title: skel_doc.title.clone(),
+            doc_type: skel_doc.doc_type.clone(),
+            status: skel_doc.status.clone(),
+            tags: skel_doc.tags.clone(),
+            id: skel_doc.id(),
+            date: None,
+            modified: skel_doc.modified.clone(),
+            confidence: None,
+            content_hash: None,
+            file_hash: Some(skel_doc.file_hash.clone()),
+            body_hash: None,
+            chunk_embeddings: Vec::new(),
+            chunk_texts: Vec::new(),
+            body_chunks: Vec::new(),
+            consolidated: None,
+            consolidated_at: None,
+        };
+        store
+            .write()
+            .apply_prepared(crate::vectordb::PreparedUpsert::Full(Box::new(skel_entry)));
+        server.rebuild_graph();
+        server.schedule_embed(skel_doc.clone());
+        let skel_outcome = server.last_reindex.read().outcome.clone();
+        assert!(
+            skel_outcome.starts_with("partial:")
+                && skel_outcome.contains("2 embed failure(s)")
+                && skel_outcome.contains("1 missing embedding(s)"),
+            "expected partial outcome naming missing embeddings and embed failures, got: {skel_outcome}"
+        );
+
+        // Recovery with working embedder clears failures and returns to "ok"
+        let healthy_server = PkbSearchServer::new(
+            Arc::clone(&store),
+            Arc::new(Embedder::new_dummy()),
+            root.to_path_buf(),
+            root.join("db.bin"),
+            Arc::new(RwLock::new(GraphStore::build_from_directory(root))),
+        );
+        healthy_server
+            .embed_failures
+            .lock()
+            .insert(changed_seed.path.clone());
+        healthy_server
+            .embed_failures
+            .lock()
+            .insert(skel_doc.path.clone());
+        healthy_server.schedule_embed(changed_seed);
+        healthy_server.schedule_embed(skel_doc);
+        assert_eq!(healthy_server.last_reindex.read().outcome, "ok");
     }
 
     #[test]

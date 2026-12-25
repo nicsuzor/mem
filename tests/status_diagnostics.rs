@@ -16,13 +16,13 @@ fn test_status_diagnostics_integration() {
     .unwrap();
 
     let doc = mem::pkb::parse_file_relative(&task_file, root).unwrap();
-    let graph = mem::graph_store::GraphStore::build(&[doc], root);
-    let store = mem::vectordb::VectorStore::new(3);
+    let graph = mem::graph_store::GraphStore::build(std::slice::from_ref(&doc), root);
+    let store = Arc::new(RwLock::new(mem::vectordb::VectorStore::new(3)));
     let embedder = mem::embeddings::Embedder::new_dummy();
     let db_path = root.join("db.bin");
 
     let server = mem::mcp_server::PkbSearchServer::new(
-        Arc::new(RwLock::new(store)),
+        Arc::clone(&store),
         Arc::new(embedder),
         root.to_path_buf(),
         db_path.clone(),
@@ -46,11 +46,33 @@ fn test_status_diagnostics_integration() {
     assert!(parsed.get("git_hash").is_some());
     assert!(parsed.get("build_profile").is_some());
 
-    // Verify 2: Index state
+    // Verify 2: Index state (0 vectors with 1 file-backed doc must report error, not "ok")
     assert_eq!(parsed["index"]["document_count"], 1);
     assert_eq!(parsed["index"]["vector_count"], 0);
-    assert_eq!(parsed["index"]["last_reindex"]["outcome"], "ok");
+    let outcome = parsed["index"]["last_reindex"]["outcome"]
+        .as_str()
+        .expect("outcome string");
+    assert!(
+        outcome.starts_with("error:"),
+        "expected error outcome when vector_count is 0 for file-backed doc, got: {outcome}"
+    );
     assert!(parsed["index"]["last_reindex"]["timestamp"].is_string());
+
+    // Verify recovery to "ok" once the document is indexed and graph rebuilds
+    store
+        .write()
+        .insert_precomputed(&doc, vec![doc.body.clone()], vec![vec![0.1; 3]]);
+    server.rebuild_graph();
+    let res_ok = server
+        .dispatch_tool_sync("status", &serde_json::json!({}))
+        .expect("status tool call succeeds after indexing");
+    let text_ok: String = res_ok
+        .content
+        .iter()
+        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
+        .collect();
+    let parsed_ok: Value = serde_json::from_str(&text_ok).expect("valid json output");
+    assert_eq!(parsed_ok["index"]["last_reindex"]["outcome"], "ok");
 
     // Verify 3: Queue state
     assert_eq!(parsed["queue"]["depth"], 0);
@@ -83,13 +105,13 @@ fn test_status_diagnostics_live_state_mutations() {
     .unwrap();
 
     let doc = mem::pkb::parse_file_relative(&task_file, root).unwrap();
-    let graph = mem::graph_store::GraphStore::build(&[doc], root);
-    let store = mem::vectordb::VectorStore::new(3);
+    let graph = mem::graph_store::GraphStore::build(std::slice::from_ref(&doc), root);
+    let store = Arc::new(RwLock::new(mem::vectordb::VectorStore::new(3)));
     let embedder = mem::embeddings::Embedder::new_dummy();
     let db_path = root.join("db.bin");
 
     let server = mem::mcp_server::PkbSearchServer::new(
-        Arc::new(RwLock::new(store)),
+        Arc::clone(&store),
         Arc::new(embedder),
         root.to_path_buf(),
         db_path.clone(),
@@ -274,5 +296,111 @@ fn test_health_and_status_expose_real_onnx_liveness_telemetry() {
     assert!(
         live_hold >= 30,
         "expected live max_mutex_hold_ms >= 30 while session held, got {health_contended}"
+    );
+}
+
+#[test]
+fn test_cli_reindex_failed_embed_exits_nonzero_and_preserves_staleness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("pkb");
+    let db_path = tmp.path().join("pkb_vectors.bin");
+    let corrupt_models = tmp.path().join("corrupt_models");
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::create_dir_all(&corrupt_models).unwrap();
+
+    let note_a = root.join("notes/alpha.md");
+    std::fs::write(
+        &note_a,
+        "---\nid: alpha\ntitle: Alpha Note\ntype: knowledge\n---\n\nInitial body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/beta.md"),
+        "---\nid: beta\ntitle: Beta Note\ntype: knowledge\n---\n\nBeta body.\n",
+    )
+    .unwrap();
+
+    let pkb_bin = env!("CARGO_BIN_EXE_pkb");
+
+    // 1. Seed valid index with dummy embedder
+    let init = std::process::Command::new(pkb_bin)
+        .args(["reindex", "--root"])
+        .arg(&root)
+        .arg("--db-path")
+        .arg(&db_path)
+        .env("AOPS_DUMMY_EMBEDDER", "1")
+        .env_remove("PKB_DB_PATH")
+        .env_remove("PKB_MCP_URL")
+        .output()
+        .expect("run initial pkb reindex");
+    assert!(
+        init.status.success(),
+        "initial reindex failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&init.stdout),
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    // 2. Modify an already-indexed doc and add a new doc
+    std::fs::write(
+        &note_a,
+        "---\nid: alpha\ntitle: Alpha Note\ntype: knowledge\n---\n\nUpdated body marker.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/gamma.md"),
+        "---\nid: gamma\ntitle: Gamma Note\ntype: knowledge\n---\n\nNew doc body.\n",
+    )
+    .unwrap();
+
+    // 3. Inject corrupt model + tokenizer so ONNX load fails during encode_batch
+    std::fs::write(corrupt_models.join("model_quantized.onnx"), b"corrupt onnx").unwrap();
+    std::fs::write(corrupt_models.join("tokenizer.json"), b"{invalid json").unwrap();
+    std::fs::write(corrupt_models.join("libonnxruntime.so"), b"fake ort").unwrap();
+
+    let failed = std::process::Command::new(pkb_bin)
+        .args(["reindex", "--root"])
+        .arg(&root)
+        .arg("--db-path")
+        .arg(&db_path)
+        .env_remove("AOPS_DUMMY_EMBEDDER")
+        .env_remove("PKB_DB_PATH")
+        .env_remove("PKB_MCP_URL")
+        .env("AOPS_OFFLINE", "true")
+        .env("AOPS_MODEL_PATH", &corrupt_models)
+        .env("AOPS_MODEL_VARIANT", "quantized")
+        .env("ORT_DYLIB_PATH", corrupt_models.join("libonnxruntime.so"))
+        .output()
+        .expect("run failing pkb reindex");
+    let stdout = String::from_utf8_lossy(&failed.stdout);
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        !failed.status.success(),
+        "pkb reindex must exit non-zero on embed failure, stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert!(
+        !stdout.contains('✓'),
+        "failing pkb reindex must not print success checkmark, stdout={stdout:?}"
+    );
+    assert!(
+        stderr.contains("failed"),
+        "failing pkb reindex stderr should report failure, stderr={stderr:?}"
+    );
+
+    // 4. Subsequent status must still report BOTH modified alpha.md and new gamma.md as stale
+    let status = std::process::Command::new(pkb_bin)
+        .args(["status", "--root"])
+        .arg(&root)
+        .arg("--db-path")
+        .arg(&db_path)
+        .env("AOPS_DUMMY_EMBEDDER", "1")
+        .env_remove("PKB_DB_PATH")
+        .env_remove("PKB_MCP_URL")
+        .output()
+        .expect("run pkb status after failed reindex");
+    assert!(status.status.success());
+    let status_out = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        status_out.contains("2 document(s) need re-indexing"),
+        "expected both modified and new docs to remain stale (no stamp poisoning), got:\n{status_out}"
     );
 }

@@ -890,6 +890,16 @@ impl VectorStore {
         w.extend(new_stamps);
     }
 
+    pub fn remove_stamps(&self, paths: &std::collections::HashSet<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut w = self.stamps.write();
+        for path in paths {
+            w.remove(path);
+        }
+    }
+
     pub fn stamps_cloned(&self) -> HashMap<PathBuf, FileStamp> {
         self.stamps.read().clone()
     }
