@@ -13,15 +13,19 @@
 //!    an exact ID.
 //! 3. Calibrated dense scoring + ratio-to-max-non-exact lexical normalisation with
 //!    partial-coverage lexical damping for non-anchor hits matching fewer than
-//!    ceil(0.75 * Q) coverage terms when Q >= 2 (`m / Q` when 2m >= Q, `(m / Q)^2`
-//!    when 2m < Q).
+//!    ceil(0.75 * Q) coverage terms when Q >= 2 (`m / Q` when 2m >= Q for identifier
+//!    queries, untitled hits, or prose hits at or below
+//!    `DENSE_COVERAGE_SOFTEN_START`, ramping linearly to `1.0` at
+//!    `DENSE_COVERAGE_SOFTEN_FULL` for title-matching prose hits; `(m / Q)^2` when
+//!    2m < Q).
 //! 4. Adaptive convex combination (TM2C2):
 //!    s_fused(q, d) = alpha(q) * s_norm^dense(q, d) + (1 - alpha(q)) * s_norm^lex(q, d)
 //!    where alpha(q) = 0.35 for explicit wikilinks or identifier-heavy queries (<= 3 tokens)
 //!    and 0.65 for prose.
 //! 5. Single-pass multiplicative priors + single soft-knee ceiling:
-//!    M_struct(q, d) * (1 + title_boost + type_boost + proximity_boost) * M_recency_access(d),
-//!    then soft_knee_ceiling once (exact-ID matches pinned to 1.000).
+//!    floor invariance compares the pre-status score (before `m_status` and temporal
+//!    priors) against `floor`, then multiplies by `m_status` and passes through
+//!    `soft_knee_ceiling` once (exact-ID matches pinned to 1.000).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -53,17 +57,35 @@ pub fn required_dense_silent_lex_terms(query_content_terms: usize) -> usize {
         .div_ceil(DENSE_SILENT_MIN_LEX_COVERAGE_DEN)
 }
 
+/// Calibrated dense score where prose partial-coverage softening (`2m >= Q`)
+/// begins ramping above linear `m / Q` (~0.566 raw cosine under default calibration,
+/// keeping weak matches near `SILENCE_FLOOR_COSINE = 0.55` strictly at `m / Q`).
+pub const DENSE_COVERAGE_SOFTEN_START: f32 = 0.12;
+
+/// Calibrated dense score where prose partial-coverage softening (`2m >= Q`)
+/// reaches full lexical credit `1.0` (~0.626 raw cosine under default calibration).
+pub const DENSE_COVERAGE_SOFTEN_FULL: f32 = 0.28;
+
 /// Partial-coverage lexical damping for non-anchor hits matching fewer than
 /// [`required_dense_silent_lex_terms`] deduplicated query coverage terms on
 /// queries with at least two coverage terms:
-/// - `matched_terms * 2 >= query_content_terms` (50% to <75% coverage): linear `matched_terms / Q`.
+/// - `matched_terms * 2 >= query_content_terms` (50% to <75% coverage):
+///   linear `matched_terms / Q` for identifier queries (`prose_s_norm_dense = 0.0`),
+///   untitled hits, or prose hits with `prose_s_norm_dense <= DENSE_COVERAGE_SOFTEN_START`;
+///   for title-matching prose hits with `prose_s_norm_dense > DENSE_COVERAGE_SOFTEN_START`,
+///   ramps linearly from `matched_terms / Q` to `1.0` at `DENSE_COVERAGE_SOFTEN_FULL`.
 /// - `matched_terms * 2 < query_content_terms` (<50% coverage): quadratic `(matched_terms / Q)^2`.
 ///
 /// This stays monotonic across all `Q >= 2` (for example, `1/2 = 2/4 = 3/6 = 0.5 < 2/3`).
 /// Dense-silent candidates remain gated to `0.0` by [`required_dense_silent_lex_terms`]
 /// before damping applies.
 #[inline]
-pub fn lex_coverage_damping(matched_terms: usize, query_content_terms: usize) -> f32 {
+pub fn lex_coverage_damping_for_candidate(
+    matched_terms: usize,
+    query_content_terms: usize,
+    prose_s_norm_dense: f32,
+    title_matched: bool,
+) -> f32 {
     if query_content_terms < 2 {
         return 1.0;
     }
@@ -72,10 +94,23 @@ pub fn lex_coverage_damping(matched_terms: usize, query_content_terms: usize) ->
     }
     let ratio = (matched_terms as f32 / query_content_terms as f32).clamp(0.0, 1.0);
     if matched_terms * 2 >= query_content_terms {
-        ratio
+        if title_matched && prose_s_norm_dense > DENSE_COVERAGE_SOFTEN_START {
+            let span = (DENSE_COVERAGE_SOFTEN_FULL - DENSE_COVERAGE_SOFTEN_START).max(EPSILON);
+            let weight =
+                ((prose_s_norm_dense - DENSE_COVERAGE_SOFTEN_START) / span).clamp(0.0, 1.0);
+            ratio + weight * (1.0 - ratio)
+        } else {
+            ratio
+        }
     } else {
         ratio * ratio
     }
+}
+
+/// Partial-coverage lexical damping without dense-gated title softening.
+#[inline]
+pub fn lex_coverage_damping(matched_terms: usize, query_content_terms: usize) -> f32 {
+    lex_coverage_damping_for_candidate(matched_terms, query_content_terms, 0.0, false)
 }
 
 /// Default relevance and relative drop-off floors for `hydrate` and `search`.
@@ -816,7 +851,12 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
     let p_len = candidates.len();
 
     // 3. Calibrated dense scoring + ratio-to-max-non-exact lexical normalisation
-    let alpha = compute_alpha(query, config);
+    let is_id_query = is_identifier_query(query);
+    let alpha = if is_id_query {
+        config.alpha_identifier
+    } else {
+        config.alpha_prose
+    };
 
     if p_len == 1 {
         let c = &mut candidates[0];
@@ -840,7 +880,15 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
             0.0
         };
         if !c.result.matched_lexical_anchor {
-            s_norm_lex *= lex_coverage_damping(c.result.matched_terms, query_content_tokens);
+            let prose_dense = if is_id_query { 0.0 } else { s_norm_dense };
+            let title_matched = prose_dense > DENSE_COVERAGE_SOFTEN_START
+                && title_match_boost(query, &c.result.title) > 0.0;
+            s_norm_lex *= lex_coverage_damping_for_candidate(
+                c.result.matched_terms,
+                query_content_tokens,
+                prose_dense,
+                title_matched,
+            );
         }
         let s_fused = if s_norm_dense > 0.0 && s_norm_lex > 0.0 {
             alpha * s_norm_dense + (1.0 - alpha) * s_norm_lex
@@ -892,7 +940,7 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
             }
         };
 
-        for (c, &(_is_exact, c_dense_below_floor, lex_qualifies)) in
+        for (c, &(_, c_dense_below_floor, lex_qualifies)) in
             candidates.iter_mut().zip(&cand_gates)
         {
             let s_norm_dense = if c_dense_below_floor {
@@ -908,7 +956,15 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                     (c.s_raw_lex / max_lex_non_exact).clamp(0.0, 1.0)
                 };
             if !c.result.matched_lexical_anchor {
-                s_norm_lex *= lex_coverage_damping(c.result.matched_terms, query_content_tokens);
+                let prose_dense = if is_id_query { 0.0 } else { s_norm_dense };
+                let title_matched = prose_dense > DENSE_COVERAGE_SOFTEN_START
+                    && title_match_boost(query, &c.result.title) > 0.0;
+                s_norm_lex *= lex_coverage_damping_for_candidate(
+                    c.result.matched_terms,
+                    query_content_tokens,
+                    prose_dense,
+                    title_matched,
+                );
             }
 
             c.result.score = alpha * s_norm_dense + (1.0 - alpha) * s_norm_lex;
@@ -1009,9 +1065,7 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
         let fresh_status = graph_lookup.status(&r.id).or(r.status.as_deref());
         let fresh_type = graph_lookup.node_type(&r.id).or(r.doc_type.as_deref());
         let m_graph = compute_m_graph_with_pagerank(outdegree, pagerank, max_pagerank);
-        let m_struct = compute_m_id(query, &r.id, &r.path, &aliases)
-            * compute_m_status_for_query(fresh_status, config.include_done)
-            * m_graph;
+        let m_status = compute_m_status_for_query(fresh_status, config.include_done);
         let title_boost = title_match_boost(query, &r.title);
         let type_boost = if config.apply_type_boost {
             type_boost_for(fresh_type)
@@ -1030,8 +1084,10 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
             })
             .unwrap_or(0.0);
 
-        let base_score =
-            (r.score * m_struct * (1.0 + title_boost + type_boost + proximity_boost)) as f64;
+        let pre_status_score = (r.score
+            * compute_m_id(query, &r.id, &r.path, &aliases)
+            * m_graph
+            * (1.0 + title_boost + type_boost + proximity_boost)) as f64;
         let m_temporal = match temporal_hook {
             Some(hook) => {
                 let canonical = graph_lookup.canonical_id(&r.id);
@@ -1067,16 +1123,21 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
             None => 1.0,
         } as f64;
 
-        if base_score < floor {
-            let attenuated = base_score * m_temporal.min(1.0);
-            r.score = attenuated
-                .min(base_score)
+        // Compare relevance before `m_status` against `floor` (matching §§8 and 9.6),
+        // so status priors neither strip temporal boosts from above-floor
+        // partial/done/archived records nor let active status pull below-floor
+        // records over the pre-status relevance floor (or into the above-floor
+        // temporal-boost branch).
+        let pre_status_final = if pre_status_score < floor {
+            let attenuated = pre_status_score * m_temporal.min(1.0);
+            attenuated
+                .min(pre_status_score)
                 .min(if floor > 1e-6 { floor - 1e-6 } else { floor })
-                .max(0.0) as f32;
+                .max(0.0)
         } else {
-            let s_boosted = base_score * m_temporal;
-            r.score = crate::salience::soft_knee_ceiling(s_boosted).max(floor) as f32;
-        }
+            (pre_status_score * m_temporal).max(floor)
+        };
+        r.score = crate::salience::soft_knee_ceiling(pre_status_final * (m_status as f64)) as f32;
     }
 
     // 6. Final sort descending by score, breaking ties by document ID then chunk ID
@@ -3276,6 +3337,482 @@ mod tests {
             "lexical anchor hit ({}) must outrank weak-dense 1/2 non-anchor hit ({})",
             id_score("anchor-hit"),
             id_score("weak-non-anchor")
+        );
+    }
+
+    #[test]
+    fn test_lex_coverage_damping_for_candidate_title_softening() {
+        // Without title_matched, delegates identically to lex_coverage_damping at all dense scores.
+        for dense in [0.0, 0.20, DENSE_COVERAGE_SOFTEN_FULL, 0.80] {
+            for q in 1..=6 {
+                for m in 0..=q {
+                    assert_eq!(
+                        lex_coverage_damping_for_candidate(m, q, dense, false),
+                        lex_coverage_damping(m, q),
+                        "dense={dense}, m={m}, q={q}"
+                    );
+                }
+            }
+        }
+
+        // At or below DENSE_COVERAGE_SOFTEN_START, matches lex_coverage_damping even with title_matched.
+        for dense in [0.0, 0.079, DENSE_COVERAGE_SOFTEN_START] {
+            for q in 1..=6 {
+                for m in 0..=q {
+                    assert_eq!(
+                        lex_coverage_damping_for_candidate(m, q, dense, true),
+                        lex_coverage_damping(m, q),
+                        "dense={dense}, m={m}, q={q}"
+                    );
+                }
+            }
+        }
+
+        // At midpoint (0.20, weight = 0.5), 2m >= Q ramps linearly halfway from m/Q to 1.0.
+        let mid = 0.5 * (DENSE_COVERAGE_SOFTEN_START + DENSE_COVERAGE_SOFTEN_FULL);
+        let d_1_2 = lex_coverage_damping_for_candidate(1, 2, mid, true);
+        assert!((d_1_2 - 0.75).abs() < 1e-6, "got {d_1_2}");
+        assert!(d_1_2 > lex_coverage_damping(1, 2) && d_1_2 < 1.0);
+
+        let d_2_3 = lex_coverage_damping_for_candidate(2, 3, mid, true);
+        assert!((d_2_3 - (5.0f32 / 6.0)).abs() < 1e-6, "got {d_2_3}");
+        assert!(d_2_3 > d_1_2 && d_2_3 < 1.0, "monotonic: d(1,2) < d(2,3) < 1.0");
+
+        let d_2_4 = lex_coverage_damping_for_candidate(2, 4, mid, true);
+        let d_3_6 = lex_coverage_damping_for_candidate(3, 6, mid, true);
+        assert!((d_2_4 - d_1_2).abs() < 1e-6);
+        assert!((d_3_6 - d_1_2).abs() < 1e-6);
+
+        // At or above DENSE_COVERAGE_SOFTEN_FULL, 2m >= Q reaches 1.0.
+        for dense in [DENSE_COVERAGE_SOFTEN_FULL, 0.50, 0.90] {
+            assert!((lex_coverage_damping_for_candidate(1, 2, dense, true) - 1.0).abs() < 1e-6);
+            assert!((lex_coverage_damping_for_candidate(2, 3, dense, true) - 1.0).abs() < 1e-6);
+            assert!((lex_coverage_damping_for_candidate(2, 4, dense, true) - 1.0).abs() < 1e-6);
+        }
+
+        // Below 50% coverage, quadratic damping still applies even at high dense score with title match.
+        assert!((lex_coverage_damping_for_candidate(1, 3, 0.50, true) - (1.0f32 / 9.0)).abs() < 1e-6);
+        assert!((lex_coverage_damping_for_candidate(1, 4, 0.50, true) - 0.0625).abs() < 1e-6);
+        assert!((lex_coverage_damping_for_candidate(2, 5, 0.50, true) - 0.16).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_title_match_boost_preserves_short_query_length_precision() {
+        // Exact match still gets full TITLE_BOOST_WEIGHT = 0.25.
+        let exact = title_match_boost("atlas architecture", "Atlas Architecture");
+        assert!((exact - TITLE_BOOST_WEIGHT).abs() < 1e-6);
+
+        // 1-word stub on a 5-word query stays heavily penalized (1/5 * 0.25 = 0.05).
+        let stub = title_match_boost("alpha beta gamma delta epsilon", "alpha");
+        assert!((stub - 0.05).abs() < 1e-6, "got {stub}");
+
+        // On |Q| = 1, verbose 12-word and 20-word titles remain strongly separated from exact 0.25.
+        let q1_exact = title_match_boost("atlas", "Atlas");
+        let q1_12w = title_match_boost(
+            "atlas",
+            "Atlas Quarterly Planning Sync Notes Review Action Followup Draft Agenda Summary Template",
+        );
+        let q1_20w = title_match_boost(
+            "atlas",
+            "Atlas Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho Sigma Tau",
+        );
+        assert!((q1_exact - TITLE_BOOST_WEIGHT).abs() < 1e-6);
+        assert!((q1_12w - (1.0 / 12.0) * TITLE_BOOST_WEIGHT).abs() < 1e-6, "got {q1_12w}");
+        assert!((q1_20w - (1.0 / 20.0) * TITLE_BOOST_WEIGHT).abs() < 1e-6, "got {q1_20w}");
+
+        // On |Q| = 2, a 12-word title matching 1 term gets 6x less boost than a 1-word canonical title.
+        let concise = title_match_boost("atlas overview", "Atlas");
+        let verbose_12w = title_match_boost(
+            "atlas overview",
+            "Atlas Quarterly Planning Sync Notes Review Action Followup Draft Agenda Summary Template",
+        );
+        assert!((concise - 0.125).abs() < 1e-6, "got {concise}");
+        assert!(
+            (verbose_12w - (1.0 / 12.0) * TITLE_BOOST_WEIGHT).abs() < 1e-6,
+            "got {verbose_12w}"
+        );
+        assert!((concise / verbose_12w - 6.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_two_term_overview_canonical_note_and_index_outrank_dense_silent_records() {
+        let config = RankingConfig {
+            apply_type_boost: true,
+            include_done: false,
+            floor: DEFAULT_FUSED_HYDRATE_FLOOR as f64,
+            ..Default::default()
+        };
+        let query = "atlas overview";
+
+        // Canonical note & dedicated 6-word index router clear dense silence floor with
+        // moderate semantic support and match 1/2 terms (with title match). Task, consumer
+        // note, and generic root index are dense-silent with 2/2 lexical terms and no title match.
+        let make_cand =
+            |id: &str, title: &str, doc_type: &str, status: &str, score: f32, m: usize| {
+                let mut r = make_result(id, title, score, Some(status));
+                r.doc_type = Some(doc_type.to_string());
+                r.matched_terms = m;
+                r
+            };
+
+        // Apply 30-day recency decay to knowledge/index notes (tasks do not decay).
+        let decay_30d = (0.85 + 0.15 * (-1.0f64).exp()) as f32;
+        let temporal_hook: TemporalAccessHook = Arc::new(move |r| {
+            if r.doc_type.as_deref() == Some("task") {
+                1.0
+            } else {
+                decay_30d
+            }
+        });
+
+        let dense = vec![
+            make_cand("atlas-note", "Atlas", "knowledge", "ready", 0.60, 0),
+            make_cand(
+                "atlas-index",
+                "Atlas Research Pipeline Infrastructure Map Content",
+                "index",
+                "ready",
+                0.595,
+                0,
+            ),
+            make_cand("study-task", "Conduct benchmark study", "task", "ready", 0.45, 0),
+            make_cand("consumer-note", "Downstream Data Plane", "knowledge", "ready", 0.42, 0),
+            make_cand("root-index", "Knowledge Map Content", "index", "ready", 0.40, 0),
+        ];
+        let lex = vec![
+            make_cand("atlas-note", "Atlas", "knowledge", "ready", 9.0, 1),
+            make_cand(
+                "atlas-index",
+                "Atlas Research Pipeline Infrastructure Map Content",
+                "index",
+                "ready",
+                8.5,
+                1,
+            ),
+            make_cand("study-task", "Conduct benchmark study", "task", "ready", 10.0, 2),
+            make_cand("consumer-note", "Downstream Data Plane", "knowledge", "ready", 9.8, 2),
+            make_cand("root-index", "Knowledge Map Content", "index", "ready", 9.5, 2),
+        ];
+
+        let fused = fuse_tm2c2(
+            dense,
+            lex,
+            query,
+            &config,
+            None,
+            &(),
+            Some(&temporal_hook),
+            10,
+        );
+        let ids: Vec<&str> = fused.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids[..2],
+            ["atlas-note", "atlas-index"],
+            "canonical note #1 and dedicated index #2 must lead: {ids:?}"
+        );
+
+        let score_of = |id: &str| fused.iter().find(|r| r.id == id).unwrap().score;
+        let idx_pre_status = relevance_before_status(score_of("atlas-index"), Some("ready"), false);
+        assert!(
+            idx_pre_status >= DEFAULT_FUSED_HYDRATE_FLOOR,
+            "dedicated index router pre-status score ({idx_pre_status}) must clear hydrate floor ({DEFAULT_FUSED_HYDRATE_FLOOR}) even with 30-day decay"
+        );
+        for silent_id in ["study-task", "consumer-note", "root-index"] {
+            assert!(
+                score_of("atlas-index") > score_of(silent_id),
+                "dedicated index ({}) must outrank dense-silent {silent_id} ({})",
+                score_of("atlas-index"),
+                score_of(silent_id)
+            );
+        }
+    }
+
+    #[test]
+    fn test_pre_status_floor_invariance_matches_search_and_hydrate() {
+        let query = "alpha beta gamma delta";
+        let boost = 1.15f32;
+        let temporal_boost: TemporalAccessHook = Arc::new(move |_| boost);
+
+        // Single-candidate dense cosines placing pre_status >= 0.28 while unboosted post_status
+        // falls strictly inside [0.20, 0.28):
+        //   - done (0.60):    cos = 0.672 -> pre_status = 0.40, unboosted post = 0.240
+        //   - partial (0.85): cos = 0.634 -> pre_status = 0.30, unboosted post = 0.255
+        let cos_30 =
+            DENSE_CALIBRATION_BASE + 0.30 * (DENSE_CALIBRATION_CEILING - DENSE_CALIBRATION_BASE);
+        let run_single = |id: &str, status: &str, cos: f32, floor: f64, hook: &TemporalAccessHook| {
+            let cfg = RankingConfig {
+                floor,
+                include_done: false,
+                ..Default::default()
+            };
+            let out = fuse_tm2c2(
+                vec![make_result(id, "Unrelated Title", cos, Some(status))],
+                vec![],
+                query,
+                &cfg,
+                None,
+                &(),
+                Some(hook),
+                5,
+            );
+            out[0].score
+        };
+
+        // 1. done (0.60) and partial (0.85) with unboosted post_status in [0.20, 0.28) get
+        //    identical boosted scores under floor = 0.20 (search) and floor = 0.28 (hydrate).
+        for (id, status, cos, pre_status) in [
+            ("done-doc", "done", 0.672f32, 0.40f32),
+            ("partial-doc", "partial", cos_30, 0.30f32),
+        ] {
+            let m_status = compute_m_status(Some(status));
+            let unboosted_post = pre_status * m_status;
+            assert!(
+                (DEFAULT_FUSED_SEARCH_FLOOR..DEFAULT_FUSED_HYDRATE_FLOOR).contains(&unboosted_post),
+                "{status}: unboosted post-status ({unboosted_post}) must sit in [0.20, 0.28)"
+            );
+            let s_search =
+                run_single(id, status, cos, DEFAULT_FUSED_SEARCH_FLOOR as f64, &temporal_boost);
+            let s_hydrate =
+                run_single(id, status, cos, DEFAULT_FUSED_HYDRATE_FLOOR as f64, &temporal_boost);
+            assert!(
+                (s_search - s_hydrate).abs() < 1e-6,
+                "{status}: search ({s_search}) and hydrate ({s_hydrate}) must agree"
+            );
+            let expected = pre_status * boost * m_status;
+            assert!(
+                (s_hydrate - expected).abs() < 1e-4,
+                "{status}: expected {expected}, got {s_hydrate}"
+            );
+        }
+
+        // 2. Weak ready (1.05) with pre_status = 0.27 < 0.28 cannot be rescued over floor = 0.28
+        //    by active status or recent-read boost (1.20).
+        let cos_27 = DENSE_CALIBRATION_BASE + 0.27 * (DENSE_CALIBRATION_CEILING - DENSE_CALIBRATION_BASE);
+        let boost_120: TemporalAccessHook = Arc::new(|_| 1.20);
+        let ready_weak = run_single(
+            "weak-ready",
+            "ready",
+            cos_27,
+            DEFAULT_FUSED_HYDRATE_FLOOR as f64,
+            &boost_120,
+        );
+        let ready_pre_status = relevance_before_status(ready_weak, Some("ready"), false);
+        assert!(
+            ready_pre_status < DEFAULT_FUSED_HYDRATE_FLOOR,
+            "weak ready record must stay strictly below hydrate floor pre-status, got {ready_pre_status}"
+        );
+
+        // 3. Weak partial (0.85) with pre_status = 0.26 gets boost at floor = 0.20,
+        //    and stays strictly below floor = 0.28 pre-status at floor = 0.28.
+        let cos_26 = DENSE_CALIBRATION_BASE + 0.26 * (DENSE_CALIBRATION_CEILING - DENSE_CALIBRATION_BASE);
+        let partial_search = run_single(
+            "weak-partial",
+            "partial",
+            cos_26,
+            DEFAULT_FUSED_SEARCH_FLOOR as f64,
+            &temporal_boost,
+        );
+        let partial_hydrate = run_single(
+            "weak-partial",
+            "partial",
+            cos_26,
+            DEFAULT_FUSED_HYDRATE_FLOOR as f64,
+            &temporal_boost,
+        );
+        assert!(
+            relevance_before_status(partial_search, Some("partial"), false) > 0.26,
+            "partial above 0.20 floor should keep temporal boost in search"
+        );
+        assert!(
+            relevance_before_status(partial_hydrate, Some("partial"), false)
+                < DEFAULT_FUSED_HYDRATE_FLOOR,
+            "partial below 0.28 floor must stay below 0.28 pre-status in hydrate"
+        );
+
+        // 4. Decaying done note with pre_status = 0.30 >= 0.28 and recency = 0.85 clamps
+        //    pre_status_final to 0.28, giving 0.28 * 0.60 = 0.168.
+        let decay_85: TemporalAccessHook = Arc::new(|_| 0.85);
+        let decaying_done = run_single(
+            "decaying-done",
+            "done",
+            cos_30,
+            DEFAULT_FUSED_HYDRATE_FLOOR as f64,
+            &decay_85,
+        );
+        assert!(
+            (decaying_done - DEFAULT_FUSED_HYDRATE_FLOOR * 0.60).abs() < 1e-5,
+            "expected decaying done score 0.168, got {decaying_done}"
+        );
+    }
+
+    #[test]
+    fn test_one_third_title_match_keeps_quadratic_damping_below_hydrate_floor() {
+        let config = RankingConfig {
+            apply_type_boost: true,
+            include_done: false,
+            floor: DEFAULT_FUSED_HYDRATE_FLOOR as f64,
+            ..Default::default()
+        };
+        let query = "cobalt harbor lantern";
+        let mut d = make_result("incidental-title", "Cobalt Notes", 0.56, Some("ready"));
+        d.doc_type = Some("knowledge".to_string());
+        let mut l = make_result("incidental-title", "Cobalt Notes", 10.0, Some("ready"));
+        l.doc_type = Some("knowledge".to_string());
+        l.matched_terms = 1;
+
+        let out = fuse_tm2c2(vec![d], vec![l], query, &config, None, &(), None, 5);
+        let rel = relevance_before_status(out[0].score, Some("ready"), false);
+        assert!(
+            rel < DEFAULT_FUSED_HYDRATE_FLOOR,
+            "1/3 title-matching weak-dense hit (rel={rel}) must stay below hydrate floor ({DEFAULT_FUSED_HYDRATE_FLOOR})"
+        );
+        assert!(
+            (lex_coverage_damping_for_candidate(1, 3, calibrate_dense_score(0.62, 0.55), true)
+                - (1.0f32 / 9.0))
+                .abs()
+                < 1e-6,
+            "1/3 coverage must stay quadratic even at cos = 0.62 with title match"
+        );
+    }
+
+    #[test]
+    fn test_weak_dense_half_coverage_title_matches_abstain_and_preserve_id_anchors() {
+        let config = RankingConfig {
+            apply_type_boost: true,
+            include_done: false,
+            floor: DEFAULT_FUSED_HYDRATE_FLOOR as f64,
+            ..Default::default()
+        };
+
+        let title_6w = "Atlas Alpha Beta Gamma Delta Epsilon";
+        let title_12w =
+            "Atlas Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda";
+
+        for (query, m, doc_type, title) in [
+            ("atlas overview", 1, "task", title_12w),
+            ("atlas overview", 1, "knowledge", title_12w),
+            ("atlas overview", 1, "knowledge", title_6w),
+            ("atlas overview", 1, "index", title_6w),
+            ("atlas overview quartz signal", 2, "task", title_6w),
+            ("atlas overview quartz signal", 2, "knowledge", title_6w),
+            ("atlas overview quartz signal ridge basin", 3, "task", title_6w),
+            ("atlas overview quartz signal ridge basin", 3, "knowledge", title_6w),
+        ] {
+            let mut d = make_result("weak-title", title, 0.55, Some("ready"));
+            d.doc_type = Some(doc_type.to_string());
+            let mut l = make_result("weak-title", title, 10.0, Some("ready"));
+            l.doc_type = Some(doc_type.to_string());
+            l.matched_terms = m;
+            let mut other = make_result("other-doc", "Unrelated", 0.55, Some("ready"));
+            other.doc_type = Some("knowledge".to_string());
+
+            let out = fuse_tm2c2(vec![d, other], vec![l], query, &config, None, &(), None, 5);
+            let score = out.iter().find(|r| r.id == "weak-title").unwrap().score;
+            let pre_status = relevance_before_status(score, Some("ready"), false);
+            assert!(
+                pre_status < DEFAULT_FUSED_HYDRATE_FLOOR,
+                "weak-dense cos=0.55 {doc_type} ({m} terms on '{query}', title='{title}') pre_status={pre_status} must stay < {DEFAULT_FUSED_HYDRATE_FLOOR}"
+            );
+        }
+
+        // Identifier-like Q = 2 query (alpha = 0.35): weak-dense cos = 0.59 non-anchor knowledge
+        // note matching only the generic word in a 2-word title must stay below a dense-silent
+        // exact identifier-anchor task.
+        let id_query = "v2 architecture";
+        let mut non_anchor_d =
+            make_result("generic-note", "System Architecture", 0.59, Some("ready"));
+        non_anchor_d.doc_type = Some("knowledge".to_string());
+        let mut non_anchor_l =
+            make_result("generic-note", "System Architecture", 10.0, Some("ready"));
+        non_anchor_l.doc_type = Some("knowledge".to_string());
+        non_anchor_l.matched_terms = 1;
+
+        let mut anchor_d = make_result("anchor-task", "Release Task", 0.40, Some("ready"));
+        anchor_d.doc_type = Some("task".to_string());
+        let mut anchor_l = make_result("anchor-task", "Release Task", 10.0, Some("ready"));
+        anchor_l.doc_type = Some("task".to_string());
+        anchor_l.matched_terms = 1;
+        anchor_l.matched_lexical_anchor = true;
+
+        let id_out = fuse_tm2c2(
+            vec![non_anchor_d, anchor_d],
+            vec![non_anchor_l, anchor_l],
+            id_query,
+            &config,
+            None,
+            &(),
+            None,
+            5,
+        );
+        let id_score = |id: &str| id_out.iter().find(|r| r.id == id).unwrap().score;
+        assert!(
+            id_score("anchor-task") > id_score("generic-note"),
+            "identifier anchor task ({}) must outrank cos=0.59 non-anchor generic-title note ({})",
+            id_score("anchor-task"),
+            id_score("generic-note")
+        );
+    }
+
+    #[test]
+    fn test_dense_silent_prose_recall_and_pool_monotonicity() {
+        let config = RankingConfig {
+            apply_type_boost: true,
+            include_done: false,
+            floor: DEFAULT_FUSED_HYDRATE_FLOOR as f64,
+            ..Default::default()
+        };
+        let query = "cobalt harbor lantern beacon";
+
+        let make_cand = |id: &str, doc_type: &str, lex_score: f32, m: usize| {
+            let mut r = make_result(id, "Unrelated Title", lex_score, Some("ready"));
+            r.doc_type = Some(doc_type.to_string());
+            r.matched_terms = m;
+            r
+        };
+
+        // 1. Dense-silent 4/4 task keeps identical score >= hydrate floor whether or not an
+        //    unrelated cos = 0.55 document enters the candidate pool.
+        let lex_pool = vec![
+            make_cand("task-top", "task", 10.0, 4),
+            make_cand("task-second", "task", 8.0, 4),
+            make_cand("note-second", "knowledge", 9.0, 4),
+        ];
+        let without_dense = fuse_tm2c2(vec![], lex_pool.clone(), query, &config, None, &(), None, 10);
+        let with_noise_dense = fuse_tm2c2(
+            vec![make_result("unrelated-noise", "Other", 0.55, Some("ready"))],
+            lex_pool,
+            query,
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+
+        let score_of = |res: &[SearchResult], id: &str| res.iter().find(|r| r.id == id).unwrap().score;
+        for id in ["task-top", "task-second", "note-second"] {
+            let s_without = score_of(&without_dense, id);
+            let s_with = score_of(&with_noise_dense, id);
+            assert!(
+                (s_without - s_with).abs() < 1e-6,
+                "{id}: unrelated cos=0.55 doc must not shift dense-silent score ({s_without} vs {s_with})"
+            );
+        }
+
+        let top_pre = relevance_before_status(score_of(&with_noise_dense, "task-top"), Some("ready"), false);
+        let second_task_pre =
+            relevance_before_status(score_of(&with_noise_dense, "task-second"), Some("ready"), false);
+        let second_note_pre =
+            relevance_before_status(score_of(&with_noise_dense, "note-second"), Some("ready"), false);
+
+        assert!(top_pre >= DEFAULT_FUSED_HYDRATE_FLOOR, "task-top pre={top_pre}");
+        assert!(
+            second_task_pre >= DEFAULT_FUSED_HYDRATE_FLOOR,
+            "task-second (0.80x BM25) pre={second_task_pre} must clear both search ({DEFAULT_FUSED_SEARCH_FLOOR}) and hydrate ({DEFAULT_FUSED_HYDRATE_FLOOR}) floors"
+        );
+        assert!(
+            second_note_pre >= DEFAULT_FUSED_HYDRATE_FLOOR,
+            "note-second (0.90x BM25) pre={second_note_pre}"
         );
     }
 }

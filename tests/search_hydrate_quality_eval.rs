@@ -13,7 +13,7 @@ use mem::graph_store::GraphStore;
 use mem::mcp_server::PkbSearchServer;
 use mem::ranking::{
     calibrate_dense_score, relevance_before_status, try_fuse_tm2c2_with_exact_outcome,
-    RankingConfig, DEFAULT_FUSED_HYDRATE_FLOOR,
+    RankingConfig, DEFAULT_FUSED_HYDRATE_FLOOR, DEFAULT_FUSED_SEARCH_FLOOR,
 };
 use mem::rerank::{CrossEncoderReranker, RerankerConfig};
 use mem::vectordb::{SearchResult, VectorStore};
@@ -2373,4 +2373,313 @@ fn test_search_metadata_detail_includes_optional_epistemic_cues_only_when_presen
             .is_some_and(|w| !w.is_empty()),
         "expected conflict_warnings on epistemic-note: {ep}"
     );
+}
+
+#[test]
+fn test_search_and_hydrate_agree_on_salient_partial_and_done_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = make_eval_server(dir.path(), disabled_reranker());
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+    // Multi-candidate prose pool where dense is below 0.55 (dummy embedder emits zero vectors):
+    //   - salient-done (0.60): shortest body sets max_lex_non_exact (s_norm_lex = 1.0),
+    //     pre_status = 0.35 >= 0.28, unboosted post_status = 0.21 in [0.20, 0.28).
+    //   - salient-partial & cold-partial (0.85): identical longer bodies lower BM25 via length
+    //     normalisation into ~0.82-0.90 of max_lex_non_exact so pre_status sits in [0.28, 0.3294)
+    //     and unboosted post_status sits strictly in [0.20, 0.28).
+    // With elevated salience on salient-done and salient-partial (cold-partial unread),
+    // BOTH search (floor 0.20) and hydrate (floor 0.28) must apply the exact same recent-read
+    // boost and emit identical scores because floor invariance compares pre-status score to `floor`.
+    let query = "cobalt harbor lantern beacon";
+    let partial_filler = "reference neutral archive context memo";
+    seed_doc(
+        &harness,
+        "tasks/salient-done.md",
+        &format!(
+            "---\nid: salient-done\ntitle: \"Unrelated Done Title\"\ntype: task\nstatus: done\nmodified: {today}\n---\n\ncobalt harbor lantern beacon reference"
+        ),
+        "unrelated dense vector aaa",
+    );
+    seed_doc(
+        &harness,
+        "tasks/salient-partial.md",
+        &format!(
+            "---\nid: salient-partial\ntitle: \"Unrelated Warm Partial Title\"\ntype: task\nstatus: partial\nmodified: {today}\n---\n\ncobalt harbor lantern beacon {partial_filler}"
+        ),
+        "unrelated dense vector bbb",
+    );
+    seed_doc(
+        &harness,
+        "tasks/cold-partial.md",
+        &format!(
+            "---\nid: cold-partial\ntitle: \"Unrelated Cold Partial Title\"\ntype: task\nstatus: partial\nmodified: {today}\n---\n\ncobalt harbor lantern beacon {partial_filler}"
+        ),
+        "unrelated dense vector ddd",
+    );
+    // Low-overlap distractor ensures a multi-candidate pool (p_len > 1).
+    seed_doc(
+        &harness,
+        "knowledge/distractor.md",
+        &format!(
+            "---\nid: distractor\ntitle: \"Unrelated Note\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\ncobalt background summary without other terms"
+        ),
+        "unrelated dense vector ccc",
+    );
+
+    for _ in 0..10 {
+        harness
+            .server
+            .dispatch_tool_sync("get_document", &json!({ "id": "salient-done" }))
+            .unwrap();
+        harness
+            .server
+            .dispatch_tool_sync("get_document", &json!({ "id": "salient-partial" }))
+            .unwrap();
+    }
+
+    let search = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": query,
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let hydrate = harness
+        .server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": query
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+
+    assert_eq!(hydrate["abstained"], false, "hydrate={hydrate}");
+    let s_results = search["results"].as_array().unwrap();
+    let h_items = hydrate["items"].as_array().unwrap();
+
+    for id in ["salient-partial", "cold-partial", "salient-done"] {
+        let s_score = s_results
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("{id} missing from search: {search}"))["score"]
+            .as_f64()
+            .unwrap();
+        let h_score = h_items
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("{id} missing from hydrate: {hydrate}"))["score"]
+            .as_f64()
+            .unwrap();
+        assert!(
+            (s_score - h_score).abs() < 1e-6,
+            "{id}: search score ({s_score}) and hydrate score ({h_score}) must match"
+        );
+    }
+
+    let cold_partial_score = h_items
+        .iter()
+        .find(|r| r["id"] == "cold-partial")
+        .unwrap()["score"]
+        .as_f64()
+        .unwrap();
+    let cold_partial_pre =
+        relevance_before_status(cold_partial_score as f32, Some("partial"), false);
+    assert!(
+        cold_partial_pre >= DEFAULT_FUSED_HYDRATE_FLOOR,
+        "cold-partial pre-status score ({cold_partial_pre}) must clear hydrate floor ({DEFAULT_FUSED_HYDRATE_FLOOR})"
+    );
+    assert!(
+        (DEFAULT_FUSED_SEARCH_FLOOR as f64..DEFAULT_FUSED_HYDRATE_FLOOR as f64)
+            .contains(&cold_partial_score),
+        "cold-partial post-status score ({cold_partial_score}) must sit in [0.20, 0.28) to exercise the partial gap"
+    );
+
+    let salient_partial_score = h_items
+        .iter()
+        .find(|r| r["id"] == "salient-partial")
+        .unwrap()["score"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        salient_partial_score > cold_partial_score + 0.01,
+        "salient-partial ({salient_partial_score}) must retain recent-read boost over cold-partial ({cold_partial_score}) in hydrate"
+    );
+
+    let done_score = h_items
+        .iter()
+        .find(|r| r["id"] == "salient-done")
+        .unwrap()["score"]
+        .as_f64()
+        .unwrap();
+    // Undamped boosted score is ~0.35 * boost * 0.60 (~0.24+), strictly above unboosted 0.21
+    // and strictly below DEFAULT_FUSED_HYDRATE_FLOOR (0.28).
+    assert!(
+        done_score > 0.215 && done_score < DEFAULT_FUSED_HYDRATE_FLOOR as f64,
+        "expected boosted done score in (0.215, 0.28), got {done_score}"
+    );
+    assert!(
+        !result_ids(&hydrate, "items").contains(&"distractor".to_string()),
+        "low-overlap distractor must stay out of hydrate: {hydrate}"
+    );
+}
+
+#[test]
+fn test_two_term_overview_ranking_and_off_topic_abstention() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = make_eval_server(dir.path(), disabled_reranker());
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+    let cfg = RankingConfig {
+        apply_type_boost: true,
+        include_done: false,
+        floor: DEFAULT_FUSED_HYDRATE_FLOOR as f64,
+        ..Default::default()
+    };
+    let make_hit = |id: &str, title: &str, doc_type: &str, status: &str, score: f32, m: usize| {
+        SearchResult {
+            path: PathBuf::from(format!("docs/{id}.md")),
+            title: title.to_string(),
+            score,
+            snippet: String::new(),
+            chunk_text: String::new(),
+            id: id.to_string(),
+            date: None,
+            doc_type: Some(doc_type.to_string()),
+            status: Some(status.to_string()),
+            tags: vec![],
+            confidence: None,
+            chunk_id: None,
+            matched_terms: m,
+            matched_lexical_anchor: false,
+            modified: Some(today.clone()),
+        }
+    };
+
+    // Finding 1 regression: canonical knowledge note #1 and descriptive 6-word index router #2
+    // clear DEFAULT_FUSED_HYDRATE_FLOOR and outrank dense-silent active task, consumer note,
+    // and generic root index.
+    let overview = try_fuse_tm2c2_with_exact_outcome(
+        vec![
+            make_hit("atlas-note", "Atlas", "knowledge", "ready", 0.60, 0),
+            make_hit(
+                "atlas-index",
+                "Atlas Research Pipeline Infrastructure Map Content",
+                "index",
+                "ready",
+                0.595,
+                0,
+            ),
+            make_hit("study-task", "Conduct benchmark study", "task", "ready", 0.45, 0),
+            make_hit("consumer-note", "Downstream Data Plane", "knowledge", "ready", 0.42, 0),
+            make_hit("root-index", "Knowledge Map Content", "index", "ready", 0.40, 0),
+        ],
+        vec![
+            make_hit("atlas-note", "Atlas", "knowledge", "ready", 9.0, 1),
+            make_hit(
+                "atlas-index",
+                "Atlas Research Pipeline Infrastructure Map Content",
+                "index",
+                "ready",
+                8.5,
+                1,
+            ),
+            make_hit("study-task", "Conduct benchmark study", "task", "ready", 10.0, 2),
+            make_hit("consumer-note", "Downstream Data Plane", "knowledge", "ready", 9.8, 2),
+            make_hit("root-index", "Knowledge Map Content", "index", "ready", 9.5, 2),
+        ],
+        vec![],
+        "atlas overview",
+        &cfg,
+        None,
+        &(),
+        None,
+        10,
+    )
+    .unwrap();
+    let ids: Vec<&str> = overview.results.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids[..2], ["atlas-note", "atlas-index"], "ids={ids:?}");
+    let idx_score = overview.results[1].score;
+    assert!(
+        relevance_before_status(idx_score, Some("ready"), false) >= DEFAULT_FUSED_HYDRATE_FLOOR,
+        "index router must clear hydrate floor, got {idx_score}"
+    );
+    assert!(idx_score > overview.results[2].score);
+
+    // Weak-dense cos = 0.55 title-matching 1/2 knowledge note must stay below hydrate floor.
+    let weak_out = try_fuse_tm2c2_with_exact_outcome(
+        vec![make_hit(
+            "weak-title-note",
+            "Atlas Alpha Beta Gamma Delta Epsilon",
+            "knowledge",
+            "ready",
+            0.55,
+            0,
+        )],
+        vec![make_hit(
+            "weak-title-note",
+            "Atlas Alpha Beta Gamma Delta Epsilon",
+            "knowledge",
+            "ready",
+            10.0,
+            1,
+        )],
+        vec![],
+        "atlas overview",
+        &cfg,
+        None,
+        &(),
+        None,
+        5,
+    )
+    .unwrap();
+    let weak_pre = relevance_before_status(weak_out.results[0].score, Some("ready"), false);
+    assert!(
+        weak_pre < DEFAULT_FUSED_HYDRATE_FLOOR,
+        "weak-dense cos=0.55 1/2 title-matching note must stay below hydrate floor, got {weak_pre}"
+    );
+
+    // End-to-end off-topic abstention check on the MCP search & hydrate surface.
+    seed_doc(
+        &harness,
+        "knowledge/atlas-overview.md",
+        &format!(
+            "---\nid: atlas-overview\ntitle: \"Atlas Overview\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\nAtlas modular storage and query engine architecture."
+        ),
+        "atlas modular storage architecture",
+    );
+    let off_search = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": "sourdough hydration baking temperature",
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(off_search["showing"], 0, "off_search={off_search}");
+    let off_hydrate = harness
+        .server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "sourdough hydration baking temperature"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(off_hydrate["abstained"], true, "off_hydrate={off_hydrate}");
+    assert_eq!(off_hydrate["reason"], "below_floor", "off_hydrate={off_hydrate}");
 }
