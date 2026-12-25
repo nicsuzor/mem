@@ -405,6 +405,7 @@ impl PkbSearchServer {
         let ranking_config = crate::ranking::RankingConfig {
             include_done,
             apply_type_boost: true,
+            rerank_top_n: self.reranker.config().top_n_candidates,
             floor: ranking_floor,
             proximity_boosts: if boost_map.is_empty() {
                 None
@@ -488,8 +489,12 @@ impl PkbSearchServer {
                 data: None,
             })?;
         let reranker_degraded = outcome.reranker_degraded;
-        let ranking_label = if ranking_requested && !reranker_degraded {
-            "reranked"
+        let ranking_label = if ranking_requested {
+            if reranker_degraded {
+                "none"
+            } else {
+                "reranked"
+            }
         } else {
             "fused"
         };

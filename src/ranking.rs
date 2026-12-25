@@ -995,6 +995,12 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
     let mut reranker_degraded = false;
     let mut rerank_halved = false;
     let mut effective_rerank_top_n = config.rerank_top_n;
+    let reranker_active = reranker.is_some_and(|r| {
+        r.is_enabled()
+            && r.is_model_loaded()
+            && r.config().top_n_candidates > 0
+            && config.rerank_top_n > 0
+    });
     let mut run_reranker = reranker.is_some();
     let mut rerank_deadline = None;
 
@@ -1010,11 +1016,22 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                 deadline_exceeded: true,
             });
         } else if elapsed_ms.saturating_mul(10) >= budget_ms.saturating_mul(7) {
+            if reranker_active {
+                // When a cross-encoder reranker is loaded, never skip it to serve
+                // un-reranked fused scores (which cannot guarantee short-query
+                // off-topic abstention); abstain overloaded instead.
+                return Ok(FusionOutcome {
+                    results: Vec::new(),
+                    reranker_degraded: true,
+                    rerank_halved: false,
+                    deadline_exceeded: true,
+                });
+            }
             run_reranker = false;
             reranker_degraded = true;
         } else if elapsed_ms.saturating_mul(10) >= budget_ms.saturating_mul(4) {
             effective_rerank_top_n = (config.rerank_top_n / 2).max(1);
-            rerank_halved = reranker.is_some();
+            rerank_halved = reranker_active;
             rerank_deadline = Some(start + budget);
         } else {
             effective_rerank_top_n = config.rerank_top_n.max(1);
@@ -1023,6 +1040,7 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
     }
 
     let mut reranked_limit: Option<usize> = None;
+    let mut withhold_unreranked_non_exact = false;
     if run_reranker {
         if let Some(r) = reranker {
             match r.rerank_with_deadline(
@@ -1032,11 +1050,7 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                 rerank_deadline,
             ) {
                 Ok(()) => {
-                    if r.is_enabled()
-                        && r.is_model_loaded()
-                        && effective_rerank_top_n > 0
-                        && r.config().top_n_candidates > 0
-                    {
+                    if reranker_active {
                         reranked_limit = Some(
                             intermediate
                                 .len()
@@ -1047,10 +1061,10 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                 }
                 Err(crate::rerank::RerankerError::Contended(reason)) => {
                     tracing::warn!(
-                        "CrossEncoderReranker contended ({reason}); degrading gracefully to fused scores"
+                        "CrossEncoderReranker contended ({reason}); withholding un-reranked non-exact candidates"
                     );
                     reranker_degraded = true;
-                    if is_deadline_exceeded() {
+                    if config.deadline_budget.is_some() || is_deadline_exceeded() {
                         return Ok(FusionOutcome {
                             results: Vec::new(),
                             reranker_degraded: true,
@@ -1058,6 +1072,7 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                             deadline_exceeded: true,
                         });
                     }
+                    withhold_unreranked_non_exact = reranker_active;
                 }
                 Err(err) => return Err(err),
             }
@@ -1066,7 +1081,7 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
 
     // 5. Single-pass post-fusion priors: M_struct, title_match_boost, type_boost,
     // proximity_boost, temporal/access hook, floor invariance, and single soft_knee_ceiling.
-    let floor = if reranker_degraded {
+    let floor = if reranker_degraded && !reranker_active {
         config
             .floor
             .clamp(0.0, 1.0)
@@ -1078,14 +1093,20 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
     let mut scored_entries: Vec<(bool, bool, usize, SearchResult)> = intermediate
         .into_iter()
         .enumerate()
-        .map(|(idx, mut r)| {
+        .filter_map(|(idx, mut r)| {
             let outdegree = graph_lookup.outdegree(&r.id);
             let pagerank = graph_lookup.pagerank(&r.id);
             let aliases = graph_lookup.aliases(&r.id);
             let is_exact = is_exact_id_match(query, &r.id, &r.path, &aliases);
             if is_exact {
                 r.score = EXACT_ID_HYBRID_BOOST;
-                return (true, true, idx, r);
+                return Some((true, true, idx, r));
+            }
+
+            if withhold_unreranked_non_exact {
+                // Loaded cross-encoder was contended; withhold un-reranked non-exact
+                // candidates rather than leaking fused-mode false positives.
+                return None;
             }
 
             if reranked_limit.is_some_and(|n| idx >= n) {
@@ -1094,7 +1115,7 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                 // reranked hits with score 0.0 so they never leapfrog reranked hits or
                 // clear reranked relevance floors (`DEFAULT_RERANK_SEARCH_FLOOR` / `tau_s`).
                 r.score = 0.0;
-                return (false, false, idx, r);
+                return Some((false, false, idx, r));
             }
 
             let fresh_status = graph_lookup.status(&r.id).or(r.status.as_deref());
@@ -1175,7 +1196,7 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
             };
             r.score =
                 crate::salience::soft_knee_ceiling(pre_status_final * (m_status as f64)) as f32;
-            (false, true, idx, r)
+            Some((false, true, idx, r))
         })
         .collect();
 
@@ -1700,11 +1721,12 @@ mod tests {
         assert!(half.rerank_halved);
         assert_eq!(half_calls, 3);
 
-        // 70-100%: skip reranker, degraded fused
+        // 70-100% with active reranker: abstain overloaded rather than dropping to un-reranked fused
         let (skip, skip_calls) = run_case(800, 1000);
-        assert!(!skip.deadline_exceeded);
+        assert!(skip.deadline_exceeded);
         assert!(skip.reranker_degraded);
         assert!(!skip.rerank_halved);
+        assert!(skip.results.is_empty());
         assert_eq!(skip_calls, 0);
 
         // >= 100%: deadline_exceeded

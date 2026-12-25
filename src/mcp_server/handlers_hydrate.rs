@@ -33,8 +33,9 @@ pub(crate) enum HydrateRerankPlan {
 
 /// Step-down deadline ladder for `hydrate` within its hard-capped 5,000 ms budget:
 /// `< 40%` elapsed -> full rerank `N`;
-/// `40%..70%` -> halved rerank `N/2`;
-/// `70%..100%` -> skip cross-encoder (`ranking: "fused"`, `degraded: true`);
+/// `40%..70%` -> halved rerank `N/2` (`degraded: true`, still cross-encoder);
+/// `70%..100%` -> abstain `overloaded` when a reranker is active (never leaking un-reranked fused hits),
+/// or run degraded fused when the reranker is disabled by configuration;
 /// `>= 100%` -> `Overloaded` (`abstained: true`, `reason: "overloaded"`).
 pub(crate) fn plan_hydrate_rerank(
     elapsed_ms: u64,
@@ -536,7 +537,18 @@ impl PkbSearchServer {
                     (None, default_rerank_n, "fused", false)
                 }
             }
-            HydrateRerankPlan::SkipFusedDegraded => (None, 0, "fused", true),
+            HydrateRerankPlan::SkipFusedDegraded => {
+                if reranker_active {
+                    return Ok(build_abstain(
+                        "overloaded",
+                        true,
+                        "none",
+                        Some(embed_ms),
+                        None,
+                    ));
+                }
+                (None, 0, "fused", true)
+            }
             HydrateRerankPlan::Overloaded => unreachable!(),
         };
 

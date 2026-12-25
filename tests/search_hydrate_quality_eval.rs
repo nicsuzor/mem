@@ -643,12 +643,13 @@ fn test_hydrate_deadline_ladder_all_four_tiers() {
         "half tier must score top_n / 2 = 3 candidates"
     );
 
-    // 70-100%: skip cross-encoder (0/6), ranking: "fused", degraded: true
+    // 70-100% with active reranker: abstain overloaded rather than dropping to un-reranked fused
     let (skip, skip_calls, _) = run_tier(460, 600);
-    assert_eq!(skip["abstained"], false, "skip={skip}");
-    assert_eq!(skip["ranking"], "fused", "skip={skip}");
+    assert_eq!(skip["abstained"], true, "skip={skip}");
+    assert_eq!(skip["reason"], "overloaded", "skip={skip}");
+    assert_eq!(skip["ranking"], "none", "skip={skip}");
     assert_eq!(skip["degraded"], true, "skip={skip}");
-    assert_eq!(skip_calls, 0, "70-100% tier must skip cross-encoder");
+    assert_eq!(skip_calls, 0, "70-100% tier must not invoke cross-encoder");
 
     // >= 100% (budget_ms = 0)
     let (zero, zero_calls, zero_elapsed) = run_tier(0, 0);
@@ -825,7 +826,8 @@ fn test_hydrate_bounded_under_reranker_lock_and_scoring_stalls() {
     assert_eq!(sc1["reason"], "overloaded", "rr1={sc1}");
     assert!(e1 < Duration::from_millis(350), "rr1 took {e1:?}");
 
-    // 2. Contended reranker with short wait_timeout (40ms) < budget_ms (1000ms) -> degraded fused
+    // 2. Contended active reranker with short wait_timeout (40ms) < budget_ms (1000ms) ->
+    //    must fail closed as overloaded rather than leaking un-reranked fused hits.
     let dir2 = tempfile::tempdir().unwrap();
     let rr2 = CrossEncoderReranker::new_dummy_loaded().with_wait_timeout(Duration::from_millis(40));
     let lock2 = rr2.dummy_session_lock().unwrap();
@@ -854,8 +856,9 @@ fn test_hydrate_bounded_under_reranker_lock_and_scoring_stalls() {
         .unwrap();
     hold2.join().unwrap();
 
-    assert_eq!(sc2["abstained"], false, "rr2={sc2}");
-    assert_eq!(sc2["ranking"], "fused", "rr2={sc2}");
+    assert_eq!(sc2["abstained"], true, "rr2={sc2}");
+    assert_eq!(sc2["reason"], "overloaded", "rr2={sc2}");
+    assert_eq!(sc2["ranking"], "none", "rr2={sc2}");
     assert_eq!(sc2["degraded"], true, "rr2={sc2}");
 
     // 3. Slow custom_scorer (50ms/pair across 8 docs) with budget_ms = 120 -> overloaded in < 350ms, < 8 scored
@@ -2841,5 +2844,236 @@ fn test_reranked_two_word_offtopic_abstains_even_with_tail_and_preserves_project
         hydrate_ids,
         vec!["atlas-core", "zeta-atlas-index"],
         "real_hydrate={real_hydrate}"
+    );
+}
+
+#[test]
+fn test_overlapping_search_and_hydrate_abstain_offtopic_and_keep_project_overviews() {
+    let dir = tempfile::tempdir().unwrap();
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+    // Realistic per-candidate rerank latency (30ms × 4 candidates = 120ms per call)
+    // with the default 2500ms wait timeout so overlapping search and hydrate calls
+    // serialize cleanly through the cross-encoder without degrading or overflowing budget_ms.
+    let reranker = CrossEncoderReranker::new_with_scorer(|query, doc| {
+        std::thread::sleep(Duration::from_millis(30));
+        let q = query.to_ascii_lowercase();
+        let d = doc.to_ascii_lowercase();
+        if q.contains("atlas") && d.contains("atlas") {
+            if d.contains("modular storage") {
+                3.6
+            } else if d.contains("map of content") {
+                0.8
+            } else {
+                -4.0
+            }
+        } else {
+            -4.5
+        }
+    })
+    .with_top_n(4);
+
+    let harness = make_eval_server(dir.path(), reranker);
+    seed_doc(
+        &harness,
+        "knowledge/atlas-core.md",
+        &format!(
+            "---\nid: atlas-core\ntitle: \"Atlas\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\nAtlas modular storage summary for empirical research."
+        ),
+        "atlas summary",
+    );
+    seed_doc(
+        &harness,
+        "knowledge/zeta-atlas-index.md",
+        &format!(
+            "---\nid: zeta-atlas-index\ntitle: \"Atlas Pipeline -- Map of Content\"\ntype: index\nstatus: ready\nmodified: {today}\n---\n\nWhat Atlas is for and the studies that use it."
+        ),
+        "orthogonal index vector",
+    );
+    for i in 0..6 {
+        seed_doc(
+            &harness,
+            &format!("knowledge/aaa-ledger-{i}.md"),
+            &format!(
+                "---\nid: aaa-ledger-{i}\ntitle: \"Universal Ledger {i}\"\ntype: index\nstatus: ready\nmodified: {today}\n---\n\nLedger summary reference {i} with incidental quokka mention."
+            ),
+            "quokka ledger",
+        );
+    }
+
+    let srv = harness.server.clone();
+    let t_start = Instant::now();
+    let (h_off, s_off, h_real, s_real) = std::thread::scope(|scope| {
+        let s1 = srv.clone();
+        let t1 = scope.spawn(move || {
+            s1.dispatch_tool_sync(
+                "hydrate",
+                &json!({ "prompt": "quokka ledger", "budget_ms": 2500 }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap()
+        });
+        let s2 = srv.clone();
+        let t2 = scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            s2.dispatch_tool_sync(
+                "search",
+                &json!({ "query": "quokka ledger", "format": "json" }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap()
+        });
+        let s3 = srv.clone();
+        let t3 = scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            s3.dispatch_tool_sync(
+                "hydrate",
+                &json!({ "prompt": "atlas summary", "budget_ms": 2500 }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap()
+        });
+        let s4 = srv.clone();
+        let t4 = scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            s4.dispatch_tool_sync(
+                "search",
+                &json!({ "query": "atlas summary", "format": "json" }),
+            )
+            .unwrap()
+            .structured_content
+            .unwrap()
+        });
+        (
+            t1.join().unwrap(),
+            t2.join().unwrap(),
+            t3.join().unwrap(),
+            t4.join().unwrap(),
+        )
+    });
+    let wall = t_start.elapsed();
+    assert!(
+        wall < Duration::from_millis(2000),
+        "4 overlapping calls must complete well inside budget_ms, took {wall:?}"
+    );
+
+    // Both overlapping off-topic calls abstain cleanly via cross-encoder (no fused fallback)
+    assert_eq!(h_off["abstained"], true, "h_off={h_off}");
+    assert_eq!(h_off["reason"], "below_floor", "h_off={h_off}");
+    assert_eq!(h_off["ranking"], "reranked", "h_off={h_off}");
+    assert_eq!(h_off["degraded"], false, "h_off={h_off}");
+
+    assert_eq!(s_off["showing"], 0, "s_off={s_off}");
+    assert_eq!(s_off["results"], json!([]), "s_off={s_off}");
+    assert_eq!(s_off["ranking"], "reranked", "s_off={s_off}");
+    assert_eq!(s_off["reranker_degraded"], false, "s_off={s_off}");
+
+    // Both overlapping real two-word project overview calls still find note + dense-silent index
+    assert_eq!(h_real["abstained"], false, "h_real={h_real}");
+    assert_eq!(h_real["ranking"], "reranked", "h_real={h_real}");
+    assert_eq!(h_real["degraded"], false, "h_real={h_real}");
+    assert_eq!(
+        result_ids(&h_real, "items"),
+        vec!["atlas-core", "zeta-atlas-index"],
+        "h_real={h_real}"
+    );
+
+    assert_eq!(s_real["ranking"], "reranked", "s_real={s_real}");
+    assert_eq!(s_real["reranker_degraded"], false, "s_real={s_real}");
+    assert_eq!(
+        result_ids(&s_real, "results"),
+        vec!["atlas-core", "zeta-atlas-index"],
+        "s_real={s_real}"
+    );
+}
+
+#[test]
+fn test_search_honours_reranker_top_n_and_fails_closed_under_extreme_contention() {
+    let dir = tempfile::tempdir().unwrap();
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+    let scored_count = Arc::new(AtomicUsize::new(0));
+    let cnt = Arc::clone(&scored_count);
+    let reranker = CrossEncoderReranker::new_with_scorer(move |_q, _doc| {
+        cnt.fetch_add(1, Ordering::Relaxed);
+        -4.0
+    })
+    .with_top_n(2)
+    .with_wait_timeout(Duration::from_millis(50));
+    let lock = reranker.dummy_session_lock().expect("scorer session lock");
+
+    let harness = make_eval_server(dir.path(), reranker);
+    for i in 0..5 {
+        seed_doc(
+            &harness,
+            &format!("knowledge/hub-{i}.md"),
+            &format!(
+                "---\nid: hub-{i}\ntitle: \"Hub Ledger {i}\"\ntype: index\nstatus: ready\nmodified: {today}\n---\n\nquokka ledger hub {i}"
+            ),
+            "quokka ledger",
+        );
+    }
+
+    // 1. Search honours reranker.config().top_n_candidates (2, not hardcoded 40)
+    let uncontended = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({ "query": "quokka ledger", "format": "json" }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(uncontended["showing"], 0, "uncontended={uncontended}");
+    assert_eq!(
+        scored_count.load(Ordering::Relaxed),
+        2,
+        "search must pass reranker.config().top_n_candidates (2) to ranking"
+    );
+
+    // 2. Under extreme contention past wait_timeout, search fails closed (no fused leak)
+    //    while exact-ID lookup still pins 1.000.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _g = lock.lock();
+        let _ = tx.send(());
+        std::thread::sleep(Duration::from_millis(250));
+    });
+    rx.recv().unwrap();
+
+    let contended_off = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({ "query": "quokka ledger", "format": "json" }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let contended_exact = harness
+        .server
+        .dispatch_tool_sync("search", &json!({ "query": "hub-0", "format": "json" }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    holder.join().unwrap();
+
+    assert_eq!(contended_off["showing"], 0, "contended_off={contended_off}");
+    assert_eq!(contended_off["ranking"], "none", "contended_off={contended_off}");
+    assert_eq!(
+        contended_off["reranker_degraded"], true,
+        "contended_off={contended_off}"
+    );
+
+    assert_eq!(
+        result_ids(&contended_exact, "results"),
+        vec!["hub-0"],
+        "contended_exact={contended_exact}"
+    );
+    assert_eq!(
+        contended_exact["reranker_degraded"], true,
+        "contended_exact={contended_exact}"
     );
 }
