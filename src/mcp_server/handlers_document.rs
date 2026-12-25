@@ -44,6 +44,44 @@ pub(crate) const GET_DOCUMENT_FIELDS: &[&str] = &[
     "type",
 ];
 
+pub(super) fn validate_type_filter_param(
+    tool_name: &str,
+    doc_type: Option<&str>,
+) -> Result<(), McpError> {
+    let Some(raw) = doc_type else {
+        return Ok(());
+    };
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clean = trimmed
+            .strip_prefix("!=")
+            .or_else(|| trimmed.strip_prefix('!'))
+            .or_else(|| trimmed.strip_prefix('='))
+            .unwrap_or(trimmed)
+            .trim();
+        if clean.eq_ignore_ascii_case("project") {
+            let msg = if tool_name == "list_documents" {
+                format!(
+                    "Invalid value '{trimmed}' for parameter 'type' on tool 'list_documents': 'project' is a routing slug, not a document type. Use the 'project' parameter to filter by project slug, or pass a valid document type (index, knowledge, work, workflow, contact, task, target, log)."
+                )
+            } else {
+                format!(
+                    "Invalid value '{trimmed}' for parameter 'type' on tool '{tool_name}': 'project' is a routing slug, not a document type. Use list_documents or list_tasks with the 'project' parameter to filter by project slug, or pass a valid document type (index, knowledge, work, workflow, contact, task, target, log)."
+                )
+            };
+            return Err(McpError {
+                code: ErrorCode::INVALID_PARAMS,
+                message: Cow::from(msg),
+                data: None,
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn resolve_type_and_genre_filter<'a>(
     doc_type: Option<&'a str>,
     explicit_genre: Option<&'a str>,
@@ -595,6 +633,7 @@ impl PkbSearchServer {
             }
         });
         let doc_type = args.get("type").and_then(|v| v.as_str());
+        validate_type_filter_param("list_documents", doc_type)?;
         let explicit_genre = args
             .get("genre")
             .and_then(|v| v.as_str())

@@ -460,7 +460,10 @@ impl PkbSearchServer {
                         "before": { "type": "string" },
                         "fields": {
                             "type": ["string", "array"],
-                            "items": { "type": "string" }
+                            "items": {
+                                "type": "string",
+                                "enum": super::handlers_document::LIST_DOCUMENTS_FIELDS
+                            }
                         },
                         "limit": { "type": "integer", "minimum": 1, "maximum": LIST_MAX_LIMIT },
                         "offset": { "type": "integer", "minimum": 0 },
