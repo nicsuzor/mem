@@ -673,6 +673,7 @@ impl PkbSearchServer {
             .and_then(|v| v.as_u64())
             .map(|v| v as usize);
         let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let budget_ms = args.get("budget_ms").and_then(|v| v.as_u64());
 
         let graph = self.graph.read();
         let resolved_parent_id = parent_filter.map(|p| {
@@ -782,7 +783,7 @@ impl PkbSearchServer {
 
         if total == 0 {
             drop(graph);
-            let zero = serde_json::json!({
+            let mut zero = serde_json::json!({
                 "total": 0,
                 "showing": 0,
                 "offset": offset,
@@ -790,10 +791,15 @@ impl PkbSearchServer {
                 "next_offset": serde_json::Value::Null,
                 "documents": [],
             });
-            return Ok(Self::structured_result(
-                "No documents found matching filters.".to_string(),
-                zero,
-            ));
+            if budget_ms.is_some() {
+                zero["timed_out"] = serde_json::json!([]);
+            }
+            let text = if format.eq_ignore_ascii_case("json") {
+                serde_json::to_string(&zero).unwrap_or_default()
+            } else {
+                "No documents found matching filters.".to_string()
+            };
+            return Ok(Self::structured_result(text, zero));
         }
 
         // Default page size is LIST_DEFAULT_LIMIT (50), capped at LIST_MAX_LIMIT (100);
@@ -869,7 +875,6 @@ impl PkbSearchServer {
                 obj
             };
 
-        let budget_ms = args.get("budget_ms").and_then(|v| v.as_u64());
         let start_time = std::time::Instant::now();
         let mut timed_out: Vec<String> = Vec::new();
 

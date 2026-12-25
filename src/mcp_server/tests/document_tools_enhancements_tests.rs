@@ -670,3 +670,77 @@ fn test_search_workflow_finds_pre_upgrade_indexed_workflows_and_reconciles_metad
     // Second reconcile is a clean no-op.
     assert_eq!(server.reconcile_vector_store(), (0, 0));
 }
+
+#[test]
+fn test_list_documents_empty_results_return_valid_json_in_json_formats() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = seed_template_filter_corpus(tmp.path());
+
+    let json_cases = [
+        (
+            "explicit format=json",
+            json!({ "project": "no-such-project", "format": "json" }),
+            0usize,
+            false,
+        ),
+        (
+            "non-zero offset",
+            json!({ "tag": "no-such-tag", "offset": 10, "format": "json" }),
+            10usize,
+            false,
+        ),
+        (
+            "implicit json via fields",
+            json!({ "tag": "no-such-tag", "fields": ["id", "title"] }),
+            0usize,
+            false,
+        ),
+        (
+            "implicit json via budget_ms",
+            json!({ "tag": "no-such-tag", "budget_ms": 500 }),
+            0usize,
+            true,
+        ),
+    ];
+
+    for (label, args, expected_offset, expect_timed_out) in json_cases {
+        let res = server
+            .handle_list_documents(&args)
+            .unwrap_or_else(|e| panic!("{label}: list_documents failed: {e:?}"));
+        let text = res.content[0].as_text().unwrap().text.as_str();
+        let parsed: serde_json::Value = serde_json::from_str(text).unwrap_or_else(|e| {
+            panic!("{label}: expected valid JSON in content[0].text ({e}), got: {text}")
+        });
+        assert_eq!(parsed["total"], 0, "{label}");
+        assert_eq!(parsed["showing"], 0, "{label}");
+        assert_eq!(parsed["offset"], expected_offset, "{label}");
+        assert_eq!(parsed["has_more"], false, "{label}");
+        assert_eq!(parsed["next_offset"], serde_json::Value::Null, "{label}");
+        assert_eq!(parsed["documents"], json!([]), "{label}");
+        if expect_timed_out {
+            assert_eq!(parsed["timed_out"], json!([]), "{label}");
+        } else {
+            assert!(parsed.get("timed_out").is_none(), "{label}");
+        }
+        assert_eq!(
+            Some(&parsed),
+            res.structured_content.as_ref(),
+            "{label}: content[0].text JSON must match structured_content"
+        );
+    }
+
+    for args in [
+        json!({ "project": "no-such-project" }),
+        json!({ "project": "no-such-project", "format": "markdown" }),
+    ] {
+        let res = server.handle_list_documents(&args).unwrap();
+        let text = res.content[0].as_text().unwrap().text.as_str();
+        assert_eq!(text, "No documents found matching filters.", "args={args}");
+        let sc = res
+            .structured_content
+            .as_ref()
+            .expect("structured_content present");
+        assert_eq!(sc["total"], 0, "args={args}");
+        assert_eq!(sc["documents"], json!([]), "args={args}");
+    }
+}
