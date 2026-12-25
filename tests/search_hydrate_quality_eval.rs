@@ -2683,3 +2683,163 @@ fn test_two_term_overview_ranking_and_off_topic_abstention() {
     assert_eq!(off_hydrate["abstained"], true, "off_hydrate={off_hydrate}");
     assert_eq!(off_hydrate["reason"], "below_floor", "off_hydrate={off_hydrate}");
 }
+
+#[test]
+fn test_reranked_two_word_offtopic_abstains_even_with_tail_and_preserves_project_overviews() {
+    let dir = tempfile::tempdir().unwrap();
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+    // Cross-encoder distinguishes genuinely relevant pairs from both single-term hub
+    // overlaps and incidental 2/2 lexical co-occurrences, with top_n smaller than the
+    // fused candidate pool to exercise un-reranked tail protection.
+    let reranker = CrossEncoderReranker::new_with_scorer(|query, doc| {
+        let q = query.to_ascii_lowercase();
+        let d = doc.to_ascii_lowercase();
+        if q.contains("atlas") && d.contains("atlas") {
+            if d.contains("modular storage") {
+                3.6
+            } else if d.contains("map of content") {
+                0.8
+            } else {
+                -4.0
+            }
+        } else {
+            -4.5
+        }
+    })
+    .with_top_n(4);
+
+    let harness = make_eval_server(dir.path(), reranker);
+
+    // Canonical project note (2/2 lexical so dummy-embedder §4.2 passes) and dedicated
+    // index router (1/2 lexical, dense-silent s_fused = 0.0, ID sorts after "aaa-*" noise,
+    // exercising pre-rerank raw-BM25 tie-breaking into the top_n = 4 rerank pool).
+    seed_doc(
+        &harness,
+        "knowledge/atlas-core.md",
+        &format!(
+            "---\nid: atlas-core\ntitle: \"Atlas\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\nAtlas modular storage summary for empirical research."
+        ),
+        "atlas summary",
+    );
+    seed_doc(
+        &harness,
+        "knowledge/zeta-atlas-index.md",
+        &format!(
+            "---\nid: zeta-atlas-index\ntitle: \"Atlas Pipeline -- Map of Content\"\ntype: index\nstatus: ready\nmodified: {today}\n---\n\nWhat Atlas is for and the studies that use it."
+        ),
+        "completely orthogonal embedding target",
+    );
+
+    // 6 hub records sharing "ledger" + "quokka" (exceeding top_n = 4 so tail items #5-#6
+    // remain un-reranked) and mentioning "summary" (creating 6 alphabetically earlier
+    // s_fused = 0.0 distractors on "atlas summary"), plus an incidental 2/2 co-occurrence
+    // record ("cobalt" flag + "charter" quote).
+    for i in 0..6 {
+        seed_doc(
+            &harness,
+            &format!("knowledge/aaa-ledger-{i}.md"),
+            &format!(
+                "---\nid: aaa-ledger-{i}\ntitle: \"Universal Ledger {i}\"\ntype: index\nstatus: ready\nmodified: {today}\n---\n\nLedger summary reference {i} with incidental quokka mention."
+            ),
+            "quokka ledger",
+        );
+    }
+    seed_doc(
+        &harness,
+        "tasks/aaa-incidental-flag.md",
+        &format!(
+            "---\nid: aaa-incidental-flag\ntitle: \"Review flag output\"\ntype: task\nstatus: done\nmodified: {today}\n---\n\nRan `tool --cobalt` cleanly; confirmed charter text."
+        ),
+        "unrelated review embedding",
+    );
+
+    // 1. Two-word off-topic hub-overlap query with > top_n fused hits abstains in search & hydrate.
+    let hub_search = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({ "query": "quokka ledger", "format": "json" }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(hub_search["ranking"], "reranked", "hub_search={hub_search}");
+    assert_eq!(hub_search["reranker_loaded"], true, "hub_search={hub_search}");
+    assert_eq!(hub_search["showing"], 0, "hub_search={hub_search}");
+
+    let hub_hydrate = harness
+        .server
+        .dispatch_tool_sync("hydrate", &json!({ "prompt": "quokka ledger" }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(hub_hydrate["abstained"], true, "hub_hydrate={hub_hydrate}");
+    assert_eq!(hub_hydrate["reason"], "below_floor", "hub_hydrate={hub_hydrate}");
+    assert_eq!(hub_hydrate["ranking"], "reranked", "hub_hydrate={hub_hydrate}");
+
+    // 2. Two-word off-topic incidental 2/2 lexical co-occurrence abstains in search & hydrate.
+    let lex_search = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({ "query": "cobalt charter", "format": "json" }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(lex_search["ranking"], "reranked", "lex_search={lex_search}");
+    assert_eq!(lex_search["showing"], 0, "lex_search={lex_search}");
+
+    let lex_hydrate = harness
+        .server
+        .dispatch_tool_sync("hydrate", &json!({ "prompt": "cobalt charter" }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(lex_hydrate["abstained"], true, "lex_hydrate={lex_hydrate}");
+    assert_eq!(lex_hydrate["reason"], "below_floor", "lex_hydrate={lex_hydrate}");
+
+    // 3. Real two-word project overview finds BOTH canonical note and dense-silent index router.
+    let real_search = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({ "query": "atlas summary", "format": "json" }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(real_search["ranking"], "reranked", "real_search={real_search}");
+    let search_ids: Vec<&str> = real_search["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["id"].as_str())
+        .collect();
+    assert_eq!(
+        search_ids,
+        vec!["atlas-core", "zeta-atlas-index"],
+        "real_search={real_search}"
+    );
+
+    let real_hydrate = harness
+        .server
+        .dispatch_tool_sync("hydrate", &json!({ "prompt": "atlas summary" }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(real_hydrate["abstained"], false, "real_hydrate={real_hydrate}");
+    assert_eq!(real_hydrate["ranking"], "reranked", "real_hydrate={real_hydrate}");
+    let hydrate_ids: Vec<&str> = real_hydrate["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["id"].as_str())
+        .collect();
+    assert_eq!(
+        hydrate_ids,
+        vec!["atlas-core", "zeta-atlas-index"],
+        "real_hydrate={real_hydrate}"
+    );
+}

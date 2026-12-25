@@ -1530,7 +1530,7 @@ pub struct Embedder {
     liveness: Arc<OnnxLiveness>,
 }
 
-fn ensure_ort_from_env() -> Result<bool> {
+pub(crate) fn ensure_ort_from_env() -> Result<bool> {
     let offline = std::env::var("AOPS_OFFLINE")
         .map(|v| v == "1" || v.to_lowercase() == "true")
         .unwrap_or(false);
