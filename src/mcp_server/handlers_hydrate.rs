@@ -664,9 +664,10 @@ impl PkbSearchServer {
             crate::ranking::DEFAULT_FUSED_HYDRATE_FLOOR
         };
 
-        // Include closed tasks cleanly without the done discount so closed tasks remain surfaceable with status label.
+        // Apply §5.2's standard status prior (0.60 for `done`) for ordering while
+        // `relevance_before_status(..., false)` keeps closed tasks surfaceable with status label.
         let ranking_config = crate::ranking::RankingConfig {
-            include_done: true,
+            include_done: false,
             apply_type_boost: true,
             rerank_top_n,
             floor: target_floor as f64,
@@ -902,7 +903,7 @@ impl PkbSearchServer {
                 .or_else(|| graph.resolve(&r.id))
                 .and_then(|n| n.status.as_deref())
                 .or(r.status.as_deref());
-            crate::ranking::relevance_before_status(r.score, status, true)
+            crate::ranking::relevance_before_status(r.score, status, false)
         };
         let best_unpinned = results
             .iter()
@@ -1769,6 +1770,113 @@ mod tests {
         assert!(
             elapsed < Duration::from_millis(300),
             "hydrate exceeded budget waiting on salience_store lock: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn test_hydrate_applies_done_status_prior_and_keeps_closed_task_surfaceable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = make_seeded_server(dir.path());
+        let today = server
+            .salience_store
+            .read()
+            .clock()
+            .now()
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
+
+        // Active canonical knowledge note and a done task sharing the exact same query content
+        // and embedding (dummy embedder returns identical vectors for equal strings).
+        seed_doc(
+            &server,
+            "knowledge/solstice-guide.md",
+            &format!(
+                "---\nid: solstice-guide\ntitle: \"Solstice Design Guide\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\nsolstice architecture overview design guide"
+            ),
+            "solstice architecture overview design guide",
+        );
+        seed_doc(
+            &server,
+            "tasks/solstice-done-task.md",
+            &format!(
+                "---\nid: solstice-done-task\ntitle: \"Solstice Design Guide\"\ntype: task\nstatus: done\nmodified: {today}\n---\n\nsolstice architecture overview design guide"
+            ),
+            "solstice architecture overview design guide",
+        );
+
+        let res = server
+            .handle_hydrate(&serde_json::json!({
+                "prompt": "solstice architecture overview design guide"
+            }))
+            .expect("hydrate succeeds");
+        let sc = res.structured_content.unwrap();
+        assert_eq!(sc["abstained"], false, "sc={sc}");
+        let items = sc["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "both note and done task should surface: {sc}");
+        assert_eq!(
+            items[0]["id"], "solstice-guide",
+            "canonical knowledge note must outrank done task in hydrate: {sc}"
+        );
+        assert_eq!(items[1]["id"], "solstice-done-task");
+        let done_score = items[1]["score"].as_f64().unwrap();
+        let note_score = items[0]["score"].as_f64().unwrap();
+        assert!(
+            note_score > done_score,
+            "knowledge note ({note_score}) must outrank done task ({done_score})"
+        );
+        let brief = sc["brief"].as_str().unwrap();
+        assert!(
+            brief.contains("solstice-done-task") && brief.contains("· status done"),
+            "done task must remain labelled with status done:\n{brief}"
+        );
+
+        // Standalone done task in a multi-candidate pool (so alpha = 0.65 applies and
+        // s_fused = 0.35 >= DEFAULT_FUSED_HYDRATE_FLOOR 0.28, while post-status score
+        // 0.35 * 0.60 = 0.21 < 0.28) must still survive with `· status done`.
+        let dir2 = tempfile::tempdir().expect("tempdir");
+        let server2 = make_seeded_server(dir2.path());
+        seed_doc(
+            &server2,
+            "tasks/done-only-task.md",
+            &format!(
+                "---\nid: done-only-task\ntitle: \"Finished Record\"\ntype: task\nstatus: done\nmodified: {today}\n---\n\nquarterly archive sweep checklist completed"
+            ),
+            "completely unrelated dense anchor zzz",
+        );
+        seed_doc(
+            &server2,
+            "notes/low-overlap-distractor.md",
+            &format!(
+                "---\nid: low-overlap-distractor\ntitle: \"Unrelated Summary\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\nquarterly background summary notes without other terms"
+            ),
+            "completely unrelated dense anchor yyy",
+        );
+        let res2 = server2
+            .handle_hydrate(&serde_json::json!({
+                "prompt": "quarterly archive sweep checklist completed"
+            }))
+            .expect("hydrate succeeds");
+        let sc2 = res2.structured_content.unwrap();
+        assert_eq!(
+            sc2["abstained"], false,
+            "relevant done task with pre-status score >= 0.28 must not abstain: {sc2}"
+        );
+        let items2 = sc2["items"].as_array().unwrap();
+        assert_eq!(items2[0]["id"], "done-only-task");
+        let s2 = items2[0]["score"].as_f64().unwrap();
+        assert!(
+            (s2 - 0.21).abs() < 0.02,
+            "expected done task score near 0.35 * 0.60 = 0.21, got {s2}"
+        );
+        assert!(
+            s2 < crate::ranking::DEFAULT_FUSED_HYDRATE_FLOOR as f64,
+            "post-status done score ({s2}) should sit below hydrate floor while surviving via relevance_before_status"
+        );
+        assert!(
+            sc2["brief"].as_str().unwrap().contains("· status done"),
+            "brief must label closed task status done: {}",
+            sc2["brief"]
         );
     }
 }
