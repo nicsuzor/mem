@@ -687,6 +687,97 @@ fn test_locate_strictly_enforces_domain_and_abstains_cleanly() {
     assert_eq!(unrelated["candidates"].as_array().unwrap().len(), 0);
 }
 
+#[test]
+fn test_locate_abstains_on_incidental_body_overlaps_and_substrings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::create_dir_all(root.join("contacts")).unwrap();
+
+    // Index router linking to a large inventory note and a contact record that each share
+    // only incidental tokens or partial substrings with an off-topic multi-word query.
+    std::fs::write(
+        root.join("notes/idx-supplies.md"),
+        "---\nid: idx-supplies\ntitle: Workshop Supplies Index\ntype: index\n---\n\n## Inventory\n- Hardware and fasteners -> [[inv-hardware]]\n- Vendor directory -> [[contact-vendor]]\n- Calibration manual -> [[doc-calibration]]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/inv-hardware.md"),
+        "---\nid: inv-hardware\ntitle: Workshop Inventory 2024\ntype: work\n---\n\n| Item | Notes |\n|---|---|\n| Heavy brass bolt M8 | Drawer 2 |\n| Canvas apron | Bench |\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("contacts/contact-vendor.md"),
+        "---\nid: contact-vendor\ntitle: Sam Rivera\ntype: contact\n---\n\nSupplies compassionate support for local clubs.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/doc-calibration.md"),
+        "---\nid: doc-calibration\ntitle: Optical Bench Alignment Guide\ntype: knowledge\n---\n\n## Laser Zeroing\nAlign the optical bench mirror axis and verify alignment tolerances.\n",
+    )
+    .unwrap();
+
+    let server = make_server(root, true);
+
+    // 1. Off-topic 5-word query where two tokens ("heavy", "brass") appear incidentally in an
+    //    indexed inventory body (2/5 < ceil(0.75 * 5) = 4) must abstain cleanly.
+    let off_topic = structured(
+        server
+            .dispatch_tool_sync(
+                "locate",
+                &json!({"query": "maritime astrolabe heavy brass bezel"}),
+            )
+            .unwrap(),
+    );
+    assert_valid_output_schema("locate", &off_topic);
+    assert!(off_topic["canonical_id"].is_null(), "got: {off_topic}");
+    assert_eq!(off_topic["abstained"], true);
+    assert!(
+        off_topic["candidates"].as_array().unwrap().is_empty(),
+        "incidental 2/5 body overlap must not defeat abstention: {off_topic}"
+    );
+
+    // 2. Single-term substring-only collision ("compass" inside "compassionate") must not match.
+    let substring_only = structured(
+        server
+            .dispatch_tool_sync("locate", &json!({"query": "compass"}))
+            .unwrap(),
+    );
+    assert_valid_output_schema("locate", &substring_only);
+    assert_eq!(substring_only["abstained"], true, "got: {substring_only}");
+    assert!(substring_only["candidates"].as_array().unwrap().is_empty());
+
+    // 3. Genuine multi-term query still routes cleanly through the index router to the canonical doc.
+    let on_topic = structured(
+        server
+            .dispatch_tool_sync(
+                "locate",
+                &json!({"query": "optical bench alignment calibration"}),
+            )
+            .unwrap(),
+    );
+    assert_valid_output_schema("locate", &on_topic);
+    assert_eq!(on_topic["abstained"], false, "got: {on_topic}");
+    assert_eq!(on_topic["canonical_id"], "doc-calibration");
+    let routed: Vec<&str> = on_topic["routed_through"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(routed.contains(&"idx-supplies"), "got: {on_topic}");
+
+    // 4. Exact document ID lookup continues to resolve cleanly.
+    let by_id = structured(
+        server
+            .dispatch_tool_sync("locate", &json!({"query": "inv-hardware"}))
+            .unwrap(),
+    );
+    assert_valid_output_schema("locate", &by_id);
+    assert_eq!(by_id["abstained"], false, "got: {by_id}");
+    assert_eq!(by_id["canonical_id"], "inv-hardware");
+}
+
 #[tokio::test]
 async fn test_hydrate_execute_tool_call_outer_budget_timeout_returns_overloaded() {
     let tmp = tempfile::tempdir().unwrap();
