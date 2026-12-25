@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.23](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.22...mem-v2.0.0-pre.23) (2026-12-25)
+
+
+### Bug Fixes
+
+* **mcp:** return valid JSON for empty list_tasks and list_documents results ([#989](https://github.com/nicsuzor/mem/issues/989)) ([#991](https://github.com/nicsuzor/mem/issues/991)) ([9827be7](https://github.com/nicsuzor/mem/commit/9827be7378d14b0aad60db85ffbbb1f8681a7a5b))
+* **ranking:** refine two-term overview ranking and align pre-status floor invariance ([#951](https://github.com/nicsuzor/mem/issues/951)) ([#990](https://github.com/nicsuzor/mem/issues/990)) ([f17629a](https://github.com/nicsuzor/mem/commit/f17629a216d3da9b52ad2dcfc6322f5941d0d1c4))
+
+
+### Documentation
+
+* **taxonomy:** remove skill cross-reference guidance from workflow Step definition ([#987](https://github.com/nicsuzor/mem/issues/987)) ([51390de](https://github.com/nicsuzor/mem/commit/51390de15336965b21017c00fc643d21ecc16e85))
+
 ## [2.0.0-pre.22](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.21...mem-v2.0.0-pre.22) (2026-12-25)
 
 
