@@ -1240,7 +1240,10 @@ mod tests {
         let pin_brief = result_text(&pin_res);
         let pin_sc = pin_res.structured_content.unwrap();
         assert_eq!(pin_sc["abstained"], false);
-        assert!(pin_brief.contains("· status done"), "closed task status missing:\n{pin_brief}");
+        assert!(
+            pin_brief.contains("· status done"),
+            "closed task status missing:\n{pin_brief}"
+        );
         let pin_ids: Vec<&str> = pin_sc["items"]
             .as_array()
             .unwrap()

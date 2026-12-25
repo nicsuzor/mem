@@ -1092,15 +1092,11 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         "Give me a real-time sourdough starter schedule",
         "How many legs does a spider have?",
     ] {
-        let bm25_hits = harness.store.read().search_bm25(
-            prompt,
-            10,
-            &harness.root,
-            None,
-            None,
-            None,
-            None,
-        );
+        let bm25_hits =
+            harness
+                .store
+                .read()
+                .search_bm25(prompt, 10, &harness.root, None, None, None, None);
         assert!(
             bm25_hits.iter().any(|h| h.matched_terms >= 2),
             "expected non-vacuous >=2-term BM25 overlap for {prompt:?}, got {bm25_hits:?}"
@@ -1135,20 +1131,15 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
             &["prose-sota-note"][..],
         ),
     ] {
-        let bm25_hits = harness.store.read().search_bm25(
-            prompt,
-            20,
-            &harness.root,
-            None,
-            None,
-            None,
-            None,
-        );
+        let bm25_hits =
+            harness
+                .store
+                .read()
+                .search_bm25(prompt, 20, &harness.root, None, None, None, None);
         for id in expected_distractors {
-            let hit = bm25_hits
-                .iter()
-                .find(|h| h.id == *id)
-                .unwrap_or_else(|| panic!("expected BM25 hit {id} for {prompt:?}, got {bm25_hits:?}"));
+            let hit = bm25_hits.iter().find(|h| h.id == *id).unwrap_or_else(|| {
+                panic!("expected BM25 hit {id} for {prompt:?}, got {bm25_hits:?}")
+            });
             assert!(
                 hit.matched_terms >= 2 && !hit.matched_lexical_anchor,
                 "expected >=2 terms and no anchor on {id} for {prompt:?}, got {hit:?}"
@@ -1239,12 +1230,18 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
 
     // 2. Real multi-domain queries keep recall in both search and hydrate.
     for (query, expected_id) in [
-        ("model selection policy quantized ONNX", "model-selection-policy"),
+        (
+            "model selection policy quantized ONNX",
+            "model-selection-policy",
+        ),
         (
             "How does independent isolated code review workflow work before merge?",
             "code-review-workflow",
         ),
-        ("backup recovery snapshot restore checksums", "backup-recovery-runbook"),
+        (
+            "backup recovery snapshot restore checksums",
+            "backup-recovery-runbook",
+        ),
     ] {
         let s = server
             .dispatch_tool_sync(
@@ -1275,7 +1272,10 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
             .unwrap()
             .structured_content
             .unwrap();
-        assert_eq!(h["abstained"], false, "hydrate abstained for {query:?}: {h}");
+        assert_eq!(
+            h["abstained"], false,
+            "hydrate abstained for {query:?}: {h}"
+        );
         let h_ids = result_ids(&h, "items");
         assert!(
             h_ids.contains(&expected_id.to_string()),
@@ -1299,15 +1299,31 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
             "search-env-config",
             &[][..],
         ),
-        ("Why did we revert PR #520 last week?", "search-env-config", &[][..]),
-        ("Why did we revert PR 520 last week?", "search-env-config", &[][..]),
-        ("Why did we revert #520 last week?", "search-env-config", &[][..]),
+        (
+            "Why did we revert PR #520 last week?",
+            "search-env-config",
+            &[][..],
+        ),
+        (
+            "Why did we revert PR 520 last week?",
+            "search-env-config",
+            &[][..],
+        ),
+        (
+            "Why did we revert #520 last week?",
+            "search-env-config",
+            &[][..],
+        ),
         (
             "Check src/ranking.rs for the silence floor setting",
             "search-env-config",
             &[][..],
         ),
-        ("When is the 2026J milestone scheduled?", "cohort-2026j", &[][..]),
+        (
+            "When is the 2026J milestone scheduled?",
+            "cohort-2026j",
+            &[][..],
+        ),
     ] {
         let s = server
             .dispatch_tool_sync(
@@ -1402,7 +1418,10 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         .unwrap()
         .structured_content
         .unwrap();
-    assert_eq!(bare_h["abstained"], false, "cross-encoder hydrate abstained: {bare_h}");
+    assert_eq!(
+        bare_h["abstained"], false,
+        "cross-encoder hydrate abstained: {bare_h}"
+    );
     let bare_h_ids = result_ids(&bare_h, "items");
     assert!(
         bare_h_ids.contains(&"cross-encoder-config".to_string()),
@@ -1450,7 +1469,10 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         .unwrap()
         .structured_content
         .unwrap();
-    assert_eq!(cov_h["abstained"], false, "covered cross-encoder hydrate abstained: {cov_h}");
+    assert_eq!(
+        cov_h["abstained"], false,
+        "covered cross-encoder hydrate abstained: {cov_h}"
+    );
     let cov_h_ids = result_ids(&cov_h, "items");
     assert!(
         cov_h_ids.contains(&"cross-encoder-config".to_string()),
@@ -1528,8 +1550,10 @@ fn test_fused_offtopic_precision_and_recall_preservation() {
         path: PathBuf::from("knowledge/paraphrase-note.md"),
         title: "Cluster Split-Brain Safeguards".to_string(),
         score: 0.70,
-        snippet: "Nodes elect a single leader using Raft leases and fence stale writes.".to_string(),
-        chunk_text: "Nodes elect a single leader using Raft leases and fence stale writes.".to_string(),
+        snippet: "Nodes elect a single leader using Raft leases and fence stale writes."
+            .to_string(),
+        chunk_text: "Nodes elect a single leader using Raft leases and fence stale writes."
+            .to_string(),
         id: "paraphrase-note".to_string(),
         date: None,
         doc_type: Some("knowledge".to_string()),
