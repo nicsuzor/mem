@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.22](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.21...mem-v2.0.0-pre.22) (2026-12-25)
+
+
+### Bug Fixes
+
+* **mcp:** enumerate list_documents fields schema and reject type=project ([#979](https://github.com/nicsuzor/mem/issues/979)) ([#982](https://github.com/nicsuzor/mem/issues/982)) ([25cd99b](https://github.com/nicsuzor/mem/commit/25cd99b6ba1767ddec0556debda90ee71a0cecaa))
+* **reindex,status:** report embed failures honestly and prevent stamp poisoning ([#959](https://github.com/nicsuzor/mem/issues/959)) ([#985](https://github.com/nicsuzor/mem/issues/985)) ([052b1a0](https://github.com/nicsuzor/mem/commit/052b1a0f0e83da58bf853b42b1ba7ea4a9eb6cc4))
+* **search,hydrate:** preserve chunk coverage/anchor, soften partial damping, boost index, apply done prior ([#951](https://github.com/nicsuzor/mem/issues/951)) ([#983](https://github.com/nicsuzor/mem/issues/983)) ([ee06dc5](https://github.com/nicsuzor/mem/commit/ee06dc5b7ef6f2490c5417de8aa1440b8d051776))
+
 ## [2.0.0-pre.21](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.20...mem-v2.0.0-pre.21) (2026-12-25)
 
 
