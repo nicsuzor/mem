@@ -2774,39 +2774,40 @@ impl PkbSearchServer {
         // Phase B: Acquire VectorStore read lock AFTER GraphStore read lock for exact/hybrid fallback.
         let store = self.acquire_store_read();
 
-        // Shared relevance gate for non-exact candidates across Phase A and Phase B
-        // (specs/search.md §9.7): require either dense-silent lexical coverage
-        // (`ceil(0.75 * Q)`) or `>= 50%` coverage backed by dense cosine >= 0.65.
-        // Stopword-only queries (`Q == 0`) do not match non-exact candidates.
-        const LOCATE_PARTIAL_DENSE_COSINE_FLOOR: f32 = 0.65;
         let is_dummy_embedder = self.embedder.is_dummy();
-        let qualifies_lexical_or_partial_dense =
-            |id: &str, matched_terms: usize, id_exact: bool| -> bool {
-                if id_exact {
-                    return true;
-                }
-                if query_term_count == 0 {
-                    return false;
-                }
-                if matched_terms >= min_dense_silent_terms {
-                    return true;
-                }
-                if !is_dummy_embedder && matched_terms * 2 >= query_term_count {
-                    if let Some(ref q_emb) = query_embedding {
-                        let raw_cos = store.max_cosine_for_id(id, q_emb).unwrap_or(0.0);
-                        if raw_cos >= LOCATE_PARTIAL_DENSE_COSINE_FLOOR {
-                            return true;
-                        }
-                    }
-                }
-                false
-            };
+        let mut raw_cos_cache: std::collections::HashMap<String, Option<f32>> =
+            std::collections::HashMap::new();
+        let mut raw_cos_for = |id: &str| -> Option<f32> {
+            if is_dummy_embedder {
+                return None;
+            }
+            let q_emb = query_embedding.as_ref()?;
+            if let Some(&cached) = raw_cos_cache.get(id) {
+                return cached;
+            }
+            let cos = store.max_cosine_for_id(id, q_emb);
+            raw_cos_cache.insert(id.to_string(), cos);
+            cos
+        };
 
         // Evaluate the Phase A gate per route BEFORE collapsing by target ID, so a
         // non-qualifying route (even with a higher `router_score` or tied score) can
         // never evict or mask a qualifying route to the same target.
         for cand in phase_a_cands {
-            if !qualifies_lexical_or_partial_dense(&cand.id, cand.matched_terms, cand.id_exact) {
+            let raw_cos = if cand.id_exact
+                || query_term_count == 0
+                || cand.matched_terms >= min_dense_silent_terms
+            {
+                None
+            } else {
+                raw_cos_for(&cand.id)
+            };
+            if !locate_candidate_qualifies(
+                cand.id_exact,
+                query_term_count,
+                cand.matched_terms,
+                raw_cos,
+            ) {
                 continue;
             }
             let replace = match cand_map.get(&cand.id) {
@@ -2902,31 +2903,34 @@ impl PkbSearchServer {
                                     ),
                                     None => (Vec::new(), "", None),
                                 };
-                            let hit_meta =
-                                format!("{} {} {}", node.id, node.label, headings.join(" "));
+                            let hit_meta = format!(
+                                "{} {} {} {}",
+                                node.id,
+                                node.label,
+                                node.tags.join(" "),
+                                headings.join(" "),
+                            );
                             let (kw_matched, kw) = match_terms_with_body(
                                 &hit_meta,
                                 hit_body_lower,
                                 hit_body_terms,
                             );
                             let effective_matched = kw_matched.len().max(hit.matched_terms);
-                            if !is_exact_hit {
-                                if effective_matched == 0 {
-                                    if is_dummy_embedder {
-                                        continue;
-                                    }
-                                    let raw_cos =
-                                        store.max_cosine_for_id(&node.id, q_emb).unwrap_or(0.0);
-                                    if raw_cos < 0.72 {
-                                        continue;
-                                    }
-                                } else if !qualifies_lexical_or_partial_dense(
-                                    &node.id,
-                                    effective_matched,
-                                    false,
-                                ) {
-                                    continue;
-                                }
+                            let raw_cos = if is_exact_hit
+                                || query_term_count == 0
+                                || effective_matched >= min_dense_silent_terms
+                            {
+                                None
+                            } else {
+                                raw_cos_for(&node.id)
+                            };
+                            if !locate_candidate_qualifies(
+                                is_exact_hit,
+                                query_term_count,
+                                effective_matched,
+                                raw_cos,
+                            ) {
+                                continue;
                             }
                             cand_map.insert(
                                 node.id.clone(),
@@ -3076,4 +3080,85 @@ fn still_linked_sentence(ids: &[String], pronoun: &str) -> String {
         },
         ids.join(", ")
     )
+}
+
+/// Dense cosine floor for `locate` candidates matching `[50%, 75%)` of query coverage terms.
+const LOCATE_PARTIAL_DENSE_COSINE_FLOOR: f32 = 0.65;
+
+/// Dense cosine floor for `locate` candidates matching `< 50%` of query coverage terms.
+const LOCATE_DENSE_ONLY_COSINE_FLOOR: f32 = 0.72;
+
+/// Monotonic relevance gate shared by `handle_locate` Phase A (index traversal) and
+/// Phase B (hybrid fallback), per `specs/search.md` §9.7:
+/// - Exact ID matches always pass.
+/// - Stopword-only queries (`query_term_count == 0`) fail for non-exact candidates.
+/// - Candidates matching `>= ceil(0.75 * Q)` query coverage terms pass without dense support.
+/// - Otherwise, with a real dense cosine `Some(cos)`: `[50%, 75%)` coverage requires
+///   `cos >= 0.65`, and `< 50%` coverage requires `cos >= 0.72`.
+fn locate_candidate_qualifies(
+    id_exact: bool,
+    query_term_count: usize,
+    matched_terms: usize,
+    raw_cos: Option<f32>,
+) -> bool {
+    if id_exact {
+        return true;
+    }
+    if query_term_count == 0 {
+        return false;
+    }
+    if matched_terms >= crate::ranking::required_dense_silent_lex_terms(query_term_count) {
+        return true;
+    }
+    let Some(cos) = raw_cos else {
+        return false;
+    };
+    if matched_terms * 2 >= query_term_count {
+        cos >= LOCATE_PARTIAL_DENSE_COSINE_FLOOR
+    } else {
+        cos >= LOCATE_DENSE_ONLY_COSINE_FLOOR
+    }
+}
+
+#[cfg(test)]
+mod locate_gate_tests {
+    use super::*;
+
+    #[test]
+    fn test_locate_candidate_qualifies_stopword_only_abstain_even_with_high_cosine() {
+        assert!(!locate_candidate_qualifies(false, 0, 0, Some(0.99)));
+        assert!(!locate_candidate_qualifies(false, 0, 0, None));
+        assert!(locate_candidate_qualifies(true, 0, 0, None));
+    }
+
+    #[test]
+    fn test_locate_candidate_qualifies_monotonic_in_coverage_and_cosine() {
+        for q in 1..=6 {
+            for cos_opt in [None, Some(0.55), Some(0.649), Some(0.65), Some(0.719), Some(0.72), Some(0.95)] {
+                let mut prev = false;
+                for m in 0..=q {
+                    let ok = locate_candidate_qualifies(false, q, m, cos_opt);
+                    assert!(
+                        !prev || ok,
+                        "non-monotonic in matched_terms: q={q} cos={cos_opt:?} m={m} dropped after m-1 passed"
+                    );
+                    prev = ok;
+                }
+            }
+        }
+        // Specific Q=4 boundaries: 0/4 and 1/4 need >= 0.72; 2/4 needs >= 0.65; 3/4 passes dense-silent.
+        assert!(!locate_candidate_qualifies(false, 4, 0, Some(0.71)));
+        assert!(locate_candidate_qualifies(false, 4, 0, Some(0.72)));
+        assert!(!locate_candidate_qualifies(false, 4, 1, Some(0.71)));
+        assert!(locate_candidate_qualifies(false, 4, 1, Some(0.72)));
+        assert!(locate_candidate_qualifies(false, 4, 1, Some(0.95)));
+        assert!(!locate_candidate_qualifies(false, 4, 2, Some(0.64)));
+        assert!(locate_candidate_qualifies(false, 4, 2, Some(0.65)));
+        assert!(!locate_candidate_qualifies(false, 4, 2, None));
+        assert!(locate_candidate_qualifies(false, 4, 3, None));
+        // Q=2: 1/2 needs >= 0.65, rejected at 0.58 (weak-dense off-topic guard).
+        assert!(!locate_candidate_qualifies(false, 2, 1, Some(0.58)));
+        assert!(locate_candidate_qualifies(false, 2, 1, Some(0.65)));
+        assert!(locate_candidate_qualifies(false, 2, 2, None));
+    }
 }

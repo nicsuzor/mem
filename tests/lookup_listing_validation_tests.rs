@@ -777,7 +777,7 @@ fn test_locate_abstains_on_incidental_body_overlaps_and_substrings() {
     assert_eq!(by_id["abstained"], false, "got: {by_id}");
     assert_eq!(by_id["canonical_id"], "inv-hardware");
 
-    // 5. Stopword-only and single-character queries abstain cleanly instead of matching body stopwords.
+    // 5. Stopword-only queries (`Q == 0`) abstain cleanly instead of matching body stopwords.
     for stopword_q in ["what is it", "how to", "a"] {
         let res = structured(
             server
@@ -885,14 +885,29 @@ fn test_locate_multi_router_route_gating_pre_status_floor_and_edge_cases() {
     );
     assert_eq!(hyphen_partial["abstained"], true, "got: {hyphen_partial}");
 
-    // 4. Non-ASCII case variant ("Café diagnostics") matches cleanly.
+    // 4. Non-ASCII case variant ("Café diagnostics") matches and receives the +0.5 whole-phrase bonus
+    //    (compare against reversed word order "diagnostics Café" which shares both terms without the phrase).
     let unicode_hit = structured(
         server
             .dispatch_tool_sync("locate", &json!({"query": "Café diagnostics"}))
             .unwrap(),
     );
+    let unicode_non_phrase = structured(
+        server
+            .dispatch_tool_sync("locate", &json!({"query": "diagnostics Café"}))
+            .unwrap(),
+    );
     assert_eq!(unicode_hit["abstained"], false, "got: {unicode_hit}");
     assert_eq!(unicode_hit["canonical_id"], "doc-hyphen");
+    assert_eq!(unicode_non_phrase["canonical_id"], "doc-hyphen");
+    let phrase_score = unicode_hit["candidates"][0]["score"].as_f64().unwrap();
+    let non_phrase_score = unicode_non_phrase["candidates"][0]["score"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        phrase_score > non_phrase_score + 0.4,
+        "Unicode case-folded exact phrase must earn +0.5 bonus: phrase={phrase_score} vs non_phrase={non_phrase_score}"
+    );
 
     // 5. Phase B pre-status floor: `done` tasks (`m_status = 0.60`, not linked by any index)
     //    matching all 4 terms survive on pre-status >= DEFAULT_FUSED_SEARCH_FLOOR (0.20) even
