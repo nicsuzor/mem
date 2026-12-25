@@ -117,7 +117,7 @@ pub fn lex_coverage_damping(matched_terms: usize, query_content_terms: usize) ->
 pub const DEFAULT_FUSED_HYDRATE_FLOOR: f32 = 0.28;
 pub const DEFAULT_FUSED_SEARCH_FLOOR: f32 = 0.20;
 pub const DEFAULT_RERANK_SEARCH_FLOOR: f32 = 0.30;
-pub const DEFAULT_RERANK_DROPOFF_RATIO: f32 = 0.45;
+pub const DEFAULT_RERANK_DROPOFF_RATIO: f32 = 0.30;
 pub const DEFAULT_FUSED_DROPOFF_RATIO: f32 = 0.45;
 
 /// Calibrate a raw dense cosine score onto `[0.0, 1.0]` so weak matches right
@@ -971,16 +971,25 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
         }
     }
 
-    // 4. Extract results for optional reranker and post-fusion priors
-    let mut intermediate: Vec<SearchResult> = candidates.into_iter().map(|c| c.result).collect();
-
-    // Sort by fused score descending before reranking
-    intermediate.sort_by(|a, b| {
-        ordered_float::OrderedFloat(b.score)
-            .cmp(&ordered_float::OrderedFloat(a.score))
-            .then_with(|| a.id.cmp(&b.id))
-            .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+    // 4. Sort candidates before optional reranking: fused score descending, breaking ties
+    // (including dense-silent zero-fused candidates) by raw BM25 then raw dense so strong
+    // lexical candidates enter the top-N rerank pool instead of losing alphabetical ID ties.
+    candidates.sort_by(|a, b| {
+        ordered_float::OrderedFloat(b.result.score)
+            .cmp(&ordered_float::OrderedFloat(a.result.score))
+            .then_with(|| {
+                ordered_float::OrderedFloat(b.s_raw_lex)
+                    .cmp(&ordered_float::OrderedFloat(a.s_raw_lex))
+            })
+            .then_with(|| {
+                ordered_float::OrderedFloat(b.s_raw_dense)
+                    .cmp(&ordered_float::OrderedFloat(a.s_raw_dense))
+            })
+            .then_with(|| a.result.id.cmp(&b.result.id))
+            .then_with(|| a.result.chunk_id.cmp(&b.result.chunk_id))
     });
+
+    let mut intermediate: Vec<SearchResult> = candidates.into_iter().map(|c| c.result).collect();
 
     // Re-evaluate the cooperative deadline ladder immediately before reranking.
     let mut reranker_degraded = false;
@@ -1013,6 +1022,7 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
         }
     }
 
+    let mut reranked_limit: Option<usize> = None;
     if run_reranker {
         if let Some(r) = reranker {
             match r.rerank_with_deadline(
@@ -1021,7 +1031,20 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
                 effective_rerank_top_n,
                 rerank_deadline,
             ) {
-                Ok(()) => {}
+                Ok(()) => {
+                    if r.is_enabled()
+                        && r.is_model_loaded()
+                        && effective_rerank_top_n > 0
+                        && r.config().top_n_candidates > 0
+                    {
+                        reranked_limit = Some(
+                            intermediate
+                                .len()
+                                .min(r.config().top_n_candidates)
+                                .min(effective_rerank_top_n),
+                        );
+                    }
+                }
                 Err(crate::rerank::RerankerError::Contended(reason)) => {
                     tracing::warn!(
                         "CrossEncoderReranker contended ({reason}); degrading gracefully to fused scores"
@@ -1052,101 +1075,130 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
         config.floor.clamp(0.0, 1.0)
     };
     let max_pagerank = graph_lookup.max_pagerank();
-    for r in &mut intermediate {
-        let outdegree = graph_lookup.outdegree(&r.id);
-        let pagerank = graph_lookup.pagerank(&r.id);
-        let aliases = graph_lookup.aliases(&r.id);
-        let is_exact = is_exact_id_match(query, &r.id, &r.path, &aliases);
-        if is_exact {
-            r.score = EXACT_ID_HYBRID_BOOST;
-            continue;
-        }
-
-        let fresh_status = graph_lookup.status(&r.id).or(r.status.as_deref());
-        let fresh_type = graph_lookup.node_type(&r.id).or(r.doc_type.as_deref());
-        let m_graph = compute_m_graph_with_pagerank(outdegree, pagerank, max_pagerank);
-        let m_status = compute_m_status_for_query(fresh_status, config.include_done);
-        let title_boost = title_match_boost(query, &r.title);
-        let type_boost = if config.apply_type_boost {
-            type_boost_for(fresh_type)
-        } else {
-            0.0
-        };
-        let proximity_boost = config
-            .proximity_boosts
-            .as_ref()
-            .and_then(|map| {
-                map.get(&r.id).copied().or_else(|| {
-                    graph_lookup
-                        .canonical_id(&r.id)
-                        .and_then(|cid| map.get(&cid).copied())
-                })
-            })
-            .unwrap_or(0.0);
-
-        let pre_status_score = (r.score
-            * compute_m_id(query, &r.id, &r.path, &aliases)
-            * m_graph
-            * (1.0 + title_boost + type_boost + proximity_boost)) as f64;
-        let m_temporal = match temporal_hook {
-            Some(hook) => {
-                let canonical = graph_lookup.canonical_id(&r.id);
-                let fallback_type = if r.doc_type.is_none() {
-                    graph_lookup.node_type(&r.id)
-                } else {
-                    None
-                };
-                let fallback_mod = if r.modified.is_none() {
-                    graph_lookup.modified(&r.id)
-                } else {
-                    None
-                };
-                let needs_override = canonical.as_deref().is_some_and(|cid| cid != r.id)
-                    || fallback_type.is_some()
-                    || fallback_mod.is_some();
-                if needs_override {
-                    let mut resolved = r.clone();
-                    if let Some(cid) = canonical {
-                        resolved.id = cid;
-                    }
-                    if let Some(dt) = fallback_type {
-                        resolved.doc_type = Some(dt.to_string());
-                    }
-                    if let Some(m) = fallback_mod {
-                        resolved.modified = Some(m.to_string());
-                    }
-                    hook(&resolved)
-                } else {
-                    hook(r)
-                }
+    let mut scored_entries: Vec<(bool, bool, usize, SearchResult)> = intermediate
+        .into_iter()
+        .enumerate()
+        .map(|(idx, mut r)| {
+            let outdegree = graph_lookup.outdegree(&r.id);
+            let pagerank = graph_lookup.pagerank(&r.id);
+            let aliases = graph_lookup.aliases(&r.id);
+            let is_exact = is_exact_id_match(query, &r.id, &r.path, &aliases);
+            if is_exact {
+                r.score = EXACT_ID_HYBRID_BOOST;
+                return (true, true, idx, r);
             }
-            None => 1.0,
-        } as f64;
 
-        // Compare relevance before `m_status` against `floor` (matching §§8 and 9.6),
-        // so status priors neither strip temporal boosts from above-floor
-        // partial/done/archived records nor let active status pull below-floor
-        // records over the pre-status relevance floor (or into the above-floor
-        // temporal-boost branch).
-        let pre_status_final = if pre_status_score < floor {
-            let attenuated = pre_status_score * m_temporal.min(1.0);
-            attenuated
-                .min(pre_status_score)
-                .min(if floor > 1e-6 { floor - 1e-6 } else { floor })
-                .max(0.0)
-        } else {
-            (pre_status_score * m_temporal).max(floor)
-        };
-        r.score = crate::salience::soft_knee_ceiling(pre_status_final * (m_status as f64)) as f32;
-    }
+            if reranked_limit.is_some_and(|n| idx >= n) {
+                // Non-exact candidates beyond the reranked prefix were never judged by
+                // the cross-encoder; keep their relative fused order strictly after
+                // reranked hits with score 0.0 so they never leapfrog reranked hits or
+                // clear reranked relevance floors (`DEFAULT_RERANK_SEARCH_FLOOR` / `tau_s`).
+                r.score = 0.0;
+                return (false, false, idx, r);
+            }
 
-    // 6. Final sort descending by score, breaking ties by document ID then chunk ID
-    intermediate.sort_by(|a, b| {
-        ordered_float::OrderedFloat(b.score)
-            .cmp(&ordered_float::OrderedFloat(a.score))
-            .then_with(|| a.id.cmp(&b.id))
-            .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+            let fresh_status = graph_lookup.status(&r.id).or(r.status.as_deref());
+            let fresh_type = graph_lookup.node_type(&r.id).or(r.doc_type.as_deref());
+            let m_graph = compute_m_graph_with_pagerank(outdegree, pagerank, max_pagerank);
+            let m_status = compute_m_status_for_query(fresh_status, config.include_done);
+            let title_boost = title_match_boost(query, &r.title);
+            let type_boost = if config.apply_type_boost {
+                type_boost_for(fresh_type)
+            } else {
+                0.0
+            };
+            let proximity_boost = config
+                .proximity_boosts
+                .as_ref()
+                .and_then(|map| {
+                    map.get(&r.id).copied().or_else(|| {
+                        graph_lookup
+                            .canonical_id(&r.id)
+                            .and_then(|cid| map.get(&cid).copied())
+                    })
+                })
+                .unwrap_or(0.0);
+
+            let pre_status_score = (r.score
+                * compute_m_id(query, &r.id, &r.path, &aliases)
+                * m_graph
+                * (1.0 + title_boost + type_boost + proximity_boost))
+                as f64;
+            let m_temporal = match temporal_hook {
+                Some(hook) => {
+                    let canonical = graph_lookup.canonical_id(&r.id);
+                    let fallback_type = if r.doc_type.is_none() {
+                        graph_lookup.node_type(&r.id)
+                    } else {
+                        None
+                    };
+                    let fallback_mod = if r.modified.is_none() {
+                        graph_lookup.modified(&r.id)
+                    } else {
+                        None
+                    };
+                    let needs_override = canonical.as_deref().is_some_and(|cid| cid != r.id)
+                        || fallback_type.is_some()
+                        || fallback_mod.is_some();
+                    if needs_override {
+                        let mut resolved = r.clone();
+                        if let Some(cid) = canonical {
+                            resolved.id = cid;
+                        }
+                        if let Some(dt) = fallback_type {
+                            resolved.doc_type = Some(dt.to_string());
+                        }
+                        if let Some(m) = fallback_mod {
+                            resolved.modified = Some(m.to_string());
+                        }
+                        hook(&resolved)
+                    } else {
+                        hook(&r)
+                    }
+                }
+                None => 1.0,
+            } as f64;
+
+            // Compare relevance before `m_status` against `floor` (matching §§8 and 9.6),
+            // so status priors neither strip temporal boosts from above-floor
+            // partial/done/archived records nor let active status pull below-floor
+            // records over the pre-status relevance floor (or into the above-floor
+            // temporal-boost branch).
+            let pre_status_final = if pre_status_score < floor {
+                let attenuated = pre_status_score * m_temporal.min(1.0);
+                attenuated
+                    .min(pre_status_score)
+                    .min(if floor > 1e-6 { floor - 1e-6 } else { floor })
+                    .max(0.0)
+            } else {
+                (pre_status_score * m_temporal).max(floor)
+            };
+            r.score =
+                crate::salience::soft_knee_ceiling(pre_status_final * (m_status as f64)) as f32;
+            (false, true, idx, r)
+        })
+        .collect();
+
+    // 6. Final sort: exact-ID matches first, then scored/reranked candidates descending by
+    // score (breaking ties by document ID then chunk ID), followed by any un-reranked tail
+    // candidates in their original relative fused order.
+    scored_entries.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| {
+                if a.1 {
+                    ordered_float::OrderedFloat(b.3.score)
+                        .cmp(&ordered_float::OrderedFloat(a.3.score))
+                        .then_with(|| a.3.id.cmp(&b.3.id))
+                        .then_with(|| a.3.chunk_id.cmp(&b.3.chunk_id))
+                } else {
+                    a.2.cmp(&b.2)
+                }
+            })
     });
+
+    let mut intermediate: Vec<SearchResult> =
+        scored_entries.into_iter().map(|(_, _, _, r)| r).collect();
 
     intermediate.truncate(limit);
     Ok(FusionOutcome {
@@ -3813,6 +3865,191 @@ mod tests {
         assert!(
             second_note_pre >= DEFAULT_FUSED_HYDRATE_FLOOR,
             "note-second (0.90x BM25) pre={second_note_pre}"
+        );
+    }
+
+    #[test]
+    fn test_reranker_pre_rerank_tiebreak_preserves_bm25_order_over_alphabetical_id() {
+        let reranker = crate::rerank::CrossEncoderReranker::new_with_scorer(|_q, doc| {
+            if doc.contains("Atlas Core") {
+                3.5
+            } else if doc.contains("Atlas Research Map") {
+                1.0
+            } else {
+                -5.0
+            }
+        })
+        .with_top_n(10);
+
+        let config = RankingConfig {
+            apply_type_boost: true,
+            include_done: false,
+            rerank_top_n: 10,
+            floor: crate::rerank::DEFAULT_TAU_S as f64,
+            ..Default::default()
+        };
+
+        let mut vec_res = vec![{
+            let mut r = make_result("atlas-core", "Atlas Core", 0.72, Some("ready"));
+            r.doc_type = Some("knowledge".to_string());
+            r
+        }];
+        let mut bm25_res = vec![
+            {
+                let mut r = make_result("atlas-core", "Atlas Core", 12.0, Some("ready"));
+                r.doc_type = Some("knowledge".to_string());
+                r.matched_terms = 1;
+                r
+            },
+            {
+                let mut r = make_result("zeta-atlas-map", "Atlas Research Map", 11.0, Some("ready"));
+                r.doc_type = Some("index".to_string());
+                r.matched_terms = 1;
+                r
+            },
+        ];
+        // Dense-silent zero-fused noise whose IDs sort alphabetically before "zeta-atlas-map"
+        for i in 0..25 {
+            let id = format!("aaa-noise-{i:02}");
+            let mut d = make_result(&id, "Quarterly Summary", 0.40, Some("ready"));
+            d.doc_type = Some("task".to_string());
+            vec_res.push(d);
+            let mut l = make_result(&id, "Quarterly Summary", 1.5, Some("ready"));
+            l.doc_type = Some("task".to_string());
+            l.matched_terms = 1;
+            bm25_res.push(l);
+        }
+
+        let out = try_fuse_tm2c2_with_exact_outcome(
+            vec_res,
+            bm25_res,
+            vec![],
+            "atlas summary",
+            &config,
+            Some(&reranker),
+            &(),
+            None,
+            10,
+        )
+        .unwrap();
+
+        let ids: Vec<&str> = out.results.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids[..2],
+            ["atlas-core", "zeta-atlas-map"],
+            "high-BM25 dense-silent index map must enter top-N rerank pool ahead of alphabetical noise, got {ids:?}"
+        );
+        let map_pre = relevance_before_status(out.results[1].score, Some("ready"), false);
+        assert!(
+            map_pre >= crate::rerank::DEFAULT_TAU_S,
+            "reranked index map must clear hydrate tau_s, got {map_pre}"
+        );
+    }
+
+    #[test]
+    fn test_reranker_tail_beyond_top_n_cannot_leapfrog_or_clear_floor() {
+        // Cross-encoder rejects all top-4 candidates (off-topic); un-reranked tail candidates
+        // 4..10 must not leapfrog them or clear reranked floors on stale fused scores, while
+        // preserving their relative fused order and still pinning an exact-ID tail match.
+        let reranker = crate::rerank::CrossEncoderReranker::new_with_scorer(|_q, _doc| -5.0)
+            .with_top_n(4);
+
+        let config = RankingConfig {
+            apply_type_boost: true,
+            include_done: false,
+            rerank_top_n: 4,
+            floor: DEFAULT_RERANK_SEARCH_FLOOR as f64,
+            ..Default::default()
+        };
+
+        let mut vec_res = Vec::new();
+        for i in 0..8 {
+            let mut r = make_result(
+                &format!("doc-{i:02}"),
+                "General Hub Note",
+                0.80 - i as f32 * 0.02,
+                Some("ready"),
+            );
+            r.doc_type = Some("knowledge".to_string());
+            vec_res.push(r);
+        }
+        let mut exact_tail = make_result("exact_tail_id", "Exact Tail", 0.56, Some("ready"));
+        exact_tail.doc_type = Some("knowledge".to_string());
+        vec_res.push(exact_tail);
+
+        let out = try_fuse_tm2c2_with_exact_outcome(
+            vec_res,
+            vec![],
+            vec![],
+            "exact_tail_id quartz",
+            &config,
+            Some(&reranker),
+            &(),
+            None,
+            20,
+        )
+        .unwrap();
+
+        assert_eq!(out.results[0].id, "exact_tail_id");
+        assert!(
+            (out.results[0].score - EXACT_ID_HYBRID_BOOST).abs() < 1e-6,
+            "exact-ID match beyond top_n must still pin to 1.000, got {}",
+            out.results[0].score
+        );
+
+        // Reranked prefix (doc-00..03) sits ahead of un-reranked tail (doc-04..07)
+        let reranked_ids: Vec<&str> = out.results[1..5].iter().map(|r| r.id.as_str()).collect();
+        let tail_ids: Vec<&str> = out.results[5..9].iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(reranked_ids, ["doc-00", "doc-01", "doc-02", "doc-03"]);
+        assert_eq!(
+            tail_ids,
+            ["doc-04", "doc-05", "doc-06", "doc-07"],
+            "un-reranked tail must keep relative fused order after reranked prefix"
+        );
+        for r in &out.results[1..5] {
+            assert!(
+                r.score < DEFAULT_RERANK_SEARCH_FLOOR,
+                "rejected reranked hit {} must stay below floor, got {}",
+                r.id,
+                r.score
+            );
+        }
+        for r in &out.results[5..9] {
+            assert_eq!(
+                r.score, 0.0,
+                "un-reranked tail candidate {} must have score 0.0, got {}",
+                r.id, r.score
+            );
+        }
+    }
+
+    #[test]
+    fn test_reranker_zero_top_n_leaves_fused_scores_intact() {
+        let reranker = crate::rerank::CrossEncoderReranker::new_with_scorer(|_q, _doc| -10.0);
+        let config = RankingConfig {
+            apply_type_boost: true,
+            rerank_top_n: 0,
+            ..Default::default()
+        };
+        let mut d = make_result("doc-a", "Atlas Architecture", 0.78, Some("ready"));
+        d.doc_type = Some("knowledge".to_string());
+        let out = try_fuse_tm2c2_with_exact_outcome(
+            vec![d],
+            vec![],
+            vec![],
+            "atlas architecture",
+            &config,
+            Some(&reranker),
+            &(),
+            None,
+            5,
+        )
+        .unwrap();
+        assert_eq!(out.results.len(), 1);
+        assert!(
+            out.results[0].score > 0.5,
+            "rerank_top_n=0 must not invoke reranker or zero fused scores, got {}",
+            out.results[0].score
         );
     }
 }

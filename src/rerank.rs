@@ -18,7 +18,7 @@ pub const DEFAULT_CHUNK_TOKEN_CAP: usize = 352;
 pub const DEFAULT_MAX_PAIR_TOKENS: usize = 512;
 pub const DEFAULT_TAU_H: f32 = 0.50;
 pub const DEFAULT_TAU_COS: f32 = 0.65;
-pub const DEFAULT_TAU_S: f32 = 0.40;
+pub const DEFAULT_TAU_S: f32 = 0.35;
 pub const DEFAULT_RERANK_WAIT_TIMEOUT: Duration = Duration::from_millis(225);
 
 /// Errors produced during reranking.
@@ -297,12 +297,43 @@ fn default_wait_timeout() -> Duration {
         .unwrap_or(DEFAULT_RERANK_WAIT_TIMEOUT)
 }
 
+fn reranker_intra_threads() -> usize {
+    std::env::var("ORT_NUM_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get().clamp(1, 4))
+                .unwrap_or(2)
+        })
+}
+
+fn detect_pad_id(tokenizer: &tokenizers::Tokenizer) -> i64 {
+    tokenizer
+        .get_padding()
+        .map(|p| p.pad_id as i64)
+        .or_else(|| tokenizer.token_to_id("<pad>").map(|id| id as i64))
+        .or_else(|| tokenizer.token_to_id("[PAD]").map(|id| id as i64))
+        .unwrap_or(0)
+}
+
+fn detect_pair_special_tokens(tokenizer: &tokenizers::Tokenizer) -> usize {
+    tokenizer
+        .encode(("", ""), true)
+        .map(|e| e.get_ids().len())
+        .unwrap_or(3)
+        .clamp(3, DEFAULT_MAX_PAIR_TOKENS.saturating_sub(2))
+}
+
 /// Cross-encoder reranker instance.
 pub struct CrossEncoderReranker {
     config: RerankerConfig,
     session: Option<Arc<Mutex<ort::session::Session>>>,
     tokenizer: Option<tokenizers::Tokenizer>,
     uses_token_type_ids: bool,
+    pad_id: i64,
+    pair_special_tokens: usize,
     status: RerankerLoadStatus,
     dummy_session: Option<Arc<Mutex<()>>>,
     custom_scorer: Option<Arc<dyn Fn(&str, &str) -> f32 + Send + Sync>>,
@@ -320,6 +351,8 @@ impl CrossEncoderReranker {
             session: None,
             tokenizer: None,
             uses_token_type_ids: false,
+            pad_id: 0,
+            pair_special_tokens: 3,
             status,
             dummy_session: None,
             custom_scorer: None,
@@ -398,18 +431,43 @@ impl CrossEncoderReranker {
             }
         };
 
-        let session =
-            match ort::session::Session::builder().and_then(|b| b.commit_from_file(m_path)) {
-                Ok(sess) => sess,
-                Err(e) => {
-                    let mut r = Self::empty_with_status(
-                        config,
-                        RerankerLoadStatus::Failed(format!("Failed to load session: {e}")),
-                    );
-                    r.tokenizer = Some(tokenizer);
-                    return r;
-                }
-            };
+        let pad_id = detect_pad_id(&tokenizer);
+        let pair_special_tokens = detect_pair_special_tokens(&tokenizer);
+
+        if let Err(e) = crate::embeddings::ensure_ort_from_env() {
+            let mut r = Self::empty_with_status(
+                config,
+                RerankerLoadStatus::Failed(format!("Failed to initialize ONNX Runtime: {e}")),
+            );
+            r.tokenizer = Some(tokenizer);
+            r.pad_id = pad_id;
+            r.pair_special_tokens = pair_special_tokens;
+            return r;
+        }
+
+        let intra_threads = reranker_intra_threads();
+        let session = match ort::session::Session::builder()
+            .and_then(|b| {
+                b.with_optimization_level(
+                    ort::session::builder::GraphOptimizationLevel::Level3,
+                )
+            })
+            .and_then(|b| b.with_intra_threads(intra_threads))
+            .and_then(|b| b.with_inter_threads(1))
+            .and_then(|b| b.commit_from_file(m_path))
+        {
+            Ok(sess) => sess,
+            Err(e) => {
+                let mut r = Self::empty_with_status(
+                    config,
+                    RerankerLoadStatus::Failed(format!("Failed to load session: {e}")),
+                );
+                r.tokenizer = Some(tokenizer);
+                r.pad_id = pad_id;
+                r.pair_special_tokens = pair_special_tokens;
+                return r;
+            }
+        };
 
         let uses_token_type_ids = session
             .inputs()
@@ -421,6 +479,8 @@ impl CrossEncoderReranker {
             session: Some(Arc::new(Mutex::new(session))),
             tokenizer: Some(tokenizer),
             uses_token_type_ids,
+            pad_id,
+            pair_special_tokens,
             status: RerankerLoadStatus::Loaded,
             dummy_session: None,
             custom_scorer: None,
@@ -446,6 +506,8 @@ impl CrossEncoderReranker {
             session: None,
             tokenizer: None,
             uses_token_type_ids: false,
+            pad_id: 0,
+            pair_special_tokens: 3,
             status: RerankerLoadStatus::Loaded,
             dummy_session: Some(Arc::new(Mutex::new(()))),
             custom_scorer: None,
@@ -475,6 +537,8 @@ impl CrossEncoderReranker {
             session: None,
             tokenizer: None,
             uses_token_type_ids: false,
+            pad_id: 0,
+            pair_special_tokens: 3,
             status: RerankerLoadStatus::Loaded,
             dummy_session: None,
             custom_scorer: Some(Arc::new(scorer)),
@@ -662,17 +726,18 @@ impl CrossEncoderReranker {
             return Ok(());
         }
 
-        // Cap query tokens and reserve room for 3 BERT special tokens ([CLS], [SEP], [SEP])
-        // so the combined sequence never exceeds max_position_embeddings (512).
+        // Cap query tokens and reserve room for the tokenizer's pair special tokens
+        // (3 for BERT, 4 for RoBERTa/XLM-R) so combined sequences never exceed 512.
+        let special_tokens = self.pair_special_tokens;
         let query_truncated = truncate_to_tokens(tokenizer, query, self.config.query_token_cap);
         let query_tok_len = tokenizer
             .encode(query_truncated.as_str(), false)
             .map(|e| e.get_ids().len())
             .unwrap_or(0)
-            .min(DEFAULT_MAX_PAIR_TOKENS.saturating_sub(3));
+            .min(DEFAULT_MAX_PAIR_TOKENS.saturating_sub(special_tokens));
         let effective_chunk_cap = self.config.chunk_token_cap.min(
             DEFAULT_MAX_PAIR_TOKENS
-                .saturating_sub(3)
+                .saturating_sub(special_tokens)
                 .saturating_sub(query_tok_len),
         );
 
@@ -736,7 +801,7 @@ impl CrossEncoderReranker {
                 }
 
                 let total_tokens = batch_size * max_seq_len;
-                let mut input_ids = vec![0i64; total_tokens];
+                let mut input_ids = vec![self.pad_id; total_tokens];
                 let mut attention_mask = vec![0i64; total_tokens];
                 let mut token_type_ids = vec![0i64; total_tokens];
 
@@ -1411,5 +1476,11 @@ mod tests {
         assert!(t1.elapsed() < Duration::from_millis(220));
         let actual_scores: Vec<f32> = results.iter().map(|r| r.score).collect();
         assert_eq!(actual_scores, expected_scores);
+    }
+
+    #[test]
+    fn test_reranker_intra_threads_is_bounded_and_positive() {
+        let n = reranker_intra_threads();
+        assert!(n >= 1, "intra-op thread count must be >= 1, got {n}");
     }
 }
