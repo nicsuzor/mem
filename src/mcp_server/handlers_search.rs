@@ -167,7 +167,11 @@ impl PkbSearchServer {
         }
     }
 
-    fn attach_reranker_reason(&self, payload: &mut serde_json::Value, reranker_loaded: bool) {
+    pub(super) fn attach_reranker_reason(
+        &self,
+        payload: &mut serde_json::Value,
+        reranker_loaded: bool,
+    ) {
         if !reranker_loaded {
             payload["reranker_reason"] =
                 serde_json::json!(self.reranker.absent_reason().unwrap_or("model absent"));
@@ -628,7 +632,12 @@ impl PkbSearchServer {
                 "reranker_degraded": reranker_degraded,
             });
             self.attach_reranker_reason(&mut zero, reranker_loaded);
-            return Ok(Self::structured_result(String::new(), zero));
+            let text = if format.eq_ignore_ascii_case("json") {
+                serde_json::to_string(&zero).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            return Ok(Self::structured_result(text, zero));
         }
 
         if ids_only {
@@ -2067,6 +2076,30 @@ mod search_status_projection_tests {
         let zero_sc = zero_res.structured_content.unwrap();
         assert_eq!(zero_sc["reranker_loaded"], false);
         assert_eq!(zero_sc["reranker_reason"], "disabled by configuration");
+
+        // 1b. Zero hits with format="json" serializes the envelope into content[0].text
+        let zero_json_res = server
+            .handle_pkb_search(&serde_json::json!({
+                "query": "nonexistent_xyzzy_token_999",
+                "format": "json"
+            }))
+            .expect("zero json search");
+        let zero_json_text = result_text(&zero_json_res);
+        assert!(
+            !zero_json_text.is_empty(),
+            "zero-hit format=json search must emit non-empty JSON text"
+        );
+        let zero_json_parsed: serde_json::Value =
+            serde_json::from_str(&zero_json_text).expect("valid json text");
+        assert_eq!(zero_json_parsed["showing"], 0);
+        assert_eq!(zero_json_parsed["total"], 0);
+        assert_eq!(zero_json_parsed["results"], serde_json::json!([]));
+        assert_eq!(zero_json_parsed["ranking"], "fused");
+        assert_eq!(zero_json_parsed["reranker_loaded"], false);
+        assert_eq!(
+            zero_json_parsed["reranker_reason"],
+            "disabled by configuration"
+        );
 
         // 2. ids_only envelope
         let ids_res = server

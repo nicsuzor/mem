@@ -431,7 +431,9 @@ impl PkbSearchServer {
             if let Some(ref pk) = prompt_kind {
                 payload["prompt_kind"] = serde_json::json!(pk);
             }
-            Self::structured_result(String::new(), payload)
+            self.attach_reranker_reason(&mut payload, reranker_loaded);
+            let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+            Self::structured_result(text, payload)
         };
 
         // 1. Filler / bare slash command short-circuit
@@ -1022,6 +1024,7 @@ impl PkbSearchServer {
         if let Some(ref pk) = prompt_kind {
             payload["prompt_kind"] = serde_json::json!(pk);
         }
+        self.attach_reranker_reason(&mut payload, reranker_loaded);
         Ok(Self::structured_result(brief, payload))
     }
 }
@@ -1224,8 +1227,49 @@ mod tests {
             "completely different semantic domain",
         );
 
-        let args = serde_json::json!({
+        // Pinned closed task query (with DummyEmbedder returning zero vectors, per-candidate
+        // dense-silent gating keeps unrelated low-coverage docs out even when an exact ID is
+        // present in the pool; the closed task itself is still pinned with its status label).
+        let pin_args = serde_json::json!({
             "prompt": query_str,
+            "prompt_kind": "agent",
+            "max_items": 5,
+            "max_chars": 2500,
+        });
+        let pin_res = server.handle_hydrate(&pin_args).expect("hydrate pin");
+        let pin_brief = result_text(&pin_res);
+        let pin_sc = pin_res.structured_content.unwrap();
+        assert_eq!(pin_sc["abstained"], false);
+        assert!(pin_brief.contains("· status done"), "closed task status missing:\n{pin_brief}");
+        let pin_ids: Vec<&str> = pin_sc["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["id"].as_str())
+            .collect();
+        assert!(
+            pin_ids.contains(&"done-item-0192"),
+            "pinned closed task missing: {pin_ids:?}"
+        );
+        for blocked in [
+            "gate-arch-001",
+            "gate-log-002",
+            "gate-priv-003",
+            "gate-sup-004",
+            "gate-daily-old",
+            "gate-archfolder-007",
+            "gate-sensfolder-008",
+        ] {
+            assert!(
+                !pin_ids.contains(&blocked),
+                "{blocked} must be gated out: {pin_ids:?}"
+            );
+        }
+
+        // Topical query matching all three coverage terms ("hydration beacon protocol"):
+        // verifies gates, recent daily inclusion, XML escaping, and no shown_before suppression.
+        let args = serde_json::json!({
+            "prompt": "hydration beacon protocol",
             "prompt_kind": "agent",
             "max_items": 5,
             "max_chars": 2500,
@@ -1245,11 +1289,6 @@ mod tests {
             .iter()
             .filter_map(|i| i["id"].as_str())
             .collect();
-        // Pinned closed task + valid daily + xml note appear; excluded never appear
-        assert!(
-            ids.contains(&"done-item-0192"),
-            "pinned closed task missing: {ids:?}"
-        );
         assert!(
             ids.contains(&"gate-daily-ok"),
             "recent daily missing: {ids:?}"
@@ -1270,11 +1309,7 @@ mod tests {
             );
         }
 
-        // Closed task carries status label; XML characters are escaped
-        assert!(
-            brief1.contains("· status done"),
-            "closed task status missing:\n{brief1}"
-        );
+        // XML characters are escaped
         assert!(
             !brief1.contains("<script>"),
             "raw XML must be escaped:\n{brief1}"
@@ -1355,6 +1390,89 @@ mod tests {
         assert_eq!(sc_ov["reason"], "overloaded");
         assert_eq!(sc_ov["degraded"], true);
         assert_eq!(sc_ov["brief"], "");
+    }
+
+    #[test]
+    fn test_hydrate_emits_reranker_reason_and_abstention_json_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let disabled = Arc::new(crate::rerank::CrossEncoderReranker::new(
+            crate::rerank::RerankerConfig {
+                model_path: None,
+                tokenizer_path: None,
+                top_n_candidates: 10,
+                query_token_cap: 160,
+                chunk_token_cap: 352,
+                enabled: false,
+                tau_h: crate::rerank::DEFAULT_TAU_H,
+                tau_cos: crate::rerank::DEFAULT_TAU_COS,
+                tau_s: crate::rerank::DEFAULT_TAU_S,
+            },
+        ));
+        let server = make_seeded_server(dir.path()).with_reranker(disabled);
+        seed_doc(
+            &server,
+            "reason-doc.md",
+            "---\nid: reason-doc\ntitle: \"Reranker Reason Note\"\ntype: knowledge\n---\n\nreason canary payload",
+            "reason canary payload",
+        );
+
+        for (args, expected_reason) in [
+            (serde_json::json!({"prompt": "   "}), "filler"),
+            (serde_json::json!({"prompt": "/compact"}), "slash"),
+            (
+                serde_json::json!({"prompt": "xyzzy plugh nonmatching token"}),
+                "below_floor",
+            ),
+            (
+                serde_json::json!({"prompt": "reason canary payload", "budget_ms": 0}),
+                "overloaded",
+            ),
+        ] {
+            let res = server.handle_hydrate(&args).expect("abstain hydrate");
+            let text = result_text(&res);
+            assert!(
+                !text.is_empty(),
+                "abstaining hydrate ({expected_reason}) must emit non-empty JSON text"
+            );
+            let parsed: serde_json::Value =
+                serde_json::from_str(&text).expect("valid abstention JSON text");
+            assert_eq!(parsed["abstained"], true);
+            assert_eq!(parsed["reason"], expected_reason);
+            assert_eq!(parsed["brief"], "");
+            assert_eq!(parsed["reranker_loaded"], false);
+            assert_eq!(parsed["reranker_reason"], "disabled by configuration");
+            let sc = res.structured_content.unwrap();
+            assert_eq!(sc["brief"], "");
+            assert_eq!(sc["reranker_reason"], "disabled by configuration");
+        }
+
+        // Non-abstaining fused hydrate also reports reranker_reason
+        let hit = server
+            .handle_hydrate(&serde_json::json!({"prompt": "reason canary payload"}))
+            .expect("hit hydrate");
+        let hit_sc = hit.structured_content.unwrap();
+        assert_eq!(hit_sc["abstained"], false);
+        assert_eq!(hit_sc["reranker_loaded"], false);
+        assert_eq!(hit_sc["reranker_reason"], "disabled by configuration");
+
+        // When reranker is loaded, reranker_reason is omitted
+        let loaded_rr = Arc::new(crate::rerank::CrossEncoderReranker::new_with_scorer(
+            |_q, _d| 3.0,
+        ));
+        let loaded_srv = make_seeded_server(dir.path()).with_reranker(loaded_rr);
+        seed_doc(
+            &loaded_srv,
+            "reason-doc-loaded.md",
+            "---\nid: reason-doc-loaded\ntitle: \"Loaded Note\"\ntype: knowledge\n---\n\nreason canary payload",
+            "reason canary payload",
+        );
+        let loaded_hit = loaded_srv
+            .handle_hydrate(&serde_json::json!({"prompt": "reason canary payload"}))
+            .expect("loaded hit hydrate");
+        let loaded_sc = loaded_hit.structured_content.unwrap();
+        assert_eq!(loaded_sc["abstained"], false);
+        assert_eq!(loaded_sc["reranker_loaded"], true);
+        assert!(loaded_sc.get("reranker_reason").is_none());
     }
 
     #[test]

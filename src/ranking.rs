@@ -2,16 +2,18 @@
 //!
 //! Replaces RRF (Reciprocal Rank Fusion, k = 60) with:
 //! 1. Candidate pool union: P = P_dense (top 100) union P_lex (top 100) union direct exact-ID matches.
-//! 2. Raw-score silence floor: unless an exact-ID match is present, if
-//!    max_{d in P} s_raw^dense(q, d) < 0.55 and (max_{d in P} s_raw^lex(q, d) == 0
-//!    or no lexical hit matches either at least ceil(0.75 * Q) deduplicated coverage
-//!    terms (`coverage_terms_v2`) or a specific lexical anchor),
-//!    return [] before min-max normalisation. When dense is below 0.55 and lexical
-//!    survives, s_norm^dense is forced to 0.0 so background cosine noise is never stretched,
-//!    and non-exact lexical hits failing the gate are zeroed and excluded from
-//!    max_lex_non_exact.
-//! 3. Query-local min-max normalisation: s_norm^m(q, d) over P with epsilon 1e-9;
-//!    when |P| == 1, set s_norm = 1.0 for the surviving modality.
+//! 2. Raw-score silence floor & per-candidate dense-silent lexical gate: unless an
+//!    exact-ID match is present, if max_{d in P} s_raw^dense(q, d) < 0.55 and
+//!    (max_{d in P} s_raw^lex(q, d) == 0 or no lexical hit matches either at least
+//!    ceil(0.75 * Q) deduplicated coverage terms (`coverage_terms_v2`) or a specific
+//!    lexical anchor), return [] before normalisation. During scoring, every non-exact
+//!    candidate whose own raw dense cosine is below 0.55 has s_norm^dense = 0.0 and
+//!    must meet the same coverage/anchor gate (zeroed and excluded from
+//!    max_lex_non_exact otherwise), even when another candidate clears 0.55 or matches
+//!    an exact ID.
+//! 3. Calibrated dense scoring + ratio-to-max-non-exact lexical normalisation with
+//!    partial-coverage lexical damping `(matched_terms / Q)^2` for non-anchor hits
+//!    matching fewer than ceil(0.75 * Q) coverage terms when Q >= 2.
 //! 4. Adaptive convex combination (TM2C2):
 //!    s_fused(q, d) = alpha(q) * s_norm^dense(q, d) + (1 - alpha(q)) * s_norm^lex(q, d)
 //!    where alpha(q) = 0.35 for explicit wikilinks or identifier-heavy queries (<= 3 tokens)
@@ -34,9 +36,6 @@ pub const SILENCE_FLOOR_COSINE: f32 = 0.55;
 pub const DENSE_CALIBRATION_BASE: f32 = 0.52;
 pub const DENSE_CALIBRATION_CEILING: f32 = 0.90;
 
-/// Damping factor applied to single-term lexical matches on queries with >= 3 content terms.
-pub const SINGLE_TERM_LEX_DAMPING: f32 = 0.35;
-
 /// Numerator and denominator for the minimum fraction of deduplicated query content terms
 /// a non-exact lexical candidate must match when dense cosine is below the silence floor.
 pub const DENSE_SILENT_MIN_LEX_COVERAGE_NUM: usize = 3;
@@ -51,6 +50,21 @@ pub fn required_dense_silent_lex_terms(query_content_terms: usize) -> usize {
     }
     (query_content_terms * DENSE_SILENT_MIN_LEX_COVERAGE_NUM)
         .div_ceil(DENSE_SILENT_MIN_LEX_COVERAGE_DEN)
+}
+
+/// Partial-coverage lexical damping for non-anchor hits matching fewer than
+/// [`required_dense_silent_lex_terms`] deduplicated query coverage terms on
+/// queries with at least two coverage terms: `(matched_terms / query_content_terms)^2`.
+#[inline]
+pub fn lex_coverage_damping(matched_terms: usize, query_content_terms: usize) -> f32 {
+    if query_content_terms < 2 {
+        return 1.0;
+    }
+    if matched_terms >= required_dense_silent_lex_terms(query_content_terms) {
+        return 1.0;
+    }
+    let ratio = (matched_terms as f32 / query_content_terms as f32).clamp(0.0, 1.0);
+    ratio * ratio
 }
 
 /// Default relevance and relative drop-off floors for `hydrate` and `search`.
@@ -412,7 +426,7 @@ pub fn extract_exact_id_candidates(query: &str) -> Vec<String> {
         })
         .map(|t| {
             t.trim_matches(|c: char| {
-                c == '.' || c == ':' || c == ',' || c == ';' || c == '`' || c == '"' || c == '\''
+                matches!(c, '.' | ':' | ',' | ';' | '?' | '!' | '`' | '"' | '\'')
             })
         })
         .filter(|t| !t.is_empty())
@@ -795,22 +809,27 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
 
     if p_len == 1 {
         let c = &mut candidates[0];
-        let lex_qualifies = !apply_dense_silent_lex_gate || qualifies_dense_silent(c);
-        let s_norm_dense = if !dense_below_floor && c.in_dense {
-            calibrate_dense_score(c.s_raw_dense, config.silence_floor_cosine)
-        } else {
+        let is_exact = has_exact_id
+            && is_exact_id_match(
+                query,
+                &c.result.id,
+                &c.result.path,
+                &graph_lookup.aliases(&c.result.id),
+            );
+        let c_dense_below_floor = !c.in_dense || c.s_raw_dense < config.silence_floor_cosine;
+        let lex_qualifies = is_exact || !c_dense_below_floor || qualifies_dense_silent(c);
+        let s_norm_dense = if c_dense_below_floor {
             0.0
+        } else {
+            calibrate_dense_score(c.s_raw_dense, config.silence_floor_cosine)
         };
         let mut s_norm_lex = if c.in_lex && c.s_raw_lex > 0.0 && lex_qualifies {
             1.0
         } else {
             0.0
         };
-        if query_content_tokens >= 3
-            && c.result.matched_terms == 1
-            && !c.result.matched_lexical_anchor
-        {
-            s_norm_lex *= SINGLE_TERM_LEX_DAMPING;
+        if !c.result.matched_lexical_anchor {
+            s_norm_lex *= lex_coverage_damping(c.result.matched_terms, query_content_tokens);
         }
         let s_fused = if s_norm_dense > 0.0 && s_norm_lex > 0.0 {
             alpha * s_norm_dense + (1.0 - alpha) * s_norm_lex
@@ -823,31 +842,37 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
         };
         c.result.score = s_fused;
     } else {
+        let cand_gates: Vec<(bool, bool, bool)> = candidates
+            .iter()
+            .map(|c| {
+                let is_exact = has_exact_id
+                    && is_exact_id_match(
+                        query,
+                        &c.result.id,
+                        &c.result.path,
+                        &graph_lookup.aliases(&c.result.id),
+                    );
+                let c_dense_below_floor =
+                    !c.in_dense || c.s_raw_dense < config.silence_floor_cosine;
+                let lex_qualifies = is_exact || !c_dense_below_floor || qualifies_dense_silent(c);
+                (is_exact, c_dense_below_floor, lex_qualifies)
+            })
+            .collect();
+
         let max_lex = candidates
             .iter()
-            .filter(|c| {
-                c.in_lex
-                    && c.s_raw_lex > 0.0
-                    && (!apply_dense_silent_lex_gate || qualifies_dense_silent(c))
-            })
-            .map(|c| c.s_raw_lex)
+            .zip(&cand_gates)
+            .filter(|(c, &(_, _, lex_qualifies))| c.in_lex && c.s_raw_lex > 0.0 && lex_qualifies)
+            .map(|(c, _)| c.s_raw_lex)
             .fold(0.0f32, f32::max);
         let max_lex_non_exact = {
             let m = candidates
                 .iter()
-                .filter(|c| {
-                    c.in_lex
-                        && c.s_raw_lex > 0.0
-                        && (!apply_dense_silent_lex_gate || qualifies_dense_silent(c))
-                        && (!has_exact_id
-                            || !is_exact_id_match(
-                                query,
-                                &c.result.id,
-                                &c.result.path,
-                                &graph_lookup.aliases(&c.result.id),
-                            ))
+                .zip(&cand_gates)
+                .filter(|(c, &(is_exact, _, lex_qualifies))| {
+                    c.in_lex && c.s_raw_lex > 0.0 && lex_qualifies && !is_exact
                 })
-                .map(|c| c.s_raw_lex)
+                .map(|(c, _)| c.s_raw_lex)
                 .fold(0.0f32, f32::max);
             if m > 0.0 {
                 m
@@ -856,25 +881,23 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
             }
         };
 
-        for c in &mut candidates {
-            let s_norm_dense = if dense_below_floor || !c.in_dense {
+        for (c, &(_is_exact, c_dense_below_floor, lex_qualifies)) in
+            candidates.iter_mut().zip(&cand_gates)
+        {
+            let s_norm_dense = if c_dense_below_floor {
                 0.0
             } else {
                 calibrate_dense_score(c.s_raw_dense, config.silence_floor_cosine)
             };
 
-            let lex_qualifies = !apply_dense_silent_lex_gate || qualifies_dense_silent(c);
             let mut s_norm_lex =
                 if !c.in_lex || c.s_raw_lex <= 0.0 || max_lex_non_exact <= 0.0 || !lex_qualifies {
                     0.0
                 } else {
                     (c.s_raw_lex / max_lex_non_exact).clamp(0.0, 1.0)
                 };
-            if query_content_tokens >= 3
-                && c.result.matched_terms == 1
-                && !c.result.matched_lexical_anchor
-            {
-                s_norm_lex *= SINGLE_TERM_LEX_DAMPING;
+            if !c.result.matched_lexical_anchor {
+                s_norm_lex *= lex_coverage_damping(c.result.matched_terms, query_content_tokens);
             }
 
             c.result.score = alpha * s_norm_dense + (1.0 - alpha) * s_norm_lex;
@@ -1595,7 +1618,9 @@ mod tests {
     fn test_single_candidate_both_surviving() {
         let config = RankingConfig::default();
         let vec_res = vec![make_result("doc_both", "Both Legs", 0.85, None)];
-        let bm25_res = vec![make_result("doc_both", "Both Legs", 12.0, None)];
+        let mut lex = make_result("doc_both", "Both Legs", 12.0, None);
+        lex.matched_terms = 2;
+        let bm25_res = vec![lex];
 
         let fused = fuse_tm2c2(
             vec_res,
@@ -1625,10 +1650,11 @@ mod tests {
             make_result("doc_a", "Doc A", 0.90, None),
             make_result("doc_b", "Doc B", 0.50, None),
         ];
-        let bm25_res = vec![
-            make_result("doc_a", "Doc A", 10.0, None),
-            make_result("doc_b", "Doc B", 2.0, None),
-        ];
+        let mut lex_a = make_result("doc_a", "Doc A", 10.0, None);
+        lex_a.matched_terms = 2;
+        let mut lex_b = make_result("doc_b", "Doc B", 2.0, None);
+        lex_b.matched_terms = 2;
+        let bm25_res = vec![lex_a, lex_b];
 
         let fused = fuse_tm2c2(
             vec_res,
@@ -1729,10 +1755,12 @@ mod tests {
             make_result("doc_sem", "Semantic Doc", 0.90, None),
             make_result("doc_lex", "Lexical Doc", 0.50, None),
         ];
-        let bm25_res = vec![
-            make_result("doc_lex", "Lexical Doc", 15.0, None),
-            make_result("doc_sem", "Semantic Doc", 2.0, None),
-        ];
+        let mut lex_l = make_result("doc_lex", "Lexical Doc", 15.0, None);
+        lex_l.matched_terms = 3;
+        lex_l.matched_lexical_anchor = true;
+        let mut lex_s = make_result("doc_sem", "Semantic Doc", 2.0, None);
+        lex_s.matched_terms = 3;
+        let bm25_res = vec![lex_l, lex_s];
 
         // 1. Prose query (alpha = 0.65 -> dense favored)
         let fused_prose = fuse_tm2c2(
@@ -2889,23 +2917,168 @@ mod tests {
         assert_eq!(score_of("done_item_0192"), 1.0);
 
         let expected_undamped = 1.0 - ALPHA_PROSE;
-        let expected_damped = expected_undamped * SINGLE_TERM_LEX_DAMPING;
 
-        assert!(
-            (score_of("doc_multi") - expected_undamped).abs() < 1e-4,
-            "multi-term non-exact hit should be undamped ({expected_undamped}), got {}",
-            score_of("doc_multi")
+        // Per-candidate dense-silent gating zeros non-exact dense-silent partial hits even
+        // when an exact-ID match is present in the pool; lexical anchors survive undamped.
+        assert_eq!(
+            score_of("doc_multi"),
+            0.0,
+            "dense-silent partial non-anchor hit (3/7) must be gated to 0.0 on exact-ID path"
         );
-        assert!(
-            (score_of("doc_single") - expected_damped).abs() < 1e-4,
-            "single-term non-anchor hit must be damped by SINGLE_TERM_LEX_DAMPING ({expected_damped}) even on exact-ID dense-below-floor path, got {}",
-            score_of("doc_single")
+        assert_eq!(
+            score_of("doc_single"),
+            0.0,
+            "dense-silent single-term non-anchor hit (1/7) must be gated to 0.0 on exact-ID path"
         );
         assert!(
             (score_of("doc_anchor") - expected_undamped).abs() < 1e-4,
             "single-term lexical anchor hit must NOT be damped ({expected_undamped}), got {}",
             score_of("doc_anchor")
         );
+
+        // Dense-above-floor path: partial non-anchor hits are damped by (m / Q)^2,
+        // while full-coverage (>= ceil(0.75 * Q)) and anchor hits stay undamped.
+        let q4 = "model selection policy architecture";
+        let dense_ok = vec![
+            make_result("d_full", "Unrelated Full", 0.72, Some("inbox")),
+            make_result("d_two", "Unrelated Two", 0.72, Some("inbox")),
+            make_result("d_one", "Unrelated One", 0.72, Some("inbox")),
+            make_result("d_anchor", "Unrelated Anchor", 0.72, Some("inbox")),
+        ];
+        let mut l_full = make_result("d_full", "Unrelated Full", 10.0, Some("inbox"));
+        l_full.matched_terms = 3;
+        let mut l_two = make_result("d_two", "Unrelated Two", 10.0, Some("inbox"));
+        l_two.matched_terms = 2;
+        let mut l_one = make_result("d_one", "Unrelated One", 10.0, Some("inbox"));
+        l_one.matched_terms = 1;
+        let mut l_anchor = make_result("d_anchor", "Unrelated Anchor", 10.0, Some("inbox"));
+        l_anchor.matched_terms = 1;
+        l_anchor.matched_lexical_anchor = true;
+
+        let fused_ok = fuse_tm2c2(
+            dense_ok,
+            vec![l_full, l_two, l_one, l_anchor],
+            q4,
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+        let dense_cal = calibrate_dense_score(0.72, config.silence_floor_cosine);
+        let ok_score = |id: &str| fused_ok.iter().find(|r| r.id == id).unwrap().score;
+        let exp_full = ALPHA_PROSE * dense_cal + (1.0 - ALPHA_PROSE) * 1.0;
+        let exp_two = ALPHA_PROSE * dense_cal + (1.0 - ALPHA_PROSE) * (0.5f32 * 0.5);
+        let exp_one = ALPHA_PROSE * dense_cal + (1.0 - ALPHA_PROSE) * (0.25f32 * 0.25);
+
+        assert!((ok_score("d_full") - exp_full).abs() < 1e-4);
+        assert!((ok_score("d_anchor") - exp_full).abs() < 1e-4);
+        assert!((ok_score("d_two") - exp_two).abs() < 1e-4);
+        assert!((ok_score("d_one") - exp_one).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_lex_coverage_damping_values() {
+        assert_eq!(lex_coverage_damping(0, 0), 1.0);
+        assert_eq!(lex_coverage_damping(0, 1), 1.0);
+        assert_eq!(lex_coverage_damping(1, 1), 1.0);
+
+        assert!((lex_coverage_damping(1, 2) - 0.25).abs() < 1e-6);
+        assert_eq!(lex_coverage_damping(2, 2), 1.0);
+
+        assert!((lex_coverage_damping(1, 3) - (1.0f32 / 9.0)).abs() < 1e-6);
+        assert!((lex_coverage_damping(2, 3) - (4.0f32 / 9.0)).abs() < 1e-6);
+        assert_eq!(lex_coverage_damping(3, 3), 1.0);
+
+        assert!((lex_coverage_damping(1, 4) - 0.0625).abs() < 1e-6);
+        assert!((lex_coverage_damping(2, 4) - 0.25).abs() < 1e-6);
+        assert_eq!(lex_coverage_damping(3, 4), 1.0);
+        assert_eq!(lex_coverage_damping(4, 4), 1.0);
+
+        assert!((lex_coverage_damping(3, 5) - 0.36).abs() < 1e-6);
+        assert_eq!(lex_coverage_damping(4, 5), 1.0);
+
+        assert!((lex_coverage_damping(4, 6) - (16.0f32 / 36.0)).abs() < 1e-6);
+        assert_eq!(lex_coverage_damping(5, 6), 1.0);
+    }
+
+    #[test]
+    fn test_extract_exact_id_candidates_strips_question_and_exclamation() {
+        let q1 = extract_exact_id_candidates("What is the status and goal of task_1234abcd?");
+        assert!(q1.iter().any(|c| c == "task_1234abcd"), "got {q1:?}");
+
+        let q2 = extract_exact_id_candidates("Check task_1234abcd!");
+        assert!(q2.iter().any(|c| c == "task_1234abcd"), "got {q2:?}");
+
+        let q3 = extract_exact_id_candidates("task_1234abcd?");
+        assert!(q3.iter().any(|c| c == "task_1234abcd"), "got {q3:?}");
+
+        let q4 = extract_exact_id_candidates("What about 'task_1234abcd'?");
+        assert!(q4.iter().any(|c| c == "task_1234abcd"), "got {q4:?}");
+
+        let q5 = extract_exact_id_candidates("What is the status?");
+        assert!(
+            !q5.iter().any(|c| c == "status"),
+            "plain word followed by '?' must not be extracted as ID: {q5:?}"
+        );
+    }
+
+    #[test]
+    fn test_weak_dense_outlier_does_not_rescue_dense_silent_or_partial_offtopic_hits() {
+        let config = RankingConfig {
+            apply_type_boost: true,
+            ..Default::default()
+        };
+        let query = "Give me a three-way comparison of espresso grinders";
+
+        let mut weak_grinder_d = make_result("doc_grinder", "Workshop Grinder", 0.59, None);
+        weak_grinder_d.doc_type = Some("knowledge".to_string());
+        let mut weak_grinder_l = make_result("doc_grinder", "Workshop Grinder", 8.0, None);
+        weak_grinder_l.doc_type = Some("knowledge".to_string());
+        weak_grinder_l.matched_terms = 1;
+
+        let mut weak_comp_d = make_result("doc_comparison", "Model Comparison", 0.56, None);
+        weak_comp_d.doc_type = Some("knowledge".to_string());
+        let mut weak_comp_l = make_result("doc_comparison", "Model Comparison", 7.5, None);
+        weak_comp_l.doc_type = Some("knowledge".to_string());
+        weak_comp_l.matched_terms = 2;
+
+        let mut silent_d = make_result("doc_silent", "Off-Topic Table", 0.40, None);
+        silent_d.doc_type = Some("knowledge".to_string());
+        let mut silent_l = make_result("doc_silent", "Off-Topic Table", 12.0, None);
+        silent_l.doc_type = Some("knowledge".to_string());
+        silent_l.matched_terms = 4;
+
+        let fused = fuse_tm2c2(
+            vec![weak_grinder_d, weak_comp_d, silent_d],
+            vec![weak_grinder_l, weak_comp_l, silent_l],
+            query,
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+
+        let silent_hit = fused.iter().find(|r| r.id == "doc_silent").unwrap();
+        assert_eq!(
+            silent_hit.score, 0.0,
+            "dense-silent partial hit must not be rescued by a weak dense outlier"
+        );
+        for hit in &fused {
+            assert!(
+                hit.score < DEFAULT_FUSED_SEARCH_FLOOR,
+                "off-topic hit {} scored {} (>= search floor {DEFAULT_FUSED_SEARCH_FLOOR})",
+                hit.id,
+                hit.score
+            );
+            assert!(
+                hit.score < DEFAULT_FUSED_HYDRATE_FLOOR,
+                "off-topic hit {} scored {} (>= hydrate floor {DEFAULT_FUSED_HYDRATE_FLOOR})",
+                hit.id,
+                hit.score
+            );
+        }
     }
 
     #[test]

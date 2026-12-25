@@ -2838,7 +2838,9 @@ impl PkbSearchServer {
         if let Some(pk) = prompt_kind {
             payload["prompt_kind"] = serde_json::json!(pk);
         }
-        Self::structured_result(String::new(), payload)
+        self.attach_reranker_reason(&mut payload, reranker_loaded);
+        let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+        Self::structured_result(text, payload)
     }
 
     pub async fn execute_tool_call(
