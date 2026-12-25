@@ -2374,3 +2374,239 @@ fn test_search_metadata_detail_includes_optional_epistemic_cues_only_when_presen
         "expected conflict_warnings on epistemic-note: {ep}"
     );
 }
+
+#[test]
+fn test_search_and_hydrate_agree_on_salient_partial_and_done_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = make_eval_server(dir.path(), disabled_reranker());
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+    // Multi-candidate prose pool where dense is below 0.55 (dummy embedder emits zero vectors),
+    // so full-coverage lexical hits get s_fused = 1.0 - ALPHA_PROSE = 0.35 pre-status:
+    //   - partial (0.85): pre_status = 0.35 >= 0.28, post_status ≈ 0.2975 (or ~0.27 with slight graph/decay)
+    //   - done (0.60):    pre_status = 0.35 >= 0.28, post_status = 0.21 (between 0.20 and 0.28!)
+    // With elevated salience, BOTH search (floor 0.20) and hydrate (floor 0.28) must apply
+    // the exact same recent-read boost and emit identical scores because floor invariance
+    // compares pre-status score against `floor`.
+    let query = "cobalt harbor lantern beacon";
+    seed_doc(
+        &harness,
+        "tasks/salient-done.md",
+        &format!(
+            "---\nid: salient-done\ntitle: \"Unrelated Done Title\"\ntype: task\nstatus: done\nmodified: {today}\n---\n\ncobalt harbor lantern beacon reference record"
+        ),
+        "unrelated dense vector aaa",
+    );
+    seed_doc(
+        &harness,
+        "tasks/salient-partial.md",
+        &format!(
+            "---\nid: salient-partial\ntitle: \"Unrelated Partial Title\"\ntype: task\nstatus: partial\nmodified: {today}\n---\n\ncobalt harbor lantern beacon tracking record"
+        ),
+        "unrelated dense vector bbb",
+    );
+    // Low-overlap distractor ensures a multi-candidate pool (p_len > 1).
+    seed_doc(
+        &harness,
+        "knowledge/distractor.md",
+        &format!(
+            "---\nid: distractor\ntitle: \"Unrelated Note\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\ncobalt background summary without other terms"
+        ),
+        "unrelated dense vector ccc",
+    );
+
+    for _ in 0..10 {
+        harness
+            .server
+            .dispatch_tool_sync("get_document", &json!({ "id": "salient-done" }))
+            .unwrap();
+        harness
+            .server
+            .dispatch_tool_sync("get_document", &json!({ "id": "salient-partial" }))
+            .unwrap();
+    }
+
+    let search = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": query,
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let hydrate = harness
+        .server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": query
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+
+    assert_eq!(hydrate["abstained"], false, "hydrate={hydrate}");
+    let s_results = search["results"].as_array().unwrap();
+    let h_items = hydrate["items"].as_array().unwrap();
+
+    for id in ["salient-partial", "salient-done"] {
+        let s_score = s_results
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("{id} missing from search: {search}"))["score"]
+            .as_f64()
+            .unwrap();
+        let h_score = h_items
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("{id} missing from hydrate: {hydrate}"))["score"]
+            .as_f64()
+            .unwrap();
+        assert!(
+            (s_score - h_score).abs() < 1e-6,
+            "{id}: search score ({s_score}) and hydrate score ({h_score}) must match"
+        );
+    }
+
+    let done_score = h_items
+        .iter()
+        .find(|r| r["id"] == "salient-done")
+        .unwrap()["score"]
+        .as_f64()
+        .unwrap();
+    // Undamped boosted score is ~0.35 * boost * 0.60 (~0.24+), strictly above unboosted 0.21
+    // and strictly below DEFAULT_FUSED_HYDRATE_FLOOR (0.28).
+    assert!(
+        done_score > 0.215 && done_score < DEFAULT_FUSED_HYDRATE_FLOOR as f64,
+        "expected boosted done score in (0.215, 0.28), got {done_score}"
+    );
+    assert!(
+        !result_ids(&hydrate, "items").contains(&"distractor".to_string()),
+        "low-overlap distractor must stay out of hydrate: {hydrate}"
+    );
+}
+
+#[test]
+fn test_two_term_overview_ranking_and_off_topic_abstention() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = make_eval_server(dir.path(), disabled_reranker());
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+    let cfg = RankingConfig {
+        apply_type_boost: true,
+        include_done: false,
+        floor: DEFAULT_FUSED_HYDRATE_FLOOR as f64,
+        ..Default::default()
+    };
+    let make_hit = |id: &str, title: &str, doc_type: &str, status: &str, score: f32, m: usize| {
+        SearchResult {
+            path: PathBuf::from(format!("docs/{id}.md")),
+            title: title.to_string(),
+            score,
+            snippet: String::new(),
+            chunk_text: String::new(),
+            id: id.to_string(),
+            date: None,
+            doc_type: Some(doc_type.to_string()),
+            status: Some(status.to_string()),
+            tags: vec![],
+            confidence: None,
+            chunk_id: None,
+            matched_terms: m,
+            matched_lexical_anchor: false,
+            modified: Some(today.clone()),
+        }
+    };
+
+    // Finding 1 regression: canonical knowledge note #1 and descriptive 6-word index router #2
+    // clear DEFAULT_FUSED_HYDRATE_FLOOR and outrank dense-silent active task, consumer note,
+    // and generic root index.
+    let overview = try_fuse_tm2c2_with_exact_outcome(
+        vec![
+            make_hit("atlas-note", "Atlas", "knowledge", "ready", 0.585, 0),
+            make_hit(
+                "atlas-index",
+                "Atlas Research Pipeline Infrastructure Map Content",
+                "index",
+                "ready",
+                0.551,
+                0,
+            ),
+            make_hit("study-task", "Conduct benchmark study", "task", "ready", 0.45, 0),
+            make_hit("consumer-note", "Downstream Data Plane", "knowledge", "ready", 0.42, 0),
+            make_hit("root-index", "Knowledge Map Content", "index", "ready", 0.40, 0),
+        ],
+        vec![
+            make_hit("atlas-note", "Atlas", "knowledge", "ready", 9.0, 1),
+            make_hit(
+                "atlas-index",
+                "Atlas Research Pipeline Infrastructure Map Content",
+                "index",
+                "ready",
+                8.5,
+                1,
+            ),
+            make_hit("study-task", "Conduct reliability study", "task", "ready", 10.0, 2),
+            make_hit("consumer-note", "Downstream Data Plane", "knowledge", "ready", 9.8, 2),
+            make_hit("root-index", "Knowledge Map Content", "index", "ready", 9.5, 2),
+        ],
+        vec![],
+        "atlas overview",
+        &cfg,
+        None,
+        &(),
+        None,
+        10,
+    )
+    .unwrap();
+    let ids: Vec<&str> = overview.results.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids[..2], ["atlas-note", "atlas-index"], "ids={ids:?}");
+    let idx_score = overview.results[1].score;
+    assert!(
+        relevance_before_status(idx_score, Some("ready"), false) >= DEFAULT_FUSED_HYDRATE_FLOOR,
+        "index router must clear hydrate floor, got {idx_score}"
+    );
+    assert!(idx_score > overview.results[2].score);
+
+    // End-to-end off-topic abstention check on the MCP search & hydrate surface.
+    seed_doc(
+        &harness,
+        "knowledge/atlas-overview.md",
+        &format!(
+            "---\nid: atlas-overview\ntitle: \"Atlas Overview\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\nAtlas modular storage and query engine architecture."
+        ),
+        "atlas modular storage architecture",
+    );
+    let off_search = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": "sourdough hydration baking temperature",
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(off_search["showing"], 0, "off_search={off_search}");
+    let off_hydrate = harness
+        .server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "sourdough hydration baking temperature"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(off_hydrate["abstained"], true, "off_hydrate={off_hydrate}");
+    assert_eq!(off_hydrate["reason"], "below_floor", "off_hydrate={off_hydrate}");
+}
