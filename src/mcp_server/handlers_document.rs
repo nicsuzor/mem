@@ -2339,19 +2339,8 @@ impl PkbSearchServer {
             .filter(|s| !s.is_empty());
         let domain_canonical = self.canonicalize_project_opt(domain);
 
-        let query_lower = query.to_ascii_lowercase();
-        let query_coverage = crate::bm25::coverage_terms_v2(query);
-        let fallback_tokens: std::collections::HashSet<String> = query_lower
-            .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
-            .filter(|t| t.len() >= 2)
-            .map(String::from)
-            .collect();
-        let use_v2_terms = !query_coverage.is_empty();
-        let query_terms: std::collections::HashSet<String> = if use_v2_terms {
-            query_coverage
-        } else {
-            fallback_tokens
-        };
+        let query_lower = query.to_lowercase();
+        let query_terms = crate::bm25::coverage_terms_v2(query);
         let query_term_count = query_terms.len();
         let min_dense_silent_terms =
             crate::ranking::required_dense_silent_lex_terms(query_term_count);
@@ -2386,6 +2375,7 @@ impl PkbSearchServer {
             id_exact: bool,
         }
 
+        let mut phase_a_cands: Vec<LocateCand> = Vec::new();
         let mut cand_map: std::collections::HashMap<String, LocateCand> =
             std::collections::HashMap::new();
 
@@ -2448,28 +2438,19 @@ impl PkbSearchServer {
             false
         }
 
-        fn extract_locate_terms(text: &str, use_v2: bool) -> std::collections::HashSet<String> {
-            if use_v2 {
-                crate::bm25::tokenize_v2(text).into_iter().collect()
-            } else {
-                text.to_ascii_lowercase()
-                    .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
-                    .filter(|t| t.len() >= 2)
-                    .map(String::from)
-                    .collect()
-            }
+        fn extract_locate_terms(text: &str) -> std::collections::HashSet<String> {
+            crate::bm25::tokenize_v2(text).into_iter().collect()
         }
 
         fn get_file_data<'a>(
             cache: &'a mut std::collections::HashMap<PathBuf, Option<CachedLocateFile>>,
             abs_path: &Path,
-            use_v2: bool,
         ) -> Option<&'a CachedLocateFile> {
             if !cache.contains_key(abs_path) {
                 let entry = std::fs::read_to_string(abs_path).ok().map(|raw| {
                     let body = crate::document_crud::extract_body_content(&raw).to_string();
-                    let body_lower = body.to_ascii_lowercase();
-                    let body_terms = extract_locate_terms(&body, use_v2);
+                    let body_lower = body.to_lowercase();
+                    let body_terms = extract_locate_terms(&body);
                     let headings = parse_atx_headings_from_body(&body);
                     CachedLocateFile {
                         raw,
@@ -2600,19 +2581,16 @@ impl PkbSearchServer {
         };
 
         let match_terms_text = |text: &str| -> (std::collections::HashSet<String>, f64) {
-            if query_terms.is_empty() && query_lower.is_empty() {
+            if query_terms.is_empty() {
                 return (std::collections::HashSet::new(), 0.0);
             }
-            let lower = text.to_ascii_lowercase();
+            let lower = text.to_lowercase();
             let exact_sub = if contains_whole_phrase(&lower, &query_lower) {
                 0.5
             } else {
                 0.0
             };
-            if query_terms.is_empty() {
-                return (std::collections::HashSet::new(), exact_sub);
-            }
-            let text_terms = extract_locate_terms(text, use_v2_terms);
+            let text_terms = extract_locate_terms(text);
             let matched: std::collections::HashSet<String> = query_terms
                 .iter()
                 .filter(|t| text_terms.contains(*t))
@@ -2627,10 +2605,10 @@ impl PkbSearchServer {
              body_lower: &str,
              body_terms: Option<&std::collections::HashSet<String>>|
              -> (std::collections::HashSet<String>, f64) {
-                if query_terms.is_empty() && query_lower.is_empty() {
+                if query_terms.is_empty() {
                     return (std::collections::HashSet::new(), 0.0);
                 }
-                let meta_lower = meta_text.to_ascii_lowercase();
+                let meta_lower = meta_text.to_lowercase();
                 let exact_sub = if contains_whole_phrase(&meta_lower, &query_lower)
                     || contains_whole_phrase(body_lower, &query_lower)
                 {
@@ -2638,10 +2616,7 @@ impl PkbSearchServer {
                 } else {
                     0.0
                 };
-                if query_terms.is_empty() {
-                    return (std::collections::HashSet::new(), exact_sub);
-                }
-                let meta_terms = extract_locate_terms(meta_text, use_v2_terms);
+                let meta_terms = extract_locate_terms(meta_text);
                 let matched: std::collections::HashSet<String> = query_terms
                     .iter()
                     .filter(|t| {
@@ -2690,7 +2665,7 @@ impl PkbSearchServer {
                     continue;
                 };
                 let (router_raw, router_body, router_headings) =
-                    match get_file_data(&mut file_cache, &router_abs, use_v2_terms) {
+                    match get_file_data(&mut file_cache, &router_abs) {
                         Some(d) => (d.raw.as_str(), d.body.as_str(), d.headings.clone()),
                         None => ("", "", Vec::new()),
                     };
@@ -2708,29 +2683,20 @@ impl PkbSearchServer {
                 if domain.is_none() || matches_domain(router_node) {
                     let id_exact = router_node.id.eq_ignore_ascii_case(query);
                     if id_exact || router_score > 0.0 {
-                        let headings = router_headings;
                         let sc = if id_exact { 50.0 } else { 2.0 + router_score };
-                        let entry =
-                            cand_map
-                                .entry(router_node.id.clone())
-                                .or_insert_with(|| LocateCand {
-                                    id: router_node.id.clone(),
-                                    title: router_node.label.clone(),
-                                    node_type: router_node.node_type.clone(),
-                                    domain: node_domain(router_node),
-                                    modified: router_node.modified.clone(),
-                                    headings: headings.clone(),
-                                    via_index: false,
-                                    routed_through: Vec::new(),
-                                    score: sc,
-                                    matched_terms: router_matched.len(),
-                                    id_exact,
-                                });
-                        if sc > entry.score {
-                            entry.score = sc;
-                            entry.matched_terms = entry.matched_terms.max(router_matched.len());
-                            entry.id_exact = entry.id_exact || id_exact;
-                        }
+                        phase_a_cands.push(LocateCand {
+                            id: router_node.id.clone(),
+                            title: router_node.label.clone(),
+                            node_type: router_node.node_type.clone(),
+                            domain: node_domain(router_node),
+                            modified: router_node.modified.clone(),
+                            headings: router_headings,
+                            via_index: false,
+                            routed_through: Vec::new(),
+                            score: sc,
+                            matched_terms: router_matched.len(),
+                            id_exact,
+                        });
                     }
                 }
 
@@ -2759,7 +2725,7 @@ impl PkbSearchServer {
                         continue;
                     };
                     let (target_headings, target_body_lower, target_body_terms) =
-                        match get_file_data(&mut file_cache, &target_abs, use_v2_terms) {
+                        match get_file_data(&mut file_cache, &target_abs) {
                             Some(d) => (
                                 d.headings.clone(),
                                 d.body_lower.as_str(),
@@ -2788,27 +2754,19 @@ impl PkbSearchServer {
                         10.0 + ctx_score * 3.0 + target_score * 2.0 + router_score * 0.5
                     };
 
-                    let replace = cand_map
-                        .get(&target.id)
-                        .is_none_or(|prev| (!prev.via_index) || (total_score > prev.score));
-                    if replace {
-                        cand_map.insert(
-                            target.id.clone(),
-                            LocateCand {
-                                id: target.id.clone(),
-                                title: target.label.clone(),
-                                node_type: target.node_type.clone(),
-                                domain: node_domain(target),
-                                modified: target.modified.clone(),
-                                headings: target_headings,
-                                via_index: true,
-                                routed_through: chain.clone(),
-                                score: total_score,
-                                matched_terms: combined_matched_terms,
-                                id_exact,
-                            },
-                        );
-                    }
+                    phase_a_cands.push(LocateCand {
+                        id: target.id.clone(),
+                        title: target.label.clone(),
+                        node_type: target.node_type.clone(),
+                        domain: node_domain(target),
+                        modified: target.modified.clone(),
+                        headings: target_headings,
+                        via_index: true,
+                        routed_through: chain.clone(),
+                        score: total_score,
+                        matched_terms: combined_matched_terms,
+                        id_exact,
+                    });
                 }
             }
         }
@@ -2816,36 +2774,60 @@ impl PkbSearchServer {
         // Phase B: Acquire VectorStore read lock AFTER GraphStore read lock for exact/hybrid fallback.
         let store = self.acquire_store_read();
 
-        // Gate Phase A index-traversed candidates so incidental single-token overlaps in
-        // large bodies abstain cleanly (specs/search.md §9.7): require either dense-silent
-        // lexical coverage (`ceil(0.75 * Q)`) or `>= 50%` coverage backed by dense cosine
-        // >= `LOCATE_PARTIAL_DENSE_COSINE_FLOOR` (0.65). Exact ID matches always survive.
+        // Shared relevance gate for non-exact candidates across Phase A and Phase B
+        // (specs/search.md §9.7): require either dense-silent lexical coverage
+        // (`ceil(0.75 * Q)`) or `>= 50%` coverage backed by dense cosine >= 0.65.
+        // Stopword-only queries (`Q == 0`) do not match non-exact candidates.
         const LOCATE_PARTIAL_DENSE_COSINE_FLOOR: f32 = 0.65;
-        cand_map.retain(|id, cand| {
-            if cand.id_exact {
-                return true;
-            }
-            if query_term_count == 0 {
-                return cand.score > 0.0;
-            }
-            if cand.matched_terms >= min_dense_silent_terms {
-                return true;
-            }
-            if !self.embedder.is_dummy() && cand.matched_terms * 2 >= query_term_count {
-                if let Some(ref q_emb) = query_embedding {
-                    let raw_cos = store.max_cosine_for_id(id, q_emb).unwrap_or(0.0);
-                    if raw_cos >= LOCATE_PARTIAL_DENSE_COSINE_FLOOR {
-                        return true;
+        let is_dummy_embedder = self.embedder.is_dummy();
+        let qualifies_lexical_or_partial_dense =
+            |id: &str, matched_terms: usize, id_exact: bool| -> bool {
+                if id_exact {
+                    return true;
+                }
+                if query_term_count == 0 {
+                    return false;
+                }
+                if matched_terms >= min_dense_silent_terms {
+                    return true;
+                }
+                if !is_dummy_embedder && matched_terms * 2 >= query_term_count {
+                    if let Some(ref q_emb) = query_embedding {
+                        let raw_cos = store.max_cosine_for_id(id, q_emb).unwrap_or(0.0);
+                        if raw_cos >= LOCATE_PARTIAL_DENSE_COSINE_FLOOR {
+                            return true;
+                        }
                     }
                 }
+                false
+            };
+
+        // Evaluate the Phase A gate per route BEFORE collapsing by target ID, so a
+        // non-qualifying route (even with a higher `router_score` or tied score) can
+        // never evict or mask a qualifying route to the same target.
+        for cand in phase_a_cands {
+            if !qualifies_lexical_or_partial_dense(&cand.id, cand.matched_terms, cand.id_exact) {
+                continue;
             }
-            false
-        });
+            let replace = match cand_map.get(&cand.id) {
+                None => true,
+                Some(prev) => {
+                    (!prev.via_index && cand.via_index)
+                        || (prev.via_index == cand.via_index
+                            && (cand.score > prev.score
+                                || ((cand.score - prev.score).abs() <= f64::EPSILON
+                                    && cand.matched_terms > prev.matched_terms)))
+                }
+            };
+            if replace {
+                cand_map.insert(cand.id.clone(), cand);
+            }
+        }
 
         if let Some(exact) = graph.resolve(query) {
             if is_eligible_node(exact) && matches_domain(exact) {
                 if let Some(abs) = abs_for(exact) {
-                    let headings = get_file_data(&mut file_cache, &abs, use_v2_terms)
+                    let headings = get_file_data(&mut file_cache, &abs)
                         .map(|d| d.headings.clone())
                         .unwrap_or_default();
                     let entry = cand_map
@@ -2890,9 +2872,6 @@ impl PkbSearchServer {
                     &rank_cfg,
                 ) {
                     for hit in outcome.results {
-                        if hit.score < crate::ranking::DEFAULT_FUSED_SEARCH_FLOOR {
-                            continue;
-                        }
                         let Some(node) = graph.get_node(&hit.id) else {
                             continue;
                         };
@@ -2902,9 +2881,20 @@ impl PkbSearchServer {
                         if cand_map.contains_key(&node.id) {
                             continue;
                         }
+                        let is_exact_hit =
+                            (hit.score - crate::ranking::EXACT_ID_HYBRID_BOOST).abs() < 1e-5;
+                        let pre_status = crate::ranking::relevance_before_status(
+                            hit.score,
+                            node.status.as_deref(),
+                            false,
+                        );
+                        if !is_exact_hit && pre_status < crate::ranking::DEFAULT_FUSED_SEARCH_FLOOR
+                        {
+                            continue;
+                        }
                         if let Some(abs) = abs_for(node) {
                             let (headings, hit_body_lower, hit_body_terms) =
-                                match get_file_data(&mut file_cache, &abs, use_v2_terms) {
+                                match get_file_data(&mut file_cache, &abs) {
                                     Some(d) => (
                                         d.headings.clone(),
                                         d.body_lower.as_str(),
@@ -2919,13 +2909,22 @@ impl PkbSearchServer {
                                 hit_body_lower,
                                 hit_body_terms,
                             );
-                            if kw == 0.0 && hit.matched_terms == 0 {
-                                if self.embedder.is_dummy() {
-                                    continue;
-                                }
-                                let raw_cos =
-                                    store.max_cosine_for_id(&node.id, q_emb).unwrap_or(0.0);
-                                if raw_cos < 0.72 {
+                            let effective_matched = kw_matched.len().max(hit.matched_terms);
+                            if !is_exact_hit {
+                                if effective_matched == 0 {
+                                    if is_dummy_embedder {
+                                        continue;
+                                    }
+                                    let raw_cos =
+                                        store.max_cosine_for_id(&node.id, q_emb).unwrap_or(0.0);
+                                    if raw_cos < 0.72 {
+                                        continue;
+                                    }
+                                } else if !qualifies_lexical_or_partial_dense(
+                                    &node.id,
+                                    effective_matched,
+                                    false,
+                                ) {
                                     continue;
                                 }
                             }
@@ -2941,8 +2940,8 @@ impl PkbSearchServer {
                                     via_index: false,
                                     routed_through: Vec::new(),
                                     score: (hit.score as f64) + kw,
-                                    matched_terms: kw_matched.len().max(hit.matched_terms),
-                                    id_exact: false,
+                                    matched_terms: effective_matched,
+                                    id_exact: is_exact_hit,
                                 },
                             );
                         }
