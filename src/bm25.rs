@@ -1264,7 +1264,7 @@ impl Bm25Index {
                 }
             }
 
-            let candidate_result = crate::vectordb::SearchResult {
+            let mut candidate_result = crate::vectordb::SearchResult {
                 path: abs_path,
                 title: chunk.title.clone(),
                 score,
@@ -1288,12 +1288,22 @@ impl Bm25Index {
                 }
                 std::collections::hash_map::Entry::Occupied(mut e) => {
                     let existing = e.get();
+                    let best_matched_terms =
+                        existing.matched_terms.max(candidate_result.matched_terms);
+                    let best_matched_anchor =
+                        existing.matched_lexical_anchor || candidate_result.matched_lexical_anchor;
                     let is_better = ordered_float::OrderedFloat(candidate_result.score)
                         .cmp(&ordered_float::OrderedFloat(existing.score))
                         .then_with(|| existing.chunk_id.cmp(&candidate_result.chunk_id))
                         .is_gt();
                     if is_better {
+                        candidate_result.matched_terms = best_matched_terms;
+                        candidate_result.matched_lexical_anchor = best_matched_anchor;
                         e.insert(candidate_result);
+                    } else {
+                        let entry = e.get_mut();
+                        entry.matched_terms = best_matched_terms;
+                        entry.matched_lexical_anchor = best_matched_anchor;
                     }
                 }
             }
@@ -2050,5 +2060,145 @@ mod tests {
                 "{non_anchor} must not produce lexical anchors: {plan:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_multi_chunk_preserves_best_single_chunk_coverage_and_anchor() {
+        let mut idx = Bm25Index::new_with_rank_v1(false);
+        let root = Path::new("/tmp/pkb");
+
+        // Seed several filler docs containing "v2" (and not "meridian") so IDF("meridian")
+        // exceeds IDF("v2") enough for Chunk 0's short meridian-heavy overview to win raw BM25.
+        for i in 0..8 {
+            idx.upsert_chunk(
+                &format!("v2-filler-{i}"),
+                0,
+                PathBuf::from(format!("knowledge/v2-filler-{i}.md")),
+                &format!("Release Notes {i}"),
+                Some("knowledge".to_string()),
+                Some("ready".to_string()),
+                vec![],
+                None,
+                None,
+                None,
+                "v2 snippet".to_string(),
+                "Notes on v2 release checklists.".to_string(),
+                None,
+                &[],
+                "Notes on v2 release checklists.",
+            );
+        }
+        // Chunk 0 wins raw BM25 via inbound anchors and repeated "meridian" (m=1, anchor=false).
+        idx.upsert_chunk_with_anchors(
+            "meridian-guide",
+            0,
+            PathBuf::from("knowledge/meridian-guide.md"),
+            "Meridian",
+            Some("knowledge".to_string()),
+            Some("ready".to_string()),
+            vec![],
+            None,
+            None,
+            None,
+            "Overview snippet".to_string(),
+            "Meridian overview of meridian workflows and meridian design.".to_string(),
+            None,
+            &[],
+            &["meridian".to_string(), "meridian guide".to_string()],
+            "Meridian overview of meridian workflows and meridian design.",
+        );
+        // Chunk 1 has lower raw BM25 than chunk 0 (no inbound anchors, longer body), but matches
+        // both "meridian" and the lexical anchor "v2" (m=2, anchor=true).
+        let long_bg = "unrelated background coordination notes ".repeat(80);
+        let c1_body = format!(
+            "The meridian architecture removes manual steering. Later notes mention v2. {long_bg}"
+        );
+        idx.upsert_chunk_with_anchors(
+            "meridian-guide",
+            1,
+            PathBuf::from("knowledge/meridian-guide.md"),
+            "Meridian",
+            Some("knowledge".to_string()),
+            Some("ready".to_string()),
+            vec![],
+            None,
+            None,
+            None,
+            "Version two snippet".to_string(),
+            c1_body.clone(),
+            None,
+            &[],
+            &[],
+            &c1_body,
+        );
+
+        let hits = idx.search(
+            "meridian v2",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        let hit = hits
+            .iter()
+            .find(|h| h.id == "meridian-guide")
+            .expect("meridian-guide hit");
+        assert_eq!(hit.chunk_id, Some(0), "chunk 0 should still win raw BM25 score");
+        assert_eq!(
+            hit.matched_terms, 2,
+            "winning chunk must preserve highest single-chunk matched_terms"
+        );
+        assert!(
+            hit.matched_lexical_anchor,
+            "winning chunk must preserve matched_lexical_anchor from sibling chunk"
+        );
+
+        // Disjoint single-term matches across sibling chunks must NOT union across chunks.
+        idx.upsert_chunk(
+            "scattered-doc",
+            0,
+            PathBuf::from("knowledge/scattered-doc.md"),
+            "Scattered Doc",
+            Some("knowledge".to_string()),
+            Some("ready".to_string()),
+            vec![],
+            None,
+            None,
+            None,
+            "Alpha snippet".to_string(),
+            "Only alpha appears here.".to_string(),
+            None,
+            &[],
+            "Only alpha appears here.",
+        );
+        idx.upsert_chunk(
+            "scattered-doc",
+            1,
+            PathBuf::from("knowledge/scattered-doc.md"),
+            "Scattered Doc",
+            Some("knowledge".to_string()),
+            Some("ready".to_string()),
+            vec![],
+            None,
+            None,
+            None,
+            "Beta snippet".to_string(),
+            "Only beta appears here.".to_string(),
+            None,
+            &[],
+            "Only beta appears here.",
+        );
+        let scatter_hits = idx.search("alpha beta", 10, root, None, None, None, None);
+        let scatter_hit = scatter_hits
+            .iter()
+            .find(|h| h.id == "scattered-doc")
+            .expect("scattered-doc hit");
+        assert_eq!(
+            scatter_hit.matched_terms, 1,
+            "matched_terms must stay per-chunk max (1), never unioned across chunks"
+        );
+        assert!(!scatter_hit.matched_lexical_anchor);
     }
 }

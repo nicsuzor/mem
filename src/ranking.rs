@@ -12,8 +12,9 @@
 //!    max_lex_non_exact otherwise), even when another candidate clears 0.55 or matches
 //!    an exact ID.
 //! 3. Calibrated dense scoring + ratio-to-max-non-exact lexical normalisation with
-//!    partial-coverage lexical damping `(matched_terms / Q)^2` for non-anchor hits
-//!    matching fewer than ceil(0.75 * Q) coverage terms when Q >= 2.
+//!    partial-coverage lexical damping for non-anchor hits matching fewer than
+//!    ceil(0.75 * Q) coverage terms when Q >= 3 (`m / Q` when 2m >= Q, `(m / Q)^2`
+//!    when 2m < Q).
 //! 4. Adaptive convex combination (TM2C2):
 //!    s_fused(q, d) = alpha(q) * s_norm^dense(q, d) + (1 - alpha(q)) * s_norm^lex(q, d)
 //!    where alpha(q) = 0.35 for explicit wikilinks or identifier-heavy queries (<= 3 tokens)
@@ -54,17 +55,26 @@ pub fn required_dense_silent_lex_terms(query_content_terms: usize) -> usize {
 
 /// Partial-coverage lexical damping for non-anchor hits matching fewer than
 /// [`required_dense_silent_lex_terms`] deduplicated query coverage terms on
-/// queries with at least two coverage terms: `(matched_terms / query_content_terms)^2`.
+/// queries with at least three coverage terms:
+/// - `matched_terms * 2 >= query_content_terms` (50% to <75% coverage): linear `matched_terms / Q`.
+/// - `matched_terms * 2 < query_content_terms` (<50% coverage): quadratic `(matched_terms / Q)^2`.
+///
+/// Queries with `Q < 3` are undamped once the candidate clears the dense silence floor;
+/// dense-silent candidates remain gated by [`required_dense_silent_lex_terms`].
 #[inline]
 pub fn lex_coverage_damping(matched_terms: usize, query_content_terms: usize) -> f32 {
-    if query_content_terms < 2 {
+    if query_content_terms < 3 {
         return 1.0;
     }
     if matched_terms >= required_dense_silent_lex_terms(query_content_terms) {
         return 1.0;
     }
     let ratio = (matched_terms as f32 / query_content_terms as f32).clamp(0.0, 1.0);
-    ratio * ratio
+    if matched_terms * 2 >= query_content_terms {
+        ratio
+    } else {
+        ratio * ratio
+    }
 }
 
 /// Default relevance and relative drop-off floors for `hydrate` and `search`.
@@ -1107,12 +1117,12 @@ pub fn title_match_boost(query: &str, title: &str) -> f32 {
 }
 
 /// `type_boost` for `search`'s type-based ranking bump: surfaces
-/// knowledge/memory/note/insight/observation docs over transient tasks,
-/// absent a title match.
+/// knowledge/memory/note/insight/observation/index (and legacy `moc`) docs over
+/// transient tasks, absent a title match.
 pub fn type_boost_for(doc_type: Option<&str>) -> f32 {
     match doc_type.map(|s| s.to_ascii_lowercase()).as_deref() {
         Some("knowledge") | Some("memory") | Some("note") | Some("insight")
-        | Some("observation") => 0.15,
+        | Some("observation") | Some("index") | Some("moc") => 0.15,
         _ => 0.0,
     }
 }
@@ -2968,7 +2978,7 @@ mod tests {
         let dense_cal = calibrate_dense_score(0.72, config.silence_floor_cosine);
         let ok_score = |id: &str| fused_ok.iter().find(|r| r.id == id).unwrap().score;
         let exp_full = ALPHA_PROSE * dense_cal + (1.0 - ALPHA_PROSE) * 1.0;
-        let exp_two = ALPHA_PROSE * dense_cal + (1.0 - ALPHA_PROSE) * (0.5f32 * 0.5);
+        let exp_two = ALPHA_PROSE * dense_cal + (1.0 - ALPHA_PROSE) * 0.5;
         let exp_one = ALPHA_PROSE * dense_cal + (1.0 - ALPHA_PROSE) * (0.25f32 * 0.25);
 
         assert!((ok_score("d_full") - exp_full).abs() < 1e-4);
@@ -2983,22 +2993,27 @@ mod tests {
         assert_eq!(lex_coverage_damping(0, 1), 1.0);
         assert_eq!(lex_coverage_damping(1, 1), 1.0);
 
-        assert!((lex_coverage_damping(1, 2) - 0.25).abs() < 1e-6);
+        // Q = 2: undamped once dense clears silence floor (dense-silent 1/2 is gated to 0.0).
+        assert_eq!(lex_coverage_damping(1, 2), 1.0);
         assert_eq!(lex_coverage_damping(2, 2), 1.0);
 
+        // Q >= 3: linear damping for >= 50% coverage, quadratic for < 50%.
         assert!((lex_coverage_damping(1, 3) - (1.0f32 / 9.0)).abs() < 1e-6);
-        assert!((lex_coverage_damping(2, 3) - (4.0f32 / 9.0)).abs() < 1e-6);
+        assert!((lex_coverage_damping(2, 3) - (2.0f32 / 3.0)).abs() < 1e-6);
         assert_eq!(lex_coverage_damping(3, 3), 1.0);
 
         assert!((lex_coverage_damping(1, 4) - 0.0625).abs() < 1e-6);
-        assert!((lex_coverage_damping(2, 4) - 0.25).abs() < 1e-6);
+        assert!((lex_coverage_damping(2, 4) - 0.5).abs() < 1e-6);
         assert_eq!(lex_coverage_damping(3, 4), 1.0);
         assert_eq!(lex_coverage_damping(4, 4), 1.0);
 
-        assert!((lex_coverage_damping(3, 5) - 0.36).abs() < 1e-6);
+        assert!((lex_coverage_damping(2, 5) - 0.16).abs() < 1e-6);
+        assert!((lex_coverage_damping(3, 5) - 0.6).abs() < 1e-6);
         assert_eq!(lex_coverage_damping(4, 5), 1.0);
 
-        assert!((lex_coverage_damping(4, 6) - (16.0f32 / 36.0)).abs() < 1e-6);
+        assert!((lex_coverage_damping(1, 6) - (1.0f32 / 36.0)).abs() < 1e-6);
+        assert!((lex_coverage_damping(2, 6) - (4.0f32 / 36.0)).abs() < 1e-6);
+        assert!((lex_coverage_damping(4, 6) - (4.0f32 / 6.0)).abs() < 1e-6);
         assert_eq!(lex_coverage_damping(5, 6), 1.0);
     }
 
@@ -3119,5 +3134,59 @@ mod tests {
         );
         assert_eq!(score_of("doc_rider"), 0.0);
         assert_eq!(score_of("doc_noise"), 0.0);
+    }
+
+    #[test]
+    fn test_index_type_boost_and_two_term_dense_above_floor_ranking() {
+        assert!((type_boost_for(Some("index")) - 0.15).abs() < 1e-6);
+        assert!((type_boost_for(Some("moc")) - 0.15).abs() < 1e-6);
+        assert_eq!(type_boost_for(Some("task")), 0.0);
+
+        let config = RankingConfig {
+            apply_type_boost: true,
+            ..Default::default()
+        };
+        let query = "atlas architecture";
+
+        // Canonical index router clears dense silence floor and matches 1/2 terms lexically.
+        let mut idx_d = make_result("atlas-moc", "Atlas Map of Content", 0.62, Some("ready"));
+        idx_d.doc_type = Some("index".to_string());
+        let mut idx_l = make_result("atlas-moc", "Atlas Map of Content", 9.0, Some("ready"));
+        idx_l.doc_type = Some("index".to_string());
+        idx_l.matched_terms = 1;
+
+        // Dense-silent task matches both literal terms.
+        let mut task_l = make_result("atlas-task", "Atlas Task", 10.0, Some("ready"));
+        task_l.doc_type = Some("task".to_string());
+        task_l.matched_terms = 2;
+
+        // Dense-silent partial hit (1/2) must still be gated to 0.0.
+        let mut silent_partial_l =
+            make_result("atlas-partial", "Unrelated Atlas Mention", 11.0, Some("ready"));
+        silent_partial_l.doc_type = Some("knowledge".to_string());
+        silent_partial_l.matched_terms = 1;
+
+        let fused = fuse_tm2c2(
+            vec![idx_d],
+            vec![idx_l, task_l, silent_partial_l],
+            query,
+            &config,
+            None,
+            &(),
+            None,
+            10,
+        );
+        let score_of = |id: &str| fused.iter().find(|r| r.id == id).unwrap().score;
+        assert!(
+            score_of("atlas-moc") > score_of("atlas-task"),
+            "dense-above-floor index note ({}) must outrank dense-silent task ({})",
+            score_of("atlas-moc"),
+            score_of("atlas-task")
+        );
+        assert_eq!(
+            score_of("atlas-partial"),
+            0.0,
+            "dense-silent 1/2 hit must remain gated to 0.0"
+        );
     }
 }

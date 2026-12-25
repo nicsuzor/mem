@@ -1836,3 +1836,424 @@ fn test_exact_id_with_trailing_question_or_bang_pins_in_search_and_hydrate() {
         );
     }
 }
+
+#[test]
+fn test_multi_chunk_canonical_note_outranks_active_and_done_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = make_eval_server(dir.path(), disabled_reranker());
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+    // Long enough body so chunker splits into Chunk 0 (overview) and Chunk 1 (v2 section).
+    let filler_paragraph = "This section describes general background context, coordination notes, and architectural terminology for teams building shared software tooling across repositories. ";
+    let padding = filler_paragraph.repeat(12); // ~1,800 chars -> forces >= 2 chunks
+    let note_body = format!(
+        "## Overview\n\nMeridian is the canonical framework for running reproducible research workflows.\n\n{padding}\n\n## Meridian v2 Vision\n\nThe meridian v2 vision eliminates manual steering and verifies outputs at clear boundaries."
+    );
+    let abs = harness.root.join("knowledge/meridian-guide.md");
+    std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+    std::fs::write(
+        &abs,
+        format!(
+            "---\nid: meridian-guide\ntitle: \"Meridian\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\n{note_body}"
+        ),
+    )
+    .unwrap();
+    let doc = mem::pkb::parse_file_relative(&abs, &harness.root).unwrap();
+    let body_chunks = mem::chunker::chunk_markdown_clean(&doc.body);
+    assert!(
+        body_chunks.len() >= 2,
+        "fixture must split into >= 2 chunks, got {}",
+        body_chunks.len()
+    );
+    let emb = Embedder::new_dummy()
+        .encode_query("meridian v2 vision")
+        .unwrap();
+    let chunk_embs: Vec<Vec<f32>> = body_chunks.iter().map(|_| emb.clone()).collect();
+    harness
+        .store
+        .write()
+        .insert_precomputed(&doc, body_chunks, chunk_embs);
+    harness
+        .graph
+        .write()
+        .replace_node(GraphNode::from_pkb_document(&doc));
+
+    // Sibling notes with inbound wikilinks so Chunk 0 of meridian-guide wins raw BM25.
+    for i in 0..4 {
+        seed_doc(
+            &harness,
+            &format!("knowledge/ref-{i}.md"),
+            &format!(
+                "---\nid: ref-{i}\ntitle: \"Reference {i}\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\nSee [[meridian-guide|meridian]] for details."
+            ),
+            &format!("unrelated ref anchor {i}"),
+        );
+    }
+
+    // Competing partial and done tasks mentioning "meridian v2 vision" in their titles.
+    seed_doc(
+        &harness,
+        "tasks/meridian-partial-task.md",
+        &format!(
+            "---\nid: meridian-partial-task\ntitle: \"Review meridian v2 vision compliance\"\ntype: task\nstatus: partial\nmodified: {today}\n---\n\nTracking ongoing checks for meridian v2 vision."
+        ),
+        "meridian v2 vision",
+    );
+    seed_doc(
+        &harness,
+        "tasks/meridian-done-task.md",
+        &format!(
+            "---\nid: meridian-done-task\ntitle: \"Align meridian v2 vision specs\"\ntype: task\nstatus: done\nmodified: {today}\n---\n\nCompleted specification updates for meridian v2 vision."
+        ),
+        "meridian v2 vision",
+    );
+
+    // Rebuild BM25 so inbound wikilink anchors populate on Chunk 0.
+    harness.store.write().sync_bm25_all();
+
+    let bm25_hits = harness.store.read().search_bm25(
+        "meridian v2 vision",
+        10,
+        &harness.root,
+        None,
+        None,
+        None,
+        None,
+    );
+    let note_bm25 = bm25_hits
+        .iter()
+        .find(|h| h.id == "meridian-guide")
+        .expect("meridian-guide in BM25");
+    assert!(
+        note_bm25.matched_lexical_anchor,
+        "multi-chunk canonical note must preserve lexical anchor 'v2' from Chunk 1: {note_bm25:?}"
+    );
+    assert!(
+        note_bm25.matched_terms >= 2,
+        "multi-chunk canonical note must preserve highest single-chunk matched_terms: {note_bm25:?}"
+    );
+
+    let search = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": "meridian v2 vision",
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let s_ids = result_ids(&search, "results");
+    assert!(
+        s_ids.contains(&"meridian-guide".to_string()),
+        "multi-chunk canonical note must survive dense-silent gating via Chunk 1 anchor: {search}"
+    );
+    let done_s_pos = s_ids
+        .iter()
+        .position(|id| id == "meridian-done-task")
+        .expect("done task present in search");
+    let partial_s_pos = s_ids
+        .iter()
+        .position(|id| id == "meridian-partial-task")
+        .expect("partial task present in search");
+    assert!(
+        partial_s_pos < done_s_pos,
+        "partial task should outrank done task in search: {s_ids:?}"
+    );
+
+    let hydrate = harness
+        .server
+        .dispatch_tool_sync(
+            "hydrate",
+            &json!({
+                "prompt": "meridian v2 vision"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(hydrate["abstained"], false, "hydrate={hydrate}");
+    let h_ids = result_ids(&hydrate, "items");
+    assert!(
+        h_ids.contains(&"meridian-guide".to_string()),
+        "canonical note must survive hydrate: {hydrate}"
+    );
+    let done_h_pos = h_ids
+        .iter()
+        .position(|id| id == "meridian-done-task")
+        .expect("done task must stay surfaceable in hydrate");
+    let partial_h_pos = h_ids
+        .iter()
+        .position(|id| id == "meridian-partial-task")
+        .expect("partial task present in hydrate");
+    assert!(
+        partial_h_pos < done_h_pos,
+        "done task must use 0.60 status prior and stay below partial task in hydrate: {h_ids:?}"
+    );
+    assert!(
+        hydrate["brief"].as_str().unwrap().contains("· status done"),
+        "done task must remain labelled status done in hydrate brief: {}",
+        hydrate["brief"]
+    );
+
+    // With realistic dense cosines (dummy embedder emits zero vectors), the canonical
+    // multi-chunk note carrying the preserved Chunk 1 lexical anchor outranks both tasks.
+    let cfg = RankingConfig {
+        apply_type_boost: true,
+        include_done: false,
+        ..Default::default()
+    };
+    let make_dense = |id: &str, title: &str, doc_type: &str, status: &str, cos: f32| SearchResult {
+        path: PathBuf::from(format!("docs/{id}.md")),
+        title: title.to_string(),
+        score: cos,
+        snippet: String::new(),
+        chunk_text: String::new(),
+        id: id.to_string(),
+        date: None,
+        doc_type: Some(doc_type.to_string()),
+        status: Some(status.to_string()),
+        tags: vec![],
+        confidence: None,
+        chunk_id: None,
+        matched_terms: 0,
+        matched_lexical_anchor: false,
+        modified: Some(today.clone()),
+    };
+    let dense_vec = vec![
+        make_dense("meridian-guide", "Meridian", "knowledge", "ready", 0.78),
+        make_dense(
+            "meridian-partial-task",
+            "Review meridian v2 vision compliance",
+            "task",
+            "partial",
+            0.66,
+        ),
+        make_dense(
+            "meridian-done-task",
+            "Align meridian v2 vision specs",
+            "task",
+            "done",
+            0.66,
+        ),
+    ];
+    let fused = try_fuse_tm2c2_with_exact_outcome(
+        dense_vec,
+        bm25_hits,
+        vec![],
+        "meridian v2 vision",
+        &cfg,
+        None,
+        &(),
+        None,
+        5,
+    )
+    .unwrap();
+    let f_ids: Vec<&str> = fused.results.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        f_ids.iter().copied().take(3).collect::<Vec<_>>(),
+        vec!["meridian-guide", "meridian-partial-task", "meridian-done-task"],
+        "expected canonical note #1, partial task #2, done task #3: {f_ids:?}"
+    );
+}
+
+#[test]
+fn test_two_term_query_ranks_canonical_note_and_index_ahead_of_dense_silent_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = make_eval_server(dir.path(), disabled_reranker());
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+    let query = "atlas architecture";
+    seed_doc(
+        &harness,
+        "knowledge/atlas.md",
+        &format!(
+            "---\nid: atlas-note\ntitle: \"Atlas\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\nAtlas architecture defines the modular storage and query layers."
+        ),
+        query,
+    );
+    // Index router matches "atlas" lexically (1/2 terms).
+    seed_doc(
+        &harness,
+        "indexes/atlas-moc.md",
+        &format!(
+            "---\nid: atlas-moc\ntitle: \"Atlas -- Map of Content\"\ntype: index\nstatus: ready\nmodified: {today}\n---\n\nMap of content for [[atlas-note|Atlas]] studies, methods, and component guides."
+        ),
+        query,
+    );
+    // Dense-silent task matching both literal terms.
+    seed_doc(
+        &harness,
+        "tasks/atlas-arch-task.md",
+        &format!(
+            "---\nid: atlas-arch-task\ntitle: \"Document atlas architecture\"\ntype: task\nstatus: ready\nmodified: {today}\n---\n\nCheck atlas architecture notes during review."
+        ),
+        "completely unrelated task dense vector zzz",
+    );
+
+    // End-to-end with dummy (zero-vector) embedder: dense-silent 1/2 index hit stays gated out,
+    // confirming §4.2 dense-silent abstention is preserved.
+    let zero_vec_search = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": query,
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let z_ids = result_ids(&zero_vec_search, "results");
+    assert!(
+        !z_ids.contains(&"atlas-moc".to_string()),
+        "dense-silent 1/2 index hit must stay gated out when dense is below 0.55: {z_ids:?}"
+    );
+
+    // With realistic dense cosines, canonical knowledge note ranks #1 and index router (1/2
+    // lexical + dense >= 0.55) ranks #2 ahead of the dense-silent task matching 2/2 terms.
+    let cfg = RankingConfig {
+        apply_type_boost: true,
+        include_done: false,
+        ..Default::default()
+    };
+    let make_hit = |id: &str, title: &str, doc_type: &str, score: f32, matched_terms: usize| {
+        SearchResult {
+            path: PathBuf::from(format!("docs/{id}.md")),
+            title: title.to_string(),
+            score,
+            snippet: String::new(),
+            chunk_text: String::new(),
+            id: id.to_string(),
+            date: None,
+            doc_type: Some(doc_type.to_string()),
+            status: Some("ready".to_string()),
+            tags: vec![],
+            confidence: None,
+            chunk_id: None,
+            matched_terms,
+            matched_lexical_anchor: false,
+            modified: Some(today.clone()),
+        }
+    };
+    let fused = try_fuse_tm2c2_with_exact_outcome(
+        vec![
+            make_hit("atlas-note", "Atlas", "knowledge", 0.80, 0),
+            make_hit("atlas-moc", "Atlas -- Map of Content", "index", 0.62, 0),
+            make_hit("atlas-arch-task", "Document atlas architecture", "task", 0.40, 0),
+        ],
+        vec![
+            make_hit("atlas-note", "Atlas", "knowledge", 10.0, 2),
+            make_hit("atlas-moc", "Atlas -- Map of Content", "index", 9.0, 1),
+            make_hit("atlas-arch-task", "Document atlas architecture", "task", 10.0, 2),
+        ],
+        vec![],
+        query,
+        &cfg,
+        None,
+        &(),
+        None,
+        5,
+    )
+    .unwrap();
+    let f_ids: Vec<&str> = fused.results.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        f_ids,
+        vec!["atlas-note", "atlas-moc", "atlas-arch-task"],
+        "canonical note #1 and index router #2 must rank ahead of dense-silent task: {f_ids:?}"
+    );
+    let idx_score = fused.results[1].score;
+    assert!(
+        idx_score >= DEFAULT_FUSED_HYDRATE_FLOOR,
+        "dense-above-floor 1/2 index router ({idx_score}) must clear hydrate floor ({DEFAULT_FUSED_HYDRATE_FLOOR})"
+    );
+    assert!(
+        idx_score > fused.results[2].score,
+        "index router ({idx_score}) must outrank dense-silent task ({})",
+        fused.results[2].score
+    );
+}
+
+#[test]
+fn test_search_metadata_detail_includes_optional_epistemic_cues_only_when_present() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = make_eval_server(dir.path(), disabled_reranker());
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+    seed_doc(
+        &harness,
+        "knowledge/plain-note.md",
+        &format!(
+            "---\nid: plain-note\ntitle: \"Plain Metadata Note\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\nsolstice metadata contract check"
+        ),
+        "solstice metadata contract check",
+    );
+    seed_doc(
+        &harness,
+        "knowledge/epistemic-note.md",
+        &format!(
+            "---\nid: epistemic-note\ntitle: \"Epistemic Metadata Note\"\ntype: knowledge\nstatus: ready\nas_at: \"2026-11-01\"\nmaturity: seedling\nconfidence: 0.7\nmodified: {today}\n---\n\nsolstice metadata contract check"
+        ),
+        "solstice metadata contract check",
+    );
+    seed_doc(
+        &harness,
+        "knowledge/rival-note.md",
+        &format!(
+            "---\nid: rival-note\ntitle: \"Rival Note\"\ntype: knowledge\nstatus: ready\nmodified: {today}\nlinks:\n  - to: epistemic-note\n    label: alternative\n---\n\nunrelated rival content"
+        ),
+        "unrelated rival anchor zzz",
+    );
+
+    let res = harness
+        .server
+        .dispatch_tool_sync(
+            "search",
+            &json!({
+                "query": "solstice metadata contract check",
+                "detail": "metadata",
+                "limit": 5,
+                "format": "json"
+            }),
+        )
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let results = res["results"].as_array().unwrap();
+
+    let plain = results
+        .iter()
+        .find(|r| r["id"] == "plain-note")
+        .expect("plain-note present");
+    let mut plain_keys: Vec<&str> = plain
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    plain_keys.sort();
+    assert_eq!(
+        plain_keys,
+        vec!["id", "score", "status", "title", "type"],
+        "plain metadata hit must emit only base keys: {plain}"
+    );
+
+    let ep = results
+        .iter()
+        .find(|r| r["id"] == "epistemic-note")
+        .expect("epistemic-note present");
+    assert_eq!(ep["as_at"], "2026-11-01", "ep={ep}");
+    assert_eq!(ep["maturity"], "seedling", "ep={ep}");
+    assert_eq!(ep["confidence"], 0.7, "ep={ep}");
+    assert!(
+        ep["conflict_warnings"]
+            .as_array()
+            .is_some_and(|w| !w.is_empty()),
+        "expected conflict_warnings on epistemic-note: {ep}"
+    );
+}
