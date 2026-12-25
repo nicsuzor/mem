@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.25](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.24...mem-v2.0.0-pre.25) (2026-12-25)
+
+
+### Bug Fixes
+
+* **ranking:** harden cross-encoder reranker pool, tail scoring, and session config ([#951](https://github.com/nicsuzor/mem/issues/951)) ([#994](https://github.com/nicsuzor/mem/issues/994)) ([00ab43b](https://github.com/nicsuzor/mem/commit/00ab43bbdf57e12b5393715877b5246843a02ab5))
+
 ## [2.0.0-pre.24](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.23...mem-v2.0.0-pre.24) (2026-12-25)
 
 
