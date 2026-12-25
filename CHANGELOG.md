@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.21](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.20...mem-v2.0.0-pre.21) (2026-12-25)
+
+
+### Bug Fixes
+
+* **search,hydrate:** tighten per-candidate gating, strip ?/! on IDs, emit abstention JSON and reranker_reason ([#951](https://github.com/nicsuzor/mem/issues/951)) ([#980](https://github.com/nicsuzor/mem/issues/980)) ([0c64670](https://github.com/nicsuzor/mem/commit/0c64670b1a43138fd4d59fac8b106c01ad1ad3c9))
+
 ## [2.0.0-pre.20](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.19...mem-v2.0.0-pre.20) (2026-12-25)
 
 
