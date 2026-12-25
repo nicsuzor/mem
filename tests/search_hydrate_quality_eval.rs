@@ -12,8 +12,8 @@ use mem::graph::GraphNode;
 use mem::graph_store::GraphStore;
 use mem::mcp_server::PkbSearchServer;
 use mem::ranking::{
-    calibrate_dense_score, try_fuse_tm2c2_with_exact_outcome, RankingConfig,
-    DEFAULT_FUSED_HYDRATE_FLOOR,
+    calibrate_dense_score, relevance_before_status, try_fuse_tm2c2_with_exact_outcome,
+    RankingConfig, DEFAULT_FUSED_HYDRATE_FLOOR,
 };
 use mem::rerank::{CrossEncoderReranker, RerankerConfig};
 use mem::vectordb::{SearchResult, VectorStore};
@@ -2078,9 +2078,9 @@ fn test_two_term_query_ranks_canonical_note_and_index_ahead_of_dense_silent_task
     // Index router matches "atlas" lexically (1/2 terms).
     seed_doc(
         &harness,
-        "indexes/atlas-moc.md",
+        "indexes/atlas-index.md",
         &format!(
-            "---\nid: atlas-moc\ntitle: \"Atlas -- Map of Content\"\ntype: index\nstatus: ready\nmodified: {today}\n---\n\nMap of content for [[atlas-note|Atlas]] studies, methods, and component guides."
+            "---\nid: atlas-index\ntitle: \"Atlas -- Index Router\"\ntype: index\nstatus: ready\nmodified: {today}\n---\n\nIndex router for [[atlas-note|Atlas]] studies, methods, and component guides."
         ),
         query,
     );
@@ -2111,12 +2111,16 @@ fn test_two_term_query_ranks_canonical_note_and_index_ahead_of_dense_silent_task
         .unwrap();
     let z_ids = result_ids(&zero_vec_search, "results");
     assert!(
-        !z_ids.contains(&"atlas-moc".to_string()),
+        !z_ids.contains(&"atlas-index".to_string()),
         "dense-silent 1/2 index hit must stay gated out when dense is below 0.55: {z_ids:?}"
     );
 
     // With realistic dense cosines, canonical knowledge note ranks #1 and index router (1/2
     // lexical + dense >= 0.55) ranks #2 ahead of the dense-silent task matching 2/2 terms.
+    // Under monotonic 0.5 damping on Q = 2, a 1/2-lexical index router clears
+    // DEFAULT_FUSED_HYDRATE_FLOOR (0.28) even at cos = 0.62 and outranks a dense-silent
+    // task matching both literal terms in its title once cos >= 0.63 (using 0.64 here),
+    // while keeping weak-dense (cos = 0.55) partial hits damped.
     let cfg = RankingConfig {
         apply_type_boost: true,
         include_done: false,
@@ -2144,12 +2148,12 @@ fn test_two_term_query_ranks_canonical_note_and_index_ahead_of_dense_silent_task
     let fused = try_fuse_tm2c2_with_exact_outcome(
         vec![
             make_hit("atlas-note", "Atlas", "knowledge", 0.80, 0),
-            make_hit("atlas-moc", "Atlas -- Map of Content", "index", 0.62, 0),
+            make_hit("atlas-index", "Atlas -- Index Router", "index", 0.64, 0),
             make_hit("atlas-arch-task", "Document atlas architecture", "task", 0.40, 0),
         ],
         vec![
             make_hit("atlas-note", "Atlas", "knowledge", 10.0, 2),
-            make_hit("atlas-moc", "Atlas -- Map of Content", "index", 9.0, 1),
+            make_hit("atlas-index", "Atlas -- Index Router", "index", 9.0, 1),
             make_hit("atlas-arch-task", "Document atlas architecture", "task", 10.0, 2),
         ],
         vec![],
@@ -2164,7 +2168,7 @@ fn test_two_term_query_ranks_canonical_note_and_index_ahead_of_dense_silent_task
     let f_ids: Vec<&str> = fused.results.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(
         f_ids,
-        vec!["atlas-note", "atlas-moc", "atlas-arch-task"],
+        vec!["atlas-note", "atlas-index", "atlas-arch-task"],
         "canonical note #1 and index router #2 must rank ahead of dense-silent task: {f_ids:?}"
     );
     let idx_score = fused.results[1].score;
@@ -2176,6 +2180,95 @@ fn test_two_term_query_ranks_canonical_note_and_index_ahead_of_dense_silent_task
         idx_score > fused.results[2].score,
         "index router ({idx_score}) must outrank dense-silent task ({})",
         fused.results[2].score
+    );
+}
+
+#[test]
+fn test_two_term_weak_dense_partial_hits_stay_damped() {
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+    let cfg = RankingConfig {
+        apply_type_boost: true,
+        include_done: false,
+        ..Default::default()
+    };
+    let make_hit =
+        |id: &str, title: &str, doc_type: &str, score: f32, matched_terms: usize, anchor: bool| {
+            SearchResult {
+                path: PathBuf::from(format!("docs/{id}.md")),
+                title: title.to_string(),
+                score,
+                snippet: String::new(),
+                chunk_text: String::new(),
+                id: id.to_string(),
+                date: None,
+                doc_type: Some(doc_type.to_string()),
+                status: Some("ready".to_string()),
+                tags: vec![],
+                confidence: None,
+                chunk_id: None,
+                matched_terms,
+                matched_lexical_anchor: anchor,
+                modified: Some(today.clone()),
+            }
+        };
+
+    // Weak-dense Q = 2 prose hit (cos = 0.55, 1/2 terms) must stay below hydrate floor
+    // (before status prior) and rank below a pure-semantic cos = 0.75 hit.
+    let prose_out = try_fuse_tm2c2_with_exact_outcome(
+        vec![
+            make_hit("weak-prose", "Unrelated Overview", "knowledge", 0.55, 0, false),
+            make_hit("strong-sem", "Unrelated Overview", "knowledge", 0.75, 0, false),
+        ],
+        vec![make_hit("weak-prose", "Unrelated Overview", "knowledge", 10.0, 1, false)],
+        vec![],
+        "atlas architecture",
+        &cfg,
+        None,
+        &(),
+        None,
+        5,
+    )
+    .unwrap();
+    let prose_score = |id: &str| prose_out.results.iter().find(|r| r.id == id).unwrap().score;
+    let weak_rel_before_status =
+        relevance_before_status(prose_score("weak-prose"), Some("ready"), false);
+    assert!(
+        weak_rel_before_status < DEFAULT_FUSED_HYDRATE_FLOOR,
+        "weak-dense Q=2 1/2 prose hit (rel_before_status={weak_rel_before_status}) must stay below hydrate floor ({DEFAULT_FUSED_HYDRATE_FLOOR})"
+    );
+    assert!(
+        prose_score("strong-sem") > prose_score("weak-prose"),
+        "pure-semantic cos=0.75 hit ({}) must outrank weak-dense 1/2 prose hit ({})",
+        prose_score("strong-sem"),
+        prose_score("weak-prose")
+    );
+
+    // Weak-dense Q = 2 identifier-like hit (alpha = 0.35, cos = 0.55, 1/2 non-anchor)
+    // must rank below a dense-silent lexical anchor hit.
+    let id_out = try_fuse_tm2c2_with_exact_outcome(
+        vec![
+            make_hit("weak-non-anchor", "General Notes", "knowledge", 0.55, 0, false),
+            make_hit("anchor-hit", "General Notes", "task", 0.40, 0, false),
+        ],
+        vec![
+            make_hit("weak-non-anchor", "General Notes", "knowledge", 10.0, 1, false),
+            make_hit("anchor-hit", "General Notes", "task", 10.0, 1, true),
+        ],
+        vec![],
+        "v2 architecture",
+        &cfg,
+        None,
+        &(),
+        None,
+        5,
+    )
+    .unwrap();
+    let id_score = |id: &str| id_out.results.iter().find(|r| r.id == id).unwrap().score;
+    assert!(
+        id_score("anchor-hit") > id_score("weak-non-anchor"),
+        "dense-silent anchor hit ({}) must outrank weak-dense 1/2 non-anchor hit ({})",
+        id_score("anchor-hit"),
+        id_score("weak-non-anchor")
     );
 }
 
