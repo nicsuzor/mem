@@ -201,6 +201,7 @@ impl PkbSearchServer {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let doc_type = args.get("type").and_then(|v| v.as_str());
+        super::handlers_document::validate_type_filter_param("search", doc_type)?;
         let explicit_genre = args
             .get("genre")
             .and_then(|v| v.as_str())

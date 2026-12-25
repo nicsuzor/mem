@@ -622,8 +622,11 @@ pub fn matches_type_filter(doc_type: Option<&str>, filter: Option<&str>) -> bool
                 pos_expanded.push(trimmed);
                 // When filtering positively by a retired legacy subtype (e.g. "daily", "template"),
                 // also match entries already normalized to their canonical primitive at load time.
-                if let Some(canonical) = crate::graph::try_normalize_node_type(trimmed) {
-                    pos_expanded.push(canonical);
+                // `project` is a routing slug rather than a document type, so never expand it to `task`.
+                if !trimmed.eq_ignore_ascii_case("project") {
+                    if let Some(canonical) = crate::graph::try_normalize_node_type(trimmed) {
+                        pos_expanded.push(canonical);
+                    }
                 }
             }
         }
@@ -3048,6 +3051,14 @@ mod tests {
         assert!(matches_type_filter(Some("knowledge"), Some("note,!memory")));
         assert!(!matches_type_filter(Some("memory"), Some("note,!memory")));
         assert!(!matches_type_filter(Some("task"), Some("note,!memory")));
+    }
+
+    #[test]
+    fn test_matches_type_filter_does_not_expand_project_to_task() {
+        assert!(!matches_type_filter(Some("task"), Some("project")));
+        assert!(!matches_type_filter(Some("task"), Some("PROJECT")));
+        // Legacy files stored with raw type: project still match type: "task" via TASK_FAMILY.
+        assert!(matches_type_filter(Some("project"), Some("task")));
     }
 
     #[test]

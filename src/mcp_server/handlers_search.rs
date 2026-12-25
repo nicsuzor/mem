@@ -216,6 +216,10 @@ impl PkbSearchServer {
             }
         }
         let max_bytes = Self::parse_max_bytes_arg(args)?;
+        super::handlers_document::validate_type_filter_param(
+            "search",
+            args.get("type").and_then(|v| v.as_str()),
+        )?;
 
         match args.get("mode").and_then(|v| v.as_str()) {
             None | Some("hybrid") => {}

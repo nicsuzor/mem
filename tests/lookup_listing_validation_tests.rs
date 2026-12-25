@@ -910,3 +910,177 @@ fn test_create_task_accepts_spec_named_creation_statuses() {
     assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
     assert!(err.message.contains("status"));
 }
+
+#[tokio::test]
+async fn test_list_documents_fields_schema_enumerates_valid_fields() {
+    let expected = [
+        "alias",
+        "aliases",
+        "description",
+        "genre",
+        "id",
+        "modified",
+        "parent",
+        "project",
+        "status",
+        "tags",
+        "title",
+        "type",
+    ];
+    let tools = PkbSearchServer::get_published_tools();
+    let list_docs = tools
+        .iter()
+        .find(|t| t.name == "list_documents")
+        .expect("list_documents must be published");
+    let schema = serde_json::to_value(list_docs.input_schema.as_ref()).unwrap();
+    let enum_vals: Vec<String> = schema
+        .pointer("/properties/fields/items/enum")
+        .and_then(|v| v.as_array())
+        .expect("list_documents.inputSchema.properties.fields.items.enum must be present")
+        .iter()
+        .map(|v| v.as_str().expect("enum entry must be string").to_string())
+        .collect();
+    assert_eq!(enum_vals, expected);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::write(
+        root.join("notes/sample-note.md"),
+        "---\nid: sample-note\ntitle: Sample Note\ntype: knowledge\nproject: engineering\n---\n\nBody.\n",
+    )
+    .unwrap();
+    let server = make_server(root, true);
+
+    let err = server
+        .dispatch_tool_sync("list_documents", &json!({"fields": ["permalink"]}))
+        .expect_err("fields=['permalink'] must be rejected");
+    assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+    assert!(
+        err.message.contains("permalink"),
+        "error must name offending field: {}",
+        err.message
+    );
+    for field in expected {
+        assert!(
+            err.message.contains(field),
+            "error must list valid field '{field}': {}",
+            err.message
+        );
+    }
+
+    let exec_err = server
+        .execute_tool_call(
+            "list_documents",
+            &json!({"fields": ["permalink"]}),
+            None,
+            None,
+        )
+        .await
+        .expect("execute_tool_call returns isError result");
+    assert_eq!(exec_err.is_error, Some(true));
+    let exec_text = text_of(&exec_err);
+    assert!(exec_text.contains("permalink"), "exec error: {exec_text}");
+
+    // Comma-separated string form remains accepted.
+    let ok = structured(
+        server
+            .dispatch_tool_sync("list_documents", &json!({"fields": "id,title"}))
+            .expect("comma-separated fields string must succeed"),
+    );
+    assert_eq!(ok["total"], 1);
+    assert_eq!(ok["documents"][0]["id"], "sample-note");
+    assert_eq!(ok["documents"][0]["title"], "Sample Note");
+}
+
+#[tokio::test]
+async fn test_list_documents_and_search_reject_type_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("tasks")).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::write(
+        root.join("tasks/task-eng.md"),
+        "---\nid: task-eng\ntitle: Engineering Test Task\ntype: task\nstatus: ready\nproject: engineering\n---\n\nTest task body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/note-res.md"),
+        "---\nid: note-res\ntitle: Research Test Note\ntype: knowledge\nstatus: active\nproject: research\n---\n\nTest note body.\n",
+    )
+    .unwrap();
+    let server = make_server(root, true);
+
+    let bad_types = [
+        "project",
+        "PROJECT",
+        "=project",
+        "!project",
+        "!=project",
+        "knowledge,project",
+    ];
+    for bad in bad_types {
+        // list_documents
+        let ld_err = server
+            .dispatch_tool_sync("list_documents", &json!({"type": bad}))
+            .expect_err(&format!("list_documents(type={bad:?}) must be rejected"));
+        assert_eq!(ld_err.code, ErrorCode::INVALID_PARAMS);
+        assert!(ld_err.message.contains("type"), "{}", ld_err.message);
+        assert!(ld_err.message.contains("project"), "{}", ld_err.message);
+        assert!(
+            ld_err.message.contains("index, knowledge, work, workflow, contact, task, target, log"),
+            "{}",
+            ld_err.message
+        );
+        let ld_exec = server
+            .execute_tool_call("list_documents", &json!({"type": bad}), None, None)
+            .await
+            .expect("execute_tool_call returns isError result");
+        assert_eq!(ld_exec.is_error, Some(true));
+
+        // search (hybrid)
+        let sh_err = server
+            .dispatch_tool_sync("search", &json!({"query": "test", "type": bad}))
+            .expect_err(&format!("search(hybrid, type={bad:?}) must be rejected"));
+        assert_eq!(sh_err.code, ErrorCode::INVALID_PARAMS);
+        assert!(sh_err.message.contains("project"), "{}", sh_err.message);
+        assert!(sh_err.message.contains("list_documents"), "{}", sh_err.message);
+        let sh_exec = server
+            .execute_tool_call("search", &json!({"query": "test", "type": bad}), None, None)
+            .await
+            .expect("execute_tool_call returns isError result");
+        assert_eq!(sh_exec.is_error, Some(true));
+
+        // search (literal)
+        let sl_err = server
+            .dispatch_tool_sync(
+                "search",
+                &json!({"query": "test", "mode": "literal", "type": bad}),
+            )
+            .expect_err(&format!("search(literal, type={bad:?}) must be rejected"));
+        assert_eq!(sl_err.code, ErrorCode::INVALID_PARAMS);
+        assert!(sl_err.message.contains("project"), "{}", sl_err.message);
+        let sl_exec = server
+            .execute_tool_call(
+                "search",
+                &json!({"query": "test", "mode": "literal", "type": bad}),
+                None,
+                None,
+            )
+            .await
+            .expect("execute_tool_call returns isError result");
+        assert_eq!(sl_exec.is_error, Some(true));
+    }
+
+    // Filtering by the `project` parameter still works accurately.
+    let by_proj = structured(
+        server
+            .dispatch_tool_sync(
+                "list_documents",
+                &json!({"project": "engineering", "format": "json"}),
+            )
+            .expect("list_documents(project='engineering') must succeed"),
+    );
+    assert_eq!(by_proj["total"], 1);
+    assert_eq!(by_proj["documents"][0]["id"], "task-eng");
+}

@@ -211,6 +211,7 @@ A `type` filter expands a family keyword to its member types. The families are t
 - `!=note` excludes only that literal type.
 - `!note` excludes the whole family.
 - Comma lists combine these: `note,task`, `note,!memory`, `=note,task`.
+- `project` is a routing slug, not a document type: legacy files with `type: project` still match `type: "task"` via `TASK_FAMILY`, while `matches_type_filter` does not expand `project` to `task`, and MCP `search` (hybrid and literal) and `list_documents` reject `project` in `type` (bare, `=project`, `!project`, `!=project`, or inside a comma list) with `INVALID_PARAMS`.
 
 ### 9.4. Pre-pool gates
 
