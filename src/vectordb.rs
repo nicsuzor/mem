@@ -178,6 +178,7 @@ impl DocumentEntry {
             confidence: self.confidence,
             chunk_id: Some(best_chunk_idx),
             matched_terms,
+            matched_lexical_anchor: false,
             modified: self.modified.clone(),
         }
     }
@@ -234,6 +235,7 @@ pub struct SearchResult {
     pub confidence: Option<f64>,
     pub chunk_id: Option<usize>,
     pub matched_terms: usize,
+    pub matched_lexical_anchor: bool,
     pub modified: Option<String>,
 }
 
@@ -2554,6 +2556,7 @@ impl VectorStore {
                 confidence: entry.confidence,
                 chunk_id: None,
                 matched_terms: 0,
+                matched_lexical_anchor: false,
                 modified: entry.modified.clone(),
             });
         }

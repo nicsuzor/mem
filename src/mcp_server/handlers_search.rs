@@ -973,6 +973,7 @@ mod title_match_ranking_tests {
             confidence: None,
             chunk_id: None,
             matched_terms: 0,
+            matched_lexical_anchor: false,
             modified: None,
         }
     }

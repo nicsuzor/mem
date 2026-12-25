@@ -512,6 +512,176 @@ fn add_v2_token(token: &str, stemmer: &rust_stemmers::Stemmer, out: &mut Vec<Str
     }
 }
 
+/// Canonical Porter-stemmed v2 term matching [`add_v2_token`] + [`Bm25Index::search`]
+/// deduplication, so every returned term is guaranteed to be a key in `q_freqs`.
+fn canonical_v2_term(token: &str, stemmer: &rust_stemmers::Stemmer) -> Option<String> {
+    if is_stopword(token) {
+        return None;
+    }
+    let stemmed = stemmer.stem(token);
+    if stemmed != token && !is_stopword(&stemmed) {
+        Some(stemmed.into_owned())
+    } else {
+        Some(token.to_string())
+    }
+}
+
+/// Query lexical analysis for dense-silent gating: non-double-counted coverage terms
+/// and specific lexical anchors (§5.1 identifiers excluding all-stopword slash tokens,
+/// `#`/`PR`/`issue` numeric references, and multi-hyphen kebab-case slugs matching a
+/// candidate's document `id`). Ordinary hyphenated prose compounds are not anchors.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct QueryLexicalPlan {
+    pub(crate) coverage_terms: HashSet<String>,
+    pub(crate) exact_anchor_terms: HashSet<String>,
+    pub(crate) anchor_phrases: Vec<Vec<String>>,
+    pub(crate) id_slug_anchors: HashSet<String>,
+}
+
+/// Build the v2 [`QueryLexicalPlan`] for `text` using the exact same token preprocessing
+/// as [`tokenize_v2`].
+pub(crate) fn query_lexical_plan_v2(text: &str) -> QueryLexicalPlan {
+    let unbracketed = strip_wikilink_brackets(text);
+    let folded = nfkd_fold(&unbracketed);
+    let lower = folded.to_lowercase();
+    let stemmer = rust_stemmers::Stemmer::create(rust_stemmers::Algorithm::English);
+    let mut plan = QueryLexicalPlan::default();
+    let mut prev_clean: Option<String> = None;
+
+    for raw in lower.split(|c: char| {
+        c.is_whitespace()
+            || c == '"'
+            || c == '`'
+            || c == '('
+            || c == ')'
+            || c == '['
+            || c == ']'
+            || c == '{'
+            || c == '}'
+            || c == '<'
+            || c == '>'
+            || c == ','
+            || c == ';'
+            || c == '!'
+            || c == '?'
+            || c == '*'
+            || c == '~'
+    }) {
+        let trimmed = raw.trim_matches(|c: char| {
+            c == '.' || c == ':' || c == '*' || c == '~' || c == '\'' || c == '\u{2019}'
+        });
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clean_token: String = trimmed
+            .chars()
+            .filter(|&c| c != '\'' && c != '\u{2019}')
+            .collect();
+        if clean_token.is_empty() {
+            continue;
+        }
+
+        let has_subsplit = clean_token.contains('_')
+            || clean_token.contains('-')
+            || clean_token.contains('.')
+            || clean_token.contains('/')
+            || clean_token.contains(':')
+            || clean_token.contains('@');
+
+        // (a) Coverage terms: count sub-tokens of compounds or stripped `#` tokens
+        // rather than double-counting both the compound and its parts.
+        if has_subsplit {
+            let mut added_sub = false;
+            for sub in clean_token.split(|c: char| {
+                c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '@'
+            }) {
+                let sub_trimmed = sub.trim();
+                if !sub_trimmed.is_empty() && sub_trimmed.len() != clean_token.len() {
+                    if let Some(term) = canonical_v2_term(sub_trimmed, &stemmer) {
+                        plan.coverage_terms.insert(term);
+                        added_sub = true;
+                    }
+                }
+            }
+            if !added_sub {
+                if let Some(term) = canonical_v2_term(&clean_token, &stemmer) {
+                    plan.coverage_terms.insert(term);
+                }
+            }
+        } else if let Some(stripped) = clean_token.strip_prefix('#').filter(|s| !s.is_empty()) {
+            if let Some(term) = canonical_v2_term(stripped, &stemmer) {
+                plan.coverage_terms.insert(term);
+            } else if let Some(term) = canonical_v2_term(&clean_token, &stemmer) {
+                plan.coverage_terms.insert(term);
+            }
+        } else if let Some(term) = canonical_v2_term(&clean_token, &stemmer) {
+            plan.coverage_terms.insert(term);
+        }
+
+        // (b) Specific lexical anchors
+        let is_slash_path = clean_token.contains('/')
+            && clean_token
+                .split('/')
+                .any(|part| !part.is_empty() && !is_stopword(part));
+        let is_id_token = clean_token.contains('_')
+            || is_slash_path
+            || clean_token.contains('\\')
+            || (clean_token.chars().any(|c| c.is_ascii_alphabetic())
+                && clean_token.chars().any(|c| c.is_ascii_digit()));
+        if is_id_token {
+            if let Some(term) = canonical_v2_term(&clean_token, &stemmer) {
+                plan.exact_anchor_terms.insert(term);
+            }
+        }
+
+        let is_hash_num = clean_token.starts_with('#')
+            && clean_token.len() > 1
+            && clean_token[1..].chars().all(|c| c.is_ascii_digit());
+        if is_hash_num {
+            plan.exact_anchor_terms.insert(clean_token.clone());
+            if let Some(prev) = prev_clean.as_deref() {
+                if matches!(prev, "pr" | "issue" | "issues") {
+                    if let Some(prev_term) = canonical_v2_term(prev, &stemmer) {
+                        plan.anchor_phrases
+                            .push(vec![prev_term, clean_token[1..].to_string()]);
+                    }
+                }
+            }
+        } else if clean_token.chars().all(|c| c.is_ascii_digit()) {
+            if let Some(prev) = prev_clean.as_deref() {
+                if matches!(prev, "pr" | "issue" | "issues") {
+                    if let Some(prev_term) = canonical_v2_term(prev, &stemmer) {
+                        plan.anchor_phrases
+                            .push(vec![prev_term, clean_token.clone()]);
+                    }
+                }
+            }
+        }
+
+        if !is_id_token && clean_token.matches('-').count() >= 2 {
+            let distinct: HashSet<String> = clean_token
+                .split('-')
+                .filter(|p| !p.is_empty())
+                .filter_map(|p| canonical_v2_term(p, &stemmer))
+                .collect();
+            if distinct.len() >= 2 {
+                plan.id_slug_anchors.insert(clean_token.clone());
+            }
+        }
+
+        prev_clean = Some(clean_token);
+    }
+
+    plan
+}
+
+/// Extract the deduplicated set of non-double-counted Porter-stemmed v2 coverage terms
+/// from text, counting sub-tokens of compound or `#`-prefixed tokens instead of both the
+/// compound and its parts.
+pub fn coverage_terms_v2(text: &str) -> HashSet<String> {
+    query_lexical_plan_v2(text).coverage_terms
+}
+
 /// Extract the deduplicated set of Porter-stemmed v2 content terms from text.
 ///
 /// Mirrors the query-term deduplication used by [`Bm25Index::search`] so raw
@@ -961,9 +1131,16 @@ impl Bm25Index {
             }
         }
 
-        // Accumulate scores and distinct matched query terms per (doc_id, chunk_id)
+        let lex_plan = if self.rank_v1 {
+            None
+        } else {
+            Some(query_lexical_plan_v2(&clean_query))
+        };
+
+        // Accumulate scores, distinct matched coverage terms, and lexical anchor hits per (doc_id, chunk_id)
         let mut scores: HashMap<(String, usize), f32> = HashMap::new();
         let mut matched_terms: HashMap<(String, usize), usize> = HashMap::new();
+        let mut matched_anchors: HashMap<(String, usize), bool> = HashMap::new();
 
         for (term, q_count) in q_freqs {
             if let Some(postings) = self.postings.get(&term) {
@@ -975,6 +1152,12 @@ impl Bm25Index {
                 }
 
                 let q_multiplier = if self.rank_v1 { q_count as f32 } else { 1.0 };
+                let counts_coverage = lex_plan
+                    .as_ref()
+                    .is_none_or(|p| p.coverage_terms.contains(&term));
+                let is_anchor_term = lex_plan
+                    .as_ref()
+                    .is_some_and(|p| p.exact_anchor_terms.contains(&term));
 
                 for (doc_id, chunk_id, tf) in postings {
                     if let Some(chunk) = self.chunks.get(&(doc_id.clone(), *chunk_id)) {
@@ -983,7 +1166,12 @@ impl Bm25Index {
                         let term_score = idf * ((tf * (BM25_K1 + 1.0)) / denom) * q_multiplier;
                         let key = (doc_id.clone(), *chunk_id);
                         *scores.entry(key.clone()).or_insert(0.0) += term_score;
-                        *matched_terms.entry(key).or_insert(0) += 1;
+                        if counts_coverage {
+                            *matched_terms.entry(key.clone()).or_insert(0) += 1;
+                        }
+                        if is_anchor_term {
+                            *matched_anchors.entry(key).or_insert(false) = true;
+                        }
                     }
                 }
             }
@@ -1007,10 +1195,29 @@ impl Bm25Index {
                 .get(&(doc_id.clone(), chunk_id))
                 .copied()
                 .unwrap_or(0);
+            let mut m_anchor = matched_anchors
+                .get(&(doc_id.clone(), chunk_id))
+                .copied()
+                .unwrap_or(false);
             let chunk = match self.chunks.get(&(doc_id, chunk_id)) {
                 Some(c) => c,
                 None => continue,
             };
+
+            if !m_anchor {
+                m_anchor = lex_plan.as_ref().is_some_and(|p| {
+                    p.id_slug_anchors
+                        .iter()
+                        .any(|slug| chunk.id.eq_ignore_ascii_case(slug))
+                        || p.anchor_phrases.iter().any(|phrase| {
+                            !phrase.is_empty()
+                                && chunk
+                                    .ordered_tokens
+                                    .windows(phrase.len())
+                                    .any(|w| w == phrase.as_slice())
+                        })
+                });
+            }
 
             if !self.rank_v1 && m_terms >= 2 && ord_q.len() >= 2 {
                 let ratio = proximity_ratio(&ord_q, &chunk.ordered_tokens);
@@ -1071,6 +1278,7 @@ impl Bm25Index {
                 confidence: chunk.confidence,
                 chunk_id: Some(chunk.chunk_id),
                 matched_terms: m_terms,
+                matched_lexical_anchor: m_anchor,
                 modified: chunk.modified.clone(),
             };
 
@@ -1564,5 +1772,283 @@ mod tests {
             hits.len() == 2 && hits[0].id == "doc_adjacent" && hits[0].score > hits[1].score,
             "Positional phrase proximity must rank adjacent 'Ada Lovelace' above scattered terms; got {hits:?}"
         );
+    }
+
+    #[test]
+    fn test_coverage_terms_v2_no_double_counting() {
+        let cross = coverage_terms_v2("cross-encoder");
+        assert_eq!(cross.len(), 2, "cross-encoder coverage: {cross:?}");
+        assert!(cross.contains("cross"));
+        assert!(cross.contains("encod"));
+
+        let pr = coverage_terms_v2("PR #520");
+        assert_eq!(pr.len(), 2, "PR #520 coverage: {pr:?}");
+        assert!(pr.contains("pr"));
+        assert!(pr.contains("520"));
+
+        let env = coverage_terms_v2("AOPS_MODEL_PATH");
+        assert_eq!(env.len(), 3, "AOPS_MODEL_PATH coverage: {env:?}");
+        assert!(env.contains(&stem_word("aops")), "env coverage: {env:?}");
+        assert!(env.contains("model"), "env coverage: {env:?}");
+        assert!(env.contains("path"), "env coverage: {env:?}");
+
+        let tcp = coverage_terms_v2("Explain the TCP three-way handshake");
+        assert_eq!(tcp.len(), 5, "TCP query coverage: {tcp:?}");
+    }
+
+    #[test]
+    fn test_lexical_anchor_matching_and_false_positive_exclusion() {
+        let mut idx = Bm25Index::new_with_rank_v1(false);
+        let root = Path::new("/pkb");
+
+        let seed = |idx: &mut Bm25Index, id: &str, title: &str, body: &str| {
+            idx.upsert(
+                id,
+                PathBuf::from(format!("notes/{id}.md")),
+                title,
+                Some("knowledge".to_string()),
+                Some("active".to_string()),
+                vec![],
+                None,
+                None,
+                None,
+                body.to_string(),
+                body.to_string(),
+                body,
+            );
+        };
+
+        seed(
+            &mut idx,
+            "doc_hyphen",
+            "Cross-encoder Setup",
+            "Configure cross-encoder reranking locally.",
+        );
+        seed(
+            &mut idx,
+            "doc_unhyphen",
+            "Reranker Notes",
+            "The cross encoder scores candidate pairs locally.",
+        );
+        seed(
+            &mut idx,
+            "doc_cross_only",
+            "Cross Team",
+            "Cross team coordination checklist.",
+        );
+        seed(
+            &mut idx,
+            "doc_env_pr",
+            "Search Config",
+            "Set AOPS_MODEL_PATH in src/ranking.rs after reverting PR #520 in staging.",
+        );
+        seed(
+            &mut idx,
+            "doc_model_only",
+            "Model Note",
+            "Model weights are cached on disk.",
+        );
+        seed(
+            &mut idx,
+            "doc_tcp_way",
+            "Device Playbook",
+            "Controllers connect over TCP on the way up.",
+        );
+        seed(
+            &mut idx,
+            "doc_pr_unprefixed",
+            "Revert Summary",
+            "We reverted PR 520 after benchmark regression.",
+        );
+        seed(
+            &mut idx,
+            "doc_filler_hyphen",
+            "Checklist",
+            "Follow-up notes using a step-by-step template.",
+        );
+        seed(
+            &mut idx,
+            "doc_three_way_hyphen",
+            "Three-Way Funding Split",
+            "The lab uses a three-way split across compute, storage, and travel grants.",
+        );
+        seed(
+            &mut idx,
+            "doc_three_way_unhyphen",
+            "Department Funding Split",
+            "The lab uses a three way funding split across departments.",
+        );
+        seed(
+            &mut idx,
+            "doc_and_or",
+            "Submission Policy",
+            "Attach notes and/or checklists before closing milestones.",
+        );
+        seed(
+            &mut idx,
+            "old-review-task",
+            "Audit Legacy Checklist",
+            "Completed legacy checklist audit.",
+        );
+        seed(
+            &mut idx,
+            "doc_prose_slug",
+            "Mention Notes",
+            "Compare old-review-task and state-of-the-art designs.",
+        );
+
+        // Bare "cross-encoder": both hyphenated and unhyphenated match 2/2 with no anchor;
+        // "cross"-only gets 1 term and no anchor.
+        let cross_hits = idx.search("cross-encoder", 10, root, None, None, None, None);
+        fn find_hit<'a>(
+            hits: &'a [crate::vectordb::SearchResult],
+            id: &str,
+        ) -> &'a crate::vectordb::SearchResult {
+            hits.iter()
+                .find(|h| h.id == id)
+                .unwrap_or_else(|| panic!("missing {id} in {hits:?}"))
+        }
+        let h_hy = find_hit(&cross_hits, "doc_hyphen");
+        assert_eq!(h_hy.matched_terms, 2);
+        assert!(!h_hy.matched_lexical_anchor);
+        let h_un = find_hit(&cross_hits, "doc_unhyphen");
+        assert_eq!(h_un.matched_terms, 2);
+        assert!(!h_un.matched_lexical_anchor);
+        let h_co = find_hit(&cross_hits, "doc_cross_only");
+        assert_eq!(h_co.matched_terms, 1);
+        assert!(!h_co.matched_lexical_anchor);
+
+        // Wrapped-in-prose queries set anchor on matching records, false on partial overlaps.
+        let env_hits = idx.search(
+            "Where is AOPS_MODEL_PATH set in staging deployment?",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(find_hit(&env_hits, "doc_env_pr").matched_lexical_anchor);
+        assert!(!find_hit(&env_hits, "doc_model_only").matched_lexical_anchor);
+
+        let pr_hash_hits = idx.search(
+            "Why did we revert PR #520 last week?",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(find_hit(&pr_hash_hits, "doc_env_pr").matched_lexical_anchor);
+        assert!(find_hit(&pr_hash_hits, "doc_pr_unprefixed").matched_lexical_anchor);
+
+        let pr_plain_hits = idx.search(
+            "Why did we revert PR 520 last week?",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(find_hit(&pr_plain_hits, "doc_env_pr").matched_lexical_anchor);
+        assert!(find_hit(&pr_plain_hits, "doc_pr_unprefixed").matched_lexical_anchor);
+
+        let slash_hits = idx.search(
+            "Check src/ranking.rs for the floor constant",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(find_hit(&slash_hits, "doc_env_pr").matched_lexical_anchor);
+
+        let cross_wrapped = idx.search(
+            "Where is cross-encoder configured in staging?",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(!find_hit(&cross_wrapped, "doc_hyphen").matched_lexical_anchor);
+        assert!(!find_hit(&cross_wrapped, "doc_unhyphen").matched_lexical_anchor);
+        assert!(!find_hit(&cross_wrapped, "doc_cross_only").matched_lexical_anchor);
+
+        // Plain acronym TCP + "way" and hyphenated/unhyphenated "three-way" do not trigger anchors.
+        let tcp_hits = idx.search(
+            "Explain the TCP three-way handshake",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(!find_hit(&tcp_hits, "doc_tcp_way").matched_lexical_anchor);
+        assert!(!find_hit(&tcp_hits, "doc_three_way_hyphen").matched_lexical_anchor);
+        assert!(!find_hit(&tcp_hits, "doc_three_way_unhyphen").matched_lexical_anchor);
+
+        // All-stopword slash token ("and/or") does not trigger an anchor.
+        let and_or_hits = idx.search(
+            "Give me a chocolate cake recipe and/or frosting",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(!find_hit(&and_or_hits, "doc_and_or").matched_lexical_anchor);
+
+        // Multi-hyphen kebab-case slug matches only its own document id, never prose mentions.
+        let slug_hits = idx.search(
+            "Check old-review-task for legacy checklist history",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(find_hit(&slug_hits, "old-review-task").matched_lexical_anchor);
+        assert!(!find_hit(&slug_hits, "doc_prose_slug").matched_lexical_anchor);
+
+        let sota_hits = idx.search(
+            "Suggest a state-of-the-art yoga routine",
+            10,
+            root,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(!find_hit(&sota_hits, "doc_prose_slug").matched_lexical_anchor);
+
+        // Plain hyphenated compounds, stopword/repeated multi-hyphen fillers, and all-stopword slash tokens produce no anchors.
+        for non_anchor in [
+            "follow-up",
+            "step-by-step",
+            "end-to-end",
+            "up-to-date",
+            "three-way",
+            "long-term",
+            "real-time",
+            "well-known",
+            "cross-encoder",
+            "and/or",
+        ] {
+            let plan = query_lexical_plan_v2(non_anchor);
+            assert!(
+                plan.exact_anchor_terms.is_empty()
+                    && plan.anchor_phrases.is_empty()
+                    && plan.id_slug_anchors.is_empty(),
+                "{non_anchor} must not produce lexical anchors: {plan:?}"
+            );
+        }
     }
 }
