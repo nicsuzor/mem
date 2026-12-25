@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.26](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.25...mem-v2.0.0-pre.26) (2026-12-25)
+
+
+### Bug Fixes
+
+* **rerank:** eliminate padding contention and fail closed under overlap ([#951](https://github.com/nicsuzor/mem/issues/951)) ([#996](https://github.com/nicsuzor/mem/issues/996)) ([d958f05](https://github.com/nicsuzor/mem/commit/d958f0504b6ac8a7a2732fa314418e87de8b1c0e))
+
 ## [2.0.0-pre.25](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.24...mem-v2.0.0-pre.25) (2026-12-25)
 
 
