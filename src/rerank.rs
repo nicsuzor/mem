@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_RERANK_TOP_N: usize = 40;
 pub const DEFAULT_QUERY_TOKEN_CAP: usize = 160;
-pub const DEFAULT_CHUNK_TOKEN_CAP: usize = 256;
+pub const DEFAULT_CHUNK_TOKEN_CAP: usize = 352;
 pub const DEFAULT_MAX_PAIR_TOKENS: usize = 512;
 pub const DEFAULT_TAU_H: f32 = 0.50;
 pub const DEFAULT_TAU_COS: f32 = 0.65;
@@ -599,8 +599,8 @@ impl CrossEncoderReranker {
 
     /// Rerank a slice of SearchResult candidates for the given query.
     ///
-    /// Encodes (query, title_heading_chunk) pairs using the tokenizer's native pair encoding,
-    /// batches candidate pairs into a single session.run pass, and applies sigmoid so scores live in (0, 1).
+    /// Encodes `(query, title_heading_chunk)` pairs via single-pass `OnlySecond` pair encoding,
+    /// scores each pair individually (`batch_size = 1`), and applies sigmoid so scores live in `(0, 1)`.
     ///
     /// If configured off: does no work and returns Ok(()).
     /// If configured on and model failed to load: returns Err(RerankerError::Unavailable).
@@ -616,7 +616,7 @@ impl CrossEncoderReranker {
     /// Cooperative deadline-bounded variant of [`Self::rerank`].
     ///
     /// When `deadline` is provided, session mutex waits are clamped to `min(wait_timeout, remaining)`
-    /// and scoring checks `deadline` between pairs/mini-batches, returning `Err(RerankerError::Contended(_))`
+    /// and scoring checks `deadline` before each candidate pair, returning `Err(RerankerError::Contended(_))`
     /// without mutating candidate scores if the deadline expires.
     pub fn rerank_with_deadline(
         &self,
@@ -1083,8 +1083,8 @@ mod tests {
             model_path: Some(PathBuf::from("/nonexistent/model.onnx")),
             tokenizer_path: Some(PathBuf::from("/nonexistent/tokenizer.json")),
             top_n_candidates: 10,
-            query_token_cap: 160,
-            chunk_token_cap: 352,
+            query_token_cap: DEFAULT_QUERY_TOKEN_CAP,
+            chunk_token_cap: DEFAULT_CHUNK_TOKEN_CAP,
             enabled: true,
             tau_h: DEFAULT_TAU_H,
             tau_cos: DEFAULT_TAU_COS,
@@ -1167,8 +1167,8 @@ mod tests {
             model_path: None,
             tokenizer_path: None,
             top_n_candidates: 10,
-            query_token_cap: 160,
-            chunk_token_cap: 352,
+            query_token_cap: DEFAULT_QUERY_TOKEN_CAP,
+            chunk_token_cap: DEFAULT_CHUNK_TOKEN_CAP,
             enabled: false,
             tau_h: DEFAULT_TAU_H,
             tau_cos: DEFAULT_TAU_COS,
@@ -1532,5 +1532,21 @@ mod tests {
     fn test_reranker_intra_threads_is_bounded_and_positive() {
         let n = reranker_intra_threads();
         assert!(n >= 1, "intra-op thread count must be >= 1, got {n}");
+    }
+
+    #[test]
+    fn test_default_chunk_token_cap_matches_chunker_budget() {
+        const {
+            assert!(DEFAULT_CHUNK_TOKEN_CAP == 352);
+            // Combined default query cap + chunk cap + pair special tokens fits within 512
+            assert!(DEFAULT_QUERY_TOKEN_CAP + DEFAULT_CHUNK_TOKEN_CAP <= DEFAULT_MAX_PAIR_TOKENS);
+        }
+        let cfg = RerankerConfig {
+            model_path: None,
+            tokenizer_path: None,
+            enabled: false,
+            ..Default::default()
+        };
+        assert_eq!(cfg.chunk_token_cap, DEFAULT_CHUNK_TOKEN_CAP);
     }
 }
