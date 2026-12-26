@@ -708,7 +708,7 @@ pub fn try_fuse_tm2c2_with_exact<G: GraphStructuralLookup>(
 }
 
 /// Same as [`try_fuse_tm2c2_with_exact`], additionally reporting whether `CrossEncoderReranker`
-/// degraded gracefully due to contention.
+/// failed closed due to contention or cooperative deadline enforcement.
 #[allow(clippy::too_many_arguments)]
 pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
     vector_results: Vec<SearchResult>,
@@ -762,6 +762,11 @@ pub fn try_fuse_tm2c2_with_exact_outcome<G: GraphStructuralLookup>(
             c.result.matched_lexical_anchor |= r.matched_lexical_anchor;
             if c.result.modified.is_none() {
                 c.result.modified = r.modified;
+            }
+            if c.s_raw_dense <= 0.0 && score > 0.0 {
+                c.result.chunk_id = r.chunk_id;
+                c.result.chunk_text = r.chunk_text;
+                c.result.snippet = r.snippet;
             }
         } else {
             map.insert(

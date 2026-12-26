@@ -3077,3 +3077,136 @@ fn test_search_honours_reranker_top_n_and_fails_closed_under_extreme_contention(
         "contended_exact={contended_exact}"
     );
 }
+
+#[test]
+fn test_reranked_recall_preserves_section_after_link_dense_paragraph() {
+    let dir = tempfile::tempdir().unwrap();
+    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+    // Simulate a token-capped cross-encoder that inspects only the first 80 alphanumeric
+    // tokens (roughly modelling BERT WordPiece truncation after a link-dense prior paragraph
+    // bleeds across a section boundary).
+    let reranker = CrossEncoderReranker::new_with_scorer(|query, doc| {
+        let q = query.to_ascii_lowercase();
+        let truncated: String = doc
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .take(80)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        if q.contains("tidal")
+            && truncated.contains("estuary")
+            && truncated.contains("salinity")
+            && truncated.contains("monitoring")
+        {
+            3.5
+        } else {
+            -4.5
+        }
+    });
+
+    let harness = make_eval_server(dir.path(), reranker);
+    let link_dense_prior = "Background archival procedures connect [[guide_alpha_11223344|sampling ledger]], \
+        [[guide_beta_55667788|calibration manual]], [[guide_gamma_99aabbcc|buoy maintenance notes]], \
+        [[guide_delta_ddeeff00|sensor drift checklist]], [[guide_epsilon_12345678|station metadata spec]], \
+        [[guide_zeta_87654321|field intake form]], and [[guide_eta_abcdef12|historical migration provenance]] \
+        so field technicians can cross-check instrument history across seasonal campaigns, calibration checks, \
+        sensor replacements, mooring deployments, coastal transect audits, and archived station logs.";
+    let section_one = format!(
+        "# Coastal Field Notebook\n\n## Archival Conventions\n\n\
+         Standard field entries stay current in one note per station with consistent instrument labels, \
+         station coordinates, seasonal deployment manifests, and periodic verification dates across \
+         regional coastal monitoring sites.\n\n\
+         {link_dense_prior}"
+    );
+    assert!(
+        section_one.len() <= mem::chunker::CHUNK_TARGET_CHARS
+            && section_one.len() > mem::chunker::CHUNK_TARGET_CHARS - 180,
+        "section_one len={}",
+        section_one.len()
+    );
+    let body = format!(
+        "{section_one}\n\n\
+         ## Tidal Salinity Monitoring\n\n\
+         The estuary salinity monitoring schedule tracks tidal inflow across four automated stations \
+         so researchers can separate seasonal freshwater runoff from coastal storm surge events.\n\n\
+         - **Baseline logging**: hourly conductivity and temperature readings recorded at fixed depths.\n\
+         - **Drift checks**: weekly reference probe verification against calibrated sea-water standards.\n\
+         - **Alert thresholds**: sudden brackish excursions trigger follow-up sampling along the upper channel."
+    );
+    let content = format!(
+        "---\nid: coastal-field-guide\ntitle: \"Coastal Field Notebook\"\ntype: knowledge\nstatus: ready\nmodified: {today}\n---\n\n{body}\n"
+    );
+
+    // Seed with real chunk_document chunks (not single-chunk insert_precomputed) so the
+    // chunking boundary before `## Tidal Salinity Monitoring` is exercised end to end.
+    let abs = harness.root.join("knowledge/coastal-field-guide.md");
+    std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+    std::fs::write(&abs, &content).unwrap();
+    let doc = mem::pkb::parse_file_relative(&abs, &harness.root).unwrap();
+    let chunks = mem::chunker::chunk_document(&doc.title, doc.doc_type.as_deref(), &doc.body);
+    assert!(chunks.len() >= 2, "expected multi-chunk split");
+    let target_chunk = chunks
+        .iter()
+        .find(|c| c.body.contains("estuary salinity monitoring"))
+        .expect("target section chunk must exist");
+    assert!(
+        target_chunk.body.starts_with("## Tidal Salinity Monitoring"),
+        "target section chunk must not carry prior-section link-dense overlap: {:?}",
+        target_chunk.body
+    );
+    let query = "tidal estuary salinity monitoring";
+    let chunk_texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
+    let dummy_emb = Embedder::new_dummy();
+    let query_emb = dummy_emb.encode_query(query).unwrap();
+    let background_emb = dummy_emb
+        .encode_query("unrelated archival background conventions")
+        .unwrap();
+    let chunk_embs: Vec<Vec<f32>> = chunks
+        .iter()
+        .map(|c| {
+            if c.body.contains("estuary salinity monitoring") {
+                query_emb.clone()
+            } else {
+                background_emb.clone()
+            }
+        })
+        .collect();
+    harness
+        .store
+        .write()
+        .insert_precomputed(&doc, chunk_texts, chunk_embs);
+    harness
+        .graph
+        .write()
+        .replace_node(GraphNode::from_pkb_document(&doc));
+    harness.server.rebuild_graph();
+
+    let search = harness
+        .server
+        .dispatch_tool_sync("search", &json!({ "query": query, "format": "json" }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(search["ranking"], "reranked", "search={search}");
+    assert_eq!(
+        result_ids(&search, "results"),
+        vec!["coastal-field-guide"],
+        "section following link-dense paragraph must be found in search: {search}"
+    );
+
+    let hydrate = harness
+        .server
+        .dispatch_tool_sync("hydrate", &json!({ "prompt": query }))
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(hydrate["abstained"], false, "hydrate={hydrate}");
+    assert_eq!(hydrate["ranking"], "reranked", "hydrate={hydrate}");
+    assert_eq!(
+        result_ids(&hydrate, "items"),
+        vec!["coastal-field-guide"],
+        "section following link-dense paragraph must survive in hydrate: {hydrate}"
+    );
+}
