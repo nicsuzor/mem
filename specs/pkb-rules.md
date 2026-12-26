@@ -105,7 +105,7 @@ When two sources disagree, the note states the resolved fact, not the disagreeme
 
 ### 2.3. A task is a unit of work, not a store of knowledge
 
-A task body holds what is to be done: ask, goal, acceptance criteria, pointers. How to do it comes from the workflow, never the task body. The body is rewritten when the work changes, never corrected by appending below stale text. Acceptance criteria, once set, are kept as written so delivery can be checked against the ask.
+A task body's intake sections hold what is to be done (ask, goal, context when needed, acceptance criteria, output when distinct, pointers); execution steps (`## Instructions` and `## Appendix: Sources`) are assembled from actual workflow templates solely by a workflow composer, never copied or invented at intake. The body is rewritten when the work changes, never corrected by appending below stale text. Acceptance criteria, once set, are kept as written so delivery can be checked against the ask.
 
 Durable facts found while doing the work are extracted into knowledge notes. A task body that accumulates unconsolidated observations is the defect. Every writer who sees one repairs it in that pass: closure, a second need for the fact, and a consolidation sweep all trigger extraction, and a later sweep is no excuse to leave a body unconsolidated now.
 
