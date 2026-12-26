@@ -25,7 +25,7 @@ When cleaning mixed records, extract durable facts into their canonical notes be
 ## Fixing defects
 
 - **Conflicting claims**: resolve to the verified fact and delete the other, or open an `## Open conflict` block if unsettled.
-- **Duplicates and renames**: verify zero cross-graph `id`/`alias` collisions first; record retired IDs in the survivor's `alias` list (`update_task` sets `alias` on any note), repoint `parent` and `depends_on` edges, then delete the retired source.
+- **Duplicates and renames**: verify zero cross-graph `id`/`alias` collisions first; keep alternative names, but not retired record IDs, in the survivor's `alias` list (`update_task` sets `alias` on any note), repoint every link to a retired ID at the survivor, including `parent` and `depends_on` edges, then delete the retired source.
 - **Superseded records**: correct or delete. Set `status: archived` only for records the user asked to keep or evidence cited by a current note — never for age alone.
 - **Wikilinks**: never wrap live `[[wikilinks]]` in backticks, and never silence broken links by stripping brackets. Repoint to the live target, restore wrongly deleted enduring nodes from git history, or rewrite retired ephemeral task references as plain prose.
 

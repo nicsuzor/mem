@@ -130,7 +130,7 @@ Resolution looks up claimed identity (frontmatter `id:`, explicit `permalink:`) 
 - Never mint a bare-word id that an existing file's name already produces. Auto-generated `<slug>-<hex>` ids are safe.
 - Write a whole id in `parent:`, never a shorthand the resolver must widen.
 - Never duplicate an explicit `permalink:` across nodes.
-- Omit `alias` and `permalink` on new nodes. Add `alias` only when a node is renamed or absorbs a retired duplicate whose old name or id may be referenced elsewhere, checking across the entire graph first that the added value causes zero `id` or `alias` collisions (including against root domain task ids).
+- Omit `alias` and `permalink` on new nodes. `alias` holds alternative lookup names other than record ids: add one only when other names may still be used to find the node, checking across the entire graph first that the added value causes zero `id` or `alias` collisions (including against root domain task ids). When records merge, a record is retired or an id changes, repoint every link to the old id at the surviving record and drop the old id.
 - A filename stem is frozen at creation; frontmatter `id:` and `title:` are authoritative.
 
 ### 2.6. Linking

@@ -31,7 +31,7 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 
 ## Dates, size and statuses
 
-- Set `due` only for real deadlines, with `deadline_class`: `hard` (real loss or user-stated), `soft` (agreed), else `fake`. Urgency alone never sets a date. `effort` is a duration (`2h`, `1d`); `complexity` is a size (`S`/`M`/`L`).
+- Set `due` only for real deadlines, with `deadline_class`: `hard` (real loss or user-stated), `soft` (agreed), else `fake`. Urgency alone never sets a date. `effort` is a duration (`2h`, `1d`).
 - New tasks start in `inbox`. Leaf tasks with acceptance items and no unmet `depends_on` are ready automatically; set `ready` or `queued` only intentionally (both require `project`). `claim_task` sets `in_progress`.
 - `review` is a prepared decision on an action reserved to the user, with groundwork and a recommendation in the body. It has no assignee: the coordinating agent alone decides whether and when it reaches the user. Never assign a task to the user or word one as needing them; a blocked agent logs a framework fault or fixes the workflow instead.
 - `release_task` sets `done`, `review`, `cancelled`, `partial` or `failed` with a `summary` (`reason` required except for `done`). Update the body first so `done` finds ticked acceptance items. `release_task` is synchronous and emits `task.released` (plus `task.ready` for newly unblocked tasks).
