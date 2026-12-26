@@ -210,6 +210,22 @@ fn lint_warnings_schema() -> serde_json::Value {
     })
 }
 
+fn type_filter_schema(for_search: bool) -> serde_json::Value {
+    let types = crate::graph::VALID_NODE_TYPES.join("|");
+    let project_hint = if for_search {
+        "not a project slug; filter projects via list_documents/list_tasks 'project'"
+    } else {
+        "not a project slug; use 'project' parameter instead"
+    };
+    serde_json::json!({
+        "type": "string",
+        "description": format!(
+            "Document type filter ({project_hint}): {types}. Supports comma lists, =exact, !negate, !=exact-negate."
+        ),
+        "examples": crate::graph::VALID_NODE_TYPES
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn published_tool_property_set(name: &str) -> Option<&'static HashSet<String>> {
     let map = PUBLISHED_TOOL_PROPS.get_or_init(|| {
@@ -320,7 +336,7 @@ impl PkbSearchServer {
                         "case_sensitive": { "type": "boolean" },
                         "limit": { "type": "integer", "minimum": 1, "maximum": SEARCH_MAX_LIMIT },
                         "offset": { "type": "integer", "minimum": 0 },
-                        "type": { "type": "string" },
+                        "type": type_filter_schema(true),
                         "genre": { "type": "string", "description": "Subtype filter." },
                         "tiers": {
                             "description": "knowledge|log|archive|all",
@@ -417,7 +433,10 @@ impl PkbSearchServer {
                         "include_routes": { "type": "boolean", "default": false },
                         "fields": {
                             "type": ["string", "array"],
-                            "items": { "type": "string" }
+                            "items": {
+                                "type": "string",
+                                "enum": super::handlers_task::GET_TASK_FIELDS
+                            }
                         }
                     }
                 }))
@@ -450,7 +469,7 @@ impl PkbSearchServer {
                             "type": ["string", "array"],
                             "items": { "type": "string" }
                         },
-                        "type": { "type": "string" },
+                        "type": type_filter_schema(false),
                         "genre": { "type": "string" },
                         "project": { "type": "string" },
                         "parent": { "type": "string" },
@@ -485,7 +504,11 @@ impl PkbSearchServer {
                         "parent": { "type": "string" },
                         "status": {
                             "type": ["string", "array"],
-                            "items": { "type": "string" }
+                            "items": {
+                                "type": "string",
+                                "enum": crate::graph::VALID_STATUSES
+                            },
+                            "description": "Stored task status filter (not 'active' or 'blocked'; comma-separated string or array)."
                         },
                         "intent": { "type": "integer", "description": "intent <= N (0-4)" },
                         "severity": { "type": "integer", "minimum": 0, "maximum": 4 },

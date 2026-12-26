@@ -1331,3 +1331,337 @@ async fn test_list_documents_and_search_reject_type_project() {
     assert_eq!(by_proj["total"], 1);
     assert_eq!(by_proj["documents"][0]["id"], "task-eng");
 }
+
+#[tokio::test]
+async fn test_search_and_list_documents_type_schema_documents_valid_types_and_syntax() {
+    let tools = PkbSearchServer::get_published_tools();
+    for tool_name in ["search", "list_documents"] {
+        let tool = tools
+            .iter()
+            .find(|t| t.name == tool_name)
+            .unwrap_or_else(|| panic!("{tool_name} must be published"));
+        let schema = serde_json::to_value(tool.input_schema.as_ref()).unwrap();
+        jsonschema::draft202012::new(&schema)
+            .unwrap_or_else(|e| panic!("{tool_name} inputSchema failed Draft 2020-12: {e}"));
+
+        let type_prop = schema
+            .pointer("/properties/type")
+            .unwrap_or_else(|| panic!("{tool_name} missing properties.type"));
+        assert_eq!(type_prop["type"], "string", "{tool_name}: {type_prop}");
+        assert!(
+            type_prop.get("enum").is_none(),
+            "{tool_name} properties.type must not set strict top-level enum: {type_prop}"
+        );
+
+        let examples: Vec<String> = type_prop["examples"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{tool_name} properties.type.examples missing"))
+            .iter()
+            .map(|v| v.as_str().expect("example must be string").to_string())
+            .collect();
+        let expected_types: Vec<String> = mem::graph::VALID_NODE_TYPES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(examples, expected_types, "{tool_name} type examples");
+
+        let desc = type_prop["description"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{tool_name} properties.type.description missing"));
+        for t in mem::graph::VALID_NODE_TYPES {
+            assert!(
+                desc.contains(t),
+                "{tool_name} type description missing '{t}': {desc}"
+            );
+        }
+        assert!(
+            desc.contains("project"),
+            "{tool_name} type description must warn about project: {desc}"
+        );
+        for syntax in ["comma", "=exact", "!negate", "!=exact-negate"] {
+            assert!(
+                desc.contains(syntax),
+                "{tool_name} type description missing syntax '{syntax}': {desc}"
+            );
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("tasks")).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::write(
+        root.join("tasks/task-one.md"),
+        "---\nid: task-one\ntitle: Filter Syntax Task\ntype: task\nstatus: ready\n---\n\nFilter syntax needle.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("notes/note-one.md"),
+        "---\nid: note-one\ntitle: Filter Syntax Note\ntype: knowledge\n---\n\nFilter syntax needle.\n",
+    )
+    .unwrap();
+    let server = make_server(root, true);
+
+    for expr in ["knowledge,task", "!task", "!=task", "=knowledge", "note"] {
+        server
+            .dispatch_tool_sync("list_documents", &json!({"type": expr, "format": "json"}))
+            .unwrap_or_else(|e| panic!("list_documents(type={expr:?}) failed: {e:?}"));
+        server
+            .dispatch_tool_sync(
+                "search",
+                &json!({"query": "needle", "type": expr, "format": "json"}),
+            )
+            .unwrap_or_else(|e| panic!("search(hybrid, type={expr:?}) failed: {e:?}"));
+        server
+            .dispatch_tool_sync(
+                "search",
+                &json!({"query": "needle", "mode": "literal", "type": expr, "format": "json"}),
+            )
+            .unwrap_or_else(|e| panic!("search(literal, type={expr:?}) failed: {e:?}"));
+    }
+}
+
+#[tokio::test]
+async fn test_list_tasks_status_schema_enumerates_valid_statuses() {
+    let tools = PkbSearchServer::get_published_tools();
+    let list_tasks = tools
+        .iter()
+        .find(|t| t.name == "list_tasks")
+        .expect("list_tasks must be published");
+    let schema = serde_json::to_value(list_tasks.input_schema.as_ref()).unwrap();
+    jsonschema::draft202012::new(&schema)
+        .unwrap_or_else(|e| panic!("list_tasks inputSchema failed Draft 2020-12: {e}"));
+
+    let enum_vals: Vec<String> = schema
+        .pointer("/properties/status/items/enum")
+        .and_then(|v| v.as_array())
+        .expect("list_tasks.inputSchema.properties.status.items.enum must be present")
+        .iter()
+        .map(|v| v.as_str().expect("enum entry must be string").to_string())
+        .collect();
+    let expected: Vec<String> = mem::graph::VALID_STATUSES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(enum_vals, expected);
+
+    let desc = schema
+        .pointer("/properties/status/description")
+        .and_then(|v| v.as_str())
+        .expect("list_tasks.inputSchema.properties.status.description must be present");
+    assert!(
+        desc.contains("active") && desc.contains("blocked"),
+        "status description must warn against computed states 'active' and 'blocked': {desc}"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("tasks")).unwrap();
+    std::fs::write(
+        root.join("tasks/t-ready.md"),
+        "---\nid: t-ready\ntitle: Ready Task\ntype: task\nstatus: ready\n---\n\nReady.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tasks/t-wip.md"),
+        "---\nid: t-wip\ntitle: WIP Task\ntype: task\nstatus: in_progress\n---\n\nWIP.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tasks/t-inbox.md"),
+        "---\nid: t-inbox\ntitle: Inbox Task\ntype: task\nstatus: inbox\n---\n\nInbox.\n",
+    )
+    .unwrap();
+    let server = make_server(root, true);
+
+    for bad_args in [json!({"status": "active"}), json!({"status": ["active"]})] {
+        let err = server
+            .dispatch_tool_sync("list_tasks", &bad_args)
+            .expect_err(&format!("list_tasks({bad_args}) must be rejected"));
+        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+        assert!(err.message.contains("active"), "{}", err.message);
+        for st in mem::graph::VALID_STATUSES {
+            assert!(
+                err.message.contains(st),
+                "error for {bad_args} must list valid status '{st}': {}",
+                err.message
+            );
+        }
+
+        let exec_err = server
+            .execute_tool_call("list_tasks", &bad_args, None, None)
+            .await
+            .expect("execute_tool_call returns isError result");
+        assert_eq!(exec_err.is_error, Some(true));
+        let exec_text = text_of(&exec_err);
+        assert!(exec_text.contains("active"), "exec error: {exec_text}");
+    }
+
+    let single = structured(
+        server
+            .dispatch_tool_sync("list_tasks", &json!({"status": "ready", "format": "json"}))
+            .expect("single status string must succeed"),
+    );
+    assert_eq!(single["total"], 1);
+    assert_eq!(single["tasks"][0]["id"], "t-ready");
+
+    let csv = structured(
+        server
+            .dispatch_tool_sync(
+                "list_tasks",
+                &json!({"status": "ready,in_progress", "format": "json"}),
+            )
+            .expect("comma-separated status string must succeed"),
+    );
+    assert_eq!(csv["total"], 2);
+    let csv_ids: std::collections::BTreeSet<&str> = csv["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(csv_ids, ["t-ready", "t-wip"].into_iter().collect());
+
+    let arr = structured(
+        server
+            .dispatch_tool_sync(
+                "list_tasks",
+                &json!({"status": ["ready", "in_progress"], "format": "json"}),
+            )
+            .expect("status array must succeed"),
+    );
+    assert_eq!(arr["total"], 2);
+    let arr_ids: std::collections::BTreeSet<&str> = arr["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(arr_ids, ["t-ready", "t-wip"].into_iter().collect());
+}
+
+#[tokio::test]
+async fn test_get_task_fields_schema_enumerates_valid_fields() {
+    let expected = [
+        "blocked",
+        "blocks",
+        "blocks_count",
+        "body",
+        "body_bytes",
+        "children",
+        "children_count",
+        "classification",
+        "closes",
+        "contributed_by",
+        "contributed_by_count",
+        "contributes_to",
+        "days_until_due",
+        "depends_on",
+        "display",
+        "explanation",
+        "flow",
+        "frontmatter",
+        "goals",
+        "id",
+        "links_in",
+        "links_in_count",
+        "links_out",
+        "lint_warnings",
+        "next_body_offset",
+        "parent",
+        "parse_warnings",
+        "project",
+        "routes",
+        "routes_truncated",
+        "salience",
+        "soft_blocks",
+        "soft_blocks_count",
+        "status",
+        "subtasks",
+        "subtasks_count",
+        "title",
+        "truncated",
+    ];
+    let tools = PkbSearchServer::get_published_tools();
+    let get_task = tools
+        .iter()
+        .find(|t| t.name == "get_task")
+        .expect("get_task must be published");
+    let schema = serde_json::to_value(get_task.input_schema.as_ref()).unwrap();
+    jsonschema::draft202012::new(&schema)
+        .unwrap_or_else(|e| panic!("get_task inputSchema failed Draft 2020-12: {e}"));
+
+    let enum_vals: Vec<String> = schema
+        .pointer("/properties/fields/items/enum")
+        .and_then(|v| v.as_array())
+        .expect("get_task.inputSchema.properties.fields.items.enum must be present")
+        .iter()
+        .map(|v| v.as_str().expect("enum entry must be string").to_string())
+        .collect();
+    assert_eq!(enum_vals, expected);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("tasks")).unwrap();
+    std::fs::write(
+        root.join("tasks/sample-task.md"),
+        "---\nid: sample-task\ntitle: Sample Task\ntype: task\nstatus: ready\n---\n\nTask body.\n",
+    )
+    .unwrap();
+    let server = make_server(root, true);
+
+    for bad_args in [
+        json!({"id": "sample-task", "fields": ["closed", "modified"]}),
+        json!({"id": "sample-task", "fields": "closed,modified"}),
+    ] {
+        let err = server
+            .dispatch_tool_sync("get_task", &bad_args)
+            .expect_err(&format!("get_task({bad_args}) must be rejected"));
+        assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
+        assert!(
+            err.message.contains("closed"),
+            "error must name offending field: {}",
+            err.message
+        );
+        for field in expected {
+            assert!(
+                err.message.contains(field),
+                "error must list valid field '{field}': {}",
+                err.message
+            );
+        }
+
+        let exec_err = server
+            .execute_tool_call("get_task", &bad_args, None, None)
+            .await
+            .expect("execute_tool_call returns isError result");
+        assert_eq!(exec_err.is_error, Some(true));
+        let exec_text = text_of(&exec_err);
+        assert!(exec_text.contains("closed"), "exec error: {exec_text}");
+    }
+
+    let ok_arr = structured(
+        server
+            .dispatch_tool_sync(
+                "get_task",
+                &json!({"id": "sample-task", "fields": ["id", "status", "title"]}),
+            )
+            .expect("get_task fields array must succeed"),
+    );
+    assert_eq!(ok_arr["id"], "sample-task");
+    assert_eq!(ok_arr["status"], "ready");
+    assert_eq!(ok_arr["title"], "Sample Task");
+    assert!(ok_arr.get("body").is_none());
+
+    let ok_csv = structured(
+        server
+            .dispatch_tool_sync(
+                "get_task",
+                &json!({"id": "sample-task", "fields": "id,status"}),
+            )
+            .expect("get_task comma-separated fields must succeed"),
+    );
+    assert_eq!(ok_csv["id"], "sample-task");
+    assert_eq!(ok_csv["status"], "ready");
+    assert!(ok_csv.get("title").is_none());
+}
