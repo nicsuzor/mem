@@ -174,7 +174,7 @@ When a task settles, its durable knowledge moves to a canonical note and the tas
 
 1. **Does it persist beyond the task?** Checklist state, branch names, PR links and debug flags stop mattering once the criteria are met.
 2. **Is it narration?** Retry logs, test output, diffs and commit SHAs are history. Only the surviving lesson passes forward.
-3. **Is it one of the durable kinds?** Architectural invariant or system constraint; empirical finding with a verified root cause; standing decision (a substantive domain or project choice, never an agent behavioural rule); domain concept or taxonomy. Anything else is commentary; a procedure goes where Section 1.1 says.
+3. **Is it one of the durable kinds?** Empirical finding with a verified root cause; standing personal or domain decision (software-repository architectural decisions and system docs belong in that repository's docs or decision records; never an agent behavioural rule); domain concept, mental model, or live open tension. Anything else is commentary; a procedure goes where Section 1.1 says.
 4. **Is it already canonical?** If an existing note holds it as accurately, add no copy.
 
 Only a proposition passing all four is extracted. A task that yields nothing is deleted without a knowledge write. Deletion ends the extraction; it never substitutes for it.
@@ -225,7 +225,7 @@ Whenever a task is added or touched, check its neighbours for overlap. Repeatedl
 ### 3.8. Locating and minting work
 
 - **Search before creating.** Use `search` across all types to find parents and duplicates; filtering to a legacy container subtype misses overlapping `task` nodes. Do not walk the graph node by node to explore hierarchy; it burns tool calls and context.
-- **Work that exists only elsewhere** (a GitHub issue, PR, email, ad-hoc note) is invisible to the queue: give it a PKB task linked to the external artifact.
+- **Work tracked outside the PKB** — keep a single canonical write path per tracker. Software-repository implementation tasks, bugs, and parked backlogs live in the owning repository's issue tracker (using its native parent-child and blocking edges) rather than being duplicated as PKB tasks. Personal or academic obligations arriving on external channels (such as an email or ad-hoc note) — or a cross-project PKB task coordinating work across trackers — get a PKB task linked to the external artifact.
 - **A named, fixable defect becomes a node as it is named**, and the sentence cites the node. A bullet in a brief cannot be claimed or carry status, and a defect narrated only in chat is gone at session end.
 - **Relationships and blockers discovered in a session are written to the graph** as edges or wikilinks; conversation is ephemeral.
 - **Ask, or probe.** A question a person can answer in a sentence is asked in conversation, not filed. An unknown that needs investigation becomes a probe task with observable acceptance criteria, and the work waiting on it `depends_on` it. Where paths diverge on an unknown, a cheap discriminating probe comes before heavy work on any branch.
