@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.27](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.26...mem-v2.0.0-pre.27) (2026-12-26)
+
+
+### Bug Fixes
+
+* **mcp:** declare valid type, status, and fields values in tool schemas ([#998](https://github.com/nicsuzor/mem/issues/998)) ([#999](https://github.com/nicsuzor/mem/issues/999)) ([3c739ca](https://github.com/nicsuzor/mem/commit/3c739ca7fa9b7949ad5e9bf32d73546213b32c8b))
+
+
+### Documentation
+
+* **guides:** keep retired ids out of alias and stop asking for complexity ([#1003](https://github.com/nicsuzor/mem/issues/1003)) ([455b4bc](https://github.com/nicsuzor/mem/commit/455b4bc45cb1d4e732923ea16421495c91209954))
+* **guides:** reconcile workflow usage and intake sections with composer boundary ([#1005](https://github.com/nicsuzor/mem/issues/1005)) ([9849fa9](https://github.com/nicsuzor/mem/commit/9849fa96cff05917c3af49206bb8b225cd881e3e))
+* **instructions:** align PKB guides and rules with single-tracker software-repo scope ([#1007](https://github.com/nicsuzor/mem/issues/1007)) ([5b40494](https://github.com/nicsuzor/mem/commit/5b404941093667c2929f1b383569a5cc39d70d59))
+
 ## [2.0.0-pre.26](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.25...mem-v2.0.0-pre.26) (2026-12-25)
 
 
