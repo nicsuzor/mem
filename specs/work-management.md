@@ -30,7 +30,7 @@ Every task has an `assignee`: `user` only for the user's own work (something onl
 
 ### Claiming
 
-`claim_task(id)` moves a `type: task` node to `in_progress` for the claimant. To start work from a `type: workflow` note (or legacy `type: template` / `type: work, genre: template`), read it with `get_document` and create a task with `create_task`. Target-only `severity` is never copied onto `type: task` instances (see `specs/pkb-rules.md` §6).
+`claim_task(id)` moves a `type: task` node to `in_progress` for the claimant. A `type: workflow` note (or legacy `type: template` / `type: work, genre: template`) is read with `get_document` and never claimed directly; to apply a workflow, place a `type: task` with `create_task` (intake sections only) and have a workflow composer compose `## Instructions` and `## Appendix: Sources` onto it (see `instructions/guides/task-graph.md` and `instructions/guides/templates.md`). Target-only `severity` is never copied onto `type: task` instances (see `specs/pkb-rules.md` §6).
 
 ### Releasing
 
