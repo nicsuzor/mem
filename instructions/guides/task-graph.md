@@ -13,7 +13,7 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 - Call `create_task` only for a concrete deliverable or decision no existing task covers, with a short imperative title.
 - Every task and acceptance item must be something someone can do. Never create a task or item that only waits ("await handover", "wait for access"). Note the outside hold as a fact in the body of the task it holds up, and create the action once it can be done. Add a chasing step (ask for access, request a handover) only when the user asked for one. Ordering with `depends_on` is unaffected.
 - Parent it under the lasting component or multi-session initiative it helps finish. Put a child under a one-session task only when that task cannot finish without it.
-- For work across several repositories, create one task per repository (`project` set to each) under a shared parent, ordered with `depends_on` (mapped to `needs` links in the graph).
+- Keep a single canonical write path per tracker: place personal, academic, and cross-project PKB work here; place software-repository implementation tasks, bugs, and parked backlogs in the owning repository's issue tracker using its native parent-child and blocking edges rather than duplicating issues as PKB tasks. For multi-project work tracked in the PKB, create one child task per project under a shared parent, ordered with `depends_on` (mapped to `needs` links in the graph).
 
 ## Links
 
@@ -27,7 +27,7 @@ Put each ask on the graph once, under the work it belongs to and with its depend
 
 - Intake sections: **`## Ask`** (verbatim authorizing words with source id), **`## Goal`** (plain restatement, noting ambiguity), **`## Context`** (undiscoverable facts or quoted approvals/limits, when needed), **`## Acceptance`** (checkable one-session deliverables), **`## Output`** (expected deliverable when distinct), and **`## Pointers`** (durable or committed paths, never scratch paths).
 - Only a workflow composer writes `## Instructions` and `## Appendix: Sources`, citing actual workflow template files. Non-composer surfaces write intake sections only; ordinary notes carry zero workflow authority.
-- Workers leave `## Ask` and `## Acceptance` as written (a convention, not a server lock; intake and consolidation still edit them).
+- Workers leave `## Ask`, `## Goal`, and `## Acceptance` as written except for ticking completed acceptance boxes (`- [x]`) (a convention, not a server lock; intake and consolidation still edit them).
 
 ## Dates, size and statuses
 

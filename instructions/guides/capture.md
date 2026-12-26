@@ -9,7 +9,7 @@ The rule is synthesize-not-accrete: one note per subject, stating what is true n
 
 ## What belongs in the PKB
 
-Keep durable facts: system constraints, verified causes, standing project decisions, and domain concepts. Keep out narration (logs, diffs, commit hashes, checklist state), facts another note already holds, and procedures (cross-project procedures are `type: workflow` notes per `pkb://guides/templates`; single-repo procedures live in that repo's docs).
+Keep durable personal and domain knowledge: verified causes, standing personal or academic decisions, domain concepts, mental models, and live open tensions. Keep out narration (logs, diffs, commit hashes, checklist state), facts another note already holds, software-repository documentation or codebase decisions (which belong in that repository's docs or decision records), and procedures (cross-project procedures are `type: workflow` notes per `pkb://guides/templates`; single-repo procedures live in that repo's docs).
 
 When cleaning mixed records, extract durable facts into their canonical notes before stripping leaked agent instructions, tool recipes, ephemeral paths, or mechanical quotas.
 
