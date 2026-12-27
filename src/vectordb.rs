@@ -2220,7 +2220,7 @@ impl VectorStore {
     }
 
     /// Same as [`Self::try_search_hybrid_with_config`], returning [`crate::ranking::FusionOutcome`]
-    /// so callers can observe `reranker_degraded` on bounded contention fallback.
+    /// so callers can observe `reranker_degraded` on bounded contention or deadline enforcement.
     #[allow(clippy::too_many_arguments)]
     pub fn try_search_hybrid_with_config_outcome<G: crate::ranking::GraphStructuralLookup>(
         &self,

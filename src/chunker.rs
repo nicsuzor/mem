@@ -1,7 +1,10 @@
 //! Line-boundary markdown chunking with contextual headers and multi-chunk scoring.
 //!
-//! Replaces naive character-based chunking with ~350-token (1,400-char)
-//! line-boundary chunking with 64-token (256-char) overlap (P2-M6 / 6A).
+//! Splits markdown on line boundaries into ~250-token (1,000-char) chunks with
+//! bounded ~45-token (180-char) overlap, sized so link-heavy markdown chunks stay
+//! within the cross-encoder reranker's default passage token cap without silently
+//! dropping chunk tails. Overlap never duplicates an oversized line or crosses an
+//! ATX heading boundary into a new section.
 //!
 //! Prepending contextual headers (`"{title} | {doc_type} | {h1 > h2 > h3}\n\n"`)
 //! ensures both dense embeddings and BM25 postings carry document-level context on
@@ -9,11 +12,12 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Target character length for chunks (~350 BGE-M3 tokens at ~4 chars/token).
-pub const CHUNK_TARGET_CHARS: usize = 1400;
+/// Target character length for chunks (~250 prose tokens, keeping link-heavy markdown
+/// within the cross-encoder's default `DEFAULT_CHUNK_TOKEN_CAP` of 352 tokens).
+pub const CHUNK_TARGET_CHARS: usize = 1000;
 
-/// Character overlap between adjacent chunks (~64 tokens at ~4 chars/token).
-pub const CHUNK_OVERLAP_CHARS: usize = 256;
+/// Maximum character overlap between adjacent chunks within the same section (~45 tokens).
+pub const CHUNK_OVERLAP_CHARS: usize = 180;
 
 /// A heading entry in the markdown hierarchy stack.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -341,7 +345,9 @@ fn prepare_lines<'a>(body: &'a str) -> Vec<LineInfo<'a>> {
 
 /// Chunk a markdown document body into contextualized chunks (AC1, AC2).
 ///
-/// Previews ~350-token (1,400-char) line-boundary chunks with ~64-token (256-char) overlap.
+/// Builds ~250-token (1,000-char) line-boundary chunks with strictly bounded ~45-token
+/// (180-char) overlap (never duplicating lines longer than `CHUNK_OVERLAP_CHARS` or
+/// carrying preceding lines across an ATX heading boundary into a new section).
 /// Prepends `"{title} | {doc_type} | {heading_path}\n\n"` to every chunk.
 pub fn chunk_document(title: &str, doc_type: Option<&str>, body: &str) -> Vec<Chunk> {
     let trimmed = body.trim();
@@ -437,17 +443,28 @@ pub fn chunk_document(title: &str, doc_type: Option<&str>, body: &str) -> Vec<Ch
             break;
         }
 
-        // Calculate overlap: walk backwards ~CHUNK_OVERLAP_CHARS from cand_end
-        let mut overlap_len = 0;
-        let mut next_start = cand_end;
+        // Calculate overlap: walk backwards up to `CHUNK_OVERLAP_CHARS` from `cand_end`.
+        // Do not carry lines from the previous section across an ATX heading boundary,
+        // and never force an oversized single line (> `CHUNK_OVERLAP_CHARS`) into the
+        // next chunk where it would consume the cross-encoder's passage token budget.
+        let mut next_nonempty = cand_end;
+        while next_nonempty < lines.len() && lines[next_nonempty].text.trim().is_empty() {
+            next_nonempty += 1;
+        }
+        let next_starts_with_heading =
+            next_nonempty < lines.len() && lines[next_nonempty].is_heading;
 
-        for i in (start_idx + 1..cand_end).rev() {
-            let line_len = lines[i].text.len() + 1;
-            if overlap_len + line_len <= CHUNK_OVERLAP_CHARS || next_start == cand_end {
-                overlap_len += line_len;
-                next_start = i;
-            } else {
-                break;
+        let mut next_start = cand_end;
+        if !next_starts_with_heading {
+            let mut overlap_len = 0;
+            for i in (start_idx + 1..cand_end).rev() {
+                let line_len = lines[i].text.len() + 1;
+                if overlap_len + line_len <= CHUNK_OVERLAP_CHARS {
+                    overlap_len += line_len;
+                    next_start = i;
+                } else {
+                    break;
+                }
             }
         }
 
@@ -557,8 +574,8 @@ mod tests {
 
     #[test]
     fn test_heading_attachment() {
-        // Document where a heading appears near the 1400-char boundary (total 1480 chars > 1400)
-        let prefix = "P".repeat(1350);
+        // Document where a heading appears near the CHUNK_TARGET_CHARS boundary
+        let prefix = "P".repeat(CHUNK_TARGET_CHARS - 50);
         let body =
             format!("{prefix}\n\n## Important Section\n\nThis is the content of the section.");
 
@@ -572,12 +589,80 @@ mod tests {
             chunks[0].body
         );
 
-        // Chunk 1 must contain the heading and its paragraph
-        assert!(chunks[1].body.contains("## Important Section"));
+        // Chunk 1 must start cleanly with the heading and its paragraph without dragging the oversized prefix
+        assert!(chunks[1].body.starts_with("## Important Section"));
         assert!(chunks[1]
             .body
             .contains("This is the content of the section."));
         assert_eq!(chunks[1].heading_path.as_deref(), Some("Important Section"));
+    }
+
+    #[test]
+    fn test_overlap_is_bounded_and_does_not_cross_heading_boundaries() {
+        // Chunk 0 fits `intro` + `long_links_para` (<= CHUNK_TARGET_CHARS), while adding
+        // `## Section Two` + its paragraphs pushes past CHUNK_TARGET_CHARS so the split
+        // lands right before `## Section Two`.
+        let intro = "Opening summary of the prior section with context so chunk zero fills cleanly before the next section heading.";
+        let long_links_para = format!(
+            "Prior section details referencing [[ref_alpha_11111111|first reference guide]], \
+             [[ref_beta_22222222|second reference guide]], [[ref_gamma_33333333|third reference guide]], \
+             [[ref_delta_44444444|fourth reference guide]], [[ref_epsilon_55555555|fifth reference guide]], \
+             and {}",
+            "additional background context ".repeat(17)
+        );
+        assert!(long_links_para.len() > CHUNK_OVERLAP_CHARS * 3);
+        let section_one = format!("# Document Title\n\n## Section One\n\n{intro}\n\n{long_links_para}");
+        assert!(
+            section_one.len() <= CHUNK_TARGET_CHARS && section_one.len() > CHUNK_TARGET_CHARS - 120,
+            "section_one len={}",
+            section_one.len()
+        );
+        let body = format!(
+            "{section_one}\n\n\
+             ## Section Two\n\nTarget paragraph explaining the core topic cleanly in detail so the second section exceeds the remaining chunk budget.\n\n\
+             - Point one about the target topic with concrete criteria.\n\
+             - Point two about the target topic with follow-up details.\n\
+             - Point three ensuring section two stands as its own chunk."
+        );
+
+        let chunks = chunk_document("Document Title", Some("knowledge"), &body);
+        assert!(
+            chunks.len() >= 2,
+            "expected multi-chunk split, got {} chunks",
+            chunks.len()
+        );
+        assert!(
+            chunks[0].body.contains("ref_alpha_11111111"),
+            "chunk 0 must hold the prior link-dense paragraph: {:?}",
+            chunks[0].body
+        );
+        let sec2 = chunks
+            .iter()
+            .find(|c| c.body.contains("Target paragraph explaining the core topic cleanly"))
+            .expect("Section Two chunk present");
+        assert!(
+            sec2.body.starts_with("## Section Two"),
+            "Section Two chunk must start at its own heading without prior-section overlap: {:?}",
+            sec2.body
+        );
+        assert!(
+            !sec2.body.contains("ref_alpha_11111111"),
+            "oversized prior-section paragraph must not bleed into Section Two: {:?}",
+            sec2.body
+        );
+
+        // Even without a heading, a single line exceeding CHUNK_OVERLAP_CHARS must not be forced into the next chunk
+        let long_para_a = format!("Alpha paragraph: {}", "word ".repeat(120)); // ~617 chars > CHUNK_OVERLAP_CHARS
+        let long_para_b = format!("Beta paragraph: {}", "term ".repeat(120)); // ~616 chars
+        let no_heading_body = format!("{long_para_a}\n\n{long_para_b}");
+        let nh_chunks = chunk_document("No Heading Doc", Some("note"), &no_heading_body);
+        assert_eq!(nh_chunks.len(), 2);
+        assert!(
+            !nh_chunks[1].body.contains("Alpha paragraph:"),
+            "oversized preceding line (> CHUNK_OVERLAP_CHARS) must not be duplicated into chunk 1: {:?}",
+            nh_chunks[1].body
+        );
+        assert!(nh_chunks[1].body.starts_with("Beta paragraph:"));
     }
 
     #[test]
@@ -607,7 +692,7 @@ mod tests {
 
     #[test]
     fn test_oversized_single_line_splits_mid_line() {
-        // Line of 3000 chars exceeds 1400 chars
+        // Line of 3000 chars exceeds CHUNK_TARGET_CHARS
         let long_line = "A".repeat(3000);
         let chunks = chunk_document("Doc", Some("note"), &long_line);
         assert!(chunks.len() >= 2, "Oversized single line must be split");

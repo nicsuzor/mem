@@ -1633,7 +1633,11 @@ async fn run_cli(
             let query_embedding = embedder.encode_query(&query_text)?;
             let reranker =
                 mem::rerank::CrossEncoderReranker::new(mem::rerank::RerankerConfig::default());
-            let results = store.read().try_search_hybrid(
+            let ranking_config = mem::ranking::RankingConfig {
+                rerank_top_n: reranker.config().top_n_candidates,
+                ..Default::default()
+            };
+            let results = store.read().try_search_hybrid_with_config(
                 &query_text,
                 &query_embedding,
                 limit,
@@ -1643,6 +1647,9 @@ async fn run_cli(
                 doc_type.as_deref(),
                 Some(&reranker),
                 None,
+                &(),
+                None,
+                &ranking_config,
             )?;
 
             if results.is_empty() {
