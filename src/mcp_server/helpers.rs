@@ -495,7 +495,7 @@ impl PkbSearchServer {
                 .as_deref()
                 .or(link.id.as_deref())
                 .unwrap_or("unknown");
-            if link.effect == crate::graph::LinkEffect::Harms {
+            if link.is_effective_harms() {
                 warnings.insert(format!(
                     "incoming harms ({}) from {}",
                     link.label.as_str(),

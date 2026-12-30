@@ -60,14 +60,14 @@ y_v = d_v · ∏_{e = (w → v)} φ_e(y_w)
 
 φ_e(y) = 1 − s_e · (1 − y)    if e helps   (losing w loses s_e of v)
 φ_e(y) = 1 − s_e · y          if e harms   (doing w costs s_e of v)
-s_e   = quantum_e × probability_e
+s_e   = |quantum_e| × probability_e
 
 d_v = 0 if v is the node knocked out, else 1
 y_v = 1 if v is done
 edges touching a cancelled node, and decision-label edges (§5), are not read
 ```
 
-An edge's effect is read reversed at each end that is a target to avoid (worth < 0). A negative target therefore flows like any other: it is computed as the positive target "avoid it" and reported in the loss-averted column.
+A negative `quantum` reverses the edge's effect: `{to: v, quantum: -0.6}` (with the default `effect: helps`) is identical in the maths to `{to: v, quantum: 0.6, effect: harms}` — doing `w` costs `0.6 × probability` of `v`. An edge's effect is also read reversed at each end that is a target to avoid (`worth < 0`). Each reversal flips parity (`flips = (effect == harms) + (quantum < 0) + (worth_src < 0) + (worth_dst < 0)`; the edge helps iff `flips` is even). Combining a negative `quantum` with `effect: harms` therefore applies both reversals (resolving to `helps`) and triggers a lint warning (`flow-edge-double-negative`); state the harm once, in either field. A negative target therefore flows like any other: it is computed as the positive target "avoid it" and reported in the loss-averted column.
 
 **Baseline.** In the baseline, open harmful edges do not fire: open harmful work is a risk that has not happened. Only harms from work already done, and harms inside feedback loops, fire. When evaluating an open node `u`, its harms are switched on and compared with `u` not done. Reason: otherwise open harmful work would rescale or zero unrelated work.
 
@@ -100,7 +100,7 @@ Gain and loss averted are never netted into one number. Reason: a task that gain
 
 ### 2.3. Combining routes
 
-Along one path, strengths multiply: `s_p = ∏ quantum_e × probability_e`. Several uncertain steps stand in for calendar time, so there is no time discounting: a task one step away at probability 0.9 outranks one five steps away (0.9⁵ ≈ 0.59) without any decay parameter.
+Along one path, strengths multiply: `s_p = ∏ |quantum_e| × probability_e`. Several uncertain steps stand in for calendar time, so there is no time discounting: a task one step away at probability 0.9 outranks one five steps away (0.9⁵ ≈ 0.59) without any decay parameter.
 
 When several independent routes lead from `u` to one target `t`, and there are no loops, knocking out `u` severs them together and the shares combine as independent failures (noisy-OR):
 
@@ -137,12 +137,14 @@ Each decision is kept with one reason.
 | `from` | node id (the work) | required | maths |
 | `to` | node id (what it serves) | required | maths |
 | `label` | one of §4.2 | `serves` | display, linter; decision rule for `alternative`/`settles` |
-| `quantum` | float `0.0..=1.0`, or a §4.4 word; the linter rejects values above 1 | the default quantum (§4.3) | maths |
+| `quantum` | float `-1.0..=1.0`, or a §4.4 word; negative values express harm (reversing the edge's effect); the linter rejects values outside `-1.0..=1.0` | the default quantum (§4.3) | maths |
 | `probability` | float `0.0..=1.0`, or a §4.5 word | `1.00` | maths |
 | `effect` | `helps` \| `harms` | `helps` | maths |
 | `justification` | text | none | agents, the owner (optional; not linted) |
 
-**Strength** is `quantum × probability`. The two are separate fields because the owner answers them as different questions ("how much" and "how likely"); the maths reads only the product.
+**Strength** is `|quantum| × probability` (magnitude in `[0, 1]`). Quantum and probability are separate fields because the owner answers them as different questions ("how much" and "how likely"); the maths reads the product's magnitude and the combined sign of `quantum` and `effect`.
+
+**Signed `quantum` and `effect: harms`.** A negative `quantum` (`-1.0..0.0`) with the default `effect: helps` expresses negative influence — doing the work costs `|quantum| × probability` of what it points at (or, when pointing at a negative target to avoid, prevents that share of the harm and contributes to `loss_averted`). It is mathematically identical to a positive `quantum` of the same magnitude with `effect: harms`: both flip the edge's direction (§2.2). `effect: harms` stays supported for readability and backwards compatibility, and both fields are stored and read back unchanged. Combining a negative `quantum` with `effect: harms` flips the direction twice (effective `helps`) and emits a lint warning (`flow-edge-double-negative`).
 
 **`justification` is optional authoring metadata.** It is not enforced by `pkb lint`.
 
@@ -223,7 +225,7 @@ Any other word is a parse warning and the node reads as unpriced. An unpriced ta
 w_i  = gain(O_i) + loss_averted(O_i)          worth of option i if chosen and it works
 p_i  = probability on O_i's alternative edge   chance option i works out
 EVPI(D) = E[ max(0, max_i X_i · w_i) ] − max(0, max_i p_i · w_i),   X_i ~ Bernoulli(p_i) independent
-decision_value(u) += quantum(u → D) · EVPI(D)   for each open u with a settles edge to D
+decision_value(u) += |quantum(u → D)| · EVPI(D)   for each open u with a settles edge to D
 ```
 
 - The expected maximum is computed exactly by sorting options by `w_i`.

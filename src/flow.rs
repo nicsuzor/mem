@@ -113,8 +113,9 @@ impl FlowEdge {
         self
     }
 
+    /// Non-negative edge strength magnitude: `|quantum| × probability` (`flow-rule.md` §2.2).
     pub fn strength(&self) -> f64 {
-        self.quantum * self.probability
+        self.quantum.abs() * self.probability
     }
 }
 
@@ -227,10 +228,14 @@ pub fn clean_num(v: f64) -> f64 {
 
 // ── Internal Graph Helpers ───────────────────────────────────────────────────
 
-/// Whether an edge helps its destination, reading effects in avoidance terms for negative targets.
+/// Whether an edge helps its destination, reading negative `quantum` as a sign flip
+/// and effects in avoidance terms for negative targets (`flow-rule.md` §2.2).
 pub fn edge_helps(edge: &FlowEdge, worth: &BTreeMap<String, f64>) -> bool {
     let mut flips = 0;
     if edge.effect == FlowEffect::Harms {
+        flips += 1;
+    }
+    if edge.quantum < 0.0 {
         flips += 1;
     }
     if worth.get(&edge.src).copied().unwrap_or(0.0) < 0.0 {
@@ -849,7 +854,7 @@ pub fn compute_decision_value(input: &FlowInput, outputs: &mut BTreeMap<String, 
                 && e.label == "settles"
                 && input.state.get(&e.src) == Some(&FlowState::Open)
             {
-                *extra.entry(e.src.clone()).or_insert(0.0) += e.quantum * value;
+                *extra.entry(e.src.clone()).or_insert(0.0) += e.quantum.abs() * value;
             }
         }
     }

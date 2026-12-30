@@ -60,7 +60,7 @@ Edges are written either additively inside today's four keys (`depends_on`, `sof
 links:
   - to: syn_targ_alpha         # exactly one of `to` or `from`; the other end is this node
     label: serves              # serves | needs | part_of | supports | alternative | settles
-    quantum: 0.6               # number or word; omitted → the label's default
+    quantum: 0.6               # number in -1.0..=1.0 or word; negative reverses effect; omitted → the label's default
     probability: probable      # number or word; omitted → 1.00
     effect: helps              # helps | harms; omitted → helps
     justification: "Second chapter of the monograph"   # optional free text
@@ -75,7 +75,8 @@ links:
 
 - A malformed entry yields one `ParseWarning` naming its index and field, and is dropped; the other entries are kept.
 - A recognised word maps to its number.
-- An unrecognised word, or a quantum or probability outside `0.0..=1.0` (including NaN and infinity), yields a `ParseWarning` and the field is read as unstated: quantum takes the default, probability takes 1.00. The parser never invents a number.
+- An unrecognised word, a `quantum` outside `-1.0..=1.0` (including NaN and infinity), or a `probability` outside `0.0..=1.0` (including NaN and infinity) yields a `ParseWarning` and the field is read as unstated: quantum takes the default, probability takes 1.00. The parser never invents a number.
+- A valid `quantum` in `-1.0..=1.0` and `effect` are stored and read back unchanged; negative `quantum` is not rewritten to `effect: harms`.
 - A label outside the set yields a `ParseWarning` and the entry is dropped.
 - Write tools (`create_task`, `update_task`, `create`) reject an entry the parser would warn about, so tools never write a value the parser would drop.
 
@@ -123,7 +124,7 @@ The flow engine is the only ranking engine; no setting selects another. The numb
 
 `compute_flow` computes the quantities `flow-rule.md` §2.2 defines. The Python calculator `specs/flow-rule/flow.py` is the reference the fixture's expected values came from; the engine may compute faster but must give the same numbers (`tests/flow_maths.rs`).
 
-1. **Flow edges.** Keep edges whose label is not `alternative` or `settles`, whose endpoints are both not `gone`, and whose strength is above 0.
+1. **Flow edges.** Keep edges whose label is not `alternative` or `settles`, whose endpoints are both not `gone`, and whose strength (`|quantum| × probability`) is above 0.
 2. **Loops.** Find strongly connected components over flow edges (`tarjan_scc`), then order the components topologically, ties by node id.
 3. **Saturated loops.** Mark each component in which open nodes are joined by full-strength `helps` edges into a loop.
 4. **Baseline.** Compute `y⁰`: every open node assumed done, only harms from done nodes fire. With no harms this is 1.0 everywhere.
@@ -137,7 +138,7 @@ A done node holds `y = 1`, so an open child of a done parent carries nothing thr
 
 **R13. Failure status.** `flow_status` is `ok`, `saturated_loop` (with `loop: [ids]`) or `no_convergence` (with `loop: [ids]`). A node whose cone reaches a priced target and touches a saturated or unsettled component gets `flow_status ≠ ok` with `gain`, `loss_averted` and `decision_value` as `null`, not 0. Reason: 0 would read the same as "linked to nothing". R12 is checked first: a node whose cone reaches no priced target is 0/0/0 `ok`, even if its cone touches a failed loop. Other nodes are ranked as normal, and the linter names the loop.
 
-**R14. `compute_decision_value`** runs after `compute_flow` and implements `flow-rule.md` §5: EVPI over the options of each open node with at least two incoming `alternative` edges, and `quantum × EVPI` added to each open node with a `settles` edge into it. `decision_value` is never added to `gain` or `loss_averted`.
+**R14. `compute_decision_value`** runs after `compute_flow` and implements `flow-rule.md` §5: EVPI over the options of each open node with at least two incoming `alternative` edges, and `|quantum| × EVPI` added to each open node with a `settles` edge into it (negative sign and `effect: harms` are ignored on decision edges, flagged by `flow-edge-effect-ignored`). `decision_value` is never added to `gain` or `loss_averted`.
 
 **R15. Cost.** A full recompute on the committed fixture takes milliseconds. The budget is 0.25 s in a release build for `compute_flow` plus `compute_decision_value`; `test_flow_cost_budget` checks it, but it is `#[ignore]` and CI does not run it (open question). The budget assumes wikilinks stay out of the flow (R8).
 
