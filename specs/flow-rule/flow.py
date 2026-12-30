@@ -10,7 +10,7 @@ if it were never done, assuming everything else gets done.
     y_v = d_v * prod_{e = (w -> v)} phi_e(y_w)
     phi_e(y) = 1 - s_e * (1 - y)     effect = helps
     phi_e(y) = 1 - s_e * y           effect = harms
-    s_e = quantum_e * probability_e
+    s_e = |quantum_e| * probability_e
 
 y_v is how far v is realised; for a target the owner wants to avoid (worth < 0) it is
 how far v is avoided, and every edge touching it has its effect read reversed.
@@ -51,7 +51,7 @@ class Edge:
 
     @property
     def strength(self) -> float:
-        return self.quantum * self.probability
+        return abs(self.quantum) * self.probability
 
 
 @dataclass
@@ -97,8 +97,13 @@ class SaturatedLoop(ValueError):
 
 
 def _helps(g: Graph, e: Edge) -> bool:
-    """Effect read in avoidance terms at each end that is a target to avoid."""
-    flips = (e.effect == HARMS) + (g.worth.get(e.src, 0) < 0) + (g.worth.get(e.dst, 0) < 0)
+    """Effect read with negative quantum and avoidance terms at each negative target end."""
+    flips = (
+        (e.effect == HARMS)
+        + (e.quantum < 0)
+        + (g.worth.get(e.src, 0) < 0)
+        + (g.worth.get(e.dst, 0) < 0)
+    )
     return flips % 2 == 0
 
 
@@ -305,7 +310,7 @@ def decision_worth(g: Graph, w: dict[str, Worth]) -> dict[str, float]:
         value = evpi(opts)
         for e in g.edges:
             if e.dst == d and e.label == "settles" and g.state.get(e.src) == OPEN:
-                extra[e.src] = extra.get(e.src, 0.0) + e.quantum * value
+                extra[e.src] = extra.get(e.src, 0.0) + abs(e.quantum) * value
     return extra
 
 

@@ -660,6 +660,154 @@ fn test_routes_cap_and_explanation() {
     assert!(explanation.contains("via U > mid_"));
 }
 
+#[test]
+fn test_negative_quantum_matches_harms_and_ranking_order() {
+    use mem::display_rank::{display_cmp, DisplayItem, DISPLAY_CLIFF_BUFFER_DAYS};
+
+    // 1. Positive target T (+1.0) and anti-target H (-0.5)
+    let mut input = FlowInput::new();
+    input.add_node("T", FlowState::Open, Some(1.0));
+    input.add_node("T2", FlowState::Open, Some(1.0));
+    input.add_node("H", FlowState::Open, Some(-0.5));
+
+    // Task A: negative quantum (-0.6) to positive target T (with default effect: helps)
+    input.add_node("task_neg_q_pos_target", FlowState::Open, None);
+    input.add_edge(FlowEdge::new("task_neg_q_pos_target", "T", -0.6).with_probability(0.5));
+
+    // Task A_ref: positive quantum (+0.6) with effect: harms to T (must be identical)
+    input.add_node("task_harms_pos_target", FlowState::Open, None);
+    input.add_edge(
+        FlowEdge::new("task_harms_pos_target", "T", 0.6)
+            .with_probability(0.5)
+            .with_effect(FlowEffect::Harms),
+    );
+
+    // Task B: negative quantum (-0.8) to anti-target H (-0.5) -> protects against H (loss_averted = +0.4)
+    input.add_node("task_neg_q_anti_target", FlowState::Open, None);
+    input.add_edge(FlowEdge::new("task_neg_q_anti_target", "H", -0.8));
+
+    // Task B_ref: positive quantum (+0.8) with effect: harms to H (-0.5) -> identical protection
+    input.add_node("task_harms_anti_target", FlowState::Open, None);
+    input
+        .add_edge(FlowEdge::new("task_harms_anti_target", "H", 0.8).with_effect(FlowEffect::Harms));
+
+    // Task C: mixed positive quantum (+0.6) to T and negative quantum (-0.6) to T2 -> unnetted (0.6, -0.6)
+    input.add_node("task_mixed", FlowState::Open, None);
+    input.add_edge(FlowEdge::new("task_mixed", "T", 0.6));
+    input.add_edge(FlowEdge::new("task_mixed", "T2", -0.6));
+
+    // Task D: double negation (quantum -0.6 + effect: harms) -> resolves to helps (+0.6 gain)
+    input.add_node("task_double_neg", FlowState::Open, None);
+    input.add_edge(FlowEdge::new("task_double_neg", "T", -0.6).with_effect(FlowEffect::Harms));
+
+    // Task Z: unrelated positive task (+1.0 to T) must not be rescaled by open negative-quantum harms
+    input.add_node("task_unrelated", FlowState::Open, None);
+    input.add_edge(FlowEdge::new("task_unrelated", "T", 1.0));
+
+    let outputs = compute_flow(&input);
+
+    // Equivalence: negative quantum with helps == positive quantum with harms
+    assert_eq!(
+        outputs["task_neg_q_pos_target"].gain,
+        outputs["task_harms_pos_target"].gain
+    );
+    assert_eq!(
+        outputs["task_neg_q_pos_target"].loss_averted,
+        outputs["task_harms_pos_target"].loss_averted
+    );
+    assert_eq!(outputs["task_neg_q_pos_target"].gain, Some(0.0));
+    assert_eq!(outputs["task_neg_q_pos_target"].loss_averted, Some(-0.3));
+
+    // Signed route strength matches harms route strength
+    let routes_neg = compute_routes(
+        &input,
+        &outputs["task_neg_q_pos_target"],
+        "task_neg_q_pos_target",
+    );
+    let routes_harms = compute_routes(
+        &input,
+        &outputs["task_harms_pos_target"],
+        "task_harms_pos_target",
+    );
+    assert_eq!(routes_neg["T"].routes[0].strength, -0.3);
+    assert_eq!(routes_harms["T"].routes[0].strength, -0.3);
+
+    // Anti-target protection symmetry
+    assert_eq!(outputs["task_neg_q_anti_target"].gain, Some(0.0));
+    assert_eq!(outputs["task_neg_q_anti_target"].loss_averted, Some(0.4));
+    assert_eq!(
+        outputs["task_neg_q_anti_target"].loss_averted,
+        outputs["task_harms_anti_target"].loss_averted
+    );
+
+    // Unnetted gain / loss_averted
+    assert_eq!(outputs["task_mixed"].gain, Some(0.6));
+    assert_eq!(outputs["task_mixed"].loss_averted, Some(-0.6));
+
+    // Double negation resolves to helps
+    assert_eq!(outputs["task_double_neg"].gain, Some(0.6));
+    assert_eq!(outputs["task_double_neg"].loss_averted, Some(0.0));
+
+    // Open harm baseline guarantee: unrelated work is unaffected
+    assert_eq!(outputs["task_unrelated"].gain, Some(1.0));
+    assert_eq!(outputs["task_unrelated"].loss_averted, Some(0.0));
+
+    // Ranking order under display_cmp:
+    // task_unrelated (1.0) > task_double_neg (0.6) > task_neg_q_anti_target (0.4) > task_mixed (0.6 + -0.6 = 0.0, carries figure) > task_neg_q_pos_target (-0.3)
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+    let mk = |id: &str| {
+        DisplayItem::new(
+            id,
+            outputs.get(id),
+            None,
+            None,
+            3,
+            today,
+            DISPLAY_CLIFF_BUFFER_DAYS,
+        )
+    };
+
+    let mut ranked = [
+        mk("task_neg_q_pos_target"),
+        mk("task_mixed"),
+        mk("task_neg_q_anti_target"),
+        mk("task_double_neg"),
+        mk("task_unrelated"),
+    ];
+    ranked.sort_by(display_cmp);
+    let ids: Vec<&str> = ranked.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "task_unrelated",
+            "task_double_neg",
+            "task_neg_q_anti_target",
+            "task_mixed",
+            "task_neg_q_pos_target",
+        ]
+    );
+}
+
+#[test]
+fn test_negative_quantum_in_harmful_loop_matches_harms_edge() {
+    let (input, _) = load_fixture(None);
+    let loop_nodes = ["syn_loop_1", "syn_loop_2", "syn_loop_3"];
+
+    let mut g_neg_q = input.clone();
+    g_neg_q.add_node("feeder", FlowState::Open, None);
+    let mut feeder_edge = FlowEdge::new("feeder", loop_nodes[0], 1.0);
+    feeder_edge.label = "supports".to_string();
+    g_neg_q.add_edge(feeder_edge);
+
+    for e in &mut g_neg_q.edges {
+        if e.src == loop_nodes[2] && e.dst == loop_nodes[0] {
+            e.quantum = -1.0; // negative quantum instead of effect: harms
+        }
+    }
+    let w_neg_q = compute_flow(&g_neg_q);
+    assert!((w_neg_q["feeder"].gain.unwrap() - 0.0200).abs() < 1e-4);
+}
+
 /// T-cost (A21): Scenario B (every target priced) under 0.25 s budget in release mode.
 #[test]
 #[ignore]

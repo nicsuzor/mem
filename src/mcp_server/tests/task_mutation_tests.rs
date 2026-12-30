@@ -3126,6 +3126,145 @@ fn test_update_task_link_quantum_reflected_without_restart() {
 }
 
 #[test]
+fn test_negative_quantum_roundtrip_and_rejection_via_mcp() {
+    let (_tmp, server) = build_disk_backed_server(&[
+        (
+            "tasks/target-pos.md",
+            "---\nid: target-pos\ntitle: Positive Target\ntype: target\nstatus: open\nworth: 1.0\n---\n\n# Positive Target\n",
+        ),
+        (
+            "tasks/target-anti.md",
+            "---\nid: target-anti\ntitle: Anti Target\ntype: target\nstatus: open\nworth: -0.5\n---\n\n# Anti Target\n",
+        ),
+    ]);
+
+    // 1. Out-of-range quantum (< -1.0 or > 1.0) is rejected by create_task
+    for bad_q in [-1.5, -1.01, 1.5] {
+        let err = server.handle_create_task(&json!({
+            "title": "Out of Range Quantum",
+            "type": "task",
+            "links": [
+                { "to": "target-pos", "label": "serves", "quantum": bad_q }
+            ]
+        }));
+        assert!(
+            err.is_err(),
+            "create_task must reject out-of-range quantum {bad_q}"
+        );
+    }
+
+    // 2. Valid negative quantum (-0.6 and -1.0) is accepted, stored, read back unchanged, and ranked
+    let res = server
+        .handle_create_task(&json!({
+            "title": "Negative Quantum MCP Task",
+            "slug": "neg-quantum-mcp",
+            "type": "task",
+            "links": [
+                { "to": "target-pos", "label": "serves", "quantum": -0.6, "probability": 0.5 },
+                { "to": "target-anti", "label": "serves", "quantum": -1.0, "probability": 0.8 }
+            ]
+        }))
+        .expect("create_task must accept negative quantum in -1.0..=1.0");
+    let created: serde_json::Value = serde_json::from_str(
+        &res.content
+            .iter()
+            .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let task_id = created["id"].as_str().unwrap();
+
+    // Index and rebuild graph so freshness is clean and flow figures reflect the newly created links
+    crate::index_pkb(
+        &server.pkb_root,
+        &server.db_path,
+        &server.store,
+        &server.embedder,
+        false,
+    );
+    server.rebuild_graph();
+
+    let get_res = server
+        .handle_get_task(&json!({ "id": task_id, "include_routes": true }))
+        .unwrap();
+    let task: serde_json::Value = serde_json::from_str(
+        &get_res
+            .content
+            .iter()
+            .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
+            .collect::<String>(),
+    )
+    .unwrap();
+
+    let links_out = task["links_out"].as_array().unwrap();
+    let link_pos = links_out
+        .iter()
+        .find(|l| l["to"].as_str() == Some("target-pos"))
+        .unwrap();
+    assert_eq!(link_pos["quantum"].as_f64(), Some(-0.6));
+    assert_eq!(link_pos["effect"].as_str(), Some("helps"));
+    assert!((link_pos["strength"].as_f64().unwrap() - 0.3).abs() < 1e-9);
+
+    let link_anti = links_out
+        .iter()
+        .find(|l| l["to"].as_str() == Some("target-anti"))
+        .unwrap();
+    assert_eq!(link_anti["quantum"].as_f64(), Some(-1.0));
+    assert_eq!(link_anti["effect"].as_str(), Some("helps"));
+    assert!((link_anti["strength"].as_f64().unwrap() - 0.8).abs() < 1e-9);
+
+    // Flow: harms target-pos (+1.0) by 0.3 -> -0.3; protects target-anti (-0.5) by 0.8 -> +0.4
+    // loss_averted = 0.4 + (-0.3) = 0.1; gain = 0.0; flow_status = ok (not disagreeing_inputs!)
+    assert_eq!(task["flow"]["flow_status"].as_str(), Some("ok"));
+    assert_eq!(task["flow"]["gain"].as_f64(), Some(0.0));
+    assert!((task["flow"]["loss_averted"].as_f64().unwrap() - 0.1).abs() < 1e-9);
+
+    // 3. update_task accepts negative quantum and reflects it unchanged, rejects out-of-range
+    assert!(
+        server
+            .handle_update_task(&json!({
+                "id": task_id,
+                "updates": {
+                    "links": [
+                        { "to": "target-pos", "label": "serves", "quantum": -1.2 }
+                    ]
+                }
+            }))
+            .is_err(),
+        "update_task must reject quantum -1.2"
+    );
+
+    server
+        .handle_update_task(&json!({
+            "id": task_id,
+            "updates": {
+                "links": [
+                    { "to": "target-pos", "label": "serves", "quantum": -0.25, "probability": 0.8 }
+                ]
+            }
+        }))
+        .expect("update_task must accept quantum -0.25");
+
+    let get_updated = server.handle_get_task(&json!({ "id": task_id })).unwrap();
+    let updated: serde_json::Value = serde_json::from_str(
+        &get_updated
+            .content
+            .iter()
+            .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let link_upd = updated["links_out"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["to"].as_str() == Some("target-pos"))
+        .unwrap();
+    assert_eq!(link_upd["quantum"].as_f64(), Some(-0.25));
+    assert!((link_upd["strength"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+}
+
+#[test]
 fn test_create_task_rejects_follow_up_tasks() {
     let (_tmp, server) = build_disk_backed_server(&[(
         "tasks/task-root.md",

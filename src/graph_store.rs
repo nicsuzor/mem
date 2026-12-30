@@ -3270,7 +3270,7 @@ pub fn has_unpropagated_serves_edge(
             if let Some(target_id) = &link.to {
                 let stake = flow.stake.get(target_id).copied().unwrap_or(0.0);
                 let delta = flow.deltas.get(target_id).copied().unwrap_or(0.0);
-                if stake <= 0.0 && delta <= 0.0 && target_has_value(target_id) {
+                if stake.abs() < 1e-9 && delta.abs() < 1e-9 && target_has_value(target_id) {
                     return true;
                 }
             }

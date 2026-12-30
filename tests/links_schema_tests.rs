@@ -1168,3 +1168,89 @@ fn test_legacy_set_by_yaml_parses_cleanly_without_error() {
         lint_res.diagnostics
     );
 }
+
+#[test]
+fn test_negative_quantum_roundtrip_and_range_validation() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+
+    // 1. Negative quantum within [-1.0, 1.0] is accepted by create_task, stored and read back unchanged
+    let created_path = create_task(
+        root,
+        TaskFields {
+            title: "Negative Quantum Task".to_string(),
+            id: Some("task_neg_q".to_string()),
+            links: vec![
+                json!({ "to": "targ_pos", "label": "serves", "quantum": -0.6, "probability": 0.5 }),
+                json!({ "to": "targ_min", "label": "serves", "quantum": -1.0 }),
+            ],
+            ..Default::default()
+        },
+    )
+    .expect("create_task must accept quantum in -1.0..=1.0");
+
+    let doc = mem::pkb::parse_file_relative(&created_path, root).unwrap();
+    let node = GraphNode::from_pkb_document(&doc);
+    assert!(
+        node.parse_warnings.is_empty(),
+        "valid negative quantum must emit no parse warnings, got: {:?}",
+        node.parse_warnings
+    );
+    assert_eq!(node.links.len(), 2);
+    assert!((node.links[0].quantum - (-0.6)).abs() < 1e-9);
+    assert_eq!(node.links[0].effect, mem::graph::LinkEffect::Helps);
+    assert!((node.links[0].strength() - 0.3).abs() < 1e-9);
+    assert!(node.links[0].is_effective_harms());
+    assert!((node.links[1].quantum - (-1.0)).abs() < 1e-9);
+
+    // Linting the stored file must report no errors
+    let lint_res = mem::lint::lint_file(&created_path, false, None, None, None);
+    assert!(
+        !lint_res
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == mem::lint::Severity::Error),
+        "valid negative quantum must pass lint with no errors, got: {:?}",
+        lint_res.diagnostics
+    );
+
+    // 2. Values outside -1.0..=1.0 are rejected by create_task and update_document
+    let res_too_low = create_task(
+        root,
+        TaskFields {
+            title: "Too Low Quantum".to_string(),
+            links: vec![json!({ "to": "targ_pos", "label": "serves", "quantum": -1.5 })],
+            ..Default::default()
+        },
+    );
+    assert!(res_too_low.is_err(), "create_task must reject quantum -1.5");
+    assert!(res_too_low.unwrap_err().to_string().contains("-1.0..=1.0"));
+
+    let initial_content = fs::read_to_string(&created_path).unwrap();
+    let mut updates_too_low = HashMap::new();
+    updates_too_low.insert(
+        "links".to_string(),
+        json!([{ "to": "targ_pos", "label": "serves", "quantum": -1.01 }]),
+    );
+    assert!(
+        update_document(&created_path, updates_too_low).is_err(),
+        "update_document must reject quantum -1.01"
+    );
+    assert_eq!(fs::read_to_string(&created_path).unwrap(), initial_content);
+
+    // 3. Parsing a file on disk with quantum < -1.0 emits ParseWarning and falls back to default
+    let bad_doc = make_doc(
+        "task_bad_neg",
+        json!({
+            "id": "task_bad_neg",
+            "links": [
+                { "to": "targ_pos", "label": "serves", "quantum": -1.5 }
+            ]
+        }),
+    );
+    let bad_node = GraphNode::from_pkb_document(&bad_doc);
+    assert_eq!(bad_node.links[0].quantum, 0.0);
+    assert_eq!(bad_node.parse_warnings.len(), 1);
+    assert_eq!(bad_node.parse_warnings[0].field, "links[0].quantum");
+    assert!(bad_node.parse_warnings[0].message.contains("-1.0..=1.0"));
+}

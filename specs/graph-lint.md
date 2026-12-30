@@ -63,14 +63,15 @@ Each table row: what fires it, severity, and whether an agent may fix it unasked
 |---|---|---|---|
 | `flow-edge-label-invalid` | `label` is not a stored label (`LinkLabel::STORED` in `src/graph.rs`). A computed label such as `blocks` is refused with its replacement named | error | yes if only padding differs; else no |
 | `flow-edge-effect-invalid` | `effect` is not `helps` or `harms` | error | no |
-| `flow-edge-negative` | `quantum` or `probability` is below 0. The sign belongs in `effect`; `-0.3` may be a typo or a harm, which is a judgement | error | no |
-| `flow-edge-effect-ignored` | `effect: harms` on an `alternative` or `settles` edge. The flow does not read these edges | warning | no |
+| `flow-edge-negative` | `probability` is below 0. Probability cannot be negative (negative `quantum` in `-1.0..=1.0` is valid and reverses the edge's effect) | error | no |
+| `flow-edge-double-negative` | An edge sets both a negative `quantum` and `effect: harms`. Both flip direction (resolving to `helps` in the maths); state the harm once, in either field | warning | no |
+| `flow-edge-effect-ignored` | `effect: harms` or a negative `quantum` on an `alternative` or `settles` edge. The flow does not read these edges | warning | no |
 
 ### 3.3. Edge values (`flow-rule.md` §4.3–4.5)
 
 | Rule | Fires when | Severity | Fix |
 |---|---|---|---|
-| `flow-edge-quantum-invalid` | `quantum` is not a number in 0..=1 or a quantum scale word (includes values above 1 and likelihood words such as `probable`) | error | yes if only padding differs; else propose |
+| `flow-edge-quantum-invalid` | `quantum` is not a number in `-1.0..=1.0` or a quantum scale word (includes values below `-1` or above `1` and likelihood words such as `probable`) | error | yes if only padding differs; else propose |
 | `flow-edge-probability-invalid` | `probability` is not a number in 0..=1 or an accepted probability word | error | yes if only padding differs; else propose |
 | `flow-edge-unvalued` | An edge states no quantum, so it is read at the default | style | propose |
 

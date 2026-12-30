@@ -1641,6 +1641,12 @@ fn check_frontmatter(
                     }
 
                     // Effect validation
+                    let mut eff_is_harms = false;
+                    let norm_label = raw_label_str.trim().to_lowercase();
+                    let is_decision_label = matches!(
+                        LinkLabel::from_str(&norm_label),
+                        Some(LinkLabel::Alternative | LinkLabel::Settles)
+                    );
                     if let Some(eff_val) = obj.get("effect") {
                         if let Some(eff_str) = eff_val.as_str() {
                             let eff_trimmed = eff_str.trim().to_lowercase();
@@ -1658,11 +1664,8 @@ fn check_frontmatter(
                                     AgentFix::No,
                                 ));
                             } else if eff_trimmed == "harms" {
-                                let norm_label = raw_label_str.trim().to_lowercase();
-                                if matches!(
-                                    LinkLabel::from_str(&norm_label),
-                                    Some(LinkLabel::Alternative | LinkLabel::Settles)
-                                ) {
+                                eff_is_harms = true;
+                                if is_decision_label {
                                     diags.push(Diagnostic::edge(
                                         Severity::Warning,
                                         "flow-edge-effect-ignored",
@@ -1690,37 +1693,7 @@ fn check_frontmatter(
                         }
                     }
 
-                    // Negative quantum / probability
-                    let mut has_neg_quantum = false;
-                    if let Some(q_num) = obj.get("quantum").and_then(|v| v.as_f64()) {
-                        if q_num < 0.0 {
-                            has_neg_quantum = true;
-                            diags.push(Diagnostic::edge(
-                                Severity::Error,
-                                "flow-edge-negative",
-                                format!("Negative quantum {q_num}; sign belongs in effect: harms"),
-                                &edge_from,
-                                &edge_to,
-                                raw_label_str,
-                                AgentFix::No,
-                            ));
-                        }
-                    } else if let Some(q_str) = obj.get("quantum").and_then(|v| v.as_str()) {
-                        if let Ok(n) = q_str.trim().parse::<f64>() {
-                            if n < 0.0 {
-                                has_neg_quantum = true;
-                                diags.push(Diagnostic::edge(
-                                    Severity::Error,
-                                    "flow-edge-negative",
-                                    format!("Negative quantum {n}; sign belongs in effect: harms"),
-                                    &edge_from,
-                                    &edge_to,
-                                    raw_label_str,
-                                    AgentFix::No,
-                                ));
-                            }
-                        }
-                    }
+                    // Negative probability (probability cannot be negative; quantum may be in -1.0..=1.0)
                     let mut has_neg_prob = false;
                     if let Some(p_num) = obj.get("probability").and_then(|v| v.as_f64()) {
                         if p_num < 0.0 {
@@ -1756,7 +1729,8 @@ fn check_frontmatter(
                         }
                     }
 
-                    // Quantum values
+                    // Quantum values (-1.0..=1.0 or quantum scale word)
+                    let mut parsed_neg_quantum: Option<f64> = None;
                     if let Some(q_val) = obj.get("quantum") {
                         if q_val.is_null() {
                             diags.push(Diagnostic::edge(
@@ -1768,63 +1742,33 @@ fn check_frontmatter(
                                 raw_label_str,
                                 AgentFix::Propose,
                             ));
-                        } else if !has_neg_quantum {
-                            if let Some(s) = q_val.as_str() {
-                                let trimmed = s.trim();
-                                if s != trimmed {
-                                    if crate::graph::parse_quantum_word_or_float(
-                                        &serde_json::json!(trimmed),
-                                    )
-                                    .is_ok()
-                                    {
-                                        diags.push(Diagnostic {
-                                            severity: Severity::Error,
-                                            rule: "flow-edge-quantum-invalid",
-                                            message: format!(
-                                                "quantum '{}' has whitespace padding",
-                                                s
-                                            ),
-                                            line: None,
-                                            fixable: true,
-                                            agent_fix: AgentFix::Yes,
-                                            subject: Some(DiagnosticSubject::Edge {
-                                                from: edge_from.clone(),
-                                                to: edge_to.clone(),
-                                                label: raw_label_str.to_string(),
-                                            }),
-                                        });
-                                    } else {
-                                        diags.push(Diagnostic::edge(
-                                            Severity::Error,
-                                            "flow-edge-quantum-invalid",
-                                            format!("Invalid quantum '{}'", s),
-                                            &edge_from,
-                                            &edge_to,
-                                            raw_label_str,
-                                            AgentFix::Propose,
-                                        ));
+                        } else if let Some(s) = q_val.as_str() {
+                            let trimmed = s.trim();
+                            if s != trimmed {
+                                if let Ok(opt_q) = crate::graph::parse_quantum_word_or_float(
+                                    &serde_json::json!(trimmed),
+                                ) {
+                                    if let Some(q) = opt_q.filter(|q| *q < 0.0) {
+                                        parsed_neg_quantum = Some(q);
                                     }
-                                } else if let Err(e) =
-                                    crate::graph::parse_quantum_word_or_float(q_val)
-                                {
+                                    diags.push(Diagnostic {
+                                        severity: Severity::Error,
+                                        rule: "flow-edge-quantum-invalid",
+                                        message: format!("quantum '{}' has whitespace padding", s),
+                                        line: None,
+                                        fixable: true,
+                                        agent_fix: AgentFix::Yes,
+                                        subject: Some(DiagnosticSubject::Edge {
+                                            from: edge_from.clone(),
+                                            to: edge_to.clone(),
+                                            label: raw_label_str.to_string(),
+                                        }),
+                                    });
+                                } else {
                                     diags.push(Diagnostic::edge(
                                         Severity::Error,
                                         "flow-edge-quantum-invalid",
-                                        format!("Invalid quantum '{}': {e}", s),
-                                        &edge_from,
-                                        &edge_to,
-                                        raw_label_str,
-                                        AgentFix::Propose,
-                                    ));
-                                }
-                            } else if let Some(n) = q_val.as_f64() {
-                                if n > 1.0 {
-                                    diags.push(Diagnostic::edge(
-                                        Severity::Error,
-                                        "flow-edge-quantum-invalid",
-                                        format!(
-                                            "quantum {n} out of range; expected float 0.0..=1.0"
-                                        ),
+                                        format!("Invalid quantum '{}'", s),
                                         &edge_from,
                                         &edge_to,
                                         raw_label_str,
@@ -1832,16 +1776,49 @@ fn check_frontmatter(
                                     ));
                                 }
                             } else {
+                                match crate::graph::parse_quantum_word_or_float(q_val) {
+                                    Ok(opt_q) => {
+                                        if let Some(q) = opt_q.filter(|q| *q < 0.0) {
+                                            parsed_neg_quantum = Some(q);
+                                        }
+                                    }
+                                    Err(e) => {
+                                        diags.push(Diagnostic::edge(
+                                            Severity::Error,
+                                            "flow-edge-quantum-invalid",
+                                            format!("Invalid quantum '{}': {e}", s),
+                                            &edge_from,
+                                            &edge_to,
+                                            raw_label_str,
+                                            AgentFix::Propose,
+                                        ));
+                                    }
+                                }
+                            }
+                        } else if let Some(n) = q_val.as_f64() {
+                            if !n.is_finite() || !(-1.0..=1.0).contains(&n) {
                                 diags.push(Diagnostic::edge(
                                     Severity::Error,
                                     "flow-edge-quantum-invalid",
-                                    format!("quantum must be a number or string; got {q_val}"),
+                                    format!("quantum {n} out of range; expected float -1.0..=1.0"),
                                     &edge_from,
                                     &edge_to,
                                     raw_label_str,
                                     AgentFix::Propose,
                                 ));
+                            } else if n < 0.0 {
+                                parsed_neg_quantum = Some(n);
                             }
+                        } else {
+                            diags.push(Diagnostic::edge(
+                                Severity::Error,
+                                "flow-edge-quantum-invalid",
+                                format!("quantum must be a number or string; got {q_val}"),
+                                &edge_from,
+                                &edge_to,
+                                raw_label_str,
+                                AgentFix::Propose,
+                            ));
                         }
                     } else {
                         diags.push(Diagnostic::edge(
@@ -1853,6 +1830,35 @@ fn check_frontmatter(
                             raw_label_str,
                             AgentFix::Propose,
                         ));
+                    }
+
+                    if let Some(neg_q) = parsed_neg_quantum {
+                        if eff_is_harms {
+                            diags.push(Diagnostic::edge(
+                                Severity::Warning,
+                                "flow-edge-double-negative",
+                                format!(
+                                    "Edge sets both negative quantum ({neg_q}) and effect: harms (double negation resolves to helps); state the harm once"
+                                ),
+                                &edge_from,
+                                &edge_to,
+                                raw_label_str,
+                                AgentFix::No,
+                            ));
+                        } else if is_decision_label {
+                            diags.push(Diagnostic::edge(
+                                Severity::Warning,
+                                "flow-edge-effect-ignored",
+                                format!(
+                                    "Negative quantum ({neg_q}) is ignored on '{}' edge",
+                                    norm_label
+                                ),
+                                &edge_from,
+                                &edge_to,
+                                raw_label_str,
+                                AgentFix::No,
+                            ));
+                        }
                     }
 
                     // Probability values
@@ -5059,7 +5065,9 @@ Body.\n",
 
     #[test]
     fn lint_flow_edge_label_sign() {
-        // G4: Each of label: blocks, effect: negative, quantum: -0.3 yields its own error;
+        // G4: label: blocks, effect: negative, probability: -0.3 each yield their own error;
+        // quantum: -0.3 and quantum: -1.0 are valid (no error);
+        // quantum: -0.3 with effect: harms yields flow-edge-double-negative (warning);
         // label: Serves yields no diagnostic; label: "serves " yields an error whose agent_fix is yes
         let blocks_content = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: blocks\n---\n\nBody\n";
         let diags1 = lint_str(blocks_content);
@@ -5079,14 +5087,39 @@ Body.\n",
         assert_eq!(d2.severity, Severity::Error);
         assert_eq!(d2.agent_fix, AgentFix::No);
 
-        let neg_quantum = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: -0.3\n---\n\nBody\n";
-        let diags3 = lint_str(neg_quantum);
-        let d3 = diags3
+        let neg_prob = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: 0.5\n    probability: -0.3\n---\n\nBody\n";
+        let diags_neg_p = lint_str(neg_prob);
+        let d_neg_p = diags_neg_p
             .iter()
             .find(|d| d.rule == "flow-edge-negative")
             .unwrap();
-        assert_eq!(d3.severity, Severity::Error);
-        assert_eq!(d3.agent_fix, AgentFix::No);
+        assert_eq!(d_neg_p.severity, Severity::Error);
+        assert_eq!(d_neg_p.agent_fix, AgentFix::No);
+
+        for valid_neg_q in &["-0.3", "-1.0", "\"-0.5\""] {
+            let content = format!(
+                "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: {valid_neg_q}\n---\n\nBody\n"
+            );
+            let diags = lint_str(&content);
+            assert!(
+                !diags.iter().any(|d| d.severity == Severity::Error),
+                "Expected no error for valid negative quantum {valid_neg_q}, got: {diags:?}"
+            );
+            assert!(
+                !diags.iter().any(|d| d.rule == "flow-edge-double-negative"),
+                "Expected no double-negative warning without effect: harms, got: {diags:?}"
+            );
+        }
+
+        let double_neg = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: -0.3\n    effect: harms\n---\n\nBody\n";
+        let diags_dn = lint_str(double_neg);
+        let d_dn = diags_dn
+            .iter()
+            .find(|d| d.rule == "flow-edge-double-negative")
+            .unwrap();
+        assert_eq!(d_dn.severity, Severity::Warning);
+        assert_eq!(d_dn.agent_fix, AgentFix::No);
+        assert!(!diags_dn.iter().any(|d| d.severity == Severity::Error));
 
         let serves_case = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: Serves\n    quantum: 0.5\n---\n\nBody\n";
         let diags4 = lint_str(serves_case);
@@ -5105,7 +5138,7 @@ Body.\n",
 
     #[test]
     fn lint_flow_edge_effect_ignored() {
-        // G5: effect: harms on a settles edge yields flow-edge-effect-ignored (warning)
+        // G5: effect: harms or negative quantum on a settles/alternative edge yields flow-edge-effect-ignored (warning)
         let content = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: settles\n    effect: harms\n---\n\nBody\n";
         let diags = lint_str(content);
         let d = diags.iter().find(|d| d.rule == "flow-edge-effect-ignored");
@@ -5116,13 +5149,25 @@ Body.\n",
         );
         assert_eq!(d.unwrap().severity, Severity::Warning);
         assert_eq!(d.unwrap().agent_fix, AgentFix::No);
+
+        let neg_settles = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: settles\n    quantum: -0.5\n---\n\nBody\n";
+        let diags_ns = lint_str(neg_settles);
+        let d_ns = diags_ns
+            .iter()
+            .find(|d| d.rule == "flow-edge-effect-ignored");
+        assert!(
+            d_ns.is_some(),
+            "Expected flow-edge-effect-ignored for negative quantum on settles, got: {:?}",
+            diags_ns
+        );
+        assert_eq!(d_ns.unwrap().severity, Severity::Warning);
     }
 
     #[test]
     fn lint_flow_edge_values() {
-        // G6: quantum: high, quantum: 1.5 and quantum: probable each yield flow-edge-quantum-invalid (error);
-        // quantum: Most yields no diagnostic; probability: 85% yields flow-edge-probability-invalid
-        for bad_q in &["high", "1.5", "probable"] {
+        // G6: quantum: high, quantum: 1.5, quantum: -1.5 and quantum: probable each yield flow-edge-quantum-invalid (error);
+        // quantum: Most and quantum: -0.6 yield no diagnostic; probability: 85% yields flow-edge-probability-invalid
+        for bad_q in &["high", "1.5", "-1.5", "\"-1.01\"", "probable"] {
             let content = format!("---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: {}\n---\n\nBody\n", bad_q);
             let diags = lint_str(&content);
             let d = diags.iter().find(|d| d.rule == "flow-edge-quantum-invalid");
@@ -5135,11 +5180,16 @@ Body.\n",
             assert_eq!(d.unwrap().severity, Severity::Error);
         }
 
-        let good_q = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: Most\n---\n\nBody\n";
-        let diags_good = lint_str(good_q);
-        assert!(!diags_good
-            .iter()
-            .any(|d| d.rule == "flow-edge-quantum-invalid"));
+        for good_q in &["Most", "-0.6", "-1.0", "0.0", "1.0"] {
+            let content = format!("---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: {}\n---\n\nBody\n", good_q);
+            let diags_good = lint_str(&content);
+            assert!(
+                !diags_good.iter().any(
+                    |d| d.rule == "flow-edge-quantum-invalid" || d.rule == "flow-edge-negative"
+                ),
+                "Unexpected error for valid quantum {good_q}: {diags_good:?}"
+            );
+        }
 
         let bad_p = "---\nid: t1\ntitle: T1\ntype: task\nlinks:\n  - to: t2\n    label: serves\n    quantum: 0.5\n    probability: 85%\n---\n\nBody\n";
         let diags_p = lint_str(bad_p);

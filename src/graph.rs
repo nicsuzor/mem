@@ -510,8 +510,15 @@ pub struct Link {
 }
 
 impl Link {
+    /// Non-negative magnitude of the link: `|quantum| × probability` (`flow-rule.md` §2.2, §4.1).
     pub fn strength(&self) -> f64 {
-        self.quantum * self.probability
+        self.quantum.abs() * self.probability
+    }
+
+    /// True when the link's combined `effect` and `quantum` sign express a harm
+    /// (`(effect == Harms) XOR (quantum < 0)`).
+    pub fn is_effective_harms(&self) -> bool {
+        (self.effect == LinkEffect::Harms) ^ (self.quantum < 0.0)
     }
 
     pub fn target(&self) -> &str {
@@ -523,7 +530,7 @@ impl Link {
     }
 }
 
-/// A directed edge in the flow graph, running from the work to what it serves (flow-rule §5.1).
+/// A directed edge in the flow graph, running from the work to what it serves (flow-rule §4.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FlowEdge {
     /// Source node ID (the work / from node)
@@ -532,7 +539,7 @@ pub struct FlowEdge {
     pub dst: String,
     /// Link label
     pub label: LinkLabel,
-    /// Quantum in 0.0..=1.0
+    /// Quantum in -1.0..=1.0 (negative values reverse the edge's effect)
     pub quantum: f64,
     /// Probability in 0.0..=1.0
     pub probability: f64,
@@ -544,12 +551,18 @@ pub struct FlowEdge {
 }
 
 impl FlowEdge {
+    /// Non-negative magnitude of the edge: `|quantum| × probability`.
     pub fn strength(&self) -> f64 {
-        self.quantum * self.probability
+        self.quantum.abs() * self.probability
+    }
+
+    /// True when the edge's combined `effect` and `quantum` sign express a harm.
+    pub fn is_effective_harms(&self) -> bool {
+        (self.effect == LinkEffect::Harms) ^ (self.quantum < 0.0)
     }
 }
 
-/// A resolved link view for tool output (links_out / links_in, §7.2).
+/// A resolved link view for tool output (links_out / links_in, §6.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedLink {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -567,17 +580,24 @@ pub struct ResolvedLink {
     pub strength: f64,
 }
 
-/// Parse quantum: either a float in 0.0..=1.0 or an anchor word (§5.4).
+impl ResolvedLink {
+    /// True when the link's combined `effect` and `quantum` sign express a harm.
+    pub fn is_effective_harms(&self) -> bool {
+        (self.effect == LinkEffect::Harms) ^ (self.quantum < 0.0)
+    }
+}
+
+/// Parse quantum: either a float in -1.0..=1.0 or an anchor word (`flow-rule.md` §4.1, §4.4).
 pub fn parse_quantum_word_or_float(val: &serde_json::Value) -> Result<Option<f64>, String> {
     if val.is_null() {
         return Ok(None);
     }
     if let Some(n) = val.as_f64() {
-        if n.is_finite() && (0.0..=1.0).contains(&n) {
+        if n.is_finite() && (-1.0..=1.0).contains(&n) {
             return Ok(Some(n));
         } else {
             return Err(format!(
-                "quantum {n} out of range; expected float 0.0..=1.0"
+                "quantum {n} out of range; expected float -1.0..=1.0"
             ));
         }
     }
@@ -595,11 +615,11 @@ pub fn parse_quantum_word_or_float(val: &serde_json::Value) -> Result<Option<f64
             "none" => Ok(Some(0.00)),
             other => {
                 if let Ok(n) = other.parse::<f64>() {
-                    if n.is_finite() && (0.0..=1.0).contains(&n) {
+                    if n.is_finite() && (-1.0..=1.0).contains(&n) {
                         Ok(Some(n))
                     } else {
                         Err(format!(
-                            "quantum {n} out of range; expected float 0.0..=1.0"
+                            "quantum {n} out of range; expected float -1.0..=1.0"
                         ))
                     }
                 } else {
@@ -1003,7 +1023,7 @@ impl ContributesTo {
     /// - Impossible: 0.00
     pub fn numeric_weight(&self) -> f64 {
         if let Some(q) = self.quantum {
-            return q.min(1.0);
+            return q.clamp(-1.0, 1.0);
         }
         let base_weight = match self.stated_weight.to_lowercase().as_str() {
             "certain" | "almost certain" => 1.00,
@@ -3770,8 +3790,23 @@ mod flow_schema_tests {
             parse_quantum_word_or_float(&serde_json::json!("0.75")).unwrap(),
             Some(0.75)
         );
+        assert_eq!(
+            parse_quantum_word_or_float(&serde_json::json!(-0.1)).unwrap(),
+            Some(-0.1)
+        );
+        assert_eq!(
+            parse_quantum_word_or_float(&serde_json::json!(-1.0)).unwrap(),
+            Some(-1.0)
+        );
+        assert_eq!(
+            parse_quantum_word_or_float(&serde_json::json!("-0.6")).unwrap(),
+            Some(-0.6)
+        );
         assert!(parse_quantum_word_or_float(&serde_json::json!(1.5)).is_err());
-        assert!(parse_quantum_word_or_float(&serde_json::json!(-0.1)).is_err());
+        assert!(parse_quantum_word_or_float(&serde_json::json!(-1.01)).is_err());
+        assert!(parse_quantum_word_or_float(&serde_json::json!("-1.5")).is_err());
+        assert!(parse_quantum_word_or_float(&serde_json::json!("NaN")).is_err());
+        assert!(parse_quantum_word_or_float(&serde_json::json!("inf")).is_err());
         assert!(parse_quantum_word_or_float(&serde_json::json!("unknown")).is_err());
         assert_eq!(
             parse_quantum_word_or_float(&serde_json::Value::Null).unwrap(),
