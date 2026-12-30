@@ -1369,3 +1369,274 @@ fn test_create_target_emits_knowledge_updated_not_task_created_and_decompose_acc
         "decompose_task subtask must emit task.created with role='reviewer': {events:?}"
     );
 }
+
+fn http_post_raw(
+    port: u16,
+    path: &str,
+    body: &str,
+    extra_headers: &[(&str, &str)],
+) -> (u16, String) {
+    let mut stream = connect_with_timeout(port, IO_TIMEOUT);
+    let mut req = format!(
+        "POST {path} HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n",
+        body.len()
+    );
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("Connection: close\r\n\r\n");
+    req.push_str(body);
+
+    stream
+        .write_all(req.as_bytes())
+        .expect("write HTTP POST request");
+    stream.flush().expect("flush HTTP POST request");
+
+    let mut raw = Vec::new();
+    let deadline = Instant::now() + IO_TIMEOUT;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "HTTP POST {path} timed out reading response"
+        );
+        let mut buf = [0u8; 4096];
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                panic!("HTTP POST {path} read timed out: {e}");
+            }
+            Err(e) => panic!("HTTP POST {path} read error: {e}"),
+        }
+    }
+
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let (head, resp_body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("invalid HTTP status line in response:\n{text}"));
+    (status, resp_body.to_string())
+}
+
+#[test]
+fn test_post_events_ingestion_validation_sse_broadcast_and_mcp_attribution() {
+    let (_temp_dir, pkb_root, db_path) = create_test_pkb();
+    let server = TestServer::start(&pkb_root, &db_path, &[]);
+    let port = server.port;
+
+    // 1. Validation failures must return 400 Bad Request
+    for (label, bad_body) in [
+        ("malformed json", "{not json".to_string()),
+        (
+            "missing event_type",
+            json!({"summary": "hello"}).to_string(),
+        ),
+        (
+            "blank event_type",
+            json!({"event_type": "   ", "summary": "hello"}).to_string(),
+        ),
+        (
+            "newline in event_type",
+            json!({"event_type": "bad\nevent", "summary": "hello"}).to_string(),
+        ),
+        (
+            "missing summary",
+            json!({"event_type": "external.ok"}).to_string(),
+        ),
+        (
+            "blank summary",
+            json!({"event_type": "external.ok", "summary": " \n\t "}).to_string(),
+        ),
+        (
+            "wrong type for artifacts",
+            json!({"event_type": "external.ok", "summary": "ok", "artifacts": "not-an-array"})
+                .to_string(),
+        ),
+    ] {
+        let (status, resp_body) = http_post_raw(port, "/events", &bad_body, &[]);
+        assert_eq!(
+            status, 400,
+            "POST /events ({label}) must return 400, got {status}: {resp_body}"
+        );
+    }
+
+    // 2. Open SSE listener on extproj before posting
+    let mut sse = SseClient::connect(port, "/events?project=extproj&since_seq=0");
+
+    // 3. POST /events with full generic payload + overly long multi-line summary (must truncate)
+    let long_summary = format!("Line 1 {}\nLine 2\nLine 3 dropped", "x".repeat(320));
+    let full_payload = json!({
+        "event_type": "external.job.completed",
+        "summary": long_summary,
+        "project": "ExtProj",
+        "role": "ci",
+        "actor": "pipeline-bot",
+        "task_id": "ext-task-1",
+        "doc_id": "ext-doc-1",
+        "verdict_id": "v-1",
+        "artifacts": ["https://example.com/run/42", "https://example.com/run/42"],
+        "client_name": "external-service",
+        "user_agent": "ExternalService/1.2",
+        "session_id": "ext-sess-1",
+        "trace_id": "11111111111111111111111111111111"
+    })
+    .to_string();
+    let (status1, body1) = http_post_raw(port, "/events", &full_payload, &[]);
+    assert_eq!(status1, 201, "POST /events full payload failed: {body1}");
+    let rec1: Value = serde_json::from_str(&body1).expect("201 response JSON");
+    assert_eq!(rec1["event_type"], json!("external.job.completed"));
+    assert_eq!(rec1["project"], json!("extproj"));
+    assert_eq!(rec1["role"], json!("ci"));
+    assert_eq!(rec1["actor"], json!("pipeline-bot"));
+    assert_eq!(rec1["task_id"], json!("ext-task-1"));
+    assert_eq!(rec1["doc_id"], json!("ext-doc-1"));
+    assert_eq!(rec1["verdict_id"], json!("v-1"));
+    assert_eq!(rec1["artifacts"], json!(["https://example.com/run/42"]));
+    assert_eq!(rec1["client_name"], json!("external-service"));
+    assert_eq!(rec1["user_agent"], json!("ExternalService/1.2"));
+    assert_eq!(rec1["session_id"], json!("ext-sess-1"));
+    assert_eq!(rec1["trace_id"], json!("11111111111111111111111111111111"));
+    let s1 = rec1["summary"].as_str().unwrap();
+    assert!(
+        s1.len() <= 280 && s1.ends_with("..."),
+        "summary not truncated: {s1:?}"
+    );
+    assert!(
+        !s1.contains("Line 3"),
+        "third line must be truncated: {s1:?}"
+    );
+
+    let frame1 = sse.next_frame(SSE_TIMEOUT);
+    assert_eq!(frame1.event.as_deref(), Some("external.job.completed"));
+    assert_eq!(frame1.id.as_deref(), Some(rec1["seq"].to_string().as_str()));
+    assert_eq!(frame1.data, rec1);
+
+    // 4. POST /events with minimal JSON + HTTP header attribution fallbacks
+    let hdr_payload = json!({
+        "event_type": "external.heartbeat",
+        "summary": "Service healthy",
+        "project": "extproj"
+    })
+    .to_string();
+    let (status2, body2) = http_post_raw(
+        port,
+        "/events",
+        &hdr_payload,
+        &[
+            ("X-Client-Name", "hdr-client"),
+            ("User-Agent", "HeaderAgent/2.0"),
+            ("X-Session-Id", "hdr-sess-2"),
+            (
+                "traceparent",
+                "00-22222222222222222222222222222222-3333333333333333-01",
+            ),
+        ],
+    );
+    assert_eq!(status2, 201, "POST /events header fallback failed: {body2}");
+    let rec2: Value = serde_json::from_str(&body2).expect("201 header fallback JSON");
+    assert_eq!(rec2["client_name"], json!("hdr-client"));
+    assert_eq!(rec2["user_agent"], json!("HeaderAgent/2.0"));
+    assert_eq!(rec2["session_id"], json!("hdr-sess-2"));
+    assert_eq!(rec2["trace_id"], json!("22222222222222222222222222222222"));
+    assert!(rec2["actor"].is_null());
+
+    let frame2 = sse.next_frame(SSE_TIMEOUT);
+    assert_eq!(frame2.data, rec2);
+
+    // 5. POST /events with minimal JSON and no attribution headers returns nulls consistently
+    let min_payload = json!({
+        "event_type": "external.bare",
+        "summary": "Minimal event",
+        "project": "extproj"
+    })
+    .to_string();
+    let (status3, body3) = http_post_raw(port, "/events", &min_payload, &[]);
+    assert_eq!(status3, 201, "POST /events minimal failed: {body3}");
+    let rec3: Value = serde_json::from_str(&body3).expect("201 minimal JSON");
+    assert!(rec3["client_name"].is_null());
+    assert!(rec3["user_agent"].is_null());
+    assert!(rec3["session_id"].is_null());
+    assert!(rec3["trace_id"].is_null());
+    assert!(rec3["actor"].is_null());
+    let frame3 = sse.next_frame(SSE_TIMEOUT);
+    assert_eq!(frame3.data, rec3);
+
+    // 6. Real HTTP POST /mcp mutation carries HTTP headers + _meta clientInfo into both feed & SSE
+    let mcp_body = json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "tools/call",
+        "params": {
+            "name": "create",
+            "arguments": {
+                "title": "HTTP Attributed Doc",
+                "type": "knowledge",
+                "slug": "http-attributed-doc",
+                "project": "extproj",
+                "body": "Written over HTTP MCP."
+            },
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": {
+                    "name": "http-mcp-surface",
+                    "version": "1.0"
+                }
+            }
+        }
+    })
+    .to_string();
+    let (mcp_status, mcp_resp_raw) = http_post_raw(
+        port,
+        "/mcp",
+        &mcp_body,
+        &[
+            ("Accept", "application/json, text/event-stream"),
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "create"),
+            ("X-Forwarded-User-Agent", "HostedSurface/4.2"),
+            ("X-Session-Id", "http-sess-99"),
+            (
+                "traceparent",
+                "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01",
+            ),
+        ],
+    );
+    assert_eq!(mcp_status, 200, "POST /mcp create failed: {mcp_resp_raw}");
+
+    let frame4 = sse.next_frame(SSE_TIMEOUT);
+    assert_eq!(frame4.event.as_deref(), Some("knowledge.updated"));
+    assert_eq!(frame4.data["client_name"], json!("http-mcp-surface"));
+    assert_eq!(frame4.data["user_agent"], json!("HostedSurface/4.2"));
+    assert_eq!(frame4.data["session_id"], json!("http-sess-99"));
+    assert_eq!(
+        frame4.data["trace_id"],
+        json!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    assert_eq!(frame4.data["actor"], json!("http-sess-99"));
+    drop(sse);
+
+    // 7. MCP feed tool returns all 4 events with full attribution fields
+    let feed_page = call_tool_ok(
+        port,
+        100,
+        "feed",
+        json!({"project": "extproj", "since_seq": 0, "limit": 50}),
+    );
+    let feed_events = feed_page["events"].as_array().expect("events array");
+    assert_eq!(feed_events.len(), 4);
+    assert_eq!(feed_events[0], rec1);
+    assert_eq!(feed_events[1], rec2);
+    assert_eq!(feed_events[2], rec3);
+    assert_eq!(feed_events[3], frame4.data);
+}

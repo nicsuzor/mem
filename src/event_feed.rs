@@ -29,7 +29,11 @@ CREATE TABLE IF NOT EXISTS events (
     doc_id TEXT,
     verdict_id TEXT,
     artifacts TEXT NOT NULL,
-    summary TEXT NOT NULL
+    summary TEXT NOT NULL,
+    client_name TEXT,
+    user_agent TEXT,
+    session_id TEXT,
+    trace_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_project_seq ON events(project, seq);
 ";
@@ -80,6 +84,14 @@ pub struct EventRecord {
     pub verdict_id: Option<String>,
     pub artifacts: Vec<String>,
     pub summary: String,
+    #[serde(default)]
+    pub client_name: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub trace_id: Option<String>,
 }
 
 /// Input payload used to record a new event.
@@ -94,6 +106,10 @@ pub struct NewEvent {
     pub verdict_id: Option<String>,
     pub artifacts: Vec<String>,
     pub summary: String,
+    pub client_name: Option<String>,
+    pub user_agent: Option<String>,
+    pub session_id: Option<String>,
+    pub trace_id: Option<String>,
 }
 
 /// Result of a feed query along with the current head sequence number across the event log.
@@ -146,11 +162,29 @@ impl EventFeed {
         .context("failed to configure SQLite WAL pragmas")?;
         conn.execute_batch(SCHEMA_SQL)
             .context("failed to initialize events schema")?;
+        Self::migrate_schema(&conn)?;
         let (tx, _) = broadcast::channel(DEFAULT_BROADCAST_CAPACITY);
         Ok(Self {
             conn: Arc::new(parking_lot::Mutex::new(conn)),
             tx,
         })
+    }
+
+    fn migrate_schema(conn: &Connection) -> Result<()> {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(events)")
+            .context("failed to inspect events table schema")?;
+        let existing: std::collections::HashSet<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<_>>()
+            .context("failed to read events table columns")?;
+        for col in ["client_name", "user_agent", "session_id", "trace_id"] {
+            if !existing.contains(col) {
+                conn.execute(&format!("ALTER TABLE events ADD COLUMN {col} TEXT"), [])
+                    .with_context(|| format!("failed to add events.{col} column"))?;
+            }
+        }
+        Ok(())
     }
 
     fn clean_opt(val: Option<String>) -> Option<String> {
@@ -166,6 +200,10 @@ impl EventFeed {
         let task_id = Self::clean_opt(event.task_id);
         let doc_id = Self::clean_opt(event.doc_id);
         let verdict_id = Self::clean_opt(event.verdict_id);
+        let client_name = Self::clean_opt(event.client_name);
+        let user_agent = Self::clean_opt(event.user_agent);
+        let session_id = Self::clean_opt(event.session_id);
+        let trace_id = Self::clean_opt(event.trace_id);
 
         let mut artifacts = Vec::new();
         for item in event.artifacts {
@@ -183,8 +221,8 @@ impl EventFeed {
 
         let conn = self.conn.lock();
         conn.execute(
-            "INSERT INTO events (timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO events (timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary, client_name, user_agent, session_id, trace_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 timestamp,
                 event_type,
@@ -196,6 +234,10 @@ impl EventFeed {
                 verdict_id,
                 artifacts_json,
                 summary,
+                client_name,
+                user_agent,
+                session_id,
+                trace_id,
             ],
         )
         .context("failed to insert event record")?;
@@ -213,6 +255,10 @@ impl EventFeed {
             verdict_id,
             artifacts,
             summary,
+            client_name,
+            user_agent,
+            session_id,
+            trace_id,
         };
         // Broadcast while holding the SQLite write mutex so subscriber order matches seq order.
         let _ = self.tx.send(record.clone());
@@ -313,6 +359,10 @@ impl EventFeed {
             verdict_id: row.get(8)?,
             artifacts,
             summary: row.get(10)?,
+            client_name: row.get(11)?,
+            user_agent: row.get(12)?,
+            session_id: row.get(13)?,
+            trace_id: row.get(14)?,
         })
     }
 
@@ -336,7 +386,7 @@ impl EventFeed {
             }
         }
         let mut sql = String::from(
-            "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary FROM events",
+            "SELECT seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary, client_name, user_agent, session_id, trace_id FROM events",
         );
         if !clauses.is_empty() {
             sql.push_str(" WHERE ");
@@ -666,5 +716,83 @@ mod tests {
         for pair in alpha_received.windows(2) {
             assert!(pair[1] > pair[0], "seqs must be strictly monotonic");
         }
+    }
+
+    #[test]
+    fn test_legacy_schema_migration_preserves_rows_and_seqs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = events_db_path(&dir.path().join("legacy.bin"));
+
+        // Seed a legacy 11-column SQLite database without the 4 attribution columns.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE events (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    project TEXT,
+                    role TEXT,
+                    actor TEXT,
+                    task_id TEXT,
+                    doc_id TEXT,
+                    verdict_id TEXT,
+                    artifacts TEXT NOT NULL,
+                    summary TEXT NOT NULL
+                );
+                INSERT INTO events (seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary)
+                VALUES (7, '2026-01-01T00:00:00Z', 'task.created', 'alpha', 'builder', 'legacy-actor', 't-7', NULL, NULL, '[]', 'Legacy task 7');
+                INSERT INTO events (seq, timestamp, event_type, project, role, actor, task_id, doc_id, verdict_id, artifacts, summary)
+                VALUES (12, '2026-01-02T00:00:00Z', 'knowledge.updated', 'alpha', NULL, NULL, NULL, 'd-12', NULL, '[]', 'Legacy doc 12');",
+            )
+            .unwrap();
+        }
+
+        // Opening EventFeed migrates in place without disturbing rows or sequence numbers.
+        let feed = EventFeed::open(&db_path).unwrap();
+        let before = feed.query(Some("alpha"), Some(0), 10).unwrap();
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0].seq, 7);
+        assert_eq!(before[0].actor.as_deref(), Some("legacy-actor"));
+        assert_eq!(before[0].client_name, None);
+        assert_eq!(before[0].user_agent, None);
+        assert_eq!(before[0].session_id, None);
+        assert_eq!(before[0].trace_id, None);
+        assert_eq!(before[1].seq, 12);
+        assert_eq!(before[1].doc_id.as_deref(), Some("d-12"));
+        assert_eq!(before[1].client_name, None);
+        assert_eq!(feed.latest_seq().unwrap(), 12);
+
+        // Emitting a new event advances seq monotonically past 12 and persists attribution.
+        let emitted = feed
+            .emit(NewEvent {
+                event_type: "comment.posted".into(),
+                project: Some("alpha".into()),
+                actor: Some("claude-code".into()),
+                summary: "Post-migration event".into(),
+                client_name: Some("claude-code".into()),
+                user_agent: Some("ClaudeCode/2.1.0".into()),
+                session_id: Some("sess-13".into()),
+                trace_id: Some("4bf92f3577b34da6a3ce929d0e0e4736".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(emitted.seq > 12);
+        assert_eq!(emitted.client_name.as_deref(), Some("claude-code"));
+        assert_eq!(emitted.user_agent.as_deref(), Some("ClaudeCode/2.1.0"));
+        assert_eq!(emitted.session_id.as_deref(), Some("sess-13"));
+        assert_eq!(
+            emitted.trace_id.as_deref(),
+            Some("4bf92f3577b34da6a3ce929d0e0e4736")
+        );
+
+        // Re-opening is idempotent and preserves all rows and attribution fields.
+        drop(feed);
+        let reopened = EventFeed::open(&db_path).unwrap();
+        let all = reopened.query(Some("alpha"), Some(0), 10).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].seq, 7);
+        assert_eq!(all[1].seq, 12);
+        assert_eq!(all[2], emitted);
     }
 }
