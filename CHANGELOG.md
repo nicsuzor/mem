@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-pre.28](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.27...mem-v2.0.0-pre.28) (2026-12-30)
+
+
+### Features
+
+* **feed:** persist caller attribution on events and add generic POST /events ([#1012](https://github.com/nicsuzor/mem/issues/1012)) ([a82b0c1](https://github.com/nicsuzor/mem/commit/a82b0c1b98a4ed4a2e7d0fd3232ecf4f84750f00)), closes [#1011](https://github.com/nicsuzor/mem/issues/1011)
+* **flow:** allow signed link quantum in -1..=1 and update design specs ([#1010](https://github.com/nicsuzor/mem/issues/1010)) ([6e9e64d](https://github.com/nicsuzor/mem/commit/6e9e64dfa884763b6b394aa718418dafa74bac21)), closes [#1009](https://github.com/nicsuzor/mem/issues/1009)
+
+
+### Bug Fixes
+
+* **search:** align chunk sizing, overlap, and reranker token cap ([#951](https://github.com/nicsuzor/mem/issues/951)) ([#1002](https://github.com/nicsuzor/mem/issues/1002)) ([d079de3](https://github.com/nicsuzor/mem/commit/d079de344111ef73a996dec50df306b20ef0e24c))
+
 ## [2.0.0-pre.27](https://github.com/nicsuzor/mem/compare/mem-v2.0.0-pre.26...mem-v2.0.0-pre.27) (2026-12-26)
 
 
