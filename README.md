@@ -62,7 +62,7 @@ flowchart LR
     subgraph server["pkb mcp"]
         stdio["Standard input and output"]
         mcp["POST /mcp"]
-        events["GET /events"]
+        events["GET / POST /events"]
         health["GET /health"]
         tools["Tools: search, read, write, tasks"]
     end
@@ -89,7 +89,8 @@ flowchart LR
 | Route | Purpose |
 | --- | --- |
 | `POST /mcp` | The MCP endpoint. Each request is independent; the server keeps no session. |
-| `GET /events` | A live stream (server-sent events) of changes to notes and tasks. Pass `?since_seq=N` or a `Last-Event-ID` header to replay missed events, and `?project=` to filter. |
+| `GET /events` | A live stream (server-sent events) of changes to notes, tasks, and external activity events. Pass `?since_seq=N` or a `Last-Event-ID` header to replay missed events, and `?project=` to filter. |
+| `POST /events` | Ingest a generic JSON activity event (`event_type`, `summary`, and optional attribution/reference fields), returning `201 Created` with the persisted record and broadcasting it to `GET /events` subscribers. |
 | `GET /health` | Returns `200` when the index and model are ready, `503` otherwise. |
 
 The server accepts MCP revision `2026-07-28`, where a client calls `server/discover` and then sends each request on its own, and the older revisions `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`, where a client starts with `initialize`. Over HTTP, send the revision in the `MCP-Protocol-Version` header. There is no login: the server listens on `127.0.0.1` by default and rejects requests whose `Host` header is not local unless you list other names with `--allowed-hosts`.

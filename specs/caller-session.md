@@ -12,7 +12,7 @@ tags: [spec, mcp, otel, observability, sessions]
 
 ## Giving Effect
 
-- PKB MCP server (Rust, `nicsuzor/mem`): `src/otel/client_context.rs` resolves caller session and client identity per request, and `src/mcp_server/mod.rs` records attribution on server spans, strips envelope keys centrally, and forwards extracted context to handlers while allowing unattributed calls.
+- PKB MCP server (Rust, `nicsuzor/mem`): `src/otel/client_context.rs` resolves caller session and client identity per request, and `src/mcp_server/mod.rs` records attribution on server spans, strips envelope keys centrally, propagates caller attribution and active trace IDs into event-feed records (`src/event_feed.rs`), and forwards extracted context to handlers while allowing unattributed calls.
 
 ## Purpose
 
@@ -46,3 +46,5 @@ As a PKB operator, I want stateless `/mcp` calls to carry verified client identi
 
 - **AC-3.1** Client identity (`client_name`) is extracted per request from `_meta["io.modelcontextprotocol/clientInfo"]["name"]` (with `x-client-name` header fallback) and recorded on server telemetry spans statelessly without persistent transport sessions.
 - **AC-3.2** Caller-supplied `_client` in tool arguments is always stripped by `execute_tool_call` so callers cannot spoof client identity.
+- **AC-3.3** User-Agent (`user_agent`) is extracted from HTTP headers preferring `x-forwarded-user-agent` with fallback to `user-agent`, recorded on server spans as `user_agent.original` and persisted on event-feed records.
+- **AC-3.4** Every MCP mutation event persisted to `.events.db` records nullable `client_name`, `user_agent`, `session_id`, and active `trace_id` (from the active server span or valid parent `traceparent`). Event `actor` uses an explicit tool `assignee` when supplied and otherwise falls back to verified transport/protocol caller identity (`_meta.caller`, `_meta.agent_id`, header/protocol `_meta` `baggage["agent.id"]`, `x-agent-id`, verified `session_id`, or verified `client_name`). Tool argument envelopes (`_client`, `arguments["_meta"]`, `arguments["_session"]`, legacy `session_id`, or `arguments["caller"]`) never populate `actor`, `client_name`, or `user_agent`.

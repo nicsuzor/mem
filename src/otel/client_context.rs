@@ -91,6 +91,9 @@ pub struct ClientContext {
     pub antigravity_root_conversation_id: Option<String>,
     pub antigravity_conversation_id: Option<String>,
     pub baggage_entries: Vec<(String, String)>,
+    /// Verified caller identity derived strictly from transport headers and
+    /// protocol-level `_meta` (never from tool arguments).
+    pub verified_actor: Option<String>,
 }
 
 fn non_empty_trimmed(s: &str) -> Option<String> {
@@ -260,6 +263,14 @@ fn extract_from_meta_map(
 }
 
 impl ClientContext {
+    /// Extract client and trace context from HTTP headers alone (for non-MCP HTTP endpoints).
+    pub fn extract_headers(headers: &http::HeaderMap) -> Self {
+        let mut req = http::Request::builder().body(()).expect("empty request");
+        *req.headers_mut() = headers.clone();
+        let (parts, _) = req.into_parts();
+        Self::extract(Some(&parts), None, &serde_json::Value::Null)
+    }
+
     pub fn extract(
         parts: Option<&Parts>,
         meta: Option<&rmcp::model::RequestMetaObject>,
@@ -270,6 +281,7 @@ impl ClientContext {
         let mut hdr_ctx = None;
         let mut header_session = None;
         let mut header_baggage_session = None;
+        let mut header_baggage_agent = None;
         let mut header_agent = None;
         let mut header_prompt = None;
         let mut header_client = None;
@@ -282,6 +294,7 @@ impl ClientContext {
             let (ctx, hdr_baggage) = extract_trace_and_baggage(&extractor);
             hdr_ctx = ctx;
             header_baggage_session = hdr_baggage.get("session.id").cloned();
+            header_baggage_agent = hdr_baggage.get("agent.id").cloned();
             for (k, v) in hdr_baggage {
                 merged_baggage.insert(k, v);
             }
@@ -326,6 +339,7 @@ impl ClientContext {
             forwarded_user_agent = parts
                 .headers
                 .get("x-forwarded-user-agent")
+                .or_else(|| parts.headers.get(http::header::USER_AGENT))
                 .and_then(|v| v.to_str().ok())
                 .and_then(non_empty_trimmed);
         }
@@ -342,6 +356,7 @@ impl ClientContext {
         let meta_fields = meta
             .map(|m| extract_from_meta_map(&m.0 .0, m.client_info().as_ref()))
             .unwrap_or_default();
+        let meta_baggage_agent = meta_fields.baggage.get("agent.id").cloned();
         for (k, v) in meta_fields.baggage {
             merged_baggage.insert(k, v);
         }
@@ -386,6 +401,27 @@ impl ClientContext {
         let baggage_agent = merged_baggage.get("agent.id").cloned();
         let baggage_prompt = merged_baggage.get("prompt.id").cloned();
 
+        let client_name = meta_fields.client_name.or(header_client);
+
+        let verified_session_id = meta_fields
+            .baggage_session_id
+            .clone()
+            .or_else(|| meta_fields.session_id.clone())
+            .or_else(|| header_baggage_session.clone())
+            .or_else(|| header_session.clone())
+            .or_else(|| meta_fields.antigravity_conversation_id.clone())
+            .or_else(|| meta_fields.antigravity_root_conversation_id.clone());
+
+        let verified_actor = meta_fields
+            .caller
+            .clone()
+            .or_else(|| meta_fields.agent_id.clone())
+            .or(meta_baggage_agent)
+            .or(header_baggage_agent)
+            .or_else(|| header_agent.clone())
+            .or(verified_session_id)
+            .or_else(|| client_name.clone());
+
         let agent_id = meta_fields
             .agent_id
             .or(args_meta_fields.agent_id)
@@ -403,7 +439,6 @@ impl ClientContext {
             .or(args_meta_fields.caller)
             .or(arg_obj_caller)
             .or(legacy_arg_caller);
-        let client_name = meta_fields.client_name.or(header_client);
         let client_version = meta_fields.client_version;
         let mcp_protocol_version = meta_fields
             .mcp_protocol_version
@@ -466,6 +501,7 @@ impl ClientContext {
             antigravity_root_conversation_id,
             antigravity_conversation_id,
             baggage_entries,
+            verified_actor,
         }
     }
 }
@@ -870,5 +906,58 @@ mod tests {
         let (parts, _) = req.into_parts();
         let cx = ClientContext::extract(Some(&parts), None, &json!({}));
         assert_eq!(cx.task_id.as_deref(), Some("baggage-task"));
+    }
+
+    #[test]
+    fn test_user_agent_fallback_and_verified_actor_anti_spoofing() {
+        // 1. Standard User-Agent header populates forwarded_user_agent when x-forwarded-user-agent is absent.
+        let req_ua = Request::builder()
+            .header("user-agent", "DirectClient/1.0")
+            .header("x-client-name", "direct-client")
+            .body(())
+            .unwrap();
+        let (parts_ua, _) = req_ua.into_parts();
+        let cx_ua = ClientContext::extract(Some(&parts_ua), None, &json!({}));
+        assert_eq!(
+            cx_ua.forwarded_user_agent.as_deref(),
+            Some("DirectClient/1.0")
+        );
+        assert_eq!(cx_ua.client_name.as_deref(), Some("direct-client"));
+        assert_eq!(cx_ua.verified_actor.as_deref(), Some("direct-client"));
+
+        // 2. x-forwarded-user-agent takes precedence over User-Agent.
+        let req_both = Request::builder()
+            .header("x-forwarded-user-agent", "OriginalBrowser/2.0")
+            .header("user-agent", "ReverseProxy/1.0")
+            .body(())
+            .unwrap();
+        let (parts_both, _) = req_both.into_parts();
+        let cx_both = ClientContext::extract(Some(&parts_both), None, &json!({}));
+        assert_eq!(
+            cx_both.forwarded_user_agent.as_deref(),
+            Some("OriginalBrowser/2.0")
+        );
+
+        // 3. Tool arguments alone (_client, _meta, _session, caller, session_id) must never set verified_actor or client_name.
+        let spoof_args = json!({
+            "_client": { "name": "spoofed-client" },
+            "_meta": {
+                "io.modelcontextprotocol/clientInfo": { "name": "spoofed-meta-client" },
+                "caller": "spoofed-caller",
+                "agent_id": "spoofed-agent",
+                "session_id": "spoofed-meta-session"
+            },
+            "_session": {
+                "session_id": "spoofed-arg-session",
+                "agent_id": "spoofed-arg-agent",
+                "caller": "spoofed-arg-caller"
+            },
+            "caller": "spoofed-top-caller",
+            "session_id": "spoofed-legacy-session"
+        });
+        let cx_spoof = ClientContext::extract(None, None, &spoof_args);
+        assert_eq!(cx_spoof.client_name, None);
+        assert_eq!(cx_spoof.forwarded_user_agent, None);
+        assert_eq!(cx_spoof.verified_actor, None);
     }
 }

@@ -631,3 +631,223 @@ async fn test_task_summary_accepts_injected_baggage_and_client_info() {
         "status must not reject injected _baggage_session_id or _client: {res:?}"
     );
 }
+
+#[tokio::test]
+async fn test_event_feed_caller_attribution_trace_id_and_anti_spoofing() {
+    let _lock = crate::mcp_server::tests::otel_spans_tests::OTEL_TEST_MUTEX
+        .lock()
+        .await;
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    opentelemetry::global::set_tracer_provider(provider.clone());
+    opentelemetry::global::set_text_map_propagator(
+        opentelemetry_sdk::propagation::TraceContextPropagator::new(),
+    );
+
+    let server = build_session_test_server();
+
+    // 1. Full transport + protocol _meta attribution with explicit traceparent on knowledge create
+    let trace_id_hex = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let traceparent = format!("00-{trace_id_hex}-00f067aa0ba902b7-01");
+    let mut meta_map = serde_json::Map::new();
+    meta_map.insert("baggage".to_string(), json!("session.id=sess-attr-1"));
+    meta_map.insert(
+        "io.modelcontextprotocol/clientInfo".to_string(),
+        json!({"name": "claude-code", "version": "2.1.0"}),
+    );
+    let meta = make_meta(meta_map);
+    let req = http::Request::builder()
+        .header("x-forwarded-user-agent", "ClaudeCode/2.1.0")
+        .header("traceparent", &traceparent)
+        .body(())
+        .unwrap();
+    let parts = req.into_parts().0;
+
+    let created_note = server
+        .execute_tool_call(
+            "create",
+            &json!({
+                "title": "Attributed Note",
+                "type": "knowledge",
+                "slug": "attributed-note",
+                "project": "attrproj",
+                "body": "Body text."
+            }),
+            Some(&parts),
+            Some(&meta),
+        )
+        .await
+        .expect("create note with attribution");
+    assert!(!created_note.is_error.unwrap_or(false));
+    let note_id = created_note.structured_content.as_ref().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 2. Hosted client without session_id or traceparent uses User-Agent fallback and active span trace_id
+    let mut web_meta_map = serde_json::Map::new();
+    web_meta_map.insert(
+        "io.modelcontextprotocol/clientInfo".to_string(),
+        json!({"name": "web-mcp-client", "version": "1.0"}),
+    );
+    let web_meta = make_meta(web_meta_map);
+    let web_req = http::Request::builder()
+        .header("user-agent", "WebClient/3.0")
+        .body(())
+        .unwrap();
+    let web_parts = web_req.into_parts().0;
+
+    let created_task = server
+        .execute_tool_call(
+            "create_task",
+            &json!({
+                "title": "Web Client Task",
+                "slug": "web-client-task",
+                "project": "attrproj",
+                "status": "ready",
+                "allow_missing_parent": true,
+                "body": "## Acceptance\n- [x] Done\n"
+            }),
+            Some(&web_parts),
+            Some(&web_meta),
+        )
+        .await
+        .expect("create_task from web client");
+    assert!(!created_task.is_error.unwrap_or(false));
+    let task_id = created_task.structured_content.as_ref().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 3. Explicit assignee on claim_task wins for actor; release_task uses verified x-agent-id
+    let worker_req = http::Request::builder()
+        .header("x-client-name", "cli-runner")
+        .header("x-session-id", "sess-cli-2")
+        .header("x-agent-id", "runner-agent")
+        .header("user-agent", "CliRunner/0.5")
+        .body(())
+        .unwrap();
+    let worker_parts = worker_req.into_parts().0;
+
+    let claimed = server
+        .execute_tool_call(
+            "claim_task",
+            &json!({"id": task_id, "assignee": "explicit-worker"}),
+            Some(&worker_parts),
+            None,
+        )
+        .await
+        .expect("claim_task");
+    assert!(!claimed.is_error.unwrap_or(false));
+
+    let released = server
+        .execute_tool_call(
+            "release_task",
+            &json!({"id": task_id, "status": "done", "summary": "Finished"}),
+            Some(&worker_parts),
+            None,
+        )
+        .await
+        .expect("release_task");
+    assert!(!released.is_error.unwrap_or(false));
+
+    // 4. Spoofed tool arguments without transport headers or protocol _meta must not set actor/client_name/user_agent
+    let spoof = server
+        .execute_tool_call(
+            "feed",
+            &json!({
+                "post_comment": "Spoof attempt",
+                "project": "attrproj",
+                "_client": { "name": "spoofed-client" },
+                "_meta": {
+                    "io.modelcontextprotocol/clientInfo": { "name": "spoofed-meta-client" },
+                    "caller": "spoofed-caller",
+                    "agent_id": "spoofed-agent"
+                },
+                "_session": {
+                    "session_id": "arg-only-sess",
+                    "caller": "spoofed-session-caller",
+                    "agent_id": "spoofed-session-agent"
+                }
+            }),
+            None,
+            None,
+        )
+        .await
+        .expect("feed post_comment with spoofed args");
+    assert!(!spoof.is_error.unwrap_or(false));
+
+    let feed_res = server
+        .execute_tool_call(
+            "feed",
+            &json!({"project": "attrproj", "since_seq": 0, "limit": 50}),
+            None,
+            None,
+        )
+        .await
+        .expect("query attrproj feed");
+    let events = feed_res.structured_content.as_ref().unwrap()["events"]
+        .as_array()
+        .expect("events array");
+
+    let note_ev = events
+        .iter()
+        .find(|e| e["event_type"] == "knowledge.updated" && e["doc_id"] == json!(note_id))
+        .expect("knowledge.updated event for attributed note");
+    assert_eq!(note_ev["actor"], json!("sess-attr-1"));
+    assert_eq!(note_ev["client_name"], json!("claude-code"));
+    assert_eq!(note_ev["user_agent"], json!("ClaudeCode/2.1.0"));
+    assert_eq!(note_ev["session_id"], json!("sess-attr-1"));
+    assert_eq!(note_ev["trace_id"], json!(trace_id_hex));
+
+    let task_ev = events
+        .iter()
+        .find(|e| e["event_type"] == "task.created" && e["task_id"] == json!(task_id))
+        .expect("task.created event for web client task");
+    assert_eq!(task_ev["actor"], json!("web-mcp-client"));
+    assert_eq!(task_ev["client_name"], json!("web-mcp-client"));
+    assert_eq!(task_ev["user_agent"], json!("WebClient/3.0"));
+    assert!(task_ev["session_id"].is_null());
+    let web_trace = task_ev["trace_id"]
+        .as_str()
+        .expect("active server span trace_id must be recorded");
+    assert_eq!(web_trace.len(), 32);
+    assert_ne!(web_trace, "00000000000000000000000000000000");
+
+    let claim_ev = events
+        .iter()
+        .find(|e| e["event_type"] == "task.claimed" && e["task_id"] == json!(task_id))
+        .expect("task.claimed event");
+    assert_eq!(claim_ev["actor"], json!("explicit-worker"));
+    assert_eq!(claim_ev["client_name"], json!("cli-runner"));
+    assert_eq!(claim_ev["user_agent"], json!("CliRunner/0.5"));
+    assert_eq!(claim_ev["session_id"], json!("sess-cli-2"));
+
+    let release_ev = events
+        .iter()
+        .find(|e| e["event_type"] == "task.released" && e["task_id"] == json!(task_id))
+        .expect("task.released event");
+    assert_eq!(release_ev["actor"], json!("runner-agent"));
+    assert_eq!(release_ev["client_name"], json!("cli-runner"));
+    assert_eq!(release_ev["session_id"], json!("sess-cli-2"));
+
+    let spoof_ev = events
+        .iter()
+        .find(|e| e["event_type"] == "comment.posted" && e["summary"] == json!("Spoof attempt"))
+        .expect("comment.posted spoof attempt event");
+    assert!(
+        spoof_ev["actor"].is_null(),
+        "spoofed args must not populate actor: {spoof_ev}"
+    );
+    assert!(
+        spoof_ev["client_name"].is_null(),
+        "spoofed args must not populate client_name: {spoof_ev}"
+    );
+    assert!(
+        spoof_ev["user_agent"].is_null(),
+        "spoofed args must not populate user_agent: {spoof_ev}"
+    );
+    assert_eq!(spoof_ev["session_id"], json!("arg-only-sess"));
+}

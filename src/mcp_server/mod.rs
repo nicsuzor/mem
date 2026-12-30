@@ -2769,8 +2769,13 @@ impl PkbSearchServer {
         let dispatch_args = if already_entered {
             args
         } else {
+            let current_otel_cx = opentelemetry::Context::current();
+            let fallback_trace_id =
+                Self::extract_valid_trace_id(&current_otel_cx, &current_otel_cx, None);
             let fallback_cx = DispatchCallerContext {
                 session_id: extract_fallback_session_from_args(args),
+                trace_id: fallback_trace_id,
+                ..Default::default()
             };
             _guard = Some(CallerContextGuard::enter(fallback_cx));
             let (stripped, _) = strip_envelope_and_legacy_keys(args);
@@ -3142,8 +3147,17 @@ impl PkbSearchServer {
                 let _guard = cx.clone().attach();
 
                 let (clean_args, _) = strip_envelope_and_legacy_keys(&args);
+                let trace_id = Self::extract_valid_trace_id(
+                    &cx,
+                    &parent_cx,
+                    client_context.parent_context.as_ref(),
+                );
                 let dispatch_cx = DispatchCallerContext {
                     session_id: client_context.session_id.clone(),
+                    client_name: client_context.client_name.clone(),
+                    user_agent: client_context.forwarded_user_agent.clone(),
+                    trace_id,
+                    verified_actor: client_context.verified_actor.clone(),
                 };
                 let _caller_guard = CallerContextGuard::enter(dispatch_cx);
                 let res = match this_task.dispatch_tool_sync(&canonical_name_task, &clean_args) {
@@ -3440,20 +3454,60 @@ impl PkbSearchServer {
         None
     }
 
-    /// Return the active dispatch session ID as actor metadata, if any.
+    fn extract_valid_trace_id(
+        cx: &opentelemetry::Context,
+        parent_cx: &opentelemetry::Context,
+        client_parent: Option<&opentelemetry::Context>,
+    ) -> Option<String> {
+        use opentelemetry::trace::TraceContextExt;
+        for candidate in [Some(cx), client_parent, Some(parent_cx)]
+            .into_iter()
+            .flatten()
+        {
+            let span = candidate.span();
+            let sc = span.span_context();
+            if sc.is_valid() {
+                return Some(sc.trace_id().to_string());
+            }
+        }
+        None
+    }
+
+    /// Return the verified caller identity from the active dispatch context, if any.
     pub(crate) fn current_actor_opt(&self) -> Option<String> {
         DISPATCH_CALLER_CONTEXT.with(|cell| {
             cell.borrow()
                 .as_ref()
-                .and_then(|cx| cx.session_id.as_deref())
+                .and_then(|cx| cx.verified_actor.as_deref())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(String::from)
         })
     }
 
+    /// Populate request-level caller attribution and active trace ID on an outgoing event.
+    pub(crate) fn enrich_feed_event(&self, event: &mut crate::event_feed::NewEvent) {
+        DISPATCH_CALLER_CONTEXT.with(|cell| {
+            if let Some(cx) = cell.borrow().as_ref() {
+                if event.client_name.is_none() {
+                    event.client_name = cx.client_name.clone();
+                }
+                if event.user_agent.is_none() {
+                    event.user_agent = cx.user_agent.clone();
+                }
+                if event.session_id.is_none() {
+                    event.session_id = cx.session_id.clone();
+                }
+                if event.trace_id.is_none() {
+                    event.trace_id = cx.trace_id.clone();
+                }
+            }
+        });
+    }
+
     /// Append an event to the WAL-backed feed, logging on I/O failure.
-    pub(crate) fn emit_feed_event(&self, event: crate::event_feed::NewEvent) {
+    pub(crate) fn emit_feed_event(&self, mut event: crate::event_feed::NewEvent) {
+        self.enrich_feed_event(&mut event);
         if let Err(e) = self.event_feed.emit(event) {
             tracing::warn!(error = %e, "Failed to record event feed entry");
         }
@@ -3489,6 +3543,7 @@ impl PkbSearchServer {
                         verdict_id: None,
                         artifacts: Vec::new(),
                         summary: format!("Task {} ready: {}", node.id, node.label),
+                        ..Default::default()
                     })
                 })
                 .collect()
@@ -3519,6 +3574,7 @@ impl PkbSearchServer {
             verdict_id: None,
             artifacts: Vec::new(),
             summary,
+            ..Default::default()
         });
     }
 
@@ -3595,24 +3651,24 @@ impl PkbSearchServer {
                             .and_then(|id| self.resolve_node_project_in_graph(&g, id))
                     })
             });
-            let record = self
-                .event_feed
-                .emit(crate::event_feed::NewEvent {
-                    event_type: "comment.posted".to_string(),
-                    project: comment_project,
-                    role: role.clone(),
-                    actor: self.current_actor_opt(),
-                    task_id: task_id.clone(),
-                    doc_id: doc_id.clone(),
-                    verdict_id: None,
-                    artifacts: Vec::new(),
-                    summary: crate::event_feed::truncate_summary(trimmed),
-                })
-                .map_err(|e| McpError {
-                    code: ErrorCode::INTERNAL_ERROR,
-                    message: Cow::from(format!("Failed to post feed comment: {e}")),
-                    data: None,
-                })?;
+            let mut comment_event = crate::event_feed::NewEvent {
+                event_type: "comment.posted".to_string(),
+                project: comment_project,
+                role: role.clone(),
+                actor: self.current_actor_opt(),
+                task_id: task_id.clone(),
+                doc_id: doc_id.clone(),
+                verdict_id: None,
+                artifacts: Vec::new(),
+                summary: crate::event_feed::truncate_summary(trimmed),
+                ..Default::default()
+            };
+            self.enrich_feed_event(&mut comment_event);
+            let record = self.event_feed.emit(comment_event).map_err(|e| McpError {
+                code: ErrorCode::INTERNAL_ERROR,
+                message: Cow::from(format!("Failed to post feed comment: {e}")),
+                data: None,
+            })?;
             posted = true;
             posted_seq = Some(record.seq);
         }
@@ -3657,6 +3713,127 @@ impl PkbSearchServer {
 struct EventsStreamQuery {
     project: Option<String>,
     since_seq: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+struct PostEventRequest {
+    event_type: Option<String>,
+    summary: Option<String>,
+    project: Option<String>,
+    role: Option<String>,
+    actor: Option<String>,
+    task_id: Option<String>,
+    doc_id: Option<String>,
+    verdict_id: Option<String>,
+    #[serde(default)]
+    artifacts: Option<Vec<String>>,
+    client_name: Option<String>,
+    user_agent: Option<String>,
+    session_id: Option<String>,
+    trace_id: Option<String>,
+}
+
+fn post_event_clean_opt(val: Option<String>) -> Option<String> {
+    val.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+async fn handle_post_events(
+    srv: PkbSearchServer,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use opentelemetry::trace::TraceContextExt;
+
+    let payload: PostEventRequest = match serde_json::from_slice(&body) {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({
+                    "error": format!("Invalid JSON payload: {e}")
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let Some(event_type) = post_event_clean_opt(payload.event_type) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({
+                "error": "Field 'event_type' must be a non-empty string."
+            })),
+        )
+            .into_response();
+    };
+    if event_type.chars().any(|c| c.is_control()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({
+                "error": "Field 'event_type' must not contain control characters or newlines."
+            })),
+        )
+            .into_response();
+    }
+
+    let Some(raw_summary) = post_event_clean_opt(payload.summary) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({
+                "error": "Field 'summary' must be a non-empty string."
+            })),
+        )
+            .into_response();
+    };
+    let summary = crate::event_feed::truncate_summary(&raw_summary);
+    if summary.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({
+                "error": "Field 'summary' must be a non-empty string."
+            })),
+        )
+            .into_response();
+    }
+
+    let header_cx = crate::otel::client_context::ClientContext::extract_headers(&headers);
+    let header_trace_id = header_cx.parent_context.as_ref().and_then(|ctx| {
+        let span = ctx.span();
+        let sc = span.span_context();
+        sc.is_valid().then(|| sc.trace_id().to_string())
+    });
+
+    let new_event = crate::event_feed::NewEvent {
+        event_type,
+        project: srv.canonicalize_project_opt(payload.project.as_deref()),
+        role: post_event_clean_opt(payload.role),
+        actor: post_event_clean_opt(payload.actor),
+        task_id: post_event_clean_opt(payload.task_id),
+        doc_id: post_event_clean_opt(payload.doc_id),
+        verdict_id: post_event_clean_opt(payload.verdict_id),
+        artifacts: payload.artifacts.unwrap_or_default(),
+        summary,
+        client_name: post_event_clean_opt(payload.client_name).or(header_cx.client_name),
+        user_agent: post_event_clean_opt(payload.user_agent).or(header_cx.forwarded_user_agent),
+        session_id: post_event_clean_opt(payload.session_id).or(header_cx.session_id),
+        trace_id: post_event_clean_opt(payload.trace_id).or(header_trace_id),
+    };
+
+    match srv.event_feed.emit(new_event) {
+        Ok(record) => (StatusCode::CREATED, axum::Json(record)).into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "Failed to persist event via POST /events");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(serde_json::json!({
+                    "error": format!("Failed to persist event: {e}")
+                })),
+            )
+                .into_response()
+        }
+    }
 }
 
 async fn buffer_prefix_or_passthrough(
@@ -3872,7 +4049,8 @@ pub fn build_http_router(
     let mcp_service =
         StreamableHttpService::new(move || Ok(server_http.clone()), session_manager, config);
     let server_health = server.clone();
-    let server_events = server;
+    let server_events_get = server.clone();
+    let server_events_post = server;
     let events_ct = ct;
 
     axum::Router::new()
@@ -3891,7 +4069,7 @@ pub fn build_http_router(
             "/events",
             get(
                 move |Query(query): Query<EventsStreamQuery>, headers: HeaderMap| {
-                    let srv = server_events.clone();
+                    let srv = server_events_get.clone();
                     let stream_ct = events_ct.clone();
                     async move {
                         let header_since = headers
@@ -3905,10 +4083,11 @@ pub fn build_http_router(
                                 let sse_stream = stream
                                     .map(|ev| {
                                         let data = serde_json::to_string(&ev).unwrap_or_default();
+                                        let safe_event_type = ev.event_type.replace(['\r', '\n'], " ");
                                         Ok::<Event, std::convert::Infallible>(
                                             Event::default()
                                                 .id(ev.seq.to_string())
-                                                .event(ev.event_type)
+                                                .event(safe_event_type)
                                                 .data(data),
                                         )
                                     })
@@ -3923,6 +4102,12 @@ pub fn build_http_router(
                             }
                         }
                     }
+                },
+            )
+            .post(
+                move |headers: HeaderMap, body: axum::body::Bytes| {
+                    let srv = server_events_post.clone();
+                    async move { handle_post_events(srv, headers, body).await }
                 },
             ),
         )
@@ -4151,6 +4336,10 @@ impl ServerHandler for PkbSearchServer {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DispatchCallerContext {
     pub session_id: Option<String>,
+    pub client_name: Option<String>,
+    pub user_agent: Option<String>,
+    pub trace_id: Option<String>,
+    pub verified_actor: Option<String>,
 }
 
 thread_local! {

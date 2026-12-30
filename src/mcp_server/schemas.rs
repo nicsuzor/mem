@@ -1700,7 +1700,11 @@ impl PkbSearchServer {
                                 "doc_id": { "type": ["string", "null"] },
                                 "verdict_id": { "type": ["string", "null"] },
                                 "artifacts": { "type": "array", "items": { "type": "string" } },
-                                "summary": { "type": "string" }
+                                "summary": { "type": "string" },
+                                "client_name": { "type": ["string", "null"] },
+                                "user_agent": { "type": ["string", "null"] },
+                                "session_id": { "type": ["string", "null"] },
+                                "trace_id": { "type": ["string", "null"] }
                             }
                         }
                     },

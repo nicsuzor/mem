@@ -123,7 +123,6 @@ impl PkbSearchServer {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .or_else(|| crate::mcp_server::effective_session_id(args))
             .or_else(|| self.current_actor_opt());
         let (ev_project, ev_role, ev_title, resolved_id) = {
             let g = self.graph.read();
@@ -148,6 +147,7 @@ impl PkbSearchServer {
             verdict_id: None,
             artifacts: Vec::new(),
             summary: format!("Claimed task {resolved_id}: {ev_title}"),
+            ..Default::default()
         });
 
         // Return the claimed task via get_task, matching claim_task's
@@ -632,6 +632,7 @@ impl PkbSearchServer {
             verdict_id: None,
             artifacts: Vec::new(),
             summary: format!("Created task {id}: {ev_title}"),
+            ..Default::default()
         });
         self.emit_task_ready_events(&newly_ready);
 
@@ -1263,7 +1264,13 @@ impl PkbSearchServer {
         let elapsed_write = t.elapsed();
         tracing::debug!(target: "perf::release_task", phase = "write_and_refresh", elapsed_ms = elapsed_write.as_secs_f64() * 1000.0);
 
-        let release_actor = final_session_id.or_else(|| self.current_actor_opt());
+        let _ = final_session_id;
+        let release_actor = self.current_actor_opt().or_else(|| {
+            std::env::var("AOPS_SESSION_ID")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
         self.emit_feed_event(crate::event_feed::NewEvent {
             event_type: "task.released".to_string(),
             project: task_project,
@@ -1282,6 +1289,7 @@ impl PkbSearchServer {
                     .map(|r| format!(" (reason: {r})"))
                     .unwrap_or_default()
             ),
+            ..Default::default()
         });
         self.emit_task_ready_events(&newly_ready);
 
@@ -1794,6 +1802,7 @@ impl PkbSearchServer {
                 verdict_id: None,
                 artifacts: Vec::new(),
                 summary: format!("Created subtask {id_str}: {ev_title}"),
+                ..Default::default()
             });
         }
         self.emit_task_ready_events(&newly_ready);

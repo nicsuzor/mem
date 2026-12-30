@@ -764,16 +764,23 @@ impl PkbSearchServer {
                 .or(role);
             (proj, r)
         };
+        let explicit_assignee = args
+            .get("assignee")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
         self.emit_feed_event(crate::event_feed::NewEvent {
             event_type: "task.created".to_string(),
             project: ev_project,
             role: ev_role,
-            actor: self.current_actor_opt(),
+            actor: explicit_assignee.or_else(|| self.current_actor_opt()),
             task_id: Some(task_id.clone()),
             doc_id: None,
             verdict_id: None,
             artifacts: Vec::new(),
             summary: format!("Created task {}: {}", task_id, title),
+            ..Default::default()
         });
         self.emit_task_ready_events(&newly_ready);
 
